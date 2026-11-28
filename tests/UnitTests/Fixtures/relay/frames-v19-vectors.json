@@ -1,0 +1,2585 @@
+{
+ "_source": {
+  "generated_by": "Orbweaver-Mobile contracts/make_v19_vectors.py (architect, CB-505); to be reproduced by Uplift-Foundation/Orbweaver tools/relay-vectors",
+  "orbweaver_sha": "hand-authored",
+  "spec": "CB-505 and the CB-500 refinement plan; contracts/frames-v19.json",
+  "encoding": "hex is lowercase; ct is standard base64 with padding of nonce(12) || ciphertext || tag(16) as in session-vectors.json; every plaintext is the canonical form (keys in frames-v19.json's order, the shared escaper, bare integers, no whitespace)"
+ },
+ "_rules": "A `model` is what the desk knows when an interrupt arrives: row (claude, codex, grok, paperclip, or null for no such session), desk_hosted, route (tmux, kitty, wezterm, iterm2, windows_console, terminal_app, none), state (the session record's), screen {kind: dialog with a title, other, unreadable}, last_press {age in seconds, record_changed since} or null, and what the typer would return. typer_calls and keys are what the desk then does. A refresh sequence's `desk` lists what the desk does at each event.",
+ "inputs": {
+  "desktop_id": "dsk_5f3c9a0e1b7d2468",
+  "phone_id": "ph_a1b2c3d4e5f60718",
+  "other_phones": [
+   "ph_0b1c2d3e4f5a6978",
+   "ph_c0ffee0123456789"
+  ],
+  "session_id": "0f6c4f2a",
+  "paperclip_session_id": "paperclip:3f2a9c4e-6b1d-4e87-a5c3-9d0e7b2f1a64"
+ },
+ "limits": {
+  "max_reason_utf16": 200,
+  "reply_timeout_seconds": 10,
+  "repress_seconds": 5,
+  "refresh_interval_seconds": 30,
+  "refresh_wait_seconds": 30
+ },
+ "caps": {
+  "plaintexts": {
+   "both": "{\"t\":\"caps\",\"caps\":[\"interrupt\",\"list_dir\",\"paperclip_chat\",\"resume\",\"run_options\",\"usage_refresh\"]}",
+   "interrupt-only": "{\"t\":\"caps\",\"caps\":[\"interrupt\",\"list_dir\",\"paperclip_chat\",\"resume\",\"run_options\"]}",
+   "usage-refresh-only": "{\"t\":\"caps\",\"caps\":[\"list_dir\",\"paperclip_chat\",\"resume\",\"run_options\",\"usage_refresh\"]}",
+   "neither-is-frames-v18": "{\"t\":\"caps\",\"caps\":[\"list_dir\",\"paperclip_chat\",\"resume\",\"run_options\"]}",
+   "a-desk-with-nothing-else": "{\"t\":\"caps\",\"caps\":[\"interrupt\",\"usage_refresh\"]}"
+  },
+  "_note": "neither-is-frames-v18 is frames-v18-vectors caps.plaintexts.paperclip-connected byte for byte."
+ },
+ "interrupt": {
+  "why": {
+   "idle": "It isn't running a turn.",
+   "waiting": "It is waiting on a prompt. Answer the prompt instead.",
+   "dialog": "It is showing a dialog: ",
+   "repeat": "It was stopped a moment ago."
+  },
+  "shape": [
+   {
+    "name": "valid",
+    "ref": "01JCE0INTERRUPT00000000900",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "verdict": "accepted"
+   },
+   {
+    "name": "valid-with-an-unknown-key",
+    "ref": "01JCE0INTERRUPT00000000901",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\",\"force\":true}",
+    "verdict": "accepted"
+   },
+   {
+    "name": "valid-keys-in-another-order",
+    "ref": "01JCE0INTERRUPT00000000902",
+    "frame": "{\"session_id\":\"0f6c4f2a\",\"t\":\"interrupt\"}",
+    "verdict": "accepted"
+   },
+   {
+    "name": "no-session-id",
+    "ref": "01JCE0INTERRUPT00000000903",
+    "frame": "{\"t\":\"interrupt\"}",
+    "verdict": "bad_frame",
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000903\",\"code\":\"bad_frame\"}"
+   },
+   {
+    "name": "empty-session-id",
+    "ref": "01JCE0INTERRUPT00000000904",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"\"}",
+    "verdict": "bad_frame",
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000904\",\"code\":\"bad_frame\"}"
+   },
+   {
+    "name": "session-id-is-a-number",
+    "ref": "01JCE0INTERRUPT00000000905",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":7}",
+    "verdict": "bad_frame",
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000905\",\"code\":\"bad_frame\"}"
+   },
+   {
+    "name": "session-id-is-null",
+    "ref": "01JCE0INTERRUPT00000000906",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":null}",
+    "verdict": "bad_frame",
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000906\",\"code\":\"bad_frame\"}"
+   },
+   {
+    "name": "session-id-is-a-list",
+    "ref": "01JCE0INTERRUPT00000000907",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":[\"0f6c4f2a\"]}",
+    "verdict": "bad_frame",
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000907\",\"code\":\"bad_frame\"}"
+   },
+   {
+    "name": "session-id-is-true",
+    "ref": "01JCE0INTERRUPT00000000908",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":true}",
+    "verdict": "bad_frame",
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000908\",\"code\":\"bad_frame\"}"
+   }
+  ],
+  "cases": [
+   {
+    "name": "generating-in-tmux-is-interrupted",
+    "ref": "01JCE0INTERRUPT00000000001",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0INTERRUPT00000000001\",\"code\":\"interrupted\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   },
+   {
+    "name": "generating-in-kitty",
+    "ref": "01JCE0INTERRUPT00000000002",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "kitty",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0INTERRUPT00000000002\",\"code\":\"interrupted\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   },
+   {
+    "name": "generating-in-wezterm",
+    "ref": "01JCE0INTERRUPT00000000003",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "wezterm",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0INTERRUPT00000000003\",\"code\":\"interrupted\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   },
+   {
+    "name": "generating-in-iterm2",
+    "ref": "01JCE0INTERRUPT00000000004",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "iterm2",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0INTERRUPT00000000004\",\"code\":\"interrupted\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   },
+   {
+    "name": "generating-in-the-windows-console",
+    "ref": "01JCE0INTERRUPT00000000005",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "windows_console",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0INTERRUPT00000000005\",\"code\":\"interrupted\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   },
+   {
+    "name": "a-codex-session",
+    "ref": "01JCE0INTERRUPT00000000006",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "codex",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0INTERRUPT00000000006\",\"code\":\"interrupted\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   },
+   {
+    "name": "a-grok-session",
+    "ref": "01JCE0INTERRUPT00000000007",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "grok",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0INTERRUPT00000000007\",\"code\":\"interrupted\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   },
+   {
+    "name": "the-screen-cannot-be-read-and-it-still-presses",
+    "ref": "01JCE0INTERRUPT00000000008",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "unreadable"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0INTERRUPT00000000008\",\"code\":\"interrupted\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   },
+   {
+    "name": "unknown-session",
+    "ref": "01JCE0INTERRUPT00000000009",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"deadbeef\"}",
+    "model": {
+     "row": null,
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000009\",\"code\":\"unknown_session\",\"session_id\":\"deadbeef\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "terminal-app-is-untypeable",
+    "ref": "01JCE0INTERRUPT00000000010",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "terminal_app",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000010\",\"code\":\"untypeable\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "no-route-is-untypeable",
+    "ref": "01JCE0INTERRUPT00000000011",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "none",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000011\",\"code\":\"untypeable\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "desk-hosted-is-untypeable",
+    "ref": "01JCE0INTERRUPT00000000012",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": true,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000012\",\"code\":\"untypeable\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "a-paperclip-row-is-untypeable",
+    "ref": "01JCE0INTERRUPT00000000013",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"paperclip:3f2a9c4e-6b1d-4e87-a5c3-9d0e7b2f1a64\"}",
+    "model": {
+     "row": "paperclip",
+     "desk_hosted": false,
+     "route": "none",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000013\",\"code\":\"untypeable\",\"session_id\":\"paperclip:3f2a9c4e-6b1d-4e87-a5c3-9d0e7b2f1a64\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "untypeable-wins-over-idle",
+    "ref": "01JCE0INTERRUPT00000000014",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "terminal_app",
+     "state": "idle",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000014\",\"code\":\"untypeable\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "untypeable-wins-over-waiting",
+    "ref": "01JCE0INTERRUPT00000000015",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "none",
+     "state": "waiting",
+     "screen": {
+      "kind": "dialog",
+      "title": "Bash command"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000015\",\"code\":\"untypeable\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "idle",
+    "ref": "01JCE0INTERRUPT00000000016",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "idle",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000016\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It isn't running a turn.\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "waiting-on-a-prompt",
+    "ref": "01JCE0INTERRUPT00000000017",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "waiting",
+     "screen": {
+      "kind": "dialog",
+      "title": "Bash command"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000017\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It is waiting on a prompt. Answer the prompt instead.\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "waiting-with-an-unreadable-screen",
+    "ref": "01JCE0INTERRUPT00000000018",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "waiting",
+     "screen": {
+      "kind": "unreadable"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000018\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It is waiting on a prompt. Answer the prompt instead.\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "generating-but-the-screen-is-a-dialog",
+    "ref": "01JCE0INTERRUPT00000000019",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "dialog",
+      "title": "Bash command"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000019\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It is showing a dialog: Bash command\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "a-dialog-title-is-cut",
+    "ref": "01JCE0INTERRUPT00000000020",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "dialog",
+      "title": "Bash command: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000020\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It is showing a dialog: Bash command: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "pressed-two-seconds-ago-and-nothing-changed",
+    "ref": "01JCE0INTERRUPT00000000021",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": {
+      "age": 2,
+      "record_changed": false
+     },
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000021\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It was stopped a moment ago.\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "pressed-four-seconds-ago-and-nothing-changed",
+    "ref": "01JCE0INTERRUPT00000000022",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": {
+      "age": 4,
+      "record_changed": false
+     },
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000022\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It was stopped a moment ago.\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "pressed-five-seconds-ago-may-press-again",
+    "ref": "01JCE0INTERRUPT00000000023",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": {
+      "age": 5,
+      "record_changed": false
+     },
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0INTERRUPT00000000023\",\"code\":\"interrupted\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   },
+   {
+    "name": "pressed-two-seconds-ago-but-a-new-turn-began",
+    "ref": "01JCE0INTERRUPT00000000024",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": {
+      "age": 2,
+      "record_changed": true
+     },
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0INTERRUPT00000000024\",\"code\":\"interrupted\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   },
+   {
+    "name": "idle-wins-over-the-repeat",
+    "ref": "01JCE0INTERRUPT00000000025",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "idle",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": {
+      "age": 1,
+      "record_changed": false
+     },
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000025\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It isn't running a turn.\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "a-dialog-wins-over-the-repeat",
+    "ref": "01JCE0INTERRUPT00000000026",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "screen": {
+      "kind": "dialog",
+      "title": "Edit file"
+     },
+     "last_press": {
+      "age": 1,
+      "record_changed": false
+     },
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000026\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It is showing a dialog: Edit file\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "the-typer-failed-in-kitty",
+    "ref": "01JCE0INTERRUPT00000000027",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "kitty",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": false,
+      "why": "kitty refused the send (remote control off)"
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000027\",\"code\":\"typing_failed\",\"session_id\":\"0f6c4f2a\",\"why\":\"kitty refused the send (remote control off)\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   },
+   {
+    "name": "the-typer-failed-on-windows",
+    "ref": "01JCE0INTERRUPT00000000028",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "windows_console",
+     "state": "generating",
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": false,
+      "why": "AttachConsole was refused"
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000028\",\"code\":\"typing_failed\",\"session_id\":\"0f6c4f2a\",\"why\":\"AttachConsole was refused\"}",
+    "typer_calls": 1,
+    "keys": [
+     "Escape"
+    ]
+   }
+  ],
+  "cut": [
+   {
+    "sentence": "It is showing a dialog: Bash command",
+    "why": "It is showing a dialog: Bash command"
+   },
+   {
+    "sentence": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "why": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "sentence": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "why": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+   },
+   {
+    "sentence": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "why": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+   },
+   {
+    "sentence": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀",
+    "why": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀"
+   },
+   {
+    "sentence": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀",
+    "why": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+   },
+   {
+    "sentence": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀yz",
+    "why": "It is showing a dialog: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+   },
+   {
+    "sentence": "It is showing a dialog: Bash\tcommand\nrm",
+    "why": "It is showing a dialog: Bash command rm"
+   },
+   {
+    "sentence": "It is showing a dialog: tabdel",
+    "why": "It is showing a dialog: tab del"
+   },
+   {
+    "sentence": "It is showing a dialog: éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+    "why": "It is showing a dialog: ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé…"
+   }
+  ],
+  "offer": [
+   {
+    "online": true,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "generating",
+    "in_flight": false,
+    "enabled": true
+   },
+   {
+    "online": true,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "generating",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "idle",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "idle",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "waiting",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "waiting",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "generating",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "generating",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "idle",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "idle",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "waiting",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "waiting",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": null,
+    "state": "generating",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": null,
+    "state": "generating",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": null,
+    "state": "idle",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": null,
+    "state": "idle",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": null,
+    "state": "waiting",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": true,
+    "caps": null,
+    "state": "waiting",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "generating",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "generating",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "idle",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "idle",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "waiting",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "interrupt",
+     "list_dir",
+     "paperclip_chat",
+     "resume",
+     "run_options",
+     "usage_refresh"
+    ],
+    "state": "waiting",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "generating",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "generating",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "idle",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "idle",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "waiting",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": [
+     "list_dir",
+     "resume",
+     "run_options"
+    ],
+    "state": "waiting",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": null,
+    "state": "generating",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": null,
+    "state": "generating",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": null,
+    "state": "idle",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": null,
+    "state": "idle",
+    "in_flight": true,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": null,
+    "state": "waiting",
+    "in_flight": false,
+    "enabled": false
+   },
+   {
+    "online": false,
+    "caps": null,
+    "state": "waiting",
+    "in_flight": true,
+    "enabled": false
+   }
+  ],
+  "copy": {
+   "not_generating": "Not stopped. <why>",
+   "untypeable": "That terminal can't be reached from a phone. Nothing was stopped.",
+   "typing_failed": "The desk could not press Stop (<why>).",
+   "no_reply": "<machine> didn't answer. Check the session before trying again."
+  }
+ },
+ "refresh": {
+  "why": {
+   "off": "Usage is switched off on this desk."
+  },
+  "rate": [
+   {
+    "name": "two-29-seconds-apart",
+    "times": [
+     0,
+     29
+    ],
+    "accepted": [
+     true,
+     false
+    ]
+   },
+   {
+    "name": "two-30-seconds-apart",
+    "times": [
+     0,
+     30
+    ],
+    "accepted": [
+     true,
+     true
+    ]
+   },
+   {
+    "name": "a-refused-request-does-not-move-the-window",
+    "times": [
+     0,
+     10,
+     20,
+     29,
+     30,
+     31
+    ],
+    "accepted": [
+     true,
+     false,
+     false,
+     false,
+     true,
+     false
+    ]
+   },
+   {
+    "name": "three-accepted",
+    "times": [
+     0,
+     30,
+     60
+    ],
+    "accepted": [
+     true,
+     true,
+     true
+    ]
+   },
+   {
+    "name": "a-burst",
+    "times": [
+     100,
+     100,
+     101,
+     129,
+     130,
+     159,
+     160
+    ],
+    "accepted": [
+     true,
+     false,
+     false,
+     false,
+     true,
+     false,
+     true
+    ]
+   },
+   {
+    "name": "one",
+    "times": [
+     5
+    ],
+    "accepted": [
+     true
+    ]
+   }
+  ],
+  "sequences": [
+   {
+    "name": "one-phone-asks-and-nothing-changed",
+    "usage_on": true,
+    "online_phones": [
+     "ph_a1b2c3d4e5f60718",
+     "ph_0b1c2d3e4f5a6978",
+     "ph_c0ffee0123456789"
+    ],
+    "events": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     },
+     {
+      "at": 6,
+      "kind": "read_done",
+      "shape_changed": false
+     }
+    ],
+    "desk": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000001",
+      "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0REFRESH0000000000001\",\"code\":\"refreshing\"}",
+      "read_started": true
+     },
+     {
+      "at": 6,
+      "kind": "read_done",
+      "shape_changed": false,
+      "usage_to": [
+       "ph_a1b2c3d4e5f60718"
+      ]
+     }
+    ],
+    "reads": 1
+   },
+   {
+    "name": "two-phones-ask-and-one-read-serves-both",
+    "usage_on": true,
+    "online_phones": [
+     "ph_a1b2c3d4e5f60718",
+     "ph_0b1c2d3e4f5a6978",
+     "ph_c0ffee0123456789"
+    ],
+    "events": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     },
+     {
+      "at": 2,
+      "kind": "request",
+      "phone": "ph_0b1c2d3e4f5a6978"
+     },
+     {
+      "at": 6,
+      "kind": "read_done",
+      "shape_changed": false
+     }
+    ],
+    "desk": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000001",
+      "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0REFRESH0000000000001\",\"code\":\"refreshing\"}",
+      "read_started": true
+     },
+     {
+      "at": 2,
+      "kind": "request",
+      "phone": "ph_0b1c2d3e4f5a6978",
+      "ref": "01JCE0REFRESH0000000000002",
+      "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0REFRESH0000000000002\",\"code\":\"refreshing\"}",
+      "read_started": false
+     },
+     {
+      "at": 6,
+      "kind": "read_done",
+      "shape_changed": false,
+      "usage_to": [
+       "ph_0b1c2d3e4f5a6978",
+       "ph_a1b2c3d4e5f60718"
+      ]
+     }
+    ],
+    "reads": 1
+   },
+   {
+    "name": "the-reading-changed-so-every-phone-gets-it",
+    "usage_on": true,
+    "online_phones": [
+     "ph_a1b2c3d4e5f60718",
+     "ph_0b1c2d3e4f5a6978",
+     "ph_c0ffee0123456789"
+    ],
+    "events": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     },
+     {
+      "at": 6,
+      "kind": "read_done",
+      "shape_changed": true
+     }
+    ],
+    "desk": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000001",
+      "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0REFRESH0000000000001\",\"code\":\"refreshing\"}",
+      "read_started": true
+     },
+     {
+      "at": 6,
+      "kind": "read_done",
+      "shape_changed": true,
+      "usage_to": [
+       "ph_0b1c2d3e4f5a6978",
+       "ph_a1b2c3d4e5f60718",
+       "ph_c0ffee0123456789"
+      ]
+     }
+    ],
+    "reads": 1
+   },
+   {
+    "name": "a-poll-was-in-flight-and-serves-the-request",
+    "usage_on": true,
+    "online_phones": [
+     "ph_a1b2c3d4e5f60718",
+     "ph_0b1c2d3e4f5a6978",
+     "ph_c0ffee0123456789"
+    ],
+    "events": [
+     {
+      "at": 0,
+      "kind": "poll"
+     },
+     {
+      "at": 1,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     },
+     {
+      "at": 5,
+      "kind": "read_done",
+      "shape_changed": false
+     }
+    ],
+    "desk": [
+     {
+      "at": 0,
+      "kind": "poll",
+      "read_started": true
+     },
+     {
+      "at": 1,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000001",
+      "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0REFRESH0000000000001\",\"code\":\"refreshing\"}",
+      "read_started": false
+     },
+     {
+      "at": 5,
+      "kind": "read_done",
+      "shape_changed": false,
+      "usage_to": [
+       "ph_a1b2c3d4e5f60718"
+      ]
+     }
+    ],
+    "reads": 1
+   },
+   {
+    "name": "a-poll-nobody-asked-for-sends-nothing-unchanged",
+    "usage_on": true,
+    "online_phones": [
+     "ph_a1b2c3d4e5f60718",
+     "ph_0b1c2d3e4f5a6978",
+     "ph_c0ffee0123456789"
+    ],
+    "events": [
+     {
+      "at": 0,
+      "kind": "poll"
+     },
+     {
+      "at": 5,
+      "kind": "read_done",
+      "shape_changed": false
+     }
+    ],
+    "desk": [
+     {
+      "at": 0,
+      "kind": "poll",
+      "read_started": true
+     },
+     {
+      "at": 5,
+      "kind": "read_done",
+      "shape_changed": false,
+      "usage_to": []
+     }
+    ],
+    "reads": 1
+   },
+   {
+    "name": "a-refused-phone-is-not-sent-the-frame",
+    "usage_on": true,
+    "online_phones": [
+     "ph_a1b2c3d4e5f60718",
+     "ph_0b1c2d3e4f5a6978",
+     "ph_c0ffee0123456789"
+    ],
+    "events": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     },
+     {
+      "at": 4,
+      "kind": "read_done",
+      "shape_changed": false
+     },
+     {
+      "at": 10,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     },
+     {
+      "at": 12,
+      "kind": "request",
+      "phone": "ph_0b1c2d3e4f5a6978"
+     },
+     {
+      "at": 16,
+      "kind": "read_done",
+      "shape_changed": false
+     }
+    ],
+    "desk": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000001",
+      "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0REFRESH0000000000001\",\"code\":\"refreshing\"}",
+      "read_started": true
+     },
+     {
+      "at": 4,
+      "kind": "read_done",
+      "shape_changed": false,
+      "usage_to": [
+       "ph_a1b2c3d4e5f60718"
+      ]
+     },
+     {
+      "at": 10,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000002",
+      "reply": "{\"t\":\"err\",\"ref\":\"01JCE0REFRESH0000000000002\",\"code\":\"rate_limited\"}"
+     },
+     {
+      "at": 12,
+      "kind": "request",
+      "phone": "ph_0b1c2d3e4f5a6978",
+      "ref": "01JCE0REFRESH0000000000003",
+      "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0REFRESH0000000000003\",\"code\":\"refreshing\"}",
+      "read_started": true
+     },
+     {
+      "at": 16,
+      "kind": "read_done",
+      "shape_changed": false,
+      "usage_to": [
+       "ph_0b1c2d3e4f5a6978"
+      ]
+     }
+    ],
+    "reads": 2
+   },
+   {
+    "name": "asked-again-after-the-read-is-a-second-read",
+    "usage_on": true,
+    "online_phones": [
+     "ph_a1b2c3d4e5f60718",
+     "ph_0b1c2d3e4f5a6978",
+     "ph_c0ffee0123456789"
+    ],
+    "events": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     },
+     {
+      "at": 4,
+      "kind": "read_done",
+      "shape_changed": false
+     },
+     {
+      "at": 31,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     },
+     {
+      "at": 36,
+      "kind": "read_done",
+      "shape_changed": false
+     }
+    ],
+    "desk": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000001",
+      "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0REFRESH0000000000001\",\"code\":\"refreshing\"}",
+      "read_started": true
+     },
+     {
+      "at": 4,
+      "kind": "read_done",
+      "shape_changed": false,
+      "usage_to": [
+       "ph_a1b2c3d4e5f60718"
+      ]
+     },
+     {
+      "at": 31,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000002",
+      "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0REFRESH0000000000002\",\"code\":\"refreshing\"}",
+      "read_started": true
+     },
+     {
+      "at": 36,
+      "kind": "read_done",
+      "shape_changed": false,
+      "usage_to": [
+       "ph_a1b2c3d4e5f60718"
+      ]
+     }
+    ],
+    "reads": 2
+   },
+   {
+    "name": "usage-is-off",
+    "usage_on": false,
+    "online_phones": [
+     "ph_a1b2c3d4e5f60718",
+     "ph_0b1c2d3e4f5a6978",
+     "ph_c0ffee0123456789"
+    ],
+    "events": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     },
+     {
+      "at": 1,
+      "kind": "request",
+      "phone": "ph_0b1c2d3e4f5a6978"
+     }
+    ],
+    "desk": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000001",
+      "reply": "{\"t\":\"err\",\"ref\":\"01JCE0REFRESH0000000000001\",\"code\":\"unavailable\",\"why\":\"Usage is switched off on this desk.\"}"
+     },
+     {
+      "at": 1,
+      "kind": "request",
+      "phone": "ph_0b1c2d3e4f5a6978",
+      "ref": "01JCE0REFRESH0000000000002",
+      "reply": "{\"t\":\"err\",\"ref\":\"01JCE0REFRESH0000000000002\",\"code\":\"unavailable\",\"why\":\"Usage is switched off on this desk.\"}"
+     }
+    ],
+    "reads": 0
+   },
+   {
+    "name": "switched-off-after-the-first-rate-limit-is-checked-before-off",
+    "usage_on": true,
+    "online_phones": [
+     "ph_a1b2c3d4e5f60718",
+     "ph_0b1c2d3e4f5a6978",
+     "ph_c0ffee0123456789"
+    ],
+    "events": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     },
+     {
+      "at": 4,
+      "kind": "read_done",
+      "shape_changed": false
+     },
+     {
+      "at": 5,
+      "kind": "usage_off"
+     },
+     {
+      "at": 10,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     },
+     {
+      "at": 40,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718"
+     }
+    ],
+    "desk": [
+     {
+      "at": 0,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000001",
+      "reply": "{\"t\":\"ok\",\"ref\":\"01JCE0REFRESH0000000000001\",\"code\":\"refreshing\"}",
+      "read_started": true
+     },
+     {
+      "at": 4,
+      "kind": "read_done",
+      "shape_changed": false,
+      "usage_to": [
+       "ph_a1b2c3d4e5f60718"
+      ]
+     },
+     {
+      "at": 5,
+      "kind": "usage_off"
+     },
+     {
+      "at": 10,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000002",
+      "reply": "{\"t\":\"err\",\"ref\":\"01JCE0REFRESH0000000000002\",\"code\":\"rate_limited\"}"
+     },
+     {
+      "at": 40,
+      "kind": "request",
+      "phone": "ph_a1b2c3d4e5f60718",
+      "ref": "01JCE0REFRESH0000000000003",
+      "reply": "{\"t\":\"err\",\"ref\":\"01JCE0REFRESH0000000000003\",\"code\":\"unavailable\",\"why\":\"Usage is switched off on this desk.\"}"
+     }
+    ],
+    "reads": 1
+   }
+  ],
+  "resend": {
+   "before": "{\"t\":\"usage\",\"accounts\":[{\"name\":\"user@example.com\",\"cli\":\"claude\",\"plan\":\"max\",\"window_5h_pct\":62,\"resets_at\":1794117192,\"weekly_pct\":31,\"weekly_resets_at\":1794543792,\"as_of\":1794111792},{\"name\":\"codex (default)\",\"cli\":\"codex\",\"plan\":\"\",\"window_5h_pct\":17,\"resets_at\":1794120792,\"as_of\":1794111732},{\"name\":\"grok\",\"cli\":\"grok\",\"plan\":\"\",\"as_of\":1794111672}]}",
+   "after": "{\"t\":\"usage\",\"accounts\":[{\"name\":\"user@example.com\",\"cli\":\"claude\",\"plan\":\"max\",\"window_5h_pct\":62,\"resets_at\":1794117192,\"weekly_pct\":31,\"weekly_resets_at\":1794543792,\"as_of\":1794112082},{\"name\":\"codex (default)\",\"cli\":\"codex\",\"plan\":\"\",\"window_5h_pct\":17,\"resets_at\":1794120792,\"as_of\":1794112082},{\"name\":\"grok\",\"cli\":\"grok\",\"plan\":\"\",\"as_of\":1794112082}]}",
+   "_note": "before is frames-v4-vectors usage.frame.plaintext byte for byte; after is the same reading read again: only as_of moved, so frames-v4 alone would send nothing, and v19 sends it to the phone that asked."
+  },
+  "wait": [
+   {
+    "name": "ok-then-the-frame",
+    "desk": {
+     "sent_at": 0,
+     "reply": {
+      "kind": "ok",
+      "at": 1
+     },
+     "usage_at": [
+      6
+     ]
+    },
+    "states": [
+     {
+      "now": 0,
+      "state": "waiting"
+     },
+     {
+      "now": 1,
+      "state": "waiting"
+     },
+     {
+      "now": 5,
+      "state": "waiting"
+     },
+     {
+      "now": 6,
+      "state": "done"
+     },
+     {
+      "now": 40,
+      "state": "done"
+     }
+    ]
+   },
+   {
+    "name": "a-frame-before-the-ok-does-not-count",
+    "desk": {
+     "sent_at": 0,
+     "reply": {
+      "kind": "ok",
+      "at": 3
+     },
+     "usage_at": [
+      2
+     ]
+    },
+    "states": [
+     {
+      "now": 2,
+      "state": "waiting"
+     },
+     {
+      "now": 3,
+      "state": "waiting"
+     },
+     {
+      "now": 32,
+      "state": "waiting"
+     },
+     {
+      "now": 33,
+      "state": "no_answer"
+     }
+    ]
+   },
+   {
+    "name": "ok-and-no-frame",
+    "desk": {
+     "sent_at": 0,
+     "reply": {
+      "kind": "ok",
+      "at": 1
+     },
+     "usage_at": []
+    },
+    "states": [
+     {
+      "now": 1,
+      "state": "waiting"
+     },
+     {
+      "now": 30,
+      "state": "waiting"
+     },
+     {
+      "now": 31,
+      "state": "no_answer"
+     },
+     {
+      "now": 60,
+      "state": "no_answer"
+     }
+    ]
+   },
+   {
+    "name": "refused",
+    "desk": {
+     "sent_at": 0,
+     "reply": {
+      "kind": "err",
+      "at": 1
+     },
+     "usage_at": [
+      4
+     ]
+    },
+    "states": [
+     {
+      "now": 0,
+      "state": "waiting"
+     },
+     {
+      "now": 1,
+      "state": "refused"
+     },
+     {
+      "now": 4,
+      "state": "refused"
+     }
+    ]
+   },
+   {
+    "name": "no-reply",
+    "desk": {
+     "sent_at": 0,
+     "usage_at": [
+      3
+     ]
+    },
+    "states": [
+     {
+      "now": 0,
+      "state": "waiting"
+     },
+     {
+      "now": 9,
+      "state": "waiting"
+     },
+     {
+      "now": 10,
+      "state": "no_answer"
+     },
+     {
+      "now": 11,
+      "state": "no_answer"
+     }
+    ]
+   },
+   {
+    "name": "a-late-ok-after-the-timeout-is-ignored",
+    "desk": {
+     "sent_at": 0,
+     "reply": {
+      "kind": "ok",
+      "at": 12
+     },
+     "usage_at": [
+      15
+     ]
+    },
+    "states": [
+     {
+      "now": 9,
+      "state": "waiting"
+     },
+     {
+      "now": 10,
+      "state": "no_answer"
+     },
+     {
+      "now": 12,
+      "state": "no_answer"
+     },
+     {
+      "now": 15,
+      "state": "no_answer"
+     }
+    ]
+   },
+   {
+    "name": "a-frame-after-the-wait-ended-does-not-revive-it",
+    "desk": {
+     "sent_at": 0,
+     "reply": {
+      "kind": "ok",
+      "at": 1
+     },
+     "usage_at": [
+      35
+     ]
+    },
+    "states": [
+     {
+      "now": 30,
+      "state": "waiting"
+     },
+     {
+      "now": 31,
+      "state": "no_answer"
+     },
+     {
+      "now": 35,
+      "state": "no_answer"
+     },
+     {
+      "now": 36,
+      "state": "no_answer"
+     }
+    ]
+   }
+  ],
+  "offer": [
+   {
+    "desks": [],
+    "in_flight": false,
+    "enabled": false,
+    "asked": []
+   },
+   {
+    "desks": [],
+    "in_flight": true,
+    "enabled": false,
+    "asked": []
+   },
+   {
+    "desks": [
+     {
+      "online": true,
+      "usage_refresh": true
+     }
+    ],
+    "in_flight": false,
+    "enabled": true,
+    "asked": [
+     0
+    ]
+   },
+   {
+    "desks": [
+     {
+      "online": true,
+      "usage_refresh": true
+     }
+    ],
+    "in_flight": true,
+    "enabled": false,
+    "asked": [
+     0
+    ]
+   },
+   {
+    "desks": [
+     {
+      "online": false,
+      "usage_refresh": true
+     }
+    ],
+    "in_flight": false,
+    "enabled": false,
+    "asked": []
+   },
+   {
+    "desks": [
+     {
+      "online": false,
+      "usage_refresh": true
+     }
+    ],
+    "in_flight": true,
+    "enabled": false,
+    "asked": []
+   },
+   {
+    "desks": [
+     {
+      "online": true,
+      "usage_refresh": false
+     }
+    ],
+    "in_flight": false,
+    "enabled": false,
+    "asked": []
+   },
+   {
+    "desks": [
+     {
+      "online": true,
+      "usage_refresh": false
+     }
+    ],
+    "in_flight": true,
+    "enabled": false,
+    "asked": []
+   },
+   {
+    "desks": [
+     {
+      "online": true,
+      "usage_refresh": false
+     },
+     {
+      "online": true,
+      "usage_refresh": true
+     }
+    ],
+    "in_flight": false,
+    "enabled": true,
+    "asked": [
+     1
+    ]
+   },
+   {
+    "desks": [
+     {
+      "online": true,
+      "usage_refresh": false
+     },
+     {
+      "online": true,
+      "usage_refresh": true
+     }
+    ],
+    "in_flight": true,
+    "enabled": false,
+    "asked": [
+     1
+    ]
+   },
+   {
+    "desks": [
+     {
+      "online": false,
+      "usage_refresh": true
+     },
+     {
+      "online": true,
+      "usage_refresh": false
+     }
+    ],
+    "in_flight": false,
+    "enabled": false,
+    "asked": []
+   },
+   {
+    "desks": [
+     {
+      "online": false,
+      "usage_refresh": true
+     },
+     {
+      "online": true,
+      "usage_refresh": false
+     }
+    ],
+    "in_flight": true,
+    "enabled": false,
+    "asked": []
+   },
+   {
+    "desks": [
+     {
+      "online": true,
+      "usage_refresh": true
+     },
+     {
+      "online": true,
+      "usage_refresh": true
+     }
+    ],
+    "in_flight": false,
+    "enabled": true,
+    "asked": [
+     0,
+     1
+    ]
+   },
+   {
+    "desks": [
+     {
+      "online": true,
+      "usage_refresh": true
+     },
+     {
+      "online": true,
+      "usage_refresh": true
+     }
+    ],
+    "in_flight": true,
+    "enabled": false,
+    "asked": [
+     0,
+     1
+    ]
+   }
+  ],
+  "copy": {
+   "rate_limited": "Just refreshed. Try again in a moment.",
+   "unavailable": "<machine>: <why>",
+   "no_answer": "<machine> didn't answer."
+  }
+ },
+ "sealed": {
+  "_rules": "Sealed with session-vectors.json's epoch-0 key and ck key, direction 0 = desktop to phone, 1 = phone to desktop, counters from 1100 (no other file uses them). aad is from|to|class. caps and usage are class state with ck Ck('caps') and Ck('usage'); every request is class action with an empty ck and its envelope id is the ref its reply carries; a reply is class action with ck Ck(session_id) when it carries a session_id, else empty. The envelope carries no field this file adds.",
+  "inputs": {
+   "desktop_id": "dsk_5f3c9a0e1b7d2468",
+   "phone_id": "ph_a1b2c3d4e5f60718",
+   "session_key_epoch0": "fd29e2fccfc9b572152a029f7daa4d30428fe4cd7e04a08aa4a2ad96e5dc2e52",
+   "ck_key": "92437d33c0840b762b12fb611f649fa9eb368478d7480db5965c5c69eea3e8cf",
+   "ck_session": "_APVA4tadxC7cR0g6HWoxg"
+  },
+  "boxes": [
+   {
+    "name": "caps",
+    "id": "01JCE0ENVELOPE000000000001",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "none",
+    "ck": "ZLlV0_-3SYMctwpoRcSPDA",
+    "ck_name": "caps",
+    "plaintext": "{\"t\":\"caps\",\"caps\":[\"interrupt\",\"list_dir\",\"paperclip_chat\",\"resume\",\"run_options\",\"usage_refresh\"]}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "00000000000000000000044c",
+    "ct": "AAAAAAAAAAAAAARMODLzVCHmplmCXNJjsceSfEIhd1FL+3n+ddBpjSfwBTMpGGDDuFUogMZRNbsRvKGftvKEkH545g/2u4uPw/VSQ9qOH2nyXeKWfrF6anyxPzrqKn3Dcl6978sd8B+H7XVEXL19+LQTkXrJIAu8CxSrDB2d2Ho="
+   },
+   {
+    "name": "interrupt.ok.request",
+    "id": "01JCE0INTERRUPT00000000001",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "00000001000000000000044c",
+    "ct": "AAAAAQAAAAAAAARMIMJairGSmsHX7tUawqKSQaM0UjkPX9n15vNqZNVy/yN8h5gSsgFH26cSryQ9zHjE/RywGZiedpif"
+   },
+   {
+    "name": "interrupt.ok.reply",
+    "id": "01JCE0ENVELOPE000000000002",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "_APVA4tadxC7cR0g6HWoxg",
+    "ck_name": "0f6c4f2a",
+    "plaintext": "{\"t\":\"ok\",\"ref\":\"01JCE0INTERRUPT00000000001\",\"code\":\"interrupted\",\"session_id\":\"0f6c4f2a\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "00000000000000000000044d",
+    "ct": "AAAAAAAAAAAAAARNtTqDRPkGbO+u0ozg2U2r+dvGzNX+uiZrV3c9iBnimLr05v4vkVt2ugNcGzqePYj6DzT2J6EfFOvNrsTlZBTiQSaLpJMZpWG563zkB3jpdwsWo0IlZuiRmTYC13g3klTNfHJf/bKqTJqcQA=="
+   },
+   {
+    "name": "interrupt.unknown_session.request",
+    "id": "01JCE0INTERRUPT00000000009",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"interrupt\",\"session_id\":\"deadbeef\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "00000001000000000000044d",
+    "ct": "AAAAAQAAAAAAAARNhYSA1E7RuyvaBO43t8bebwvkq81AdWDoawuuPuLMDxdwIktpbkduFZh55mPUEF6cDbDIVOT0InKZ"
+   },
+   {
+    "name": "interrupt.unknown_session.reply",
+    "id": "01JCE0ENVELOPE000000000003",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "OBzb8VcB_GGJKJZy8kqUxw",
+    "ck_name": "deadbeef",
+    "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000009\",\"code\":\"unknown_session\",\"session_id\":\"deadbeef\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "00000000000000000000044e",
+    "ct": "AAAAAAAAAAAAAAROse0TCfKiOj3/8jFmLxWhM8nx7ZbSdFDnXMt/5a/hZcrdUgbT0lVFwkPXHN+6BZbNgpYUoCNioquLPrN122SFjuTwplP1dhuVZ6WmCyuAqAcJpg64ixoxixBEyRqs0ZPvePeHf/uotj0yj3ANAB4Q"
+   },
+   {
+    "name": "interrupt.untypeable.request",
+    "id": "01JCE0INTERRUPT00000000010",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "00000001000000000000044e",
+    "ct": "AAAAAQAAAAAAAARObNVY2suIk6Fx+3USIWZOqEO4fZ3zZvr5/jKn5coZGL1SbkpelTNivm2SsreK1Y+/b5fcE+B5hfLq"
+   },
+   {
+    "name": "interrupt.untypeable.reply",
+    "id": "01JCE0ENVELOPE000000000004",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "_APVA4tadxC7cR0g6HWoxg",
+    "ck_name": "0f6c4f2a",
+    "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000010\",\"code\":\"untypeable\",\"session_id\":\"0f6c4f2a\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "00000000000000000000044f",
+    "ct": "AAAAAAAAAAAAAARP00uYAmBBJ61Q6LDcD+78irl3/iA71hAlIbXeLLK7P6OJlHYu63QGRq/bdwgMO55E8Chj31UQnky36XW0wo63bagTjgOr8VoDxFct6m6pdglS5SFj9jAfO4VUcE3cSapKiQmVGt5SxTgLyg=="
+   },
+   {
+    "name": "interrupt.untypeable_paperclip.request",
+    "id": "01JCE0INTERRUPT00000000013",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"interrupt\",\"session_id\":\"paperclip:3f2a9c4e-6b1d-4e87-a5c3-9d0e7b2f1a64\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "00000001000000000000044f",
+    "ct": "AAAAAQAAAAAAAARPP1HIT+/FTpXODzKTi7d3zWvyzCz9bVNlrycNc1CrIicfc5m7ErNiFee5Gn1ZZIzm39q47DKuEi2CLYiQD5fR039tk5m3UyD2H8krlC5MSKpxITG/m9i78Om/5S/fPME="
+   },
+   {
+    "name": "interrupt.untypeable_paperclip.reply",
+    "id": "01JCE0ENVELOPE000000000005",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "QfWn4dBodqFReu2hPBiFSA",
+    "ck_name": "paperclip:3f2a9c4e-6b1d-4e87-a5c3-9d0e7b2f1a64",
+    "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000013\",\"code\":\"untypeable\",\"session_id\":\"paperclip:3f2a9c4e-6b1d-4e87-a5c3-9d0e7b2f1a64\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000450",
+    "ct": "AAAAAAAAAAAAAARQ1v0Uxf19XD0WO1ya5L2NH0CeOh+pAIF4LdjcHrKF1lCK6EFppYtOfo0uiNrbY1bKmTUh7Lp28pYNEaGnjR55Ig/b04SkUqo/0eHxx9ecH0IzbemzldjxXOTpKgItNsVhR0XT1EIFv6qW2rnapq5eZYpAF43le+Jv+HoqlqGE6S54+BtKtOkW4qJt9NuQhZdU"
+   },
+   {
+    "name": "interrupt.not_generating_idle.request",
+    "id": "01JCE0INTERRUPT00000000016",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "000000010000000000000450",
+    "ct": "AAAAAQAAAAAAAARQTf6GynvsPwN35WvygzUpOFsAwnXQWrGwXpHpDFmdN3bAOyd+tD+Wh8XFpBuWJmJisNBtJubExK5X"
+   },
+   {
+    "name": "interrupt.not_generating_idle.reply",
+    "id": "01JCE0ENVELOPE000000000006",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "_APVA4tadxC7cR0g6HWoxg",
+    "ck_name": "0f6c4f2a",
+    "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000016\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It isn't running a turn.\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000451",
+    "ct": "AAAAAAAAAAAAAARR98D0Yq00V4sKT1s84CYg6K7dcBoi0hC6rkqobe+YKOnCwZSfCF9+1fCRQz1UrDTexAx2SuKk5Dj56MJrCyru74mHoBnU3xCtEDgUYEHLjdRPgg37Em+rka7xJkObkxzyg8kBYGWCe1l27mUvHabQTakDtjCHNWXFunnCWhq/udlZ0NCuDAyN9Nf3DK8mDTs="
+   },
+   {
+    "name": "interrupt.not_generating_waiting.request",
+    "id": "01JCE0INTERRUPT00000000017",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "000000010000000000000451",
+    "ct": "AAAAAQAAAAAAAARRps6Fm8oEmfDUGIXHPy7Q8/oeGfy/lZE+TkogEwKtU2f3M23/ti4HmHWGCk4S4BdOUdUhyDruDRoL"
+   },
+   {
+    "name": "interrupt.not_generating_waiting.reply",
+    "id": "01JCE0ENVELOPE000000000007",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "_APVA4tadxC7cR0g6HWoxg",
+    "ck_name": "0f6c4f2a",
+    "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000017\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It is waiting on a prompt. Answer the prompt instead.\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000452",
+    "ct": "AAAAAAAAAAAAAARSO88b8Xn66zSg9bKELEY2CnzdwWiTXaUdEwB28LceBjnrmMQdDnPN5EB/+QPEXhHPfR+2PmxoewSpzAP9/RcaQP50bhxHftRiYWVrfIVC0gtBhXnnOdIOKVy3BTgYH2qKthQfvkkmbwNeiqWcvFTs/qUZyQlY/umxohn8AwUYBDPuV43yjSZRMp77qwaOzIFdIcjMqfofJ5EEX62ePjmb/aeP/N/TGNSdnreLdg=="
+   },
+   {
+    "name": "interrupt.not_generating_dialog.request",
+    "id": "01JCE0INTERRUPT00000000019",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "000000010000000000000452",
+    "ct": "AAAAAQAAAAAAAARSg6xqVfQxHNGU5wxYJUp3JgzD36L2xz5R//WesJj/kiEY0tkyQPDv7thS0dK+tbrBb/qkculYO9y+"
+   },
+   {
+    "name": "interrupt.not_generating_dialog.reply",
+    "id": "01JCE0ENVELOPE000000000008",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "_APVA4tadxC7cR0g6HWoxg",
+    "ck_name": "0f6c4f2a",
+    "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000019\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It is showing a dialog: Bash command\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000453",
+    "ct": "AAAAAAAAAAAAAART1EqQH3AadRXJa8LVNWfPc4jIVYIx8s88TC4BXZUVXQzyrhNtj09d6CByiVtNxX0ocC6ksXMbg5r0fuleBIXSG4/2oZYR+HXqEAQXi0IKxpgFmXQFRWPD2uR1FO11Ys2rLbP+UjmEngXddDDuoh8JM9hntEhoxitDh5ZlMfd9eDuqDWwGDCVPBgu1wMpDUwN8Uk9Oyp/jauZMvfQ="
+   },
+   {
+    "name": "interrupt.not_generating_repeat.request",
+    "id": "01JCE0INTERRUPT00000000021",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "000000010000000000000453",
+    "ct": "AAAAAQAAAAAAAART4BJm/ElsVHYvS/FshAeF+EgWoHXxvZfXdNBk/d/yhwlKf8GupO1lUSXTjdS4b4/IV13/GIGgz0vi"
+   },
+   {
+    "name": "interrupt.not_generating_repeat.reply",
+    "id": "01JCE0ENVELOPE000000000009",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "_APVA4tadxC7cR0g6HWoxg",
+    "ck_name": "0f6c4f2a",
+    "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000021\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It was stopped a moment ago.\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000454",
+    "ct": "AAAAAAAAAAAAAARU+J1ztC/gzs/Wwwyvf2k4cqm4JGK1bfFT3BkVlML4QpSIFhQfMNe+2mnNvjPNbalTpubje+l5lWo7qpL1MbglzqxdkGfSEd+tQqAhi39wyfu65EDpCaSAB3mV5N/nsmHFMBYSHp3ZXSond2+BEg4OZN1GupD+sXe3BzRm6RlWs8NXY5juujcb72NMtgOUCSws+wTk"
+   },
+   {
+    "name": "interrupt.typing_failed.request",
+    "id": "01JCE0INTERRUPT00000000027",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "000000010000000000000454",
+    "ct": "AAAAAQAAAAAAAARU4di7eu+356cYdmIfB1dYFKfaOM0elSW6ifXDGZkMaWIGFFqh5O1oUI/VvPkwgBgwVU+A/63lrHB7"
+   },
+   {
+    "name": "interrupt.typing_failed.reply",
+    "id": "01JCE0ENVELOPE000000000010",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "_APVA4tadxC7cR0g6HWoxg",
+    "ck_name": "0f6c4f2a",
+    "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000027\",\"code\":\"typing_failed\",\"session_id\":\"0f6c4f2a\",\"why\":\"kitty refused the send (remote control off)\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000455",
+    "ct": "AAAAAAAAAAAAAARV9Co+O+fE8hQrXlmbM9C/XJTZIH/pseTey4cttQvl4cyc+s1IJa0wBxX81QpbjXnlCk+LGFwnKKqOwgKY+/mF7sqNy8UYMvTqa7w299m+xMrMWkDAUYDhNgqg1qnMRVNxG5BIptkhDpqEsCZD7KJtqKpmULp9WmyoBC60OaPNG/91rdSKgWI93defc1xNnRS8s7IJAB2hJX8eR996embzWBU="
+   },
+   {
+    "name": "interrupt.bad_frame.request",
+    "id": "01JCE0INTERRUPT00000000903",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"interrupt\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "000000010000000000000455",
+    "ct": "AAAAAQAAAAAAAARVRanm+F2dxrH6FvPxBOBBW3MXemFPODu+WCV8/zQJGzaw"
+   },
+   {
+    "name": "interrupt.bad_frame.reply",
+    "id": "01JCE0ENVELOPE000000000011",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000903\",\"code\":\"bad_frame\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000456",
+    "ct": "AAAAAAAAAAAAAARWz+KX5E3LCv8DRAddC3++ZBr7tZ55MO1kpvB0e0GWJzJCJ30zhGrKFExzztUHOjFXWPyq8QypuACSehkKyz4taeFSeUbow765zwVyKzzoQ38T"
+   },
+   {
+    "name": "refresh_usage.ok.request",
+    "id": "01JCE0REFRESH0000000000001",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"refresh_usage\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "000000010000000000000456",
+    "ct": "AAAAAQAAAAAAAARWPXc9R1h1KgppDh+rg5PPUrOLnOnn31aB1LVpeeG5heJGFk/PvQ=="
+   },
+   {
+    "name": "refresh_usage.ok.reply",
+    "id": "01JCE0ENVELOPE000000000012",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"ok\",\"ref\":\"01JCE0REFRESH0000000000001\",\"code\":\"refreshing\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000457",
+    "ct": "AAAAAAAAAAAAAARXaTJ7wH8HUEhxQTwQoboHmJW/4jNDeIWOWzh97KBnIDEBhIJctplQJxABclj4noG5Cox0D1MqyBXGlPHRaRNht3ClNKwmx5tIf81TQgAEqmFN"
+   },
+   {
+    "name": "refresh_usage.rate_limited.request",
+    "id": "01JCE0REFRESH0000000000002",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"refresh_usage\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "000000010000000000000457",
+    "ct": "AAAAAQAAAAAAAARXFHNvRMdkviGqwL5A7oAPitcL2/Y2hxiajWsXrD9O3UiFAiwWlg=="
+   },
+   {
+    "name": "refresh_usage.rate_limited.reply",
+    "id": "01JCE0ENVELOPE000000000013",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0REFRESH0000000000002\",\"code\":\"rate_limited\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000458",
+    "ct": "AAAAAAAAAAAAAARY83xMiUUvNaH5T9KdU0vBPlxErq0HKiSkMr9fZ0wj/EtH7NJVU8S+CEIy339oGvGlghGR3ueLZDX9NZigZo3tp8K1svGUe9j6G0L7OpIqtOuymgq2"
+   },
+   {
+    "name": "refresh_usage.unavailable.request",
+    "id": "01JCE0REFRESH0000000000003",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"refresh_usage\"}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+    "nonce": "000000010000000000000458",
+    "ct": "AAAAAQAAAAAAAARYwkHQoSkxD6Q3hqPEPOk1HxyIqKJQibLQRiakqSkqf1V9l9Velg=="
+   },
+   {
+    "name": "refresh_usage.unavailable.reply",
+    "id": "01JCE0ENVELOPE000000000014",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "",
+    "ck_name": "",
+    "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0REFRESH0000000000003\",\"code\":\"unavailable\",\"why\":\"Usage is switched off on this desk.\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000459",
+    "ct": "AAAAAAAAAAAAAARZclM69nK6bau/5MbNqyNqkAmEC0v2DJNA0Y/gK9635HdQmEYb6L6OSSBAa68YxcuZoZhbeq7gZwjLc1DlX72ehl9f/HU6kIU/ifgU2yeo6D9wI7PgtaZYOoACP20/YUuYNW6konkFEdoEqF6KA2pe8cye8XwB4DZdXwnJ1XFfUw=="
+   },
+   {
+    "name": "usage.resend",
+    "id": "01JCE0ENVELOPE000000000015",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "none",
+    "ck": "WKG4KGaUZAO5klJY9TZadw",
+    "ck_name": "usage",
+    "plaintext": "{\"t\":\"usage\",\"accounts\":[{\"name\":\"user@example.com\",\"cli\":\"claude\",\"plan\":\"max\",\"window_5h_pct\":62,\"resets_at\":1794117192,\"weekly_pct\":31,\"weekly_resets_at\":1794543792,\"as_of\":1794112082},{\"name\":\"codex (default)\",\"cli\":\"codex\",\"plan\":\"\",\"window_5h_pct\":17,\"resets_at\":1794120792,\"as_of\":1794112082},{\"name\":\"grok\",\"cli\":\"grok\",\"plan\":\"\",\"as_of\":1794112082}]}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "00000000000000000000045a",
+    "ct": "AAAAAAAAAAAAAARanH2aLBDijyW61vI1bJsGLSzCnV4Kvl/31kOxGEipD6QHGwx2BaZ8h4DFHj8Oy3xjkoWxZkUSp6VCBg0HExJps/iG8Q4qG4jXYT99qC3+pSCLU+iTZ+GIKpM+UtxLP4ANpLBySTuXcMgtVYWNAIoHlu8fL1JpExJPnfPMCY9dh0Pzr2hL/gjr/26q5EfnvLin9s4E6Jcm7Nc0BRnbqT+5bL9Te+z/FqutH9YqXcp9gpJiSoVC7ZVktFCgPte3NseYaK1TXPQrKEU8Fz6BOuHbTwVeFO3NTs3pzrMr2QC+/HDRLZk2fCegRv2R7pdTuKaNkO07hoXQancLYobq58MBznEZByoC5WQR3bhXIjNXy1qZVcRTsN7sytPICwGadGmgS0Kn30nSCErqC34QYBc7FecXYWOArchhd1QWwL1Nm1/0eWDAjnMQ9tAsPLFa4wmh1uYTR/nIDEuRYUQuRr/PLFQf1a7nrTwY2KAW1A0liITNowwSK7XE"
+   }
+  ]
+ },
+ "blindness": {
+  "_note": "frames-v19.json blindness. Each planted string is in at least one sealed plaintext (the positive control) and in none of relay_visible for any box, as text, base64 or base64url. The JSON-escaped form is what a plaintext holds.",
+  "relay_visible": [
+   "id",
+   "from",
+   "to",
+   "class",
+   "push",
+   "ck",
+   "ct"
+  ],
+  "planted": [
+   "interrupt",
+   "refresh_usage",
+   "usage_refresh",
+   "interrupted",
+   "refreshing",
+   "not_generating",
+   "0f6c4f2a",
+   "Bash command",
+   "It isn't running a turn.",
+   "It is waiting on a prompt. Answer the prompt instead.",
+   "It was stopped a moment ago.",
+   "Usage is switched off on this desk.",
+   "kitty refused the send (remote control off)",
+   "user@example.com",
+   "3f2a9c4e-6b1d-4e87-a5c3-9d0e7b2f1a64"
+  ]
+ }
+}

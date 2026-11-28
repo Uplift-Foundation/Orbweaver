@@ -25,7 +25,7 @@ namespace Orbweaver
         void Run(string phoneId, string sessionId, string plaintext);
     }
 
-    internal sealed class RelayRemote
+    internal sealed partial class RelayRemote
     {
         internal static readonly TimeSpan PollEvery = TimeSpan.FromMilliseconds(125);
         internal static readonly TimeSpan LaunchCheckIn = TimeSpan.FromSeconds(30);
@@ -92,6 +92,11 @@ namespace Orbweaver
             // not Available, answers a Paperclip row exactly as frames-v15 did (watch is ok with total 0 and
             // no window, input is untypeable) and the desk does not advertise paperclip_chat.
             internal IPaperclipPhoneHost? Paperclip { get; init; }
+
+            // CB-505 (frames-v19): what an `interrupt` presses through, and what a `refresh_usage` makes due.
+            // Null means this desk does neither: an interrupt is untypeable, a refresh unavailable.
+            internal InterruptSeams? Interrupt { get; init; }
+            internal UsageRefreshSeams? Refresh { get; init; }
         }
 
         // The filesystem a list_dir reads, the settings it reads them under (resolved on each
@@ -157,6 +162,7 @@ namespace Orbweaver
             lock (_gate)
             {
                 _snapshot = snapshot;
+                NoteRecords(snapshot);
                 foreach (var key in _watches.Keys.Where(k => Local(k.Session) is null).ToList()) Drop(key);
                 // A Paperclip agent that left the roster ends its watch, as a local session does: the roster
                 // removal is the phone's signal, so no final window is sent.
@@ -235,6 +241,7 @@ namespace Orbweaver
                 foreach (var key in _watches.Keys.Where(k => k.Phone == phoneId).ToList()) Drop(key);
                 gone = _paperclipWatches.Keys.Where(k => k.Phone == phoneId).Select(TakePaperclip).ToList();
                 AbandonImages(phoneId);
+                _refreshServed.Remove(phoneId);
             }
             foreach (var w in gone) w.Release();
         }
@@ -373,6 +380,9 @@ namespace Orbweaver
             ListSessionsRequest s => Task.Run(() => ListSessions(phoneId, s)),
             // CB-404: a run change, off the pump — a control request waits on the CLI's answer.
             SetRunRequest r => Task.Run(() => SetRunAsync(phoneId, r)),
+            // CB-505 (frames-v19): Stop and Refresh, off the pump: one waits on a press, the other takes a lock.
+            InterruptRequest i => Task.Run(() => InterruptAsync(phoneId, i)),
+            RefreshUsageRequest u => Task.Run(() => RefreshUsage(phoneId, u)),
             // The only other kind RelayRequests makes.
             _ => Task.Run(() => Err(phoneId, request.Ref, RelayReplies.BadFrame, ((BadFrameRequest)request).SessionId)),
         };

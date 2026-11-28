@@ -39,7 +39,7 @@ public class RelayServiceCapsTests : IDisposable
         PaperclipSessions.SetLinkForTests(link, linkName);
         PaperclipSessions.Actions = actions ? new Actions() : null;
         Assert.Equal(expected, RelayService.PaperclipChatAvailable);
-        Assert.Equal(BrowseFrames.CapsFor(expected), RelayService.CapsFrame());
+        Assert.Equal(BrowseFrames.CapsFor(expected, interrupt: true, usageRefresh: true), RelayService.CapsFrame());   // CB-505: the two frames-v19 names ride on every desk
         Assert.Equal(expected, RelayService.CapsFrame().Contains("paperclip_chat", StringComparison.Ordinal));
     }
 

@@ -141,6 +141,36 @@ namespace Orbweaver
 
         internal static HeadlessUsage? UsageFeed { get { lock (HeadlessGate) return _usage; } }
 
+        // CB-505 (frames-v19): the session manager once Attach has run, so a phone's refresh_usage reaches the
+        // pump through whichever side owns it: HeadlessUsage's before the unlock, the orbs' (the same object,
+        // handed over) after. Null before Attach.
+        private static SessionManager? _sessions;
+
+        internal static UsagePump? CurrentUsagePump { get { lock (HeadlessGate) return _sessions?.UsagePump ?? _usage?.Pump; } }
+
+        // Make the next usage read due now, and start it if none is running: the pump's own flag keeps a read
+        // already in flight from being joined by a second, and that read serves the request.
+        internal static void MakeUsageDue()
+        {
+            if (CurrentUsagePump is not { } pump) return;
+            pump.Reset();
+            pump.Tick(DateTimeOffset.UtcNow);
+        }
+
+        // A finished usage read, applied: the phones that asked for it are sent the frame (RelayClient.OnUsageRead).
+        // Subscribed for the life of the process because the headless poll, which needs it, starts before Attach.
+        static RelayService() => UsageReads.Applied += OnUsageReadApplied;
+
+        private static void OnUsageReadApplied() => HookSafely(() => Client?.OnUsageRead());
+
+        // The hook runs on the thread a read finished on, which has no handler of its own for an exception: a
+        // failed resend is one phone's missing frame, not a reason for the poll to die. The type only is logged.
+        internal static bool HookSafely(Action hook)
+        {
+            try { hook(); return true; }
+            catch (Exception e) { MirrorLog.Say("relay", $"usage read hook failed: {e.GetType().Name}"); return false; }
+        }
+
         internal static Func<HeadlessUsage> UsageFactory { get; set; } = RealUsage;
 
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
@@ -249,6 +279,7 @@ namespace Orbweaver
                 HeadlessPersonas.Clear();
                 _usage?.Dispose();
                 _usage = null;
+                _sessions = null;
             }
             Interlocked.Exchange(ref _hooksStarted, 0);
             UsageFactory = RealUsage;
@@ -268,6 +299,7 @@ namespace Orbweaver
                 _headless = null;
                 usage = _usage;
                 _usage = null;
+                _sessions = sessions;
             }
             // CB-391: the pump, readings and Grok schedule the pre-unlock
             // poll was running, handed to the orbs before UsageApplied is
@@ -326,7 +358,10 @@ namespace Orbweaver
 
         // The caps frame this desk advertises right now: paperclip_chat while Paperclip is available. Re-sent every
         // scan; the link drops an unchanged one, so the name flips with the condition.
-        internal static string CapsFrame() => BrowseFrames.CapsFor(PaperclipChatAvailable);
+        // CB-505: this desk answers `interrupt` and `refresh_usage` whenever the relay runs (a refresh with usage
+        // off is answered `unavailable`, a desk that cannot press a key into a session answers `untypeable`), so
+        // both names are offered unconditionally.
+        internal static string CapsFrame() => BrowseFrames.CapsFor(PaperclipChatAvailable, interrupt: true, usageRefresh: true);
 
         internal static void OnScanned(IReadOnlyList<(string SessionId, SessionStatus Status)> snapshot)
         {

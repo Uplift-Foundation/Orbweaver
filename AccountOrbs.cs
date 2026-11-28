@@ -93,6 +93,9 @@ namespace Orbweaver
 
         internal UsagePump PumpForTests => _pump;
 
+        // CB-505: the pump a phone's refresh_usage makes due, whichever side of the unlock owns it.
+        internal UsagePump Pump => _pump;
+
         // The position-store key for an account.
         //
         // Namespaced the way the gateway and room ids are, so an account can
@@ -251,6 +254,8 @@ namespace Orbweaver
             // network blink look like an account being deleted.
             Redraw(now);
             UsageApplied(RelayAccounts());
+            // CB-505: after the relay has the readings, so a phone that asked for this read gets them.
+            UsageReads.RaiseApplied();
         }
 
         // CB-316: every poll's readings, as the phone's usage frame sees them —
