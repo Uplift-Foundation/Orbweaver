@@ -660,4 +660,62 @@ public class HeadlessUsageTests : IDisposable
         }
         finally { UsageReads.Applied -= On; }
     }
+
+    // F1 (architect review): a look change reaches the phone at once with no read (frames-v12). It must not make
+    // the NEXT read, unchanged, look as if it had already sent the frame: the phone whose refresh that read serves
+    // is owed one. The control is the same refresh with no look change.
+    [AvaloniaFact]
+    public void An_unchanged_read_resends_to_the_asker() => UnchangedReadResends(lookChange: false);
+
+    [AvaloniaFact]
+    public void An_unchanged_read_resends_to_the_asker_after_a_look_change_came_between() => UnchangedReadResends(lookChange: true);
+
+    private void UnchangedReadResends(bool lookChange)
+    {
+        OrbweaverSettings.RelayEnabled = true;
+        UsageOn();
+        _source.Readings = [Usage("/acct/a")];
+        var name = "board";
+        RelayService.UsageFactory = () => new HeadlessUsage(HeadlessUsage.Production(_source) with
+        {
+            OffThread = work => _run(work),
+            Now = () => _now,
+            RefreshGrok = () => _refreshes++,
+            Project = _ => [new RelayUsage.Account("/acct/a", "claude", "team", 10, T0.AddHours(3).ToUnixTimeSeconds(), 40, T0.AddDays(3).ToUnixTimeSeconds(), T0.ToUnixTimeSeconds(), true, DisplayName: name)],
+        });
+        RelayService.ServeEarly();
+        var feed = Feed();
+        feed.Tick();
+        var sent = _client!.UsageFramesSent;
+
+        if (lookChange)
+        {
+            name = "renamed";
+            feed.Reproject();                                       // frames-v12: sent at once, with no read behind it
+            Assert.Equal(sent + 1, _client.UsageFramesSent);
+        }
+
+        Assert.True(_client.Remote.HandleAsync("ph_0", [], new RefreshUsageRequest("01JCE0REFRESH0000000000001")).Wait(TimeSpan.FromSeconds(10)));   // blocking: awaiting would wait on a dispatcher nobody pumps
+
+        Assert.Equal(2, _source.Reads);                             // the refresh made a read, whose shape did not move
+        Assert.Equal(lookChange ? sent + 1 : sent, _client.UsageFramesSent);
+        Assert.Equal(1, _client.UsageResends);                      // and the asker is still sent the frame
+    }
+
+    // F2: usage on but nothing to make due (before Attach, with no headless poll) is `unavailable`, never an ok
+    // the phone then waits 30 s on.
+    [AvaloniaFact]
+    public void A_refresh_with_no_pump_is_unavailable_not_an_ok_that_leads_nowhere()
+    {
+        OrbweaverSettings.RelayEnabled = false;
+        UsageOn();
+        _client = Client();
+        Assert.Null(RelayService.CurrentUsagePump);
+
+        Assert.True(_client.Remote.HandleAsync("ph_0", [], new RefreshUsageRequest("01JCE0REFRESH0000000000007")).Wait(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal(1, Heard("err 01JCE0REFRESH0000000000007 unavailable"));
+        Assert.Equal(0, Heard("ok 01JCE0REFRESH0000000000007"));
+        Assert.Equal(0, _client.UsageResends);
+    }
 }

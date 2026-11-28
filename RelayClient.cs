@@ -276,7 +276,9 @@ namespace Orbweaver
                     return new RelayRemote.InterruptPress(pressed, before);
                 },
                 TerminalFocuser.TmuxPaneHolds),
-            Refresh = new RelayRemote.UsageRefreshSeams(AccountOrbs.AnyEnabled, RelayService.MakeUsageDue),
+            Refresh = // Usage on, and a pump to make due: with neither, `unavailable` is the truthful answer rather than an
+            // ok the phone then waits 30 s on.
+            new RelayRemote.UsageRefreshSeams(() => AccountOrbs.AnyEnabled() && RelayService.CurrentUsagePump is not null, RelayService.MakeUsageDue),
         };
 
         // CB-339: the real folder picker seam: the real disk, the settings as they are on each
@@ -303,30 +305,35 @@ namespace Orbweaver
             {
                 sends = _usage.Next(accounts);
                 _usageFrames += sends.Count;
+                _lastUsageCallSent = sends.Count > 0;
             }
             foreach (var send in sends)
                 Dispatch(() => _link.SendUsage(send.Plaintext, send.Crossing));
         }
 
-        // CB-505 (frames-v19 usage_resend): a usage read finished and its readings were applied (OnUsage ran just
-        // before). The phones whose accepted refresh_usage that read serves are sent the frame as it stands,
+        // CB-505 (frames-v19 usage_resend): a usage read finished and its readings were applied, so OnUsage just ran
+        // for THIS read. The phones whose accepted refresh_usage the read serves are sent the frame as it stands,
         // EVEN WHEN its shape did not move; a phone that did not ask still gets one only on a change. If the
-        // readings did change, OnUsage already sent every online phone the frame, the asker included.
+        // readings did change, that OnUsage already sent every online phone the frame, the asker included.
+        //
+        // "Did it send" is the last OnUsage call's own answer and nothing older. A counter compared across reads
+        // was wrong: a look change (frames-v12 sends at once, with no read) moves it, and the next unchanged read
+        // then looked as if it had sent, leaving the asker to wait out its 30 s.
         internal void OnUsageRead()
         {
             var phones = Remote.TakeRefreshServed();
             string? latest;
-            lock (_gate)
-            {
-                var sentByThisRead = _usageFrames != _usageFramesAtLastRead;
-                _usageFramesAtLastRead = _usageFrames;
-                latest = phones.Count > 0 && !sentByThisRead ? _usage.Latest : null;
-            }
+            lock (_gate) latest = phones.Count > 0 && !_lastUsageCallSent ? _usage.Latest : null;
             if (latest is null) return;
+            Interlocked.Increment(ref _usageResends);
             Dispatch(() => _link.SendUsageTo(phones, latest));
         }
 
-        private int _usageFramesAtLastRead;
+        private bool _lastUsageCallSent;
+        private int _usageResends;
+
+        // How many resends to asking phones have been queued, as UsageFramesSent counts the tracker's.
+        internal int UsageResends => Volatile.Read(ref _usageResends);
 
         private readonly RelayUsageTracker _usage = new();
         private int _usageFrames;

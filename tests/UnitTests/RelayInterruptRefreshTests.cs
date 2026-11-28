@@ -177,6 +177,29 @@ public class RelayInterruptRefreshTests
     }
 
     [Fact]
+    public async Task A_press_that_hangs_on_one_session_does_not_hold_stop_up_for_another()
+    {
+        var hold = new TaskCompletionSource();
+        var d = new RelayV19VectorTests.Desk { OnPress = null };
+        d.Remote.OnStatuses([(Sid, RelayV19VectorTests.Desk.Status("generating")), ("deadbeef", RelayV19VectorTests.Desk.Status("generating"))]);
+        d.OnPress = () => hold.Task;
+        var stuck = d.Interrupt1("01JCE0INTERRUPT00000000001", Sid);
+        await Task.Delay(50);
+        d.OnPress = null;
+        await d.Interrupt1("01JCE0INTERRUPT00000000002", "deadbeef");     // another session answers while the first hangs
+        Assert.Equal("interrupted", Last(d).GetProperty("code").GetString());
+        Assert.False(stuck.IsCompleted);
+        hold.SetResult();
+        await stuck;
+        Assert.Equal(2, d.Presses);
+
+        // Ids this desk does not have share one lock and are refused, never pressed.
+        await d.Interrupt1("01JCE0INTERRUPT00000000003", "nosuch");
+        Assert.Equal("unknown_session", Last(d).GetProperty("code").GetString());
+        Assert.Equal(2, d.Presses);
+    }
+
+    [Fact]
     public async Task A_record_that_moved_since_the_press_lifts_the_repeat_rule_even_if_it_came_back()
     {
         var d = Generating();

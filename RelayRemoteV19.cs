@@ -21,9 +21,15 @@ namespace Orbweaver
         // pump (headless before the unlock, the orbs after). A read already in flight serves the request.
         internal sealed record UsageRefreshSeams(Func<bool> Enabled, Action MakeDue);
 
-        // One press at a time across every session: two phones tapping Stop together must not both pass the
-        // repeat rule before either has been recorded.
-        private readonly SemaphoreSlim _interruptOne = new(1, 1);
+        // One press at a time PER SESSION: two phones tapping Stop together must not both pass the repeat rule
+        // before either has been recorded, and a press that hangs on one terminal must not hold Stop up for the
+        // others past the phone's 10 s.
+        private readonly Dictionary<string, SemaphoreSlim> _interruptLocks = new(StringComparer.Ordinal);
+
+        private SemaphoreSlim InterruptLock(string sessionId)
+        {
+            lock (_gate) return _interruptLocks.TryGetValue(sessionId, out var l) ? l : _interruptLocks[sessionId] = new SemaphoreSlim(1, 1);
+        }
 
         // Per session: when Escape last went in, over which record state, and whether the record has moved
         // since (sticky: a new turn that came and went between two scans still counts).
@@ -52,9 +58,11 @@ namespace Orbweaver
         private async Task InterruptAsync(string phoneId, InterruptRequest r)
         {
             _seams.Log($"interrupt from {RelayLink.Safe(phoneId)} ref={RelayLink.Safe(r.Ref)}");
-            await _interruptOne.WaitAsync().ConfigureAwait(false);
+            // An id this desk does not have shares one lock, so a phone sending ids at random cannot grow the table.
+            var one = InterruptLock(Local(r.SessionId) is null ? "" : r.SessionId);
+            await one.WaitAsync().ConfigureAwait(false);
             try { await InterruptLockedAsync(phoneId, r).ConfigureAwait(false); }
-            finally { _interruptOne.Release(); }
+            finally { one.Release(); }
         }
 
         private async Task InterruptLockedAsync(string phoneId, InterruptRequest r)
@@ -142,10 +150,15 @@ namespace Orbweaver
             _seams.Log($"refresh_usage from {RelayLink.Safe(phoneId)} ref={RelayLink.Safe(r.Ref)}");
             var now = _seams.Now();
             string? refusal = null;
+            bool rateOk;
+            lock (_gate) rateOk = _refreshRate.Allows(phoneId, now);
+            // Asked outside our lock: it reaches into RelayService's own lock to find the pump.
+            var on = rateOk && _seams.Refresh is { } refresh && refresh.Enabled();
             lock (_gate)
             {
+                // Re-checked together with the accept, so two requests from one phone cannot both pass.
                 if (!_refreshRate.Allows(phoneId, now)) refusal = RelayReplies.RateLimited;
-                else if (_seams.Refresh is not { } refresh || !refresh.Enabled()) refusal = RunFrames.Unavailable;
+                else if (!on) refusal = RunFrames.Unavailable;
                 else
                 {
                     _refreshRate.Accepted(phoneId, now);
