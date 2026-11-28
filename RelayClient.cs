@@ -266,6 +266,17 @@ namespace Orbweaver
             Resume = LaunchRunner.DefaultResumeSeams(),
             // CB-447: a phone's watch and input on a Paperclip row, while the desk is connected to Paperclip.
             Paperclip = PaperclipPhoneThreads.Live,
+            // CB-505 (frames-v19): Escape through the same press the prompt answers use, and a usage read made
+            // due through whichever side owns the pump.
+            Interrupt = new RelayRemote.InterruptSeams(
+                TerminalFocuser.RouteFor,
+                async (status, key, approved) =>
+                {
+                    var (pressed, before) = await TerminalFocuser.CaptureAndPress(status, key, approved).ConfigureAwait(false);
+                    return new RelayRemote.InterruptPress(pressed, before);
+                },
+                TerminalFocuser.TmuxPaneHolds),
+            Refresh = new RelayRemote.UsageRefreshSeams(AccountOrbs.AnyEnabled, RelayService.MakeUsageDue),
         };
 
         // CB-339: the real folder picker seam: the real disk, the settings as they are on each
@@ -296,6 +307,26 @@ namespace Orbweaver
             foreach (var send in sends)
                 Dispatch(() => _link.SendUsage(send.Plaintext, send.Crossing));
         }
+
+        // CB-505 (frames-v19 usage_resend): a usage read finished and its readings were applied (OnUsage ran just
+        // before). The phones whose accepted refresh_usage that read serves are sent the frame as it stands,
+        // EVEN WHEN its shape did not move; a phone that did not ask still gets one only on a change. If the
+        // readings did change, OnUsage already sent every online phone the frame, the asker included.
+        internal void OnUsageRead()
+        {
+            var phones = Remote.TakeRefreshServed();
+            string? latest;
+            lock (_gate)
+            {
+                var sentByThisRead = _usageFrames != _usageFramesAtLastRead;
+                _usageFramesAtLastRead = _usageFrames;
+                latest = phones.Count > 0 && !sentByThisRead ? _usage.Latest : null;
+            }
+            if (latest is null) return;
+            Dispatch(() => _link.SendUsageTo(phones, latest));
+        }
+
+        private int _usageFramesAtLastRead;
 
         private readonly RelayUsageTracker _usage = new();
         private int _usageFrames;

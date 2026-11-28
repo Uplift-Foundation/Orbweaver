@@ -571,4 +571,93 @@ public class HeadlessUsageTests : IDisposable
         Assert.Null(RelayService.UsageFeed);
         Assert.Equal(0, _source.Reads);
     }
+
+    // ---- CB-505 (frames-v19 refresh_usage) -----------------------------------------------------
+
+    // A phone's refresh makes the next read due through whichever side owns the pump: HeadlessUsage's before the
+    // unlock, and after it the orbs', which is the same object handed over, so the headless cadence's back-off
+    // does not hold a refresh up on either side.
+    [AvaloniaFact]
+    public void MakeUsageDue_starts_a_read_through_the_headless_pump_before_the_unlock_and_the_orbs_after()
+    {
+        OrbweaverSettings.RelayEnabled = true;
+        UsageOn();
+        _source.Readings = [Usage("/acct/a")];
+        RelayService.ServeEarly();
+        var feed = Feed();
+        feed.Tick();
+        Assert.Equal(1, _source.Reads);
+        Assert.Same(feed.Pump, RelayService.CurrentUsagePump);
+
+        feed.Pump.Interval = TimeSpan.FromMinutes(5);              // backed off: the next read is five minutes away
+        RelayService.MakeUsageDue();
+        Assert.Equal(2, _source.Reads);
+
+        var manager = Manager();
+        RelayService.Attach(manager);
+        Assert.Same(manager.UsagePump, RelayService.CurrentUsagePump);
+        Assert.Same(feed.Pump, RelayService.CurrentUsagePump);     // one object on both sides of the unlock
+        feed.Pump.Interval = TimeSpan.FromMinutes(5);
+        RelayService.MakeUsageDue();
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(3, _source.Reads);
+    }
+
+    // The control: a read already in flight serves the request, and no second one starts.
+    [AvaloniaFact]
+    public void MakeUsageDue_does_not_start_a_second_read_while_one_is_in_flight()
+    {
+        OrbweaverSettings.RelayEnabled = true;
+        UsageOn();
+        _source.Readings = [Usage("/acct/a")];
+        RelayService.ServeEarly();
+        var held = new Held();
+        _run = held.Run;
+        Feed().Tick();
+        Assert.True(Feed().Pump.Polling);
+
+        RelayService.MakeUsageDue();
+        Assert.Single(held.Pending);
+        held.Release();
+        Assert.Equal(1, _source.Reads);
+    }
+
+    [AvaloniaFact]
+    public void With_nothing_polling_there_is_no_pump_and_a_refresh_makes_nothing_due()
+    {
+        OrbweaverSettings.RelayEnabled = false;
+        Assert.Null(RelayService.CurrentUsagePump);
+        RelayService.MakeUsageDue();
+        Assert.Equal(0, _source.Reads);
+    }
+
+    // A finished read raises the event once on either side of the unlock, after the readings reached the relay;
+    // an icon bundle finishing, and the handoff itself, raise nothing: they are not a read.
+    [AvaloniaFact]
+    public void A_finished_read_raises_UsageReads_Applied_once_on_either_side_of_the_unlock_and_a_reproject_never_does()
+    {
+        OrbweaverSettings.RelayEnabled = true;
+        UsageOn();
+        _source.Readings = [Usage("/acct/a")];
+        var raised = 0;
+        void On() => raised++;
+        UsageReads.Applied += On;
+        try
+        {
+            RelayService.ServeEarly();
+            var feed = Feed();
+            feed.Tick();
+            Assert.Equal(1, raised);
+            feed.Reproject();
+            Assert.Equal(1, raised);
+
+            var manager = Manager();
+            RelayService.Attach(manager);
+            Assert.Equal(1, raised);
+            manager.AccountOrbsForTests.Tick(T0.AddHours(1));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(2, raised);
+        }
+        finally { UsageReads.Applied -= On; }
+    }
 }

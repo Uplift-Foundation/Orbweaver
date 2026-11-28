@@ -954,6 +954,19 @@ namespace Orbweaver
             return frames;
         }
 
+        // CB-505 (frames-v19 usage_resend): the usage frame to the phones whose accepted refresh_usage a finished read
+        // serves, EVEN WHEN its shape is unchanged. The same bytes, class and ck as SendUsage's, no push, and
+        // nothing remembered: a phone that did not ask gets a frame only when the shape changed.
+        internal IReadOnlyList<string> SendUsageTo(IEnumerable<string> phoneIds, string plaintext)
+        {
+            if (!Welcomed) return [];
+            var frames = new List<string>();
+            foreach (var id in phoneIds)
+                if (_channels.TryGetValue(id, out var c) && c.Online)
+                    frames.AddRange(Collect(SealTo(c, "state", RelayCrypto.Ck(c.CkKey, UsageCk), Encoding.UTF8.GetBytes(plaintext))));
+            return frames;
+        }
+
         // CB-321: the personas frame (frames-v5 personas), to every online phone
         // when its canonical bytes changed since the last one, and remembered for
         // the next phone that comes online. class state, ck Ck("personas"), so

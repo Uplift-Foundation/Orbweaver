@@ -831,6 +831,9 @@ namespace Orbweaver
 
         internal GrokUsageRefreshScheduler GrokRefreshForTests => _grokRefresh;
 
+        // CB-505: the usage pump once the orbs own it (the one HeadlessUsage handed over, or their own).
+        internal UsagePump UsagePump => _accountOrbs.Pump;
+
         // Where the pre-unlock poll points its pump at the unlock (CB-391).
         internal Action<IReadOnlyList<AccountUsage>> UsageDelivery => _accountOrbs.Deliver;
 
