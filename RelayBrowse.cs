@@ -571,12 +571,16 @@ namespace Orbweaver
         // CB-505 (frames-v19): `interrupt` and `usage_refresh`, each offered on its own and sorted in with the
         // rest ("interrupt" first, "usage_refresh" last of the names defined so far). Neither named is
         // frames-v18's bytes exactly, which is what the defaults keep.
-        internal static string CapsFor(bool paperclipChat, bool interrupt = false, bool usageRefresh = false)
+        //
+        // CB-506 (frames-v20): `profile_gen` while the profile-gen skill is installed here, sorted in after
+        // "paperclip_chat" and before SessionFrames.Cap. Without it the frame is frames-v19's bytes exactly.
+        internal static string CapsFor(bool paperclipChat, bool interrupt = false, bool usageRefresh = false, bool profileGen = false)
         {
             var names = new List<string> { "list_dir" };
             if (paperclipChat) names.Add(PaperclipChatCap);
             if (interrupt) names.Add(InterruptFrames.Cap);
             if (usageRefresh) names.Add(RefreshFrames.Cap);
+            if (profileGen) names.Add(ProfileGenSkill.Cap);
             names.Add(SessionFrames.Cap);
             names.Add(RunFrames.Cap);
             names.Sort(StringComparer.Ordinal);

@@ -2104,6 +2104,48 @@ If you run a [Paperclip](https://github.com/paperclipai/paperclip) company, Orbw
 
 Two things to know that are not Orbweaver's to fix, measured on a Mac mini: on a Homebrew Mac the Paperclip launchd service's `PATH` excludes Homebrew, so agents that call `node` or `claude` can fail to start; and Paperclip's Claude sign-in could not parse Claude Code 2.1.330's output (2.1.286 worked). What was measured and what is assumed is in [`docs/paperclip-findings.md`](docs/paperclip-findings.md); `tools/paperclip-probe` is a read-only way to see what Orbweaver sees.
 
+## Adding a persona from a paired phone (CB-506)
+
+The phone's Personas screen has an **Add** button. It does not create a persona
+itself: a persona is the markdown and picture the
+[profile-gen](https://github.com/wtvamp/ProfileGenSkill) skill writes into a
+project, which is what *Personas from CLAUDE.md* above reads. So Add starts an
+ordinary Claude Code session in a folder you choose, and its first message runs
+`/profile-gen`. You answer the skill's one question, the name and personality,
+in that session from the phone.
+
+For that to work the skill has to be installed for Claude Code **on this
+machine**:
+
+```bash
+git clone https://github.com/wtvamp/ProfileGenSkill ~/Source/ProfileGenSkill
+mkdir -p ~/.claude/skills
+ln -s ~/Source/ProfileGenSkill ~/.claude/skills/profile-gen
+```
+
+A copy works as well as a link. What the app looks for is
+`skills/profile-gen/SKILL.md` as a real file, links followed, under any Claude
+Code config directory it knows about: `~/.claude`, `CLAUDE_CONFIG_DIR`, and each
+profile directory. It reads nothing from the file. When it finds one it tells
+paired phones so, and Add is enabled for this machine; when it does not, Add is
+drawn disabled, because a session started without the skill only answers
+"Unknown command".
+
+Three things that check does **not** promise:
+
+- **That a picture can be made.** The skill needs an image backend of its own (an
+  API key, a logged-in `grok` CLI, or a ComfyUI server it can reach). With none,
+  the session says so and stops.
+- **That every account has it.** The answer is one per machine. A session
+  launched under a profile whose own config directory lacks the skill answers
+  "Unknown command".
+- **That it runs unasked.** The skill runs scripts; if this machine's Claude Code
+  settings ask before running them, each one arrives on the phone as an approval.
+
+The check is made when the app tells a phone what it can do, with no file
+watcher, so a skill installed while the app is running shows up within a scan or
+two.
+
 ## What a paired phone can browse (CB-339)
 
 A paired phone's **New session** screen has a **Browse…** button that lists the folders on this computer, so the project folder does not have to be typed from memory. It sees folder names and three small badges (a git repository, a `CLAUDE.md`, a persona) and nothing else: never a file, never a file's contents.
