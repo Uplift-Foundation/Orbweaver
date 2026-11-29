@@ -164,9 +164,27 @@ namespace Orbweaver
         // one it came after (PendingPrompt.LastPress).
         private long _pressSeq;
 
+        // CB-508: the last reason a waiting session was passed over, so each reason is one line, not one per scan.
+        // Words are fixed; never any content of the screen. Touched only under _gate (scan-busy is not per session).
+        private readonly Dictionary<string, string> _skipped = new(StringComparer.Ordinal);
+
+        private void SaySkipped(string sid, string reason)
+        {
+            lock (_skipped)
+            {
+                if (_skipped.TryGetValue(sid, out var last) && last == reason) return;
+                _skipped[sid] = reason;
+            }
+            _seams.Log($"no-prompt {(sid.Length > 8 ? sid[..8] : sid)} {reason}");
+        }
+
         internal async Task OnScannedAsync(IReadOnlyList<(string SessionId, SessionStatus Status)> snapshot)
         {
-            if (Interlocked.Exchange(ref _scanning, 1) == 1) return;
+            if (Interlocked.Exchange(ref _scanning, 1) == 1)
+            {
+                SaySkipped("-", "scan-busy");
+                return;
+            }
             await _gate.WaitAsync().ConfigureAwait(false);
             try
             {
@@ -179,9 +197,10 @@ namespace Orbweaver
 
                 foreach (var (sid, status) in snapshot)
                 {
-                    if (status.State != "waiting" || !status.IsLocalCli) continue;
+                    if (status.State != "waiting") { lock (_skipped) _skipped.Remove(sid); continue; }
+                    if (!status.IsLocalCli) { SaySkipped(sid, "not-local-cli"); continue; }
                     var screen = await _seams.Capture(status).ConfigureAwait(false);
-                    var ask = AskFormTranscript.CallFor(screen, status.TranscriptPath);
+                    var (ask, askWhy) = AskFormTranscript.CallForWhy(screen, status.TranscriptPath);
                     var fp = PromptFingerprint.Of(screen, ask);
                     _live.TryGetValue(sid, out var live);
                     if (live is not null)
@@ -200,14 +219,21 @@ namespace Orbweaver
                         // still says waiting: answered at the desk.
                         Settle(sid, live, fp is null ? "desk" : "gone");
                     }
-                    if (fp is null || screen is null) continue;
+                    if (fp is null || screen is null)
+                    {
+                        // CB-508: a waiting session that minted nothing said why, once per reason
+                        // (this runs every few seconds, and a headless desk never logged it at all).
+                        SaySkipped(sid, screen is null ? $"no-screen pane={(string.IsNullOrEmpty(status.TmuxPane) ? "none" : "set")}" : $"no-dialog {askWhy}");
+                        continue;
+                    }
                     // A form whose free-text field holds typed text is not one a
                     // phone may press on: every digit would be typed into the
                     // field (CB-406, the "1" at 21:49:12). Nothing is minted until
                     // the desk sends or clears it; the prompt it replaced was
                     // settled gone just above.
                     var form = AskFormTranscript.ReadForm(screen, ask);
-                    if (form is not null && ChatTranscript.IsEditingFreeText(form)) continue;
+                    if (form is not null && ChatTranscript.IsEditingFreeText(form)) { SaySkipped(sid, "editing-free-text"); continue; }
+                    lock (_skipped) _skipped.Remove(sid);
                     // An AskUserQuestion form goes to the phone as a question
                     // (CB-323): CB-315 sent none, so the phone saw the session
                     // waiting with nothing to answer, and froze on it.
