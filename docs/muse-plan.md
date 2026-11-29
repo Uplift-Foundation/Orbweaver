@@ -313,7 +313,17 @@ All carry `Source = SessionSource.Muse`. When the link is `SignInExpired`, the m
 
 Three engineers, as the lead has staffed it: **A** transport (`MuseContracts`, `MuseGateway`, `MuseRoutes`, `MuseLink`, `MuseWebSocket`), **B** auth and sign-in, **C** orbs, chat, settings and the UI suites.
 
-The load is uneven and worth saying. With no TLS work, A is three files on top of code that already exists and is tested. With browser cookie import out of v1, B is cookie parsing, a store, four HTTP calls and one three-step sign-in flow. C is the larger half by a distance: it touches `SessionManager`, the settings model, the Settings window, the chat panel and every UI and screenshot suite. So A and B should each finish early, and when they do: A takes `MuseSessions` and the end-to-end integration test from C; B takes the Settings sign-in rows and their UI tests from C. Two engineers would also have been an honest number.
+The load is uneven and worth saying. With no TLS work, A is three files on top of code that already exists and is tested. With browser cookie import out of v1, B is cookie parsing, a store, four HTTP calls and one three-step sign-in flow. C is the larger half by a distance: it touches `SessionManager`, the settings model, the Settings window, the chat panel and every UI and screenshot suite.
+
+**Re-staffed 2026-11-28, after the first team's usage ran out.** The split above is now fixed as follows, and it overrides the "Files" lines in each engineer's section where they disagree:
+
+| Engineer | Owns |
+| --- | --- |
+| **A** (transport) | `MuseContracts`, `MuseGateway`, `MuseRoutes`, `MuseLink`, `MuseWebSocket`, **plus `MuseSessionsTests` (unit) and `MuseEndToEndTests` (integration)**. `MuseSessions.cs` itself was written by C and is on the branch untested; A owns making it covered and fixing what the tests find, and messages C before changing its public surface. |
+| **B** (auth and sign-in) | `MuseCookies`, `MuseCookieStore`, `MuseHttp`, `MuseAuth`, `MuseImport`, **`MuseSignInFlow`**, `MuseSignInFlowTests`, `MuseSignInLoopbackTests`, **and the Settings sign-in rows** (email-or-phone box, Send code, code box, Sign in, Resend, the "Other ways to sign in" paste and file rows, Sign out) **with their `MuseSettingsRowsTests` cases**. |
+| **C** (sessions, orbs, chat) | `MuseScan`, `MuseLiveState`, `MuseHistory`, **`MuseChatSession`, `MuseTaskRunsSession`, media download**, the `SessionManager` wiring (`RemoteChatFor` dispatch and the scan block), **the remaining Settings rows** (the master toggle, status line, reply, side chats, cron mode, disclosure), `MuseOrbTests`, `MuseChatPanelTests`, **all three screenshot classes, and the README section**. |
+
+`SettingsWindow.Muse.cs` is shared by B and C. To keep it from becoming a merge fight: C creates the file with `MuseRows()` and the non-sign-in rows, and leaves one call, `MuseSignInRows(panel)`, implemented by B in `SettingsWindow.MuseSignIn.cs`. The status line is C's and reads the snapshot and the store; B's rows report sign-in outcomes into it through one method C exposes, `SetMuseStatusLine(string text, bool warn)`.
 
 ## Order of work
 
