@@ -63,8 +63,7 @@ public class MuseSignInScreenshots : IDisposable
     {
         OrbweaverSettings.MuseEnabled = true;
         SessionManager.MuseStoreFactory = () => _fake;
-        SettingsWindow.MuseSignInFactory = onSignedIn => new MuseSignInController(_http, _fake, () => DateTime.UtcNow,
-            onSignedIn, post: a => Dispatcher.UIThread.Post(a));
+        SettingsWindow.MuseSignInFactory = onSignedIn => SettingsWindow.MakeMuseSignIn(_http, _fake, onSignedIn);
         MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty);
     }
 

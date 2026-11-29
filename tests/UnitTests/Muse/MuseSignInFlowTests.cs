@@ -514,5 +514,53 @@ namespace Orbweaver.UnitTests.Muse
             Assert.DoesNotContain(MetaToken, ok.SignIn.HatchSess);
             Assert.Equal(Sess, ok.SignIn.HatchSess);
         }
+
+        [Fact]
+        public async Task SetCookieWithAMaxAgeThatIsNotZero_IsKept_AndOneWithNoMaxAgeIsKept()
+        {
+            var http = Happy().On("/api/auth/native/send-otp",
+                R(201, "{\"registration_state\":\"otp_sent\",\"has_muse_account\":true}",
+                    "hatch_native_auth_temp=newtemp; Max-Age=5", "hatch_native_auth_extra=x; Path=/"));
+            var f = Flow(http);
+            await Code_(f);
+            await f.ConfirmAsync(Code, default);
+            Assert.Contains("hatch_native_auth_temp=newtemp", http.Calls[2].Cookie);
+            Assert.Contains("hatch_native_auth_extra=x", http.Calls[2].Cookie);
+        }
+
+        [Fact]
+        public async Task AFlowStateThatIsNotAString_NeedsABrowser()
+        {
+            var http = Happy().On("/api/auth/native/restart", R(201, "{\"flow_state\":5,\"csrf_token\":\"t\"}"));
+            Assert.Equal(MuseSignInResult.NeedsBrowser, await Code_(Flow(http)));
+        }
+
+        [Fact]
+        public async Task HasMuseAccountThatIsNotABoolean_IsNotTreatedAsAnAnswer()
+        {
+            foreach (var body in new[] { "{\"registration_state\":\"otp_sent\",\"has_muse_account\":\"no\"}",
+                                         "{\"registration_state\":\"otp_sent\"}" })
+            {
+                var http = Happy().On("/api/auth/native/send-otp", R(201, body));
+                Assert.Equal(MuseSignInResult.CodeSent, await Code_(Flow(http)));
+            }
+        }
+
+        [Fact]
+        public void TheJsonHelpers_AnswerNullForEveryShapeThatIsNotAMatch()
+        {
+            var obj = JsonDocument.Parse("{\"s\":\"v\",\"n\":1,\"t\":true,\"f\":false}").RootElement;
+            Assert.Equal("v", obj.GetString("s"));
+            Assert.Null(obj.GetString("n"));
+            Assert.Null(obj.GetString("missing"));
+            Assert.Null(default(JsonElement).GetString("s"));
+            Assert.Null(JsonDocument.Parse("[1]").RootElement.GetString("s"));
+            Assert.True(obj.GetBool("t"));
+            Assert.False(obj.GetBool("f"));
+            Assert.Null(obj.GetBool("n"));
+            Assert.Null(obj.GetBool("s"));
+            Assert.Null(obj.GetBool("missing"));
+            Assert.Null(default(JsonElement).GetBool("t"));
+        }
     }
 }

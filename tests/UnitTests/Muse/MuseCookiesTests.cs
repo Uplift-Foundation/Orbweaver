@@ -136,5 +136,16 @@ namespace Orbweaver.UnitTests.Muse
         [InlineData("a\tb", false)]
         [InlineData("a\u007fb", false)]
         public void IsCookieValue_Boundaries(string? v, bool ok) => Assert.Equal(ok, MuseCookies.IsCookieValue(v));
+
+        [Fact]
+        public void Jar_WithBlankLinesAndCommentsAroundTheCookie_StillFindsIt()
+        {
+            var jar = "# Netscape HTTP Cookie File\n\n#a comment\r\n\n.muse.ai\tTRUE\t/\tTRUE\t0\thatch_sess\tvalue-abc\n";
+            Assert.Equal("value-abc", MuseCookies.Parse(jar, new DateTime(2026, 11, 28, 0, 0, 0, DateTimeKind.Utc))!.HatchSess);
+        }
+
+        [Fact]
+        public void Jar_WithOnlyBlankAndCommentLines_HasNoCookie() =>
+            Assert.Null(MuseCookies.Parse("\n# nothing here\n\n\t\n", new DateTime(2026, 11, 28, 0, 0, 0, DateTimeKind.Utc)));
     }
 }

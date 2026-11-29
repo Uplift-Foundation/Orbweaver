@@ -36,8 +36,12 @@ namespace Orbweaver
         // the real sign-in store and the real transport; nothing is sent until a
         // button is pressed) and how a cookies file is chosen (a native dialog).
         internal static Func<Action, MuseSignInController> MuseSignInFactory = onSignedIn =>
-            new MuseSignInController(new MuseHttp(), SessionManager.MuseStoreFactory(), () => DateTime.UtcNow, onSignedIn,
-                post: a => Dispatcher.UIThread.Post(a));
+            MakeMuseSignIn(new MuseHttp(), SessionManager.MuseStoreFactory(), onSignedIn);
+
+        // The production wiring minus the transport and store, so a test runs the same
+        // controller with the same UI-thread posting over fakes.
+        internal static MuseSignInController MakeMuseSignIn(IMuseHttp http, IMuseCookieStore store, Action onSignedIn) =>
+            new(http, store, () => DateTime.UtcNow, onSignedIn, post: a => Dispatcher.UIThread.Post(a));
 
         internal static Func<Control, Task<string?>> MuseFilePicker = PickMuseCookiesFileAsync;
 

@@ -67,8 +67,7 @@ public class MuseSettingsRowsTests : IDisposable
 
     public MuseSettingsRowsTests()
     {
-        SettingsWindow.MuseSignInFactory = onSignedIn => new MuseSignInController(_http, _store, () => Now, onSignedIn,
-            post: a => Dispatcher.UIThread.Post(a));
+        SettingsWindow.MuseSignInFactory = onSignedIn => SettingsWindow.MakeMuseSignIn(_http, _store, onSignedIn);
         MuseSessions.TakeNudge();   // drop any nudge left by another class
     }
 

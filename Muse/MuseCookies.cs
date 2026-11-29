@@ -78,7 +78,7 @@ namespace Orbweaver
             {
                 using var doc = JsonDocument.Parse(text);
                 var root = doc.RootElement;
-                if (root.ValueKind != JsonValueKind.Object) return null;
+                // Parse routes only text starting with '{' here, so a valid document is an object.
                 if (root.TryGetProperty("cookies", out var inner) && inner.ValueKind == JsonValueKind.Object) root = inner;
                 if (root.TryGetProperty(CookieName, out var v) && v.ValueKind == JsonValueKind.String)
                     return (v.GetString()!.Trim(), null);

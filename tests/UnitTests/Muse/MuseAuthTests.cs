@@ -274,6 +274,7 @@ namespace Orbweaver.UnitTests.Muse
             Assert.False(await auth.WakeAsync("vm1", default));
             http.Reply = _ => throw new InvalidOperationException();
             Assert.False(await auth.WakeAsync("vm1", default));
+
         }
 
         [Fact]
@@ -295,6 +296,19 @@ namespace Orbweaver.UnitTests.Muse
             Assert.Equal(new MuseSignInInfo(T0.AddDays(1), T0, "paste"), store.Peek());
             Assert.DoesNotContain("SECRET", store.Peek()!.ToString());
             Assert.True(store.HasSignIn());
+        }
+
+        [Theory]
+        [InlineData(199, false)]
+        [InlineData(200, true)]
+        [InlineData(204, true)]
+        [InlineData(299, true)]
+        [InlineData(300, false)]
+        [InlineData(404, false)]
+        public async Task Wake_SucceedsOnlyOnA2xx(int status, bool expected)
+        {
+            var (auth, _, _, _, _) = Make(p => p == "/api/hatch/vm/wake" ? J("{}", status) : null);
+            Assert.Equal(expected, await auth.WakeAsync("vm1", default));
         }
     }
 }

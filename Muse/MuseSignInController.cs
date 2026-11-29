@@ -109,15 +109,16 @@ namespace Orbweaver
             try
             {
                 var result = await step().ConfigureAwait(false);
-                if (result == MuseSignInResult.SignedIn && _flow?.SignIn is { } signIn)
+                // _flow is set before any step runs, and SignedIn is only ever returned with SignIn set.
+                if (result == MuseSignInResult.SignedIn)
                 {
                     // The same proof as any other source: one auth/check, then Save.
-                    var import = await MuseImport.RunAsync(new MuseSourceResult(signIn, null), _http, _store, _utcNow, ct).ConfigureAwait(false);
+                    var import = await MuseImport.RunAsync(new MuseSourceResult(_flow!.SignIn!, null), _http, _store, _utcNow, ct).ConfigureAwait(false);
                     Finish(import);
                     return;
                 }
                 Busy = false;
-                Set(TextFor(result, _flow?.Detail));
+                Set(TextFor(result, _flow!.Detail));
             }
             catch (Exception ex)
             {
