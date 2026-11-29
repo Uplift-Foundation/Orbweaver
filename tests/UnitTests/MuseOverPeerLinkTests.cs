@@ -31,7 +31,7 @@ public class MuseOverPeerLinkTests
         // Held shut, the pictures resolve only when a test opens it: rows go out first, as they do for real.
         public readonly TaskCompletionSource PictureGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Link(int events = 3, string key = Chat, bool sendOn = true, bool withPicture = false, bool gatePictures = false)
+        public Link(int events = 3, string key = Chat, bool sendOn = true, bool withPicture = false, bool gatePictures = false, string? title = null)
         {
             if (!gatePictures) PictureGate.SetResult();
             Muse = new MuseWorld(events, key) { Reply = sendOn };
@@ -47,7 +47,7 @@ public class MuseOverPeerLinkTests
                 on => { Muse.Changed = on; return new Off(Muse); }, () => Muse.Clock.Now, Muse.Clock.Delay,
                 async (_, _) => { await PictureGate.Task; return withPicture ? PictureHash : null; }, TimeSpan.FromSeconds(30)),
                 hash => hash == PictureHash && PictureBytes is { } bytes ? new MusePictureOffer.Offered(hash, "image/jpeg", bytes) : null);
-            var status = new SessionStatus { Source = SessionSource.Muse, Title = key == Chat ? "Aria" : "Digest", State = "idle",
+            var status = new SessionStatus { Source = SessionSource.Muse, Title = title ?? (key == Chat ? "Aria" : "Digest"), State = "idle",
                 Kind = key.StartsWith("muse:task:") ? SessionKind.Cron : SessionKind.Unknown };
             Server = new RemoteMirrorServer("acct", new RemoteMirrorServer.Seams(
                 (_, line) =>
@@ -353,6 +353,58 @@ public class MuseOverPeerLinkTests
         Assert.True(second.Gen > first.Gen);
         Assert.Contains("m2 edited", second.Turns.Select(t => t.Text));
         Assert.DoesNotContain(link.Deltas, d => d.Mode == RemoteMirrorClient.MirrorDelivery.Replace && d.Gen == first.Gen);
+    }
+
+    // Nothing the chat says reaches a log. A title, a message, a picture label and a sent text go through the
+    // whole peer path (open, an older page, a row that changes in its words, a picture, two sends, a media miss),
+    // and every sink that path writes to must be free of them: the near client's Log, the far server's three
+    // log seams, and MirrorLog itself, which is what lands in mirror-log.txt. The control first: the markers
+    // do reach the near side, so a clean log means clean and not that nothing travelled.
+    [Fact]
+    public async Task No_chat_text_title_or_picture_label_reaches_any_peer_log()
+    {
+        const string title = "ZQTITLE7f31", msg = "ZQMSG7f31", pic = "ZQPIC7f31", sent = "ZQSENT7f31", edit = "ZQEDIT7f31";
+        var link = new Link(120, withPicture: true, gatePictures: true, title: title) { PictureBytes = Encoding.UTF8.GetBytes("pretend jpeg bytes") };
+        link.Muse.Convo.Events.Clear();
+        link.Muse.Convo.Extra = ",\"resources\":[{\"kind\":\"image\",\"label\":\"" + pic + "\",\"mime_type\":\"image/png\",\"uri\":\"sandbox://workspace/a.png\"}]";
+        for (var i = 0; i < 120; i++) link.Muse.Convo.Say(i % 2 == 0 ? "message.user" : "message.assistant", msg + i);
+
+        var logs = new List<string>();
+        void Keep(string what, string detail) { lock (logs) logs.Add(what + " " + detail); }
+        link.Client.Log = Keep;
+        link.Server.GapLog = Keep;
+        link.Server.QuietLog = Keep;
+        link.Server.FileLog = Keep;
+        Action<string, string> heard = Keep;
+        MirrorLog.Heard += heard;
+        try
+        {
+            await link.OpenAsync();
+            await link.Client.LoadOlderAsync(Chat);
+
+            link.Muse.Convo.Events[119] = link.Muse.Convo.Events[119].Replace(msg + "0", edit);   // a row changes in its words
+            link.PictureGate.SetResult();
+            await link.Muse.ChangeAsync("s1", () => link.Muse.Convo.Reads > 1);
+            IEnumerable<MirrorProtocol.MirrorTurn> Held() => link.Windows.Concat(link.Deltas).SelectMany(x => x.Turns);
+            await MuseWorld.WaitAsync(() => { link.Server.TickAsync().GetAwaiter().GetResult(); return Held().Any(t => t.Picture is not null); });
+
+            var turn = Held().First(t => t.Picture is not null);
+            Assert.NotNull(await link.Client.FetchMuseMediaAsync(Chat, turn.Picture!));
+            Assert.Null(await link.Client.FetchMuseMediaAsync(Chat, MirrorProtocol.AvatarIdOf(Encoding.UTF8.GetBytes("never offered"))));
+
+            await link.Client.SendInputDetailedAsync(Chat, sent);   // confirmed
+            link.Muse.Reply = false;
+            await link.Client.SendInputDetailedAsync(Chat, sent);   // refused
+        }
+        finally { MirrorLog.Heard -= heard; }
+
+        Assert.Contains(link.Windows.SelectMany(x => x.Turns), t => t.Text.Contains(msg, StringComparison.Ordinal));   // control: the text did travel
+
+        string[] all;
+        lock (logs) all = logs.ToArray();
+        Assert.NotEmpty(all);   // control: the sinks were live
+        foreach (var mark in new[] { title, msg, pic, sent, edit })
+            Assert.DoesNotContain(all, line => line.Contains(mark, StringComparison.Ordinal));
     }
 
     // The QA probe's own loop, against a real far server: counts only, and no word of the chat.

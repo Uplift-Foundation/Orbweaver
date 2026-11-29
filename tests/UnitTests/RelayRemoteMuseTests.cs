@@ -29,6 +29,7 @@ public class RelayRemoteMuseTests
         public readonly MuseRemoteThreads Host;
         public readonly RelayRemote Remote;
         public bool Available = true;
+        public readonly List<string> Logs = [];
         public DateTimeOffset Now = DateTimeOffset.FromUnixTimeSeconds(1794111792);
 
         public World(int events = 3, string id = Chat, bool withHost = true, IMuseRemoteHost? host = null)
@@ -43,7 +44,7 @@ public class RelayRemoteMuseTests
                 _ => throw new InvalidOperationException("no transcript for a Muse row"),
                 new RelayInput(new RelayInput.Seams(_ => TerminalTyping.Route.None, _ => Task.FromResult<string?>(null), (_, _) => Task.FromResult(false), _ => Task.CompletedTask)),
                 new RelayRemote.LaunchSeams(false, _ => null, _ => true, () => "", (_, _) => (null, null), _ => null),
-                _ => { })
+                line => { lock (Logs) Logs.Add(line); })
             { Muse = host ?? (withHost ? Host : null), Now = () => Now }, Sent, new NonceWindow());
             Remote.OnStatuses([(id, new SessionStatus { Source = SessionSource.Muse, State = "idle", Title = "Muse" })]);
         }
@@ -472,5 +473,50 @@ public class RelayRemoteMuseTests
         await w.Remote.HandleAsync("ph", [], new WatchRequest("r1", Chat, null));
         await w.Remote.HandleAsync("ph", [], new InputRequest("r2", Chat, "hi"));
         Assert.Equal(("typed", 1), (w.Code(1), w.Host.Count));
+    }
+
+    // ---- nothing the chat says reaches a log ---------------------------------------------------
+
+    // Markers no real log line would hold. A title, a snippet, a message and a picture label go through the whole
+    // phone path (watch, a tail, a restated row, an older page, three kinds of send, a picture offer), and the log
+    // seam that carries this path's lines must hold none of them. The control first: the same markers do reach
+    // the phone, so an empty search means the log is clean and not that the rig carried nothing.
+    private const string MsgMark = "ZQMSG7f31", PicMark = "ZQPIC7f31", SentMark = "ZQSENT7f31", EditMark = "ZQEDIT7f31";
+
+    [Fact]
+    public async Task No_chat_text_title_or_picture_label_reaches_the_remote_log_on_the_phone_path()
+    {
+        var w = new World(0);
+        w.Muse.Convo.Events.Clear();
+        w.Muse.Convo.Extra = ",\"resources\":[{\"kind\":\"image\",\"label\":\"" + PicMark + "\",\"mime_type\":\"image/png\",\"uri\":\"sandbox://workspace/a.png\"}]";
+        for (var i = 0; i < 3; i++) w.Muse.Convo.Say(i % 2 == 0 ? "message.user" : "message.assistant", MsgMark + i);
+        w.Remote.OnStatuses([(Chat, new SessionStatus { Source = SessionSource.Muse, State = "idle", Title = "ZQTITLE7f31" })]);
+
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r1", Chat, null));
+        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count == 1; });
+
+        w.Muse.Convo.Events[1] = Ev("message.assistant", 2, "id2", EditMark);   // a held row changed in place
+        w.Muse.Signal = "s1"; w.Muse.Changed!();
+        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count == 2; });
+
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r2", Chat, 1));   // an older page
+
+        await w.Remote.HandleAsync("ph", [], new InputRequest("s1", Chat, SentMark));          // confirmed
+        w.Muse.Reply = false;
+        await w.Remote.HandleAsync("ph", [], new InputRequest("s2", Chat, SentMark));          // refused
+        w.Muse.Reply = true;
+        w.Muse.Gw = new ScriptedMuseGateway(r => r.Path.StartsWith("/chat/history") ? w.Muse.Convo.History(r) : Ok("{}"), (_, _) => NoRecords());
+        await w.Remote.HandleAsync("ph", [], new InputRequest("s3", Chat, SentMark));          // unconfirmed
+        await w.Remote.HandleAsync("ph", [], new ChatImageRequest("c1", new string('a', 64)));  // a picture it never offered
+
+        var onTheWire = string.Join("\n", w.Sent.Windows.Select(x => x.Body.ToString()));
+        Assert.Contains(MsgMark, onTheWire);   // control: the markers do travel to the phone
+        Assert.Contains(EditMark, onTheWire);
+
+        string[] all;
+        lock (w.Logs) all = w.Logs.ToArray();
+        Assert.NotEmpty(all);   // control: the seam was live, and the sends logged their outcomes
+        foreach (var mark in new[] { MsgMark, PicMark, SentMark, EditMark, "ZQTITLE7f31" })
+            Assert.DoesNotContain(all, line => line.Contains(mark, StringComparison.Ordinal));
     }
 }
