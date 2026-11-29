@@ -411,5 +411,27 @@ public class LaunchRunnerTests
         Assert.False(start.UseShellExecute);
         Assert.Same(start, AgentEnvironment.Scrubbed(start));
     }
+
+    // .NET puts the working directory in a Win32Exception's message; the log must not carry it.
+    [Fact]
+    public void AStartFailureNeverCarriesTheFolder()
+    {
+        const string folder = @"C:\Secret\Folder-cb525";
+        var start = new ProcessStartInfo("conhost.exe") { WorkingDirectory = folder };
+        var win32 = new System.ComponentModel.Win32Exception(267,
+            "An error occurred trying to start process 'conhost.exe' with working directory '" + folder + "'. The directory name is invalid.");
+
+        var text = TerminalLauncher.StartFailure(win32, start);
+        Assert.StartsWith("Win32Exception: 267 ", text);
+        Assert.DoesNotContain("Secret", text);
+
+        // Any other exception keeps its message, with the folder (any case) taken out of it.
+        var other = TerminalLauncher.StartFailure(new IOException("cannot open " + folder.ToUpperInvariant() + " now"), start);
+        Assert.Equal("IOException: cannot open <folder> now", other);
+
+        // No start info, or no folder on it: the message is as it was.
+        Assert.Equal("IOException: x", TerminalLauncher.StartFailure(new IOException("x"), null));
+        Assert.Equal("IOException: x", TerminalLauncher.StartFailure(new IOException("x"), new ProcessStartInfo("a")));
+    }
 }
 

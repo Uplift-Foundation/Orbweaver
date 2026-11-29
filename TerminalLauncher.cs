@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 
@@ -205,14 +206,25 @@ namespace Orbweaver
             try { return Process.Start(AgentEnvironment.Scrubbed(start))?.Id; }
             catch (Exception e)
             {
-                note?.Invoke(StartFailure(e));
+                note?.Invoke(StartFailure(e, start));
                 return null;
             }
         }
 
         // One line a log can carry: the exception's type and message, folded to a single line
-        // and cut. Neither the working directory nor any argument is added here.
-        internal static string StartFailure(Exception e) => LogText.OneLine(e.GetType().Name + ": " + e.Message);
+        // and cut. .NET words a Win32Exception from Process.Start as "An error occurred trying
+        // to start process '<exe>' with working directory '<folder>'. <system text>" (measured on
+        // the Windows PC: the folder is in it), so that one is reduced to its error number and
+        // the system's own text, and any other message has the folder taken out of it.
+        internal static string StartFailure(Exception e, ProcessStartInfo? start)
+        {
+            var text = e is Win32Exception w
+                ? $"{nameof(Win32Exception)}: {w.NativeErrorCode} {new Win32Exception(w.NativeErrorCode).Message}"
+                : e.GetType().Name + ": " + e.Message;
+            if (start is { WorkingDirectory.Length: > 0 })
+                text = text.Replace(start.WorkingDirectory, "<folder>", StringComparison.OrdinalIgnoreCase);
+            return LogText.OneLine(text);
+        }
 
         [ExcludeFromCodeCoverage]
         public static string? ResolveTmux()
@@ -272,24 +284,28 @@ namespace Orbweaver
         [ExcludeFromCodeCoverage]
         public static bool StartWindowsProcess(Func<bool, ProcessStartInfo?> startInfoFor, Action<string>? note = null)
         {
+            ProcessStartInfo? wt = null;
             try
             {
-                if (startInfoFor(true) is not { } wt) return false;
+                wt = startInfoFor(true);
+                if (wt is null) return false;
                 Process.Start(AgentEnvironment.Scrubbed(wt));
                 return true;
             }
             catch (Exception e)
             {
-                note?.Invoke("wt.exe: " + StartFailure(e));
+                note?.Invoke("wt.exe: " + StartFailure(e, wt));
+                ProcessStartInfo? cmd = null;
                 try
                 {
-                    if (startInfoFor(false) is not { } cmd) return false;
+                    cmd = startInfoFor(false);
+                    if (cmd is null) return false;
                     Process.Start(AgentEnvironment.Scrubbed(cmd));
                     return true;
                 }
                 catch (Exception e2)
                 {
-                    note?.Invoke("cmd.exe: " + StartFailure(e2));
+                    note?.Invoke("cmd.exe: " + StartFailure(e2, cmd));
                     return false;
                 }
             }

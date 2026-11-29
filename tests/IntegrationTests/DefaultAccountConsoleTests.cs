@@ -76,7 +76,9 @@ public class DefaultAccountConsoleTests
         Assert.Null(TerminalLauncher.StartConsole(start, notes.Add));
 
         var note = Assert.Single(notes);
+        // .NET's own message for this names the folder (measured on the Windows PC, CB-525); the note must not.
         Assert.StartsWith(nameof(Win32Exception) + ": ", note);
-        Assert.DoesNotContain(missing, note);
+        Assert.DoesNotContain(missing, note, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("cb525-no-such-folder", note);
     }
 }
