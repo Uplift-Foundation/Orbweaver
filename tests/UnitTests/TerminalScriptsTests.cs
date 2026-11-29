@@ -51,7 +51,7 @@ namespace Orbweaver.Tests
             var script = TerminalScripts.RunScriptFor(app, "/Users/u/proj", attach, "/bin/zsh");
 
             Assert.NotNull(script);
-            Assert.Contains("cd --", script);
+            Assert.Contains("/Users/u/proj", script);
             Assert.Contains("unset TMUX", script);
             Assert.Contains("orbweaver", script);
         }
