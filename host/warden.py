@@ -1300,16 +1300,29 @@ def ticket_line(issue):
     return m.group(1) if m else None
 
 
-def quarantine_wake_plan(agent_id, issues):
-    """([task to wake], [stale task to cancel]) for the tasks a quarantined
-    agent's failed run blocked: its blocked tasks with no children. A task
+def quarantine_failed(run):
+    """A run that failed with the quarantine error."""
+    return run.get("status") == "failed" and QUARANTINE_PREFIX in (
+        f"{run.get('errorCode') or ''} {run.get('error') or ''}")
+
+
+def quarantine_wake_plan(agent_id, issues, runs):
+    """([task to wake], [stale task to cancel]) for the task a quarantined
+    agent's failed run blocked: its blocked tasks with no children whose
+    newest run by that agent failed with the quarantine error. A blocked task
+    with no such run (blocked for another reason) is never touched. A task
     whose ticket the lead already re-issued (another live task, newer, with
     the same first line) is stale and cancelled, never woken."""
     parents = {i.get("parentId") for i in issues}
+    newest = {}
+    for r in runs:
+        if r.get("agentId") == agent_id and r.get("issueId"):
+            if r["issueId"] not in newest or (ts(r.get("createdAt")) or 0) > (ts(newest[r["issueId"]].get("createdAt")) or 0):
+                newest[r["issueId"]] = r
     wake, cancel = [], []
     for i in issues:
         if (i.get("status") != "blocked" or i.get("assigneeAgentId") != agent_id
-                or i["id"] in parents):
+                or i["id"] in parents or not quarantine_failed(newest.get(i["id"], {}))):
             continue
         key = ticket_line(i)
         newer = key and any(
@@ -2041,7 +2054,7 @@ class Warden:
         """After a clear: wake the task the failed run blocked with a bare PATCH
         (a comment would change its state), or cancel it when re-issued."""
         try:
-            wake, cancel = quarantine_wake_plan(agent_id, self.pc.all_issues(co))
+            wake, cancel = quarantine_wake_plan(agent_id, self.pc.all_issues(co), self.pc.company_runs(co))
             for i, status in [(i, "todo") for i in wake] + [(i, "cancelled") for i in cancel]:
                 self.pc.set_issue_status(i["id"], status)
                 self.log(f"quarantine wake: {i.get('identifier')} set to {status}"
@@ -2545,9 +2558,9 @@ class PaperclipHttp:
         self.call("POST", f"/api/agents/{agent_id}/clear-error", {})
 
     def agent_processes(self, agent_id):
-        """Process lines on this host that carry the agent's id (never this
-        one's own `ps`)."""
-        out = _run(["ps", "-axo", "pid=,command="])
+        """Process lines on this host that carry the agent's id on the command
+        line or, with `e`, in the environment (never this one's own `ps`)."""
+        out = _run(["ps", "-axeww", "-o", "pid=,command="])
         return [l for l in out.splitlines() if agent_id in l]
 
     def plugins(self):

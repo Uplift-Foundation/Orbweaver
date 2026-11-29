@@ -4743,6 +4743,7 @@ class QuarantinedAgentTests(unittest.TestCase):
         pc.all, pc.pool = list(issues), POOL_OK
         pc.agents_by = {"co": [{"id": "ag1", "name": "Hana", "status": status}]}
         pc.agent_state = {"ag1": {"lastError": err}}
+        pc.run_rows = [RUN(i["id"], "failed", agent="ag1", error=QUARANTINE_ERR) for i in issues]
         return pc
 
     def run_tick(self, pc, state=None, now=NOW, cfg=None):
@@ -4755,6 +4756,18 @@ class QuarantinedAgentTests(unittest.TestCase):
         self.assertEqual(pc.statuses, [("t", "todo")])
         self.assertEqual(pc.comments, [], "a comment would change the task's state")
         self.assertEqual(len([l for l in logs if "quarantined agent Hana cleared: now idle" in l]), 1)
+
+    def test_only_the_task_whose_latest_run_hit_the_quarantine_is_woken(self):
+        pc = self.pc([ticket("q", "Ticket: CB-1"), ticket("other", "Ticket: CB-2"),
+                      ticket("old", "Ticket: CB-3"), ticket("norun", "Ticket: CB-4")])
+        pc.run_rows = [
+            RUN("q", "failed", agent="ag1", error=QUARANTINE_ERR),
+            RUN("other", "failed", agent="ag1", error="adapter_failed: exit 1"),
+            RUN("old", "failed", agent="ag1", error=QUARANTINE_ERR, at=NOW - 7200),
+            RUN("old", "succeeded", agent="ag1", at=NOW - 600),
+            RUN("norun", "failed", agent="someone-else", error=QUARANTINE_ERR)]
+        self.run_tick(pc)
+        self.assertEqual(pc.statuses, [("q", "todo")])
 
     def test_error_for_any_other_reason_is_not_cleared(self):
         pc = self.pc([ticket("t", "Ticket: CB-1")], err="adapter_failed: exit 1")
@@ -4863,6 +4876,58 @@ class QuarantinedAgentTests(unittest.TestCase):
         pc.paused = True
         self.run_tick(pc)
         self.assertEqual(pc.clears, [])
+
+
+class QuarantineSeamTests(unittest.TestCase):
+    """The warden's real Paperclip and ps seams, over faked responses (CB-509)."""
+    def http(self, answers=None):
+        calls = []
+        pc = warden.PaperclipHttp.__new__(warden.PaperclipHttp)
+        pc.company = "co1"
+        def call(method, path, body=None):
+            calls.append((method, path, body))
+            return (answers or {}).get(path)
+        pc.call = call
+        return pc, calls
+
+    def test_agent_list_accepts_a_list_or_an_agents_object(self):
+        rows = [{"id": "a"}]
+        pc, calls = self.http({"/api/companies/co1/agents": rows})
+        self.assertEqual(pc.company_agents("co1"), rows)
+        pc, _ = self.http({"/api/companies/co1/agents": {"agents": rows}})
+        self.assertEqual(pc.company_agents("co1"), rows)
+        pc, _ = self.http()
+        self.assertEqual(pc.company_agents("co1"), [])
+        self.assertEqual(calls, [("GET", "/api/companies/co1/agents", None)])
+
+    def test_runtime_state_and_get_agent_read_their_paths(self):
+        pc, calls = self.http({"/api/agents/a1/runtime-state": {"lastError": "x"},
+                               "/api/agents/a1": {"status": "idle"}})
+        self.assertEqual(pc.agent_runtime_state("a1"), {"lastError": "x"})
+        self.assertEqual(pc.get_agent("a1"), {"status": "idle"})
+        self.assertEqual([c[:2] for c in calls], [("GET", "/api/agents/a1/runtime-state"), ("GET", "/api/agents/a1")])
+
+    def test_clear_error_posts_and_task_status_patches(self):
+        pc, calls = self.http()
+        pc.clear_agent_error("a1")
+        pc.set_issue_status("t1", "todo")
+        self.assertEqual(calls, [("POST", "/api/agents/a1/clear-error", {}),
+                                 ("PATCH", "/api/issues/t1", {"status": "todo"})])
+
+    def test_agent_processes_blocks_on_the_id_and_only_on_the_id(self):
+        out = ("  10 /usr/bin/claude --agent-id ag1 --x\n"
+               "  11 /usr/bin/node server.js HOME=/h PAPERCLIP_AGENT_ID=ag1\n"
+               "  12 /usr/bin/claude --agent-id ag2\n")
+        pc, _ = self.http()
+        seen = []
+        real = warden._run
+        warden._run = lambda cmd, **kw: (seen.append(cmd), out)[1]
+        try:
+            self.assertEqual([l.split()[0] for l in pc.agent_processes("ag1")], ["10", "11"])
+            self.assertEqual(pc.agent_processes("ag3"), [])
+        finally:
+            warden._run = real
+        self.assertIn("-axeww", seen[0][1], "the environment is read as well as the command line")
 
 
 if __name__ == "__main__":
