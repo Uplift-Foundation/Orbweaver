@@ -425,7 +425,13 @@ namespace Orbweaver
         // rather than by a hook (see PaperclipSessions). No process, terminal
         // or transcript here, so like ClaudeCloud a click opens a browser, and
         // like it the orb outlives the agent's runs. Not in IsLocalCli.
-        Paperclip
+        Paperclip,
+
+        // A Muse (muse.ai) agent: the main chat, a side chat or a scheduled
+        // task, listed over Muse's gateway (see MuseSessions) rather than by a
+        // hook. No process, terminal or transcript here, so a click opens the
+        // chat panel and the orb outlives any one reply. Not in IsLocalCli.
+        Muse
     }
 
     // Watches %TEMP%\orbweaver\<session_id>.txt (one per running Claude
