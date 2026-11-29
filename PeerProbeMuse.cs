@@ -66,7 +66,8 @@ namespace Orbweaver
         // indexes, sizes and hashes, never chat text) and `fail` the reasons. A send happens only when Parse
         // allowed it, and prints only its outcome code. Returns the exit code.
         internal static async Task<int> RunAsync(
-            RemoteMirrorClient client, Request request, Action<string> print, Action<string> fail)
+            RemoteMirrorClient client, Request request, Action<string> print, Action<string> fail,
+            Func<TimeSpan, Task>? pause = null)
         {
             var route = request.Route;
             var entry = client.Known().Select(k => k.Entry).FirstOrDefault(e => e.Route == route);
@@ -117,7 +118,7 @@ namespace Orbweaver
                 while (DateTime.UtcNow < until)
                 {
                     lock (windows) { if (windows.Count > windowsBefore) break; }
-                    await Task.Delay(50).ConfigureAwait(false);
+                    await (pause ?? Task.Delay)(TimeSpan.FromMilliseconds(50)).ConfigureAwait(false);
                 }
 
                 lock (windows)

@@ -801,6 +801,56 @@ public class MuseRemoteThreadTests
         await w.Thread.Waiting!.WaitAsync(TimeSpan.FromSeconds(5));   // ends through the cancel, not by timing out
     }
 
+    // Two sends one after the other. The reply wait is armed with the rows of its own send, and a newer send ends
+    // the older send's wait: that wait is not owed a reply any more, and must not go on polling (or end on the
+    // newer send's answer) as if it were. The first send's reply is already in when the second goes out, so a
+    // stale "replied" left over from it would end the second wait at once.
+    [Fact]
+    public async Task A_second_send_ends_the_first_sends_wait_and_waits_for_its_own_reply()
+    {
+        var w = new World(2);
+        await w.HoldAndLoadAsync();
+        Assert.Equal(MuseSend.Kind.Sent, (await w.Thread.SendAsync("one")).Outcome);
+        var first = w.Thread.Waiting!;
+        w.Convo.Say("message.user", "one");
+        w.Convo.Say("message.assistant", "reply one");
+        await World.WaitAsync(() => { lock (w.Clock.Waits) return w.Clock.Waits.Count > 0; });
+        w.Clock.Tick(TimeSpan.FromSeconds(2));
+        await first.WaitAsync(TimeSpan.FromSeconds(5));   // answered: the first wait is over and "replied" was set
+
+        Assert.Equal(MuseSend.Kind.Sent, (await w.Thread.SendAsync("two")).Outcome);
+        var second = w.Thread.Waiting!;
+        await World.WaitAsync(() => { lock (w.Clock.Waits) return w.Clock.Waits.Count > 0; });
+        w.Clock.Tick(TimeSpan.FromSeconds(2));
+        await World.WaitAsync(() => { lock (w.Clock.Waits) return w.Clock.Waits.Count > 0; });   // polling again: not ended by the last send's answer
+        Assert.False(second.IsCompleted);
+
+        w.Convo.Say("message.user", "two");
+        w.Convo.Say("message.assistant", "reply two");
+        w.Clock.Tick(TimeSpan.FromSeconds(2));
+        await second.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("reply two", w.Thread.Current().Lines.Select(l => l.Text));
+        w.Thread.Release();
+    }
+
+    [Fact]
+    public async Task A_send_made_while_the_last_ones_wait_is_still_polling_supersedes_it()
+    {
+        var w = new World(2);
+        await w.HoldAndLoadAsync();
+        await w.Thread.SendAsync("one");
+        var first = w.Thread.Waiting!;
+        await World.WaitAsync(() => { lock (w.Clock.Waits) return w.Clock.Waits.Count > 0; });   // polling, no reply yet
+
+        await w.Thread.SendAsync("two");
+        w.Clock.Tick(TimeSpan.FromSeconds(2));
+
+        await first.WaitAsync(TimeSpan.FromSeconds(5));   // ended by the newer send, not by a reply or the deadline
+        Assert.False(w.Thread.Waiting!.IsCompleted);
+        w.Thread.Release();
+        await w.Thread.Waiting!.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     private sealed class Dummy : IDisposable { public void Dispose() { } }
 }
 

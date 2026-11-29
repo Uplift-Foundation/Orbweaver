@@ -23,6 +23,7 @@ public class MuseOverPeerLinkTests
         public readonly List<RemoteMirrorClient.MirrorRows> Deltas = new();
         public bool DropReplies;
         public Func<MirrorProtocol.MirrorFrame, MirrorProtocol.MirrorFrame>? Rewrite;   // what the far side's frames become on the way back
+        public Func<MirrorProtocol.MirrorFrame, Task>? BeforeServe;   // awaited on the near side before the far server sees a request
         public Action? OnClock;   // called each time the far server reads its clock
         public DateTime Now = new(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
 
@@ -64,12 +65,13 @@ public class MuseOverPeerLinkTests
                 PeerAllowed: _ => true, UserConfigDirs: () => Array.Empty<string>(),
                 MuseSessions: () => new List<(string, SessionStatus)> { (key, status) }, MuseHost: wrapHost is null ? host : wrapHost(host)))
             { Now = () => { OnClock?.Invoke(); return Now; } };
-            Client = new RemoteMirrorClient("acct", new RemoteMirrorClient.Seams((peer, line) =>
+            Client = new RemoteMirrorClient("acct", new RemoteMirrorClient.Seams(async (peer, line) =>
             {
                 var frame = MirrorProtocol.TryParseFrame(line)!;
                 lock (ToServer) ToServer.Add(frame);
+                if (BeforeServe is { } before) await before(frame);
                 _ = Server.HandleAsync("near", frame);
-                return Task.FromResult(true);
+                return true;
             }));
             Client.Delivered += rows => { if (rows.Mode == RemoteMirrorClient.MirrorDelivery.Window) Windows.Add(rows); else Deltas.Add(rows); };
         }
@@ -582,6 +584,32 @@ public class MuseOverPeerLinkTests
 
         Assert.Equal(50, page!.Count);                         // the retry is served
         Assert.True(link.Client.BacklogOf(Chat) < 100000);
+    }
+
+    // Walking back to row 0 renumbers the chat, and the client answers by refetching the tail, which lands after the
+    // null page. The probe waits for that window (polling every 50 ms), and the order is forced here: the refetch is
+    // held, and the probe's wait is what lets it go, so the window can only arrive after the probe has started waiting.
+    [Fact]
+    public async Task TheProbeWaitsForTheRenumberedWindowWhenItLandsAfterTheNullPage()
+    {
+        var link = new Link(60);
+        await link.Client.AskWhatTheyHaveAsync(new[] { Far });
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tails = 0;
+        link.BeforeServe = async f =>
+        {
+            // The first tail is the probe's open; the one after the walk reaches the start is the refetch.
+            if (f.Type == MirrorProtocol.Fetch && f.Get("w") == "tail" && Interlocked.Increment(ref tails) == 2) await held.Task;
+        };
+        var waits = 0;
+        var printed = new List<string>();
+
+        var code = await PeerProbeMuse.RunAsync(link.Client, new PeerProbeMuse.Request(Chat, null), printed.Add, _ => { },
+            pause: _ => { Interlocked.Increment(ref waits); held.TrySetResult(); return Task.Delay(5); });
+
+        Assert.Equal(0, code);
+        Assert.True(waits >= 1);   // the window was not there when the null page came back
+        Assert.Contains(printed, l => l.StartsWith("older ") && l.Contains("renumbers=1") && l.Contains("reached_start=yes") && l.Contains("oldest_index=0"));
     }
 
     [Fact]

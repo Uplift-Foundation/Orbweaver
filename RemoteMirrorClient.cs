@@ -1750,7 +1750,7 @@ namespace Orbweaver
             lock (_gate) return _feeds.TryGetValue(name, out var feed) ? feed.BacklogFrom : 0;
         }
 
-        private void Deliver(MirrorRows rows)
+        internal void Deliver(MirrorRows rows)
         {
             Log("delivered",
                 $"n={rows.Name} mode={(rows.Mode == MirrorDelivery.Window ? "window" : rows.Mode == MirrorDelivery.Replace ? "replace" : "delta")} turns={rows.Turns.Count}");

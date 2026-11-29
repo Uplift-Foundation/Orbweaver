@@ -309,6 +309,11 @@ namespace Orbweaver
                     if (server is null) MirrorLog.Say("peer-dropped", $"t={frame.Type} no server bound");
                     else if (frame.Type is MirrorProtocol.Hello or MirrorProtocol.Prompt)
                         _ = Task.Run(() => ServeOffQueueAsync(server, machine, frame));
+                    // CB-521: a read of a Muse chat can wait on the far desk's gateway (a cold first read, an older
+                    // page asked of Muse), so it leaves the queue like the requests above: left inline it would hold
+                    // every frame behind it past the asker's wait, the later ones of this peer included.
+                    else if (frame.Type == MirrorProtocol.Fetch && RemoteMirrorServer.IsMuseRoute(frame.Text("n")))
+                        _ = Task.Run(() => ServeOffQueueAsync(server, machine, frame));
                     else if (frame.Type is MirrorProtocol.Input or MirrorProtocol.Answer)
                     {
                         lock (_gate)

@@ -390,6 +390,7 @@ namespace Orbweaver
         private long _sendBaseline;
         private long _awaitBaseline;
         private bool _replied;
+        private int _waitGen;   // which send the reply wait is for; a newer send ends the older wait
 
         // Pages of 50 events back from `cursor` (the newest when null), until a screenful of messages is gathered, the start of
         // the chat is reached, or MaxPagesPerRequest pages have been read. A page with no event at all is the start whatever
@@ -465,32 +466,38 @@ namespace Orbweaver
                 if (r.Outcome == MuseSend.Kind.Refused) return r;
                 var now = _s.Now();
                 var at = new DateTimeOffset(DateTime.SpecifyKind(now, DateTimeKind.Utc)).ToUnixTimeSeconds();
+                int wait;
                 lock (_gate)
                 {
                     _sendBaseline = r.Baseline;
+                    // The wait for this send's reply is armed in the same lock that appends its rows, so no read can
+                    // run between the two and see the last send's answer as this one's. A new generation also ends
+                    // the wait of the send before it, which would otherwise poll on for a reply it is no longer owed.
+                    wait = ++_waitGen;
+                    _replied = false;
+                    _awaitBaseline = r.Baseline;
                     _rows = _rows.Append(new Held(long.MaxValue, r.SentId ?? "", TranscriptWatch.Line("user", text, at), true, text)).ToList();
                     if (r.Outcome == MuseSend.Kind.Unconfirmed)
                         _rows = _rows.Append(new Held(long.MaxValue, "", TranscriptWatch.Line("system", MuseSend.UnconfirmedNote, at), true, null, now + NoteLives)).ToList();
                     _version++;
                 }
-                Waiting = WaitForReplyAsync(r.Baseline, _life_cts?.Token ?? CancellationToken.None);
+                Waiting = WaitForReplyAsync(wait, _life_cts?.Token ?? CancellationToken.None);
                 return r;
             }
             finally { Interlocked.Exchange(ref _sending, 0); }
         }
 
         // 2 s reads until the reply arrives or the wait runs out, and no longer.
-        private async Task WaitForReplyAsync(long baseline, CancellationToken ct)
+        private async Task WaitForReplyAsync(int generation, CancellationToken ct)
         {
             var deadline = _s.Now() + SendWaitFor;
-            lock (_gate) { _replied = false; _awaitBaseline = baseline; }
             try
             {
                 while (_s.Now() < deadline)
                 {
                     await _s.Delay(SendPollEvery, ct).ConfigureAwait(false);
                     await ReadAsync(ct).ConfigureAwait(false);
-                    lock (_gate) if (_replied) return;
+                    lock (_gate) if (_replied || _waitGen != generation) return;
                 }
             }
             catch (OperationCanceledException) { }

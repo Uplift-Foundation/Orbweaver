@@ -27,6 +27,7 @@ public class MuseOverPeerPanelTests : IDisposable
     private ScriptedMuseGateway _gateway = null!;
     private bool _sendOn = true;
     private bool _dropInputReplies;
+    private TaskCompletionSource? _fetchGate;   // when set, a FETCH is held on the near side until it opens
     private byte[]? _pictureBytes;
     private readonly string _pictureHash = new('b', 64);
     private int _streams;
@@ -99,6 +100,7 @@ public class MuseOverPeerPanelTests : IDisposable
             var frame = MirrorProtocol.TryParseFrame(line)!;
             lock (_toServer) _toServer.Add(frame.Type);
             if (_dropInputReplies && frame.Type == MirrorProtocol.Input) return true;   // sent, never answered
+            if (_fetchGate is { } gate && frame.Type == MirrorProtocol.Fetch) await gate.Task;
             await _server.HandleAsync(Near, frame);
             return true;
         }));
@@ -215,8 +217,8 @@ public class MuseOverPeerPanelTests : IDisposable
     }
 
     // Rows that arrive numbered past what the panel holds mean it missed some. It does not guess: it adds none of
-    // them and asks the far side for the tail again. The delivery is handed to the client's own private Deliver, as
-    // its receive path does, because no courier here drops a frame on request.
+    // them and asks the far side for the tail again. The delivery is handed to the client's own Deliver, as its
+    // receive path does, because no courier here drops a frame on request.
     [AvaloniaFact]
     public async Task ADeltaThatSkipsRowsThePanelNeverSawIsNotAddedAndTheTailIsFetchedAgain()
     {
@@ -227,14 +229,68 @@ public class MuseOverPeerPanelTests : IDisposable
         var before = Fetches();
 
         var turns = new List<MirrorProtocol.MirrorTurn> { new("assistant", "from after a gap") };
-        var gen = 0L;
-        typeof(RemoteMirrorClient).GetMethod("Deliver", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-            .Invoke(_client, [new RemoteMirrorClient.MirrorRows(Chat, RemoteMirrorClient.MirrorDelivery.Delta, turns, MirrorProtocol.CliMuse, gen, 99)]);
+        _client.Deliver(new RemoteMirrorClient.MirrorRows(Chat, RemoteMirrorClient.MirrorDelivery.Delta, turns, MirrorProtocol.CliMuse, 0, 99));
 
         await PumpUntilAsync(() => Fetches() > before);
 
         Assert.Equal(before + 1, Fetches());
         Assert.DoesNotContain(Said(session), t => t.Text == "from after a gap");
+        Assert.Equal(["hello", "hi back"], Said(session).Select(t => t.Text));
+    }
+
+    // A picture resolves on a row of an older page a moment after the page was loaded: the client has already moved
+    // its offset, and the panel has not yet put the page's rows in. The Replace for that row arrives in between. The
+    // panel remembers it and applies it once the page is in, so the picture is asked for; it used to be dropped as
+    // "older than anything held". The order is forced: the Replace is delivered from the client's own log line for
+    // the finished older load, which is written before the load's result reaches the panel.
+    [AvaloniaFact]
+    public async Task APictureForARowOfAnOlderPageThatArrivesBeforeThePageIsInIsNotDropped()
+    {
+        for (var i = 0; i < 120; i++) Say(i % 2 == 0 ? "message.user" : "message.assistant", "m" + i);
+        Build();
+        var session = await OpenAsync();
+        var held = _client.BacklogOf(Chat);   // the first row the panel holds
+        int Medias() { lock (_toServer) return _toServer.Count(t => t == MirrorProtocol.Media); }
+        var before = Medias();
+        var fired = false;
+        _client.Log = (what, _) =>
+        {
+            if (what != "older" || fired) return;
+            fired = true;
+            var turn = new MirrorProtocol.MirrorTurn("assistant", "m", Picture: new string('c', 64) + ":9");
+            _client.Deliver(new RemoteMirrorClient.MirrorRows(Chat, RemoteMirrorClient.MirrorDelivery.Replace, [turn], MirrorProtocol.CliMuse, 0, held - 10));
+        };
+
+        Assert.True(await session.LoadOlderAsync(CancellationToken.None));
+        await PumpUntilAsync(() => Medias() > before);
+
+        Assert.True(fired);
+        Assert.Equal(before + 1, Medias());   // the picture was asked for, once the row it belongs to was in the panel
+    }
+
+    // A dropped frame leaves every later delta gapped until the refetched window lands. Each gapped delta asks for
+    // the tail again, and the client answers a second ask while one is loading with the one already running, so a
+    // busy chat does not re-ask on every delta. Forced by holding the refetch until both deltas have arrived.
+    [AvaloniaFact]
+    public async Task SeveralGappedDeltasBeforeTheWindowLandsAskForTheTailOnceAndTheWindowIsWhatIsShown()
+    {
+        Say("message.user", "hello"); Say("message.assistant", "hi back");
+        Build();
+        var session = await OpenAsync();
+        int Fetches() { lock (_toServer) return _toServer.Count(t => t == MirrorProtocol.Fetch); }
+        var before = Fetches();
+        _fetchGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        for (var i = 0; i < 3; i++)
+            _client.Deliver(new RemoteMirrorClient.MirrorRows(Chat, RemoteMirrorClient.MirrorDelivery.Delta,
+                [new MirrorProtocol.MirrorTurn("assistant", "gapped " + i)], MirrorProtocol.CliMuse, 0, 99 + i));
+        await PumpUntilAsync(() => Fetches() > before);
+        Assert.Equal(before + 1, Fetches());   // three gapped deltas, one request, and it is still held
+
+        _fetchGate.SetResult();
+        await PumpUntilAsync(() => Fetches() > before);
+
+        Assert.Equal(before + 1, Fetches());
         Assert.Equal(["hello", "hi back"], Said(session).Select(t => t.Text));
     }
 

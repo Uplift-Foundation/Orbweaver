@@ -711,6 +711,7 @@ namespace Orbweaver
             {
                 _museFrom = rows.From;
                 _museTurns.Clear();
+                _museLater.Clear();   // renumbered: what was announced for old indexes means nothing now
             }
             else if (rows.From != _museFrom + _museTurns.Count)
             {
@@ -729,9 +730,34 @@ namespace Orbweaver
 
             for (var i = 0; i < mapped.Count; i++)
             {
+                if (mapped[i].Picture is not { Length: > 0 } id) continue;
                 var at = from + i - _museFrom;
-                if (at < 0 || at >= _museTurns.Count) continue;   // older than anything this panel holds
-                if (mapped[i].Picture is { Length: > 0 } id) Observe(FetchPictureAsync(_museTurns[(int)at], id));
+                if (at >= _museTurns.Count) continue;   // newer than anything held: the tail will bring it
+                if (at < 0)
+                {
+                    // Older than anything this panel holds yet. If an older page is on its way in (the client has moved
+                    // its offset and the panel has not yet inserted the page) the row is about to exist, so the picture
+                    // is remembered and applied when the page is in; if not, it is simply older than what is shown.
+                    if (_museLater.Count >= MuseLaterLimit) _museLater.RemoveAt(0);
+                    _museLater.Add((from + i, id));
+                    continue;
+                }
+                Observe(FetchPictureAsync(_museTurns[(int)at], id));
+            }
+        }
+
+        private const int MuseLaterLimit = 64;
+        private readonly List<(long Index, string Id)> _museLater = new();
+
+        // After an older page went in: the pictures that were announced for its rows while it was on its way.
+        private void DrainMuseLater()
+        {
+            for (var i = _museLater.Count - 1; i >= 0; i--)
+            {
+                var at = _museLater[i].Index - _museFrom;
+                if (at < 0 || at >= _museTurns.Count) continue;   // still older than what is held; kept for a later page
+                Observe(FetchPictureAsync(_museTurns[(int)at], _museLater[i].Id));
+                _museLater.RemoveAt(i);
             }
         }
 
@@ -828,6 +854,7 @@ namespace Orbweaver
             {
                 _museTurns.InsertRange(0, mapped.Select(m => m.Turn));
                 _museFrom = client.BacklogOf(_remoteName);
+                DrainMuseLater();
             }
 
             HistoryPrepended?.Invoke(older.Count);
