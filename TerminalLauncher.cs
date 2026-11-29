@@ -159,12 +159,37 @@ namespace Orbweaver
                     TerminalFocuser.TryRun(tmux, AttachedPlacement.ProbeTimeoutMs, out var probed, AttachedPlacement.ProbeArgs()), probed));
             if (route == AttachedPlacement.Route.Attached && PlaceInOwnTmuxWindow(command, cwd) is { } pane) return (pane, null);
 
-            // CB-514: the desk's own server, so what is decided here does not depend on
-            // whatever default server exists (see TerminalScripts.DetachedSession).
+            return StartOnDeskServer(tmux, command, cwd);
+        }
+
+        // CB-514: the desk's own server, so what is decided here does not depend on
+        // whatever default server exists (see TerminalScripts.DetachedSession).
+        [ExcludeFromCodeCoverage]
+        private static (string? Pane, string? Why) StartOnDeskServer(string tmux, string command, string cwd)
+        {
             var exists = TryRun(tmux, out _, TerminalScripts.TmuxDetachedHasSessionArgs());
             if (!TryRun(tmux, out var id, TerminalScripts.TmuxDetachedArgs(exists, cwd, command)))
                 return (null, "tmux could not start a session");
             return DeskTmuxPane.FromTmuxOutput(id) is { } desk ? (desk, null) : (null, "tmux did not name the new pane");
+        }
+
+        // CB-521: a macOS New Chat or resume. An attached client gets a window of its own in
+        // its session (unchanged); otherwise the chat starts on the desk's own server and the
+        // user's terminal app opens attached to it, so claude runs inside tmux and uses its
+        // tmux teammate backend. No tmux at all, or a desk server that will not start, is the
+        // bare terminal window as before. Returns what NewChatLauncher.Decide takes.
+        [ExcludeFromCodeCoverage]
+        public static (string? Pane, bool? TerminalLaunched) PlaceNewChat(string command, string cwd)
+        {
+            var tmux = ResolveTmux();
+            var route = TerminalScripts.NewChatRouteFor(tmux is not null, tmux is not null && AttachedClients(tmux, "").Count > 0);
+
+            return TerminalScripts.ResolveNewChat(
+                route,
+                () => PlaceInOwnTmuxWindow(command, cwd),
+                () => StartOnDeskServer(tmux!, command, cwd).Pane,
+                desk => LaunchInTerminal(TerminalApp(), cwd, TerminalScripts.DeskAttachCommand(tmux!, desk)),
+                () => LaunchInTerminal(TerminalApp(), cwd, command));
         }
 
         // CB-316: a phone's launch on Windows — its own conhost through

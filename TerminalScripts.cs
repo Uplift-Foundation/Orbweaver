@@ -491,6 +491,61 @@ namespace Orbweaver
                 ? TmuxNewWindowArgs(null, DetachedSession, cwd, command, DetachedFormat)
                 : ["-f", "/dev/null", "new-session", "-d", "-s", DetachedSession, "-c", cwd, "-P", "-F", DetachedFormat, AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command))]];
 
+        // CB-521: where a macOS New Chat (and resume) goes, now with three answers.
+        //
+        // With no tmux client attached the chat used to be `exec claude` bare in an
+        // iTerm/Terminal window. Claude Code then picks its iterm2 teammate backend, which
+        // types a long launch command into a new pane; the command is truncated and an
+        // agent-team spawn silently never starts. Inside tmux it uses the tmux backend,
+        // which does not. So no client no longer means no tmux: the chat starts on the desk's
+        // own `-L orbweaver` server (the one a phone's launch already uses) and the terminal
+        // app is opened attached to it. A bare terminal is left for the one case with no
+        // tmux at all, which is today's behaviour unchanged.
+        internal enum NewChatRoute { OwnTmuxWindow, DeskServerAttached, BareTerminal }
+
+        internal static NewChatRoute NewChatRouteFor(bool tmuxInstalled, bool clientAttached) =>
+            !tmuxInstalled ? NewChatRoute.BareTerminal
+            : clientAttached ? NewChatRoute.OwnTmuxWindow
+            : NewChatRoute.DeskServerAttached;
+
+        // The order PlaceNewChat tries things in, with each attempt passed in so every
+        // fall-through is a test rather than a trip to a machine. Own window (attached
+        // client only) -> the desk's server with a terminal attached -> a bare terminal.
+        // A chat running on the desk's server whose attaching terminal fails to open is
+        // (null, false): it must read as a failed click, never as started, and must not
+        // also open a second, bare copy.
+        internal static (string? Pane, bool? TerminalLaunched) ResolveNewChat(
+            NewChatRoute route, Func<string?> ownWindow, Func<string?> deskServer,
+            Func<string, bool> attachTerminal, Func<bool> bareTerminal)
+        {
+            if (route == NewChatRoute.OwnTmuxWindow && ownWindow() is { } own) return (own, null);
+
+            if (route != NewChatRoute.BareTerminal && deskServer() is { } desk)
+                return attachTerminal(desk) ? (desk, null) : (null, false);
+
+            return (null, bareTerminal());
+        }
+
+        // The command a terminal window runs to show the desk's window `deskPane` (a
+        // DeskTmuxPane spelling, or a plain "%N"). The window is selected first so the attach
+        // lands on the new chat even when the desk's session already holds other windows.
+        // `unset TMUX` first (the terminal's shell may be inside another tmux), and the
+        // `=session` target is mandatory, as TmuxAttachCommand explains.
+        internal static string DeskAttachCommand(string tmuxBinary, string deskPane)
+        {
+            // `-L <name>`, not TmuxArgs' socket slot, which is `-S <path>`.
+            string Tmux(params string[] args)
+            {
+                var line = ShellQuote(tmuxBinary) + " " + ShellQuote("-L") + " " + ShellQuote(DesktopSocketName);
+                foreach (var arg in args) line += " " + ShellQuote(arg);
+                return line;
+            }
+
+            var (_, id) = DeskTmuxPane.Split(deskPane);
+            return Tmux("select-window", "-t", id) + " >/dev/null 2>&1; unset TMUX; exec "
+                + Tmux("attach", "-t", "=" + DetachedSession);
+        }
+
         internal static string[] TmuxNewWindowArgs(
             string? socket, string session, string? cwd, string command, string format = "#{pane_id}")
         {

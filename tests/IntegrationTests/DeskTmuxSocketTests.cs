@@ -112,6 +112,84 @@ public class DeskTmuxSocketTests : IDisposable
         Assert.Equal("anchor", Run(tmux, "list-sessions", "-F", "#{session_name}").Out.Trim());
     }
 
+    // CB-521: the command a terminal runs to show a new chat on the desk's server. The attach
+    // itself needs a tty, so the select-window half is run for real and the whole is
+    // syntax-checked; what the attach targets is pinned in the unit tests.
+    [Fact]
+    public void The_desk_attach_command_selects_the_new_chat_window_on_the_desks_server_only()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+
+        Assert.Equal(0, Run(tmux, "-f", "/dev/null", "new-session", "-d", "-s", "anchor", "sleep 60").Code);
+        var first = DeskTmuxPane.FromTmuxOutput(Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60")).Out)!;
+        var second = DeskTmuxPane.FromTmuxOutput(Run(tmux, TerminalScripts.TmuxDetachedArgs(true, _tmp, "sleep 60")).Out)!;
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+
+        string Active() => Run(tmux, "-L", "orbweaver", "list-windows", "-t", "=orbweaver", "-f", "#{window_active}", "-F", "#{pane_id}").Out.Trim();
+        Assert.Equal(DeskTmuxPane.Split(second).Pane, Active());   // new-window leaves the newest current
+
+        var command = TerminalScripts.DeskAttachCommand(tmux, first);
+        Assert.Equal(0, Run("/bin/sh", "-n", "-c", command).Code);
+
+        var select = command[..command.IndexOf("; unset TMUX", StringComparison.Ordinal)];
+        Assert.Equal(0, Run("/bin/sh", "-c", select).Code);
+        Assert.Equal(DeskTmuxPane.Split(first).Pane, Active());
+        // The default server's session was never touched.
+        Assert.Equal("anchor", Run(tmux, "list-sessions", "-F", "#{session_name}").Out.Trim());
+    }
+
+    // CB-521 QA: the attach line run by a real sh with a tmux binary and a working directory
+    // whose names hold a space and an apostrophe. A stand-in tmux records what it was handed, so
+    // the test sees each argument arrive intact and the cd guard land in the right directory.
+    [Fact]
+    public void The_desk_attach_command_survives_spaces_and_apostrophes_in_the_tmux_path_and_cwd()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var bin = Path.Combine(_tmp, "o'b bin");
+        var cwd = Path.Combine(_tmp, "o'b proj dir");
+        Directory.CreateDirectory(bin);
+        Directory.CreateDirectory(cwd);
+        var record = Path.Combine(_tmp, "rec.txt");
+        var fake = Path.Combine(bin, "tmux");
+        File.WriteAllText(fake, "#!/bin/sh\n{ echo \"PWD=$(pwd -P)\"; echo \"TMUX=${TMUX-unset}\"; for a in \"$@\"; do echo \"ARG=$a\"; done; echo --; } >> \"" + record + "\"\n");
+        File.SetUnixFileMode(fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        var line = TerminalScripts.ShellCommandLine(cwd, TerminalScripts.DeskAttachCommand(fake, "%4"));
+        Assert.Equal(0, Run("/bin/sh", "-n", "-c", line).Code);
+        Assert.Equal(0, Run("/bin/sh", "-c", line).Code);
+
+        var calls = File.ReadAllText(record).Split("--\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, calls.Length);
+        var realCwd = new DirectoryInfo(cwd).ResolveLinkTarget(true)?.FullName ?? Path.GetFullPath(cwd);
+        foreach (var call in calls) Assert.Contains("PWD=", call);
+        Assert.Contains("ARG=-L\nARG=orbweaver\nARG=select-window\nARG=-t\nARG=%4", calls[0]);
+        Assert.Contains("ARG=-L\nARG=orbweaver\nARG=attach\nARG=-t\nARG==orbweaver", calls[1]);
+        Assert.Contains("TMUX=unset", calls[1]);
+        Assert.EndsWith(Path.GetFileName(realCwd), calls[1].Split('\n')[0]);
+    }
+
+    // CB-521 QA: a desk socket left behind by a server that died (kill -9, no cleanup) is not
+    // "the desk's session exists"; the has-session probe says no and a fresh start still works.
+    [Fact]
+    public void A_stale_desk_socket_reads_as_no_session_and_a_fresh_start_still_works()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+
+        Assert.Equal(0, Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60")).Code);
+        var pid = Run(tmux, "-L", "orbweaver", "display-message", "-p", "#{pid}").Out.Trim();
+        Assert.True(int.TryParse(pid, out var server), pid);
+        Assert.Equal(0, Run("/bin/kill", "-9", server.ToString()).Code);
+        Thread.Sleep(300);
+
+        Assert.NotEqual(0, Run(tmux, TerminalScripts.TmuxDetachedHasSessionArgs()).Code);
+        var fresh = Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60"));
+        Assert.Equal(0, fresh.Code);
+        Assert.NotNull(DeskTmuxPane.FromTmuxOutput(fresh.Out));
+        Assert.Equal(0, Run(tmux, TerminalScripts.TmuxDetachedHasSessionArgs()).Code);
+    }
+
     private string PaneIds(string tmux, params string[] server) =>
         string.Join(",", Run(tmux, [.. server, "list-panes", "-a", "-F", "#{pane_id}"]).Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
 
