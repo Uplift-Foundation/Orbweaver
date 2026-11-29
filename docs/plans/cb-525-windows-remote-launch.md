@@ -46,6 +46,12 @@ Those are the only two builders where shell execute meets `Scrubbed`. Every othe
 - Remove the now-redundant `start.UseShellExecute = false` line in `WindowsProcessStartInfo` (it is a no-op now), and update the comments on both builders. They currently explain shell execute as "inherited from the general builder".
 - **Defence in `AgentEnvironment.Scrubbed`:** if `psi.UseShellExecute` is true, throw `InvalidOperationException("CB-525: a scrubbed start must not shell-execute")` *before* touching `Environment`. A future builder that gets this wrong then fails with a message that names the cause instead of .NET's generic one. Considered and rejected: silently flipping it to false inside `Scrubbed`. That changes launch semantics at a distance and hides the mistake from whoever made it.
 
+### Where the console lands with `UseShellExecute=false`
+
+- `Process.Start` with `UseShellExecute=false` and `CreateNoWindow=false` calls `CreateProcess` with no `CREATE_NO_WINDOW`/`DETACHED_PROCESS`. The parent, Orbweaver.exe, is a GUI-subsystem (WinExe) process with no console attached, so Windows gives the console child a new console instead of sharing one. The child inherits the parent's session and window station/desktop, so the window opens on **Warren's interactive desktop in the session the app runs in: session 2 today (pid 36560)**. We launch `conhost.exe` by name, as CB-316 already does, so Windows 11's "default terminal = Windows Terminal" handoff doesn't apply and the window is a plain conhost. The pid `StartWindows` returns is still conhost's own, so `WindowsConsolePane.For(host)` and the CB-476 console read are unchanged.
+- **Status:** the mechanism is read from the docs and from the existing named-account path (`ConsoleStartInfoForAccount`, which already starts conhost with `UseShellExecute=false`; CB-474's comment records it as measured on the Windows PC). That it holds for the default-account path in this build is **assumed until QA sees it**.
+- **How QA confirms it on the box:** (a) `tasklist /v /fi "imagename eq conhost.exe"` (or `Get-Process conhost | select Id,SessionId,MainWindowTitle`) shows a new conhost in **session 2** with a non-empty window title within a second of the launch; (b) a screenshot of session 2's desktop, taken from a task in that session (`schtasks /IT`, the same route the remote-install recipe uses), shows the window; (c) the trust read works through `WindowsConsolePane`, proven by the relay or peer outcome carrying CB-476's trust Why (`... is asking whether to trust that folder ...`) in the newly logged `why="..."`. That line can only exist if the pane was read.
+
 ### 2. Stop swallowing the reason
 
 - `TerminalLauncher.StartConsole(ProcessStartInfo start, Action<string>? note = null)`: catch `Exception e` and call `note?.Invoke($"{e.GetType().Name}: {e.Message}")` before returning null. The `LaunchSeams.StartWindows` seam passes the runner's logger through. Simplest shape: `DefaultLaunchSeams(Action<string>? log)`, or have `LaunchRunner.Start` log through its own `_seams.Log` from a `(int? Pid, string? Error)` result. The engineer picks one; both must be covered.
@@ -71,7 +77,7 @@ Those are the only two builders where shell execute meets `Scrubbed`. Every othe
 **Unit (`tests/UnitTests`)**
 - `NewChatCommandTests`: flip the existing `Assert.True(start.UseShellExecute)` (lines 150 and 259) to `Assert.False` for `ConsoleStartInfo` and `GeneralWindowsStartInfo` (wt and cmd), and keep the named-account cases asserting false.
 - New, `AgentEnvironmentTests`: `Scrubbed` on a `UseShellExecute=true` info throws the CB-525 message and has not created `Environment`. Control: a false one is scrubbed as before.
-- New invariant test: every Windows launch builder (`ConsoleStartInfo`, `ConsoleStartInfoForAccount`, `GeneralWindowsStartInfo` wt/cmd, `WindowsProcessStartInfo` with and without a config dir) goes through `AgentEnvironment.Scrubbed` without throwing. This is the test that would have caught CB-413.
+- New invariant test: every Windows launch builder (`ConsoleStartInfo`, `ConsoleStartInfoForAccount`, `GeneralWindowsStartInfo` wt/cmd, `WindowsProcessStartInfo` with and without a config dir, and `AgentTeamViewer.WindowsAttachStartInfo` wt/cmd) has `UseShellExecute == false` and goes through `AgentEnvironment.Scrubbed` without throwing. The attach doesn't call `Scrubbed` today, but it shares the builder, and walking it means a later scrub there can't regress. This is the test that would have caught CB-413. **The invariant, stated once: every `ProcessStartInfo` that reaches `Scrubbed` has `UseShellExecute=false`.** The builder fixes are how develop meets it, this test pins it, and the guard in `Scrubbed` (throw, chosen over log, because a logged-and-continued scrub would still hit .NET's throw one line later) enforces it at run time.
 - `LaunchRunnerTests`: a `StartForTests` fake whose `StartWindows` returns null with an error asserts that the outcome is `launch_failed` with the console Why, and that the log line carries the exception text. One case for the default account and one for a named account.
 - `RelayRemote` launch tests (`RelayV4RuleTests` or wherever `LaunchAsync` is driven): the log line for `err` carries `why="..."`; one-line collapse and cap; no cwd or first message in any logged line (negative assertion with a distinctive cwd and message); the request line carries `account=default` and then `account=named`.
 - `PeerLaunchServerTests` / `PeerLaunchServerTrustTests`: the same Why, triple and redaction assertions on the `peer-launch` lines for launched, launch_failed, trust_needed and the trust answers.
@@ -87,9 +93,16 @@ Lines that can't be covered must be named in the PR body: the real `Process.Star
 
 ## Real-machine proof (needs a coordinated install on the Windows PC; ask the lead first, because CB-521 shares the box)
 
-1. **Phone stand-in → Windows, default account, untrusted folder.** Make a fresh folder under `C:\Users\warre\` that Claude Code has never trusted. Use `tools/relay-probe --answer-phone` (or the CB-339 stand-in phone) to send `launch` with no account. Expect: a conhost window in session 2, then `launch_failed` with CB-476's "asking whether to trust that folder. Answer it on the desk." Why, now visible in `mirror-log.txt`. Answer Yes on the desk (or through the trust relay if Report hands one back), relaunch, and confirm `launched` with a session id and an orb.
-2. **MacBook → Windows peer launch, default account, a second untrusted folder.** New Chat's machine row → Windows. Expect `trust_needed` on the MacBook, answer Yes there, then `launched`, with a session and a `peer-launch ... launched` line in the Windows mirror log.
-3. **Local New Chat on Windows, default account.** A window opens and the session appears. Then repeat once with a named account as the regression check, and once through the team viewer's attach (it shares the builder).
-4. Before trusting what the box runs, string-check `Orbweaver.dll` for the CB-525 guard message (the CB-521 team installs on this box too).
+Before trusting what the box runs, string-check `Orbweaver.dll` for the CB-525 guard message, because the CB-521 team installs there too. Use a fresh, never-trusted folder under `C:\Users\warre\` for each row.
 
-Nothing goes to Warren's real iPhone.
+| # | From | Account | Expect |
+| --- | --- | --- | --- |
+| 1 | Phone stand-in (`tools/relay-probe --answer-phone` / CB-339 stand-in) | default | conhost in session 2; `launch_failed` with the trust Why logged; answer Yes on the desk; relaunch gives `launched` + session id + orb |
+| 2 | Phone stand-in | named (e.g. `.claude-board`) | same, and the session runs under that account's folder |
+| 3 | MacBook peer (New Chat machine row → Windows) | default | `trust_needed` on the MacBook; answer Yes there; `launched`; session + orb; `peer-launch ... launched` in the Windows mirror log |
+| 4 | MacBook peer | named | same |
+| 5 | Local New Chat on Windows | default | window opens; the trust question is answered in it; session appears |
+| 6 | Local New Chat on Windows | named | same (regression check) |
+| 7 | Team viewer attach on Windows | n/a | window opens (shares the builder) |
+
+Every row must also show the new log lines: `account=default|named` on the request and `code why="..."` on each outcome, with no cwd or message text in the logs. Nothing goes to Warren's real iPhone.
