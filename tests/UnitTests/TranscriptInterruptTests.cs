@@ -51,7 +51,16 @@ public class TranscriptInterruptTests : IDisposable
     {
         // A new prompt wrote `generating` after the old interruption: the status file is newer than the row.
         Assert.False(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 20, DateTimeKind.Utc)));
-        Assert.True(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 19, DateTimeKind.Utc)));
+    }
+
+    [Fact]
+    public void Newer_means_at_least_one_second_newer_and_equal_is_not_newer()
+    {
+        // The interrupted row in the capture is at 01:15:19.919Z (frames-v19 interrupt.tail).
+        Assert.True(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 18, 919, DateTimeKind.Utc)));    // exactly 1 s newer
+        Assert.True(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 18, DateTimeKind.Utc)));
+        Assert.False(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 18, 920, DateTimeKind.Utc)));   // 0.999 s: not enough
+        Assert.False(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 19, 919, DateTimeKind.Utc)));   // equal
     }
 
     [Fact]

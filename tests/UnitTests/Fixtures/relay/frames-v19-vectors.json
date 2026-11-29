@@ -5,7 +5,7 @@
   "spec": "CB-505 and the CB-500 refinement plan; contracts/frames-v19.json",
   "encoding": "hex is lowercase; ct is standard base64 with padding of nonce(12) || ciphertext || tag(16) as in session-vectors.json; every plaintext is the canonical form (keys in frames-v19.json's order, the shared escaper, bare integers, no whitespace)"
  },
- "_rules": "A `model` is what the desk knows when an interrupt arrives: row (claude, codex, grok, paperclip, or null for no such session), desk_hosted, route (tmux, kitty, wezterm, iterm2, windows_console, terminal_app, none), state (the session record's), screen {kind: dialog with a title, other, unreadable}, last_press {age in seconds, record_changed since} or null, and what the typer would return. typer_calls and keys are what the desk then does. A refresh sequence's `desk` lists what the desk does at each event.",
+ "_rules": "A `model` is what the desk knows when an interrupt arrives: row (claude, codex, grok, paperclip, or null for no such session), desk_hosted, route (tmux, kitty, wezterm, iterm2, windows_console, terminal_app, none), state (the session record's), screen {kind: dialog with a title, other, unreadable}, last_press {age in seconds, record_changed since} or null, tail_interrupted (CB-512: the transcript's last conversation row is the interrupted row and newer than the record; interrupt.tail says when, where last_row is the last message row), and what the typer would return. typer_calls and keys are what the desk then does. A refresh sequence's `desk` lists what the desk does at each event.",
  "inputs": {
   "desktop_id": "dsk_5f3c9a0e1b7d2468",
   "phone_id": "ph_a1b2c3d4e5f60718",
@@ -112,6 +112,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -135,6 +136,7 @@
      "desk_hosted": false,
      "route": "kitty",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -158,6 +160,7 @@
      "desk_hosted": false,
      "route": "wezterm",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -181,6 +184,7 @@
      "desk_hosted": false,
      "route": "iterm2",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -204,6 +208,7 @@
      "desk_hosted": false,
      "route": "windows_console",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -227,6 +232,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -250,6 +256,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -273,6 +280,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "unreadable"
      },
@@ -296,6 +304,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -317,6 +326,7 @@
      "desk_hosted": false,
      "route": "terminal_app",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -338,6 +348,7 @@
      "desk_hosted": false,
      "route": "none",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -359,6 +370,7 @@
      "desk_hosted": true,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -380,6 +392,7 @@
      "desk_hosted": false,
      "route": "none",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -401,6 +414,7 @@
      "desk_hosted": false,
      "route": "terminal_app",
      "state": "idle",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -422,6 +436,7 @@
      "desk_hosted": false,
      "route": "none",
      "state": "waiting",
+     "tail_interrupted": false,
      "screen": {
       "kind": "dialog",
       "title": "Bash command"
@@ -444,6 +459,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "idle",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -465,6 +481,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "waiting",
+     "tail_interrupted": false,
      "screen": {
       "kind": "dialog",
       "title": "Bash command"
@@ -487,6 +504,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "waiting",
+     "tail_interrupted": false,
      "screen": {
       "kind": "unreadable"
      },
@@ -508,6 +526,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "dialog",
       "title": "Bash command"
@@ -530,6 +549,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "dialog",
       "title": "Bash command: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
@@ -552,6 +572,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -576,6 +597,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -600,6 +622,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -626,6 +649,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -652,6 +676,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "idle",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -676,6 +701,7 @@
      "desk_hosted": false,
      "route": "tmux",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "dialog",
       "title": "Edit file"
@@ -701,6 +727,7 @@
      "desk_hosted": false,
      "route": "kitty",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -725,6 +752,7 @@
      "desk_hosted": false,
      "route": "windows_console",
      "state": "generating",
+     "tail_interrupted": false,
      "screen": {
       "kind": "other"
      },
@@ -739,6 +767,194 @@
     "keys": [
      "Escape"
     ]
+   },
+   {
+    "name": "an-interrupted-tail-is-not-running-a-turn",
+    "ref": "01JCE0INTERRUPT00000000029",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "tail_interrupted": true,
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000029\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It isn't running a turn.\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "an-interrupted-tail-on-a-route-with-no-reader",
+    "ref": "01JCE0INTERRUPT00000000030",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "windows_console",
+     "state": "generating",
+     "tail_interrupted": true,
+     "screen": {
+      "kind": "unreadable"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000030\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It isn't running a turn.\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "an-interrupted-tail-wins-over-a-dialog",
+    "ref": "01JCE0INTERRUPT00000000031",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "tail_interrupted": true,
+     "screen": {
+      "kind": "dialog",
+      "title": "Rewind"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000031\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It isn't running a turn.\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "an-interrupted-tail-wins-over-the-repeat",
+    "ref": "01JCE0INTERRUPT00000000032",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "generating",
+     "tail_interrupted": true,
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": {
+      "age": 1,
+      "record_changed": false
+     },
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000032\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It isn't running a turn.\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "untypeable-wins-over-an-interrupted-tail",
+    "ref": "01JCE0INTERRUPT00000000033",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "terminal_app",
+     "state": "generating",
+     "tail_interrupted": true,
+     "screen": {
+      "kind": "other"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000033\",\"code\":\"untypeable\",\"session_id\":\"0f6c4f2a\"}",
+    "typer_calls": 0,
+    "keys": []
+   },
+   {
+    "name": "waiting-wins-over-an-interrupted-tail",
+    "ref": "01JCE0INTERRUPT00000000034",
+    "frame": "{\"t\":\"interrupt\",\"session_id\":\"0f6c4f2a\"}",
+    "model": {
+     "row": "claude",
+     "desk_hosted": false,
+     "route": "tmux",
+     "state": "waiting",
+     "tail_interrupted": true,
+     "screen": {
+      "kind": "dialog",
+      "title": "Bash command"
+     },
+     "last_press": null,
+     "typer": {
+      "ok": true
+     }
+    },
+    "reply": "{\"t\":\"err\",\"ref\":\"01JCE0INTERRUPT00000000034\",\"code\":\"not_generating\",\"session_id\":\"0f6c4f2a\",\"why\":\"It is waiting on a prompt. Answer the prompt instead.\"}",
+    "typer_calls": 0,
+    "keys": []
+   }
+  ],
+  "tail": [
+   {
+    "name": "an-interrupted-row-newer-than-the-record",
+    "last_row": "interrupted",
+    "row_at": 1794111800,
+    "record_at": 1794111790,
+    "tail_interrupted": true
+   },
+   {
+    "name": "an-interrupted-row-one-second-newer",
+    "last_row": "interrupted",
+    "row_at": 1794111791,
+    "record_at": 1794111790,
+    "tail_interrupted": true
+   },
+   {
+    "name": "an-interrupted-row-exactly-as-old-as-the-record",
+    "last_row": "interrupted",
+    "row_at": 1794111790,
+    "record_at": 1794111790,
+    "tail_interrupted": false
+   },
+   {
+    "name": "an-interrupted-row-older-than-the-record-a-new-turn-began",
+    "last_row": "interrupted",
+    "row_at": 1794111780,
+    "record_at": 1794111790,
+    "tail_interrupted": false
+   },
+   {
+    "name": "an-ordinary-last-row",
+    "last_row": "other",
+    "row_at": 1794111800,
+    "record_at": 1794111790,
+    "tail_interrupted": false
+   },
+   {
+    "name": "an-interrupted-row-followed-by-a-later-row",
+    "last_row": "other",
+    "row_at": 1794111805,
+    "record_at": 1794111790,
+    "tail_interrupted": false
+   },
+   {
+    "name": "no-transcript",
+    "last_row": "none",
+    "row_at": null,
+    "record_at": 1794111790,
+    "tail_interrupted": false
    }
   ],
   "cut": [

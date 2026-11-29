@@ -28,7 +28,11 @@ namespace Orbweaver
         InterruptScreen Screen,
         string? DialogTitle,
         TimeSpan? SincePress,
-        bool RecordChanged);
+        bool RecordChanged,
+        // CB-512 (frames-v19 AMENDED): the session's transcript ends with the interrupted row, at least a second newer than
+        // the record's last write (TranscriptInterrupt.Ended). Claude Code fires no hook on an interrupt, so the record can
+        // still say `generating` for a turn that is over.
+        bool TailInterrupted = false);
 
     // Null Code: press Escape. Otherwise the refusal, with the desk's own sentence for not_generating.
     internal readonly record struct InterruptVerdict(string? Code, string? Why)
@@ -74,6 +78,11 @@ namespace Orbweaver
             var state = RelayRoster.MapState(f.State);
             if (state == RelayRoster.Waiting) return new(NotGenerating, WaitingWhy);
             if (state != RelayRoster.Generating) return new(NotGenerating, IdleWhy);
+
+            // The record says generating but the transcript says the turn was interrupted: an Escape now would land on an
+            // idle prompt, where Claude Code opens its rewind list. The idle case, with the idle sentence, before the
+            // dialog and repeat rules, on every route and for any interrupt, not only a repeat.
+            if (f.TailInterrupted) return new(NotGenerating, IdleWhy);
 
             if (f.Screen == InterruptScreen.Dialog) return new(NotGenerating, DialogWhy(f.DialogTitle));
 

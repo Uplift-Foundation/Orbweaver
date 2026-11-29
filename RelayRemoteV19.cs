@@ -82,16 +82,14 @@ namespace Orbweaver
                 PaperclipRow: status is null && Listed(r.SessionId),
                 DeskHosted: status?.IsDesktopHosted == true,
                 Route: route,
-                // A turn the transcript says ended counts as idle HERE, in the state check that follows `untypeable`, so an
-                // Escape is never pressed into an idle prompt (Claude Code opens its rewind list). It is the contract's idle
-                // case ("It isn't running a turn."), not the 5 s repeat case.
-                State: status is not null && status.State == RelayRoster.Generating && seams?.TurnEnded?.Invoke(status) == true
-                    ? RelayRoster.Idle
-                    : status?.State ?? "",
+                State: status?.State ?? "",
                 Screen: InterruptScreen.Unreadable,
                 DialogTitle: null,
                 SincePress: null,
-                RecordChanged: false);
+                RecordChanged: false,
+                // Asked only for a record that says generating (nothing else has its transcript opened), and at the moment of
+                // the press with a bounded tail read of that one transcript, so the answer does not wait on a roster scan.
+                TailInterrupted: status is not null && status.State == RelayRoster.Generating && seams?.TurnEnded?.Invoke(status) == true);
 
             // Everything the screen and the clock cannot change: no pane is read for a session that will not be
             // pressed into.

@@ -55,7 +55,8 @@ public class RelayV19VectorTests
             Screen: kind switch { "dialog" => InterruptScreen.Dialog, "other" => InterruptScreen.Other, _ => InterruptScreen.Unreadable },
             DialogTitle: kind == "dialog" ? Str(screen, "title") : null,
             SincePress: press.ValueKind == JsonValueKind.Object ? TimeSpan.FromSeconds(press.GetProperty("age").GetInt32()) : null,
-            RecordChanged: press.ValueKind == JsonValueKind.Object && press.GetProperty("record_changed").GetBoolean());
+            RecordChanged: press.ValueKind == JsonValueKind.Object && press.GetProperty("record_changed").GetBoolean(),
+            TailInterrupted: model.TryGetProperty("tail_interrupted", out var tail) && tail.ValueKind == JsonValueKind.True);
     }
 
     private static IEnumerable<JsonElement> Cases => V.GetProperty("interrupt").GetProperty("cases").EnumerateArray();
@@ -75,7 +76,7 @@ public class RelayV19VectorTests
     [Fact]
     public void The_vectors_carry_the_cases_this_file_replays_and_a_resync_has_to_be_read()
     {
-        Assert.Equal(28, Cases.Count());
+        Assert.Equal(34, Cases.Count());   // CB-512 appended six (the interrupted tail)
         Assert.Equal(9, V.GetProperty("interrupt").GetProperty("shape").GetArrayLength());
         Assert.Equal(9, V.GetProperty("refresh").GetProperty("sequences").GetArrayLength());
         Assert.Equal(28, V.GetProperty("sealed").GetProperty("boxes").GetArrayLength());
@@ -202,6 +203,7 @@ public class RelayV19VectorTests
         public bool TyperOk = true;
         public string? TyperWhy;
         public bool? PaneHolds;
+        public bool TurnEnded;                // CB-512: the transcript says the turn ended (the model's tail_interrupted)
         public int Presses;
         public readonly List<string> Keys = [];
         public int ScreenAsks;
@@ -225,7 +227,8 @@ public class RelayV19VectorTests
                         if (OnPress is not null) await OnPress();
                         return new RelayRemote.InterruptPress(TyperOk, look, TyperWhy);
                     },
-                    _ => PaneHolds ?? true)
+                    _ => PaneHolds ?? true,
+                    _ => TurnEnded)
                 : null;
             Build();
         }
@@ -280,6 +283,7 @@ public class RelayV19VectorTests
             Screen = Str(m.GetProperty("screen"), "kind") == "unreadable" ? null : Working,
             TyperOk = m.GetProperty("typer").GetProperty("ok").GetBoolean(),
             TyperWhy = Opt(m.GetProperty("typer"), "why"),
+            TurnEnded = m.TryGetProperty("tail_interrupted", out var tail) && tail.ValueKind == JsonValueKind.True,
         };
         var row = Opt(m, "row");
         var frame = JsonDocument.Parse(Str(c, "frame")).RootElement;
@@ -295,7 +299,10 @@ public class RelayV19VectorTests
         {
             // An earlier press into this session, over a generating record and a screen with no dialog.
             Scan("generating");
+            var tailFact = d.TurnEnded;
+            d.TurnEnded = false;                                   // the earlier press went in over a running turn
             await d.Interrupt1("01JCE0INTERRUPT00000000999", sid);
+            d.TurnEnded = tailFact;
             Assert.Equal(1, d.Presses);
             d.Now += TimeSpan.FromSeconds(press.GetProperty("age").GetInt32());
             if (press.GetProperty("record_changed").GetBoolean()) Scan("idle");   // a new turn came and went
@@ -345,6 +352,39 @@ public class RelayV19VectorTests
             Assert.Equal(Str(row, "why"), RunFrames.Clean(sentence, InterruptFrames.MaxReason));
             Assert.Equal(Str(row, "why"), InterruptFrames.DialogWhy(sentence[InterruptFrames.DialogPrefix.Length..]));
             Assert.True(Str(row, "why").Length <= 200);
+        }
+    }
+
+    // frames-v19 interrupt.tail: when the fact "the tail is the interrupted row and newer than the record" is true. Replayed through
+    // the real reader over transcript lines built from each row's own times, so the one-second rule and "equal is not newer" are
+    // the contract's, not mine.
+    [Fact]
+    public void Every_tail_row_is_decided_by_the_real_transcript_reader_as_the_contract_decides_it()
+    {
+        var table = V.GetProperty("interrupt").GetProperty("tail").EnumerateArray().ToList();
+        Assert.Equal(7, table.Count);
+        foreach (var row in table)
+        {
+            var record = DateTimeOffset.FromUnixTimeSeconds(row.GetProperty("record_at").GetInt64()).UtcDateTime;
+            var lines = new List<string>();
+            var at = row.GetProperty("row_at");
+            string Stamp(long s) => DateTimeOffset.FromUnixTimeSeconds(s).UtcDateTime.ToString("O");
+            switch (Str(row, "last_row"))
+            {
+                case "interrupted":
+                    lines.Add($$"""{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"timestamp":"{{Stamp(at.GetInt64())}}"}""");
+                    lines.Add("""{"type":"last-prompt","lastPrompt":"x"}""");       // bookkeeping after it never counts
+                    break;
+                case "other":
+                    // "followed by a later row": the interrupted row, then an ordinary one newer still.
+                    if (Str(row, "name").Contains("followed"))
+                        lines.Add($$"""{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"timestamp":"{{Stamp(at.GetInt64() - 5)}}"}""");
+                    lines.Add($$"""{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"x"}]},"timestamp":"{{Stamp(at.GetInt64())}}"}""");
+                    break;
+                default:    // "none": no transcript at all
+                    break;
+            }
+            Assert.True(row.GetProperty("tail_interrupted").GetBoolean() == TranscriptInterrupt.Ended(lines, record), Str(row, "name"));
         }
     }
 

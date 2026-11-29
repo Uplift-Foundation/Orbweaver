@@ -34,12 +34,15 @@ namespace Orbweaver
         // rows, so the interrupted row is within the last few kilobytes; 64 KB leaves room for several larger rows.
         internal const int TailBytes = 64 * 1024;
 
+        // frames-v19 interrupt.tail: the interrupted row must be at least this much newer than the record's last write.
+        internal static readonly TimeSpan NewerBy = TimeSpan.FromSeconds(1);
+
         // The message-bearing row types. Everything else (`attachment`, `api-request`, the bookkeeping rows above) is
         // not the conversation moving and is skipped, which is what lets "the last row" mean the last MESSAGE row.
         private static bool IsMessageRow(string? type) => type is "user" or "assistant" or "system";
 
-        // True exactly when the NEWEST message row is the interrupted user row AND it is newer than the hook's last
-        // write. Both halves matter:
+        // True exactly when the NEWEST message row is the interrupted user row AND it is at least a second newer than the
+        // hook's last write. Both halves matter:
         //
         //  - Newer than the hook write. A new turn writes `generating` (UserPromptSubmit), so an interrupted row older
         //    than that write belongs to a previous turn and the session is generating again.
@@ -56,7 +59,8 @@ namespace Orbweaver
             for (var i = lines.Count - 1; i >= 0; i--)
             {
                 if (!TryMessageRow(lines[i], out var isInterrupt, out var at)) continue;
-                return isInterrupt && at is { } t && t > hookWrittenUtc;
+                // At least a second newer than the record's last write, as frames-v19 words it: equal is not newer.
+                return isInterrupt && at is { } t && t - hookWrittenUtc >= NewerBy;
             }
             return false;
         }
