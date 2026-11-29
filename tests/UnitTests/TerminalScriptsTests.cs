@@ -17,6 +17,51 @@ namespace Orbweaver.Tests
     // the clauses that were bought with real bug reports.
     public class TerminalScriptsTests
     {
+        // --- CB-521: New Chat with no attached client goes onto the desk's server ---
+
+        [Theory]
+        [InlineData(false, false, "BareTerminal")]
+        [InlineData(false, true, "BareTerminal")]
+        [InlineData(true, true, "OwnTmuxWindow")]
+        [InlineData(true, false, "DeskServerAttached")]
+        public void NewChatRouteFollowsTmuxAndTheAttachedClient(bool tmux, bool attached, string expected)
+        {
+            Assert.Equal(expected, TerminalScripts.NewChatRouteFor(tmux, attached).ToString());
+        }
+
+        [Fact]
+        public void TheDeskAttachSelectsTheNewWindowThenAttachesToTheDesksSessionWithTmuxUnset()
+        {
+            var command = TerminalScripts.DeskAttachCommand("/opt/homebrew/bin/tmux", DeskTmuxPane.For("/tmp/tmux-501/orbweaver", "%7"));
+
+            Assert.Equal(
+                "'/opt/homebrew/bin/tmux' '-L' 'orbweaver' 'select-window' '-t' '%7' >/dev/null 2>&1; "
+                + "unset TMUX; exec '/opt/homebrew/bin/tmux' '-L' 'orbweaver' 'attach' '-t' '=orbweaver'",
+                command);
+        }
+
+        // The same RunScriptFor every terminal launch goes through (CB-80's iTerm Automation
+        // reasoning) carries the attach, cd guard first, for both scriptable terminals.
+        [Theory]
+        [InlineData("/Applications/iTerm.app")]
+        [InlineData("/System/Applications/Utilities/Terminal.app")]
+        public void TheDeskAttachRunsThroughTheUsualTerminalScript(string app)
+        {
+            var attach = TerminalScripts.DeskAttachCommand("/opt/homebrew/bin/tmux", "%2");
+            var script = TerminalScripts.RunScriptFor(app, "/Users/u/proj", attach, "/bin/zsh");
+
+            Assert.NotNull(script);
+            Assert.Contains("cd -- ", script);
+            Assert.Contains("unset TMUX; exec", script);
+            Assert.Contains("orbweaver", script);
+        }
+
+        [Fact]
+        public void TheDeskAttachAcceptsAPlainPaneIdToo()
+        {
+            Assert.Contains("'select-window' '-t' '%3'", TerminalScripts.DeskAttachCommand("tmux", "%3"));
+        }
+
         // --- TmuxProcessArgs: tmux -u (CB-335) ---
 
         [Theory]

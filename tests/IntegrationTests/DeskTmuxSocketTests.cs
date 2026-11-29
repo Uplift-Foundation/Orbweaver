@@ -112,6 +112,33 @@ public class DeskTmuxSocketTests : IDisposable
         Assert.Equal("anchor", Run(tmux, "list-sessions", "-F", "#{session_name}").Out.Trim());
     }
 
+    // CB-521: the command a terminal runs to show a new chat on the desk's server. The attach
+    // itself needs a tty, so the select-window half is run for real and the whole is
+    // syntax-checked; what the attach targets is pinned in the unit tests.
+    [Fact]
+    public void The_desk_attach_command_selects_the_new_chat_window_on_the_desks_server_only()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+
+        Assert.Equal(0, Run(tmux, "-f", "/dev/null", "new-session", "-d", "-s", "anchor", "sleep 60").Code);
+        var first = DeskTmuxPane.FromTmuxOutput(Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60")).Out)!;
+        var second = DeskTmuxPane.FromTmuxOutput(Run(tmux, TerminalScripts.TmuxDetachedArgs(true, _tmp, "sleep 60")).Out)!;
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+
+        string Active() => Run(tmux, "-L", "orbweaver", "list-windows", "-t", "=orbweaver", "-f", "#{window_active}", "-F", "#{pane_id}").Out.Trim();
+        Assert.Equal(DeskTmuxPane.Split(second).Pane, Active());   // new-window leaves the newest current
+
+        var command = TerminalScripts.DeskAttachCommand(tmux, first);
+        Assert.Equal(0, Run("/bin/sh", "-n", "-c", command).Code);
+
+        var select = command[..command.IndexOf("; unset TMUX", StringComparison.Ordinal)];
+        Assert.Equal(0, Run("/bin/sh", "-c", select).Code);
+        Assert.Equal(DeskTmuxPane.Split(first).Pane, Active());
+        // The default server's session was never touched.
+        Assert.Equal("anchor", Run(tmux, "list-sessions", "-F", "#{session_name}").Out.Trim());
+    }
+
     private string PaneIds(string tmux, params string[] server) =>
         string.Join(",", Run(tmux, [.. server, "list-panes", "-a", "-F", "#{pane_id}"]).Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
 
