@@ -47,21 +47,23 @@ public class MuseSignInScreenshots : IDisposable
 
     private sealed class EmptyStore : IMuseCookieStore
     {
-        public MuseSignIn? Load() => null;
-        public MuseSaveOutcome Save(MuseSignIn c) => MuseSaveOutcome.Saved;
-        public void Clear() { }
+        public MuseSignIn? Value;
+        public MuseSignIn? Load() => Value;
+        public MuseSaveOutcome Save(MuseSignIn c) { Value = c; return MuseSaveOutcome.Saved; }
+        public void Clear() => Value = null;
     }
 
     private readonly bool _enabled = OrbweaverSettings.MuseEnabled;
     private readonly Func<IMuseCookieStore> _store = SessionManager.MuseStoreFactory;
     private readonly Func<Action, MuseSignInController> _factory = SettingsWindow.MuseSignInFactory;
     private readonly FakeHttp _http = new();
+    private readonly EmptyStore _fake = new();
 
     public MuseSignInScreenshots()
     {
         OrbweaverSettings.MuseEnabled = true;
-        SessionManager.MuseStoreFactory = () => new EmptyStore();
-        SettingsWindow.MuseSignInFactory = onSignedIn => new MuseSignInController(_http, new EmptyStore(), () => DateTime.UtcNow,
+        SessionManager.MuseStoreFactory = () => _fake;
+        SettingsWindow.MuseSignInFactory = onSignedIn => new MuseSignInController(_http, _fake, () => DateTime.UtcNow,
             onSignedIn, post: a => Dispatcher.UIThread.Post(a));
         MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty);
     }
@@ -143,5 +145,32 @@ public class MuseSignInScreenshots : IDisposable
         Named<TextBox>(w, SettingsWindow.MuseContactName).Text = "not-an-email";
         await w.OnMuseSendCodeAsync();
         Capture(w, "settings-muse-signin-invalid-contact.png");
+    }
+
+    [AvaloniaFact]
+    public void SignedIn_FoldsTheFlowAway_UntilSignInAgainIsOpened()
+    {
+        _fake.Value = new MuseSignIn("synthetic-value-not-real", DateTime.UtcNow.AddDays(23), "email code", DateTime.UtcNow);
+        var w = Open();
+        // In a real window, after its own filter pass: the status line and a folded disclosure, no email box.
+        Assert.False(Shown(Named<TextBox>(w, SettingsWindow.MuseContactName)));
+        Assert.False(Shown(Named<Button>(w, SettingsWindow.MuseSendCodeName)));
+        Capture(w, "settings-muse-signin-signed-in-folded.png");
+
+        var header = Named<ToggleButton>(w, SettingsWindow.MuseSignInAgainName);
+        header.IsChecked = true;
+        header.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        Assert.True(Shown(Named<TextBox>(w, SettingsWindow.MuseContactName)));
+        Capture(w, "settings-muse-signin-again-open.png");
+    }
+
+    [AvaloniaFact]
+    public void SignedOutAfterSignOut_ShowsTheFlowOpenAgain()
+    {
+        _fake.Value = new MuseSignIn("synthetic-value-not-real", DateTime.UtcNow.AddDays(23), "email code", DateTime.UtcNow);
+        var w = Open();
+        Assert.False(Shown(Named<TextBox>(w, SettingsWindow.MuseContactName)));
+        w.OnMuseSignOut();
+        Assert.True(Shown(Named<TextBox>(w, SettingsWindow.MuseContactName)));
     }
 }

@@ -25,6 +25,7 @@ namespace Orbweaver
         internal const string MuseCodeName = "Muse sign-in code";
         internal const string MuseSignInName = "Sign in to Muse";
         internal const string MuseResendName = "Resend Muse sign-in code";
+        internal const string MuseSignInAgainName = "Sign in again";
         internal const string MuseOtherWaysName = "Other ways to sign in";
         internal const string MusePasteName = "Muse sign-in to paste";
         internal const string MuseImportPasteName = "Import pasted Muse sign-in";
@@ -46,6 +47,7 @@ namespace Orbweaver
         private string _museCode = "";
         private string _musePaste = "";
         private bool _museOtherOpen;
+        private bool _museAgainOpen;
 
         internal string? MuseSignInStatusText => _museSignInStatus?.Text;
 
@@ -66,9 +68,13 @@ namespace Orbweaver
         }
 
         // "Signed in, expires 27 Dec" / "Not signed in".
-        internal static string MuseSignInSummary(MuseSignIn? signIn) => signIn switch
+        internal static bool MuseSignInExpired(MuseSignInInfo info, DateTime nowUtc) =>
+            info.ExpiresUtc is { } e && e <= nowUtc;
+
+        internal static string MuseSignInSummary(MuseSignInInfo? signIn, DateTime nowUtc) => signIn switch
         {
             null => "Not signed in to Muse.",
+            { } s when MuseSignInExpired(s, nowUtc) => "Muse sign-in expired. Sign in again.",
             { ExpiresUtc: { } e } => "Signed in to Muse until " + e.ToLocalTime().ToString("d MMM yyyy") + ".",
             _ => "Signed in to Muse (expiry unknown).",
         };
@@ -85,12 +91,38 @@ namespace Orbweaver
 
         // `withSummary` false leaves out the first row, the "Signed in until..." note: the
         // Muse group's own status line says the same with the link state.
+        //
+        // Signed out, the code flow and the paste and file rows are shown straight away.
+        // Signed in they are not needed, so they sit under a collapsed "Sign in again".
         internal Control[] MuseSignInRows(bool withSummary = true)
         {
             var c = MuseSignIn();
             var rows = new List<Control>();
-            if (withSummary) rows.Add(NoteRow(Note(MuseSignInSummary(c.Store.Load()))));
+            var info = c.Store.Peek();
+            // A sign-in that has run out, or that muse.ai has refused, needs signing in
+            // again exactly as no sign-in does, so the flow is shown, not folded away.
+            var signedIn = info is not null && !MuseSignInExpired(info, c.Now)
+                && MuseSessions.Snapshot().Link != MuseLinkState.SignInExpired;
+            if (withSummary) rows.Add(NoteRow(Note(MuseSignInSummary(info, c.Now))));
+            var flow = MuseFlowRows(c);
+            if (!signedIn)
+            {
+                _museAgainOpen = false;     // back after Sign out: the flow is open, and "again" starts closed
+                rows.AddRange(flow);
+            }
+            else
+            {
+                var inner = new StackPanel { Children = { } };
+                foreach (var r in flow) inner.Children.Add(r);
+                rows.Add(MuseDisclosureRow(MuseSignInAgainName, inner, _museAgainOpen, new Thickness(0),
+                    open => _museAgainOpen = open));
+            }
+            return rows.ToArray();
+        }
 
+        private List<Control> MuseFlowRows(MuseSignInController c)
+        {
+            var rows = new List<Control>();
             var contact = new TextBox { Text = _museContact, Watermark = "you@example.com or phone", Width = 240, IsEnabled = !c.Busy };
             AutomationProperties.SetName(contact, MuseContactName);
             contact.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) _museContact = contact.Text ?? ""; };
@@ -130,32 +162,54 @@ namespace Orbweaver
                 }));
             }
 
-            _museSignInStatus = Note(c.Status);
-            _museSignInStatus.Name = MuseStatusName;
-            rows.Add(NoteRow(_museSignInStatus));
+            // No empty row: a status line with nothing to say would leave a blank gap.
+            _museSignInStatus = null;
+            if (c.Status.Length > 0)
+            {
+                _museSignInStatus = Note(c.Status);
+                _museSignInStatus.Name = MuseStatusName;
+                rows.Add(NoteRow(_museSignInStatus));
+            }
 
             rows.AddRange(MuseOtherWaysRows(c));
-            return rows.ToArray();
+            return rows;
         }
 
-        // One row holds the whole disclosure. The rows of a card are shown and hidden by
-        // the settings filter every time the window builds (it sets IsVisible on each),
-        // so hiding rows of our own would be undone at once; an inner panel is not touched.
-        private IEnumerable<Control> MuseOtherWaysRows(MuseSignInController c)
+        // A disclosure that survives the settings filter. The rows of a card are shown and
+        // hidden by that filter every time the window builds (it sets IsVisible on each), so
+        // hiding rows of our own is undone at once; a panel inside one row is not touched.
+        private static Control MuseDisclosureRow(string title, Control inner, bool open, Thickness innerMargin,
+            Action<bool> remember)
         {
-            var title = new TextBlock { FontSize = 12, Opacity = 0.85 };
-            void Label(bool open) => title.Text = (open ? "\u25BE " : "\u25B8 ") + MuseOtherWaysName;
-            Label(_museOtherOpen);
+            var label = new TextBlock { FontSize = 12, Opacity = 0.85 };
+            void Label(bool o) => label.Text = (o ? "\u25BE " : "\u25B8 ") + title;
+            Label(open);
             var header = new Avalonia.Controls.Primitives.ToggleButton
             {
                 Classes = { "settings-disclosure" },
                 Cursor = new Cursor(StandardCursorType.Hand),
                 HorizontalContentAlignment = HorizontalAlignment.Left,
-                IsChecked = _museOtherOpen,
-                Content = title,
+                Margin = new Thickness(14, 10),
+                IsChecked = open,
+                Content = label,
             };
-            AutomationProperties.SetName(header, MuseOtherWaysName);
+            AutomationProperties.SetName(header, title);
+            inner.IsVisible = open;
+            inner.Margin = innerMargin;
+            header.Click += (_, _) =>
+            {
+                var o = header.IsChecked == true;
+                remember(o);
+                inner.IsVisible = o;
+                Label(o);
+            };
+            var row = new SettingsRow { IsCardChrome = true };
+            row.Children.Add(new StackPanel { Children = { header, inner } });
+            return row;
+        }
 
+        private IEnumerable<Control> MuseOtherWaysRows(MuseSignInController c)
+        {
             var paste = new TextBox
             {
                 Text = _musePaste, Watermark = "hatch_sess value, cookie line, or cookies.txt contents",
@@ -173,8 +227,6 @@ namespace Orbweaver
             var inner = new StackPanel
             {
                 Spacing = 8,
-                Margin = new Thickness(0, 8, 0, 0),
-                IsVisible = _museOtherOpen,
                 Children =
                 {
                     Note(MuseCookieSources.PasteHint),
@@ -182,13 +234,14 @@ namespace Orbweaver
                     new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { importPaste, file } },
                 },
             };
-            header.Click += (_, _) =>
-            {
-                _museOtherOpen = header.IsChecked == true;
-                inner.IsVisible = _museOtherOpen;
-                Label(_museOtherOpen);
-            };
-            yield return NoteRow(new StackPanel { Children = { header, inner } });
+            yield return MuseDisclosureRow(MuseOtherWaysName, inner, _museOtherOpen, new Thickness(14, 0, 14, 10),
+                open => _museOtherOpen = open);
+        }
+
+        // A sign-in that has just worked has nothing more to ask: close "Sign in again".
+        private void CollapseAgainIfSignedIn()
+        {
+            if (MuseSignIn().Status == "Signed in.") _museAgainOpen = false;
         }
 
         internal async Task OnMuseSendCodeAsync()
@@ -208,6 +261,7 @@ namespace Orbweaver
             var code = _museCode;
             _museCode = "";                 // never kept past the click
             await MuseSignIn().ConfirmAsync(code, CancellationToken.None);
+            CollapseAgainIfSignedIn();
             Rebuild();
         }
 
@@ -216,6 +270,7 @@ namespace Orbweaver
             var text = _musePaste;
             _musePaste = "";
             await MuseSignIn().ImportPasteAsync(text, CancellationToken.None);
+            CollapseAgainIfSignedIn();
             Rebuild();
         }
 
@@ -224,6 +279,7 @@ namespace Orbweaver
             var path = await MuseFilePicker(owner);
             if (path is null) return;       // cancelled: nothing to say
             await MuseSignIn().ImportFileAsync(path, CancellationToken.None);
+            CollapseAgainIfSignedIn();
             Rebuild();
         }
 

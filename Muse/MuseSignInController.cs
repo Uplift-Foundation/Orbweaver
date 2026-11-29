@@ -29,6 +29,7 @@ namespace Orbweaver
         private MuseSignInFlow? _flow;
 
         internal IMuseCookieStore Store => _store;
+        internal DateTime Now => _utcNow();
 
         public bool CodeRequested { get; private set; }
         public bool Busy { get; private set; }

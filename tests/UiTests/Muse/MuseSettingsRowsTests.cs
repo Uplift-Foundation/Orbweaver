@@ -101,6 +101,8 @@ public class MuseSettingsRowsTests : IDisposable
     private static void Enter(TextBox b, string text) => b.Text = text;
 
     // The paste box is shown when it and every panel around it are.
+    private static bool Shown(Control c) => c.IsVisible && c.GetLogicalAncestors().OfType<Control>().All(a => a.IsVisible);
+
     private static bool PasteRowVisible(Control[] rows)
     {
         var box = Named<TextBox>(rows, SettingsWindow.MusePasteName);
@@ -126,6 +128,90 @@ public class MuseSettingsRowsTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void SignedOut_NoStatusRowIsBuilt_SoNoBlankGapIsLeft()
+    {
+        var rows = Rows(NewWindow());
+        Assert.DoesNotContain(rows, r => r.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Name == SettingsWindow.MuseStatusName));
+    }
+
+    [AvaloniaFact]
+    public void SignedIn_OnlyTheSummaryAndACollapsedSignInAgainShow()
+    {
+        _store.Value = new MuseSignIn(Value, Now.AddDays(23), "email code", Now);
+        var rows = Rows(NewWindow());
+        Assert.Equal(2, rows.Length);                         // the summary, and the one disclosure row
+        Assert.True(rows[1].GetLogicalDescendants().OfType<ToggleButton>().Any(b => AutomationProperties.GetName(b) == SettingsWindow.MuseSignInAgainName));
+        Assert.False(Shown(Named<TextBox>(rows, SettingsWindow.MuseContactName)));
+        Assert.False(Shown(Named<Button>(rows, SettingsWindow.MuseSendCodeName)));
+        Assert.False(Shown(Named<TextBox>(rows, SettingsWindow.MusePasteName)));
+    }
+
+    [Fact]
+    public void Summary_Expired() =>
+        Assert.Equal("Muse sign-in expired. Sign in again.",
+            SettingsWindow.MuseSignInSummary(new MuseSignInInfo(Now.AddDays(-1), Now.AddDays(-31), "paste"), Now));
+
+    [AvaloniaFact]
+    public void AnExpiredSignIn_ShowsTheFlowOpen_NotFoldedAway()
+    {
+        _store.Value = new MuseSignIn(Value, Now.AddDays(-1), "email code", Now.AddDays(-31));
+        var rows = Rows(NewWindow());
+        Assert.False(Has(rows, SettingsWindow.MuseSignInAgainName));
+        Assert.True(Shown(Named<TextBox>(rows, SettingsWindow.MuseContactName)));
+        Assert.Contains("Muse sign-in expired. Sign in again.", Text(rows));
+    }
+
+    [AvaloniaFact]
+    public void ASignInMuseRefused_ShowsTheFlowOpen_EvenWithDaysLeft()
+    {
+        _store.Value = new MuseSignIn(Value, Now.AddDays(10), "paste", Now);
+        MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty with { Link = MuseLinkState.SignInExpired });
+        try
+        {
+            var rows = Rows(NewWindow());
+            Assert.False(Has(rows, SettingsWindow.MuseSignInAgainName));
+            Assert.True(Shown(Named<TextBox>(rows, SettingsWindow.MuseContactName)));
+        }
+        finally { MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty); }
+    }
+
+    [AvaloniaFact]
+    public void SignInAgain_OpensTheFlow_AndStaysOpenAcrossARebuild_AndComesBackOpenAfterSignOut()
+    {
+        _store.Value = new MuseSignIn(Value, Now.AddDays(23), "email code", Now);
+        var w = NewWindow();
+        var rows = Rows(w);
+        var header = Named<ToggleButton>(rows, SettingsWindow.MuseSignInAgainName);
+        header.IsChecked = true;
+        header.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.True(Shown(Named<TextBox>(rows, SettingsWindow.MuseContactName)));
+        Assert.True(Shown(Named<Button>(rows, SettingsWindow.MuseSendCodeName)));
+        Assert.False(Shown(Named<TextBox>(rows, SettingsWindow.MusePasteName)));   // its own disclosure, still shut
+
+        Assert.True(Shown(Named<TextBox>(Rows(w), SettingsWindow.MuseContactName)));
+
+        _store.Value = null;                                   // Sign out
+        var after = Rows(w);
+        Assert.True(Shown(Named<TextBox>(after, SettingsWindow.MuseContactName)));
+        Assert.False(Has(after, SettingsWindow.MuseSignInAgainName));
+        _store.Value = new MuseSignIn(Value, Now.AddDays(23), "email code", Now);
+        Assert.False(Shown(Named<TextBox>(Rows(w), SettingsWindow.MuseContactName)));   // "again" starts closed again
+    }
+
+    [AvaloniaFact]
+    public async Task ASignInThatJustWorked_ClosesSignInAgain()
+    {
+        _store.Value = new MuseSignIn("old-" + Value, Now.AddDays(1), "paste", Now);
+        var w = NewWindow();
+        var header = Named<ToggleButton>(Rows(w), SettingsWindow.MuseSignInAgainName);
+        header.IsChecked = true;
+        header.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Enter(Named<TextBox>(Rows(w), SettingsWindow.MusePasteName), Value);
+        await w.OnMuseImportPasteAsync();
+        Assert.False(Shown(Named<TextBox>(Rows(w), SettingsWindow.MuseContactName)));
+    }
+
+    [AvaloniaFact]
     public void TheSummaryCanBeLeftOut_WithoutLosingAnyControl()
     {
         var w = NewWindow();
@@ -148,10 +234,10 @@ public class MuseSettingsRowsTests : IDisposable
     [Fact]
     public void Summary_EveryShape()
     {
-        Assert.Equal("Not signed in to Muse.", SettingsWindow.MuseSignInSummary(null));
-        Assert.Equal("Signed in to Muse (expiry unknown).", SettingsWindow.MuseSignInSummary(new MuseSignIn("v", null, "paste", Now)));
+        Assert.Equal("Not signed in to Muse.", SettingsWindow.MuseSignInSummary(null, Now));
+        Assert.Equal("Signed in to Muse (expiry unknown).", SettingsWindow.MuseSignInSummary(new MuseSignInInfo(null, Now, "paste"), Now));
         Assert.Matches(@"^Signed in to Muse until \d{1,2} \w{3} 20\d\d\.$",
-            SettingsWindow.MuseSignInSummary(new MuseSignIn("v", Now.AddDays(30), "paste", Now)));
+            SettingsWindow.MuseSignInSummary(new MuseSignInInfo(Now.AddDays(30), Now, "paste"), Now));
     }
 
     // ---- email code ----
@@ -470,7 +556,9 @@ public class MuseSettingsRowsTests : IDisposable
     public async Task ControllerChanges_UpdateTheStatusLine_OnTheUiThread()
     {
         var w = NewWindow();
+        await w.OnMuseSendCodeAsync();                       // nothing typed: a status line now exists
         var rows = Rows(w);
+        Assert.Equal("Enter your email or phone number first.", w.MuseSignInStatusText);
         Enter(Named<TextBox>(rows, SettingsWindow.MuseContactName), "someone@example.org");
         await w.OnMuseSendCodeAsync();
         Dispatcher.UIThread.RunJobs();
