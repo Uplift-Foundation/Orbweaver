@@ -333,6 +333,12 @@ namespace Orbweaver
         [JsonIgnore]
         public DateTime? LastTurnUtc { get; set; }
 
+        // When this session's hook last wrote its status file (CB-512): the file's mtime, set by the scan. It is what a
+        // transcript row has to be newer than to say the turn ended without a hook (TranscriptInterrupt). In memory
+        // only, for the reason Source and Kind are.
+        [JsonIgnore]
+        public DateTime? HookWrittenUtc { get; set; }
+
         // Claude Code's own session record says its TUI is waiting on a dialog
         // (CB-307 addendum): a permission prompt, /permissions, the exit
         // dialog. Read from the record, not the status file, whose hook never
@@ -1266,6 +1272,22 @@ namespace Orbweaver
             status.State = SessionPresence.EffectiveState(status.State, status.RecordWaiting);
         }
 
+        // CB-512: Claude Code fires no hook when a turn is interrupted, so the status file says `generating` until the next
+        // prompt. When the transcript's newest message row is the interrupted row, newer than the hook's last write, the
+        // turn is over and the session is `idle`. In memory only: the file is the hook's record and its next write wins.
+        // Only a session the hook says is generating is asked, so nothing else has its transcript opened. `endedAfter` is
+        // the seam (TranscriptInterrupt.EndedAfter, which does not read a file the hook has written since).
+        internal static void ApplyInterruptEnded(SessionStatus status, DateTime hookWrittenUtc, Func<string?, DateTime, bool> endedAfter)
+        {
+            if (status.Source != SessionSource.ClaudeCode) return;
+            status.HookWrittenUtc = hookWrittenUtc;
+            if (status.State != "generating") return;
+            if (endedAfter(status.TranscriptPath, hookWrittenUtc)) status.State = "idle";
+        }
+
+        // Replaceable so a scan test does not read a transcript from the machine it runs on.
+        internal static Func<string?, DateTime, bool> InterruptEndedSource { get; set; } = TranscriptInterrupt.EndedAfter;
+
         // Which sessions get their transcript's last turn read: Claude Code,
         // with a transcript to read, and not mid-turn. A generating or waiting
         // session is never parked whatever its file says, so its transcript is
@@ -1920,6 +1942,9 @@ namespace Orbweaver
                 ApplyRecordWaiting(
                     status, read.SessionId,
                     recordStatus ?? ((pid, id) => SessionPark.RecordStatus(pid, id)));
+
+                // CB-512: and an interrupted turn the hook never reported, so a peer is not told it is still generating.
+                ApplyInterruptEnded(status, read.Written, InterruptEndedSource);
 
                 // And here too, so a peer asking this machine what it is running
                 // is told the same thing the screen shows. A summariser
@@ -2695,6 +2720,10 @@ namespace Orbweaver
                 // the last-turn read, so a waiting session never has its
                 // transcript opened, and before anything judges liveness.
                 ApplyRecordWaiting(status, sessionId, RecordStatusOf);
+
+                // CB-512: an interrupted turn fires no hook; the transcript's interrupted row, newer than the hook's last
+                // write, ends it. After the transcript repair above so it reads the path the scan believes.
+                ApplyInterruptEnded(status, written, InterruptEndedSource);
 
                 // CB-307: when anyone last spoke in it, for the parked rule. After
                 // the repair above, so it reads the path the rest of the scan

@@ -15,7 +15,11 @@ namespace Orbweaver
         internal sealed record InterruptSeams(
             Func<SessionStatus, TerminalTyping.Route> Route,
             Func<SessionStatus, string, Func<string?, bool>, Task<InterruptPress>> CaptureAndPress,
-            Func<SessionStatus, bool?>? PaneHolds = null);
+            Func<SessionStatus, bool?>? PaneHolds = null,
+            // CB-512: whether the session's transcript says its turn already ended (an interrupt the hook never reported).
+            // Asked at the moment of the press, with a bounded tail read of that one transcript, because the scan's own
+            // derived state is only as fresh as the last scan and a loaded headless desk's scans take tens of seconds.
+            Func<SessionStatus, bool>? TurnEnded = null);
 
         // Whether usage is switched on at all, and "make the next read due now": through whichever side owns the
         // pump (headless before the unlock, the orbs after). A read already in flight serves the request.
@@ -82,7 +86,10 @@ namespace Orbweaver
                 Screen: InterruptScreen.Unreadable,
                 DialogTitle: null,
                 SincePress: null,
-                RecordChanged: false);
+                RecordChanged: false,
+                // Asked only for a record that says generating (nothing else has its transcript opened), and at the moment of
+                // the press with a bounded tail read of that one transcript, so the answer does not wait on a roster scan.
+                TailInterrupted: status is not null && status.State == RelayRoster.Generating && seams?.TurnEnded?.Invoke(status) == true);
 
             // Everything the screen and the clock cannot change: no pane is read for a session that will not be
             // pressed into.

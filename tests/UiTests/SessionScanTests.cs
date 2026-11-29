@@ -4109,4 +4109,47 @@ public class SessionScanTests
         Assert.Equal("idle", manager.StatusFor("dialog")!.State);
         Assert.Equal(OrbPresence.Parked, manager.StatusFor("dialog")!.Presence);
     }
+
+    // ---- CB-512: an interrupted turn fires no hook -------------------------------------------------
+
+    private static string InterruptRows(DateTime interruptedAt) =>
+        string.Join("\n",
+            $$"""{"type":"user","message":{"role":"user","content":"ping"},"timestamp":"{{interruptedAt.AddSeconds(-40):O}}"}""",
+            $$"""{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]},"timestamp":"{{interruptedAt.AddSeconds(-39):O}}"}""",
+            $$"""{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]},"timestamp":"{{interruptedAt:O}}"}""",
+            """{"type":"last-prompt","lastPrompt":"ping"}""") + "\n";
+
+    // A generating Claude Code session over a real scan: the hook's file, a transcript beside it, and what the scan says.
+    private static string InterruptScan(DateTime hookWrote, DateTime interruptedAt, bool withTranscript = true)
+    {
+        using var scratch = new Scratch();
+        OrbweaverSettings.ClaudeCodeEnabled = true;
+        OrbweaverSettings.CodexEnabled = true;
+        var transcript = Path.Combine(scratch.Dir, "t.jsonl");
+        if (withTranscript)
+        {
+            File.WriteAllText(transcript, InterruptRows(interruptedAt));
+            File.SetLastWriteTimeUtc(transcript, interruptedAt.AddSeconds(1));
+        }
+        scratch.Write("s", state: "generating", transcriptPath: transcript, written: hookWrote);
+        var manager = new SessionManager(scratch.Dir);
+        manager.ScanAndUpdate();
+        return manager.StatusFor("s")!.State;
+    }
+
+    [AvaloniaFact]
+    public void AGeneratingClaudeSessionWhoseTranscriptEndsInterruptedReadsIdleAfterTheScan()
+    {
+        var now = DateTime.UtcNow;
+        Assert.Equal("idle", InterruptScan(hookWrote: now.AddSeconds(-45), interruptedAt: now.AddSeconds(-1)));
+    }
+
+    [AvaloniaFact]
+    public void TheControlsStayGeneratingWhenTheHookWroteAfterTheInterruptOrThereIsNoTranscript()
+    {
+        var now = DateTime.UtcNow;
+        // A new prompt wrote `generating` after the old interruption.
+        Assert.Equal("generating", InterruptScan(hookWrote: now, interruptedAt: now.AddSeconds(-30)));
+        Assert.Equal("generating", InterruptScan(hookWrote: now.AddSeconds(-45), interruptedAt: now.AddSeconds(-1), withTranscript: false));
+    }
 }
