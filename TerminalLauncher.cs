@@ -150,7 +150,14 @@ namespace Orbweaver
         {
             var tmux = ResolveTmux();
             if (tmux is null) return (null, TerminalScripts.NoTmuxWhy);
-            if (PlaceInOwnTmuxWindow(command, cwd) is { } pane) return (pane, null);
+            // CB-514: an attached client's server only when that server can reach the login
+            // keychain (AttachedPlacement); a server an ssh login started cannot, and a claude
+            // placed in it is "Not logged in". Anything else goes to the desk's own server.
+            var route = AttachedPlacement.Decide(
+                OperatingSystem.IsMacOS(), AttachedClients(tmux, "").Count > 0,
+                () => AttachedPlacement.Read(
+                    TerminalFocuser.TryRun(tmux, AttachedPlacement.ProbeTimeoutMs, out var probed, AttachedPlacement.ProbeArgs()), probed));
+            if (route == AttachedPlacement.Route.Attached && PlaceInOwnTmuxWindow(command, cwd) is { } pane) return (pane, null);
 
             // CB-514: the desk's own server, so what is decided here does not depend on
             // whatever default server exists (see TerminalScripts.DetachedSession).

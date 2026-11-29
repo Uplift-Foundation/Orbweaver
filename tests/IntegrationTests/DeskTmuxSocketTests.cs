@@ -99,3 +99,69 @@ public class DeskTmuxSocketTests : IDisposable
         Assert.Contains("anchor", onDefault);
     }
 }
+
+// CB-514: the probe the desk runs inside an attached client's server, on real tmux.
+public class AttachedPlacementProbeTests : IDisposable
+{
+    private readonly string _tmp = Path.Combine("/tmp", "cb514p-" + Guid.NewGuid().ToString("N")[..8]);
+
+    public AttachedPlacementProbeTests() => Directory.CreateDirectory(_tmp);
+
+    public void Dispose()
+    {
+        if (Tmux() is { } tmux) Run(tmux, 10_000, "kill-server");
+        try { Directory.Delete(_tmp, recursive: true); } catch { }
+    }
+
+    private static string? Tmux() =>
+        new[] { "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux" }.FirstOrDefault(File.Exists);
+
+    private (bool Ok, string Out) Run(string exe, int timeoutMs, params string[] args)
+    {
+        var psi = new ProcessStartInfo(exe) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.Environment["TMUX_TMPDIR"] = _tmp;
+        psi.Environment.Remove("TMUX");
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi)!;
+        var outTask = p.StandardOutput.ReadToEndAsync();
+        if (!p.WaitForExit(timeoutMs)) { try { p.Kill(true); } catch { } return (false, ""); }
+        return (p.ExitCode == 0, outTask.GetAwaiter().GetResult());
+    }
+
+    // The server runs the probe and the desk reads it: the verdict equals what the same
+    // command says when this process runs it (here: the CI runner's / developer's own
+    // keychain situation, either answer), so the plumbing is what is proved. The split
+    // between an ssh-started and a GUI-started server was measured on the MacBook and
+    // is in the PR; a headless runner cannot reproduce it.
+    [Fact]
+    public void The_servers_own_answer_is_what_the_desk_reads()
+    {
+        if (!OperatingSystem.IsMacOS() || Tmux() is not { } tmux) return;
+        Assert.True(Run(tmux, 10_000, "-f", "/dev/null", "new-session", "-d", "-s", "a", "sleep 60").Ok);
+
+        var direct = Run("/bin/sh", 10_000, "-c", "security show-keychain-info \"$HOME/Library/Keychains/login.keychain-db\" >/dev/null 2>&1; echo $?");
+        var expected = direct.Out.Trim() == "0" ? AttachedPlacement.Keychain.Reachable : AttachedPlacement.Keychain.Unreachable;
+
+        var (ran, stdout) = Run(tmux, 10_000, AttachedPlacement.ProbeArgs());
+        Assert.True(ran);
+        Assert.Contains("probe-rc=", stdout);
+        Assert.Equal(expected, AttachedPlacement.Read(ran, stdout));
+    }
+
+    // A hung probe: run-shell waits for its command, so the caller's time box is what ends
+    // it. Under the bound the verdict is the safe one. (The server's job is a short sleep.)
+    [Fact]
+    public void A_probe_that_hangs_is_ended_by_the_time_box_and_reads_as_no()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+        Assert.True(Run(tmux, 10_000, "-f", "/dev/null", "new-session", "-d", "-s", "a", "sleep 60").Ok);
+
+        var clock = Stopwatch.StartNew();
+        var (ran, stdout) = Run(tmux, 600, "run-shell", "sleep 8; echo probe-rc=0");
+        clock.Stop();
+
+        Assert.False(ran);
+        Assert.True(clock.ElapsedMilliseconds < 4000, "the time box did not end the probe: " + clock.ElapsedMilliseconds + " ms");
+        Assert.Equal(AttachedPlacement.Keychain.Unreachable, AttachedPlacement.Read(ran, stdout));
+    }
+}
