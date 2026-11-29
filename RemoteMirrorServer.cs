@@ -196,7 +196,12 @@ namespace Orbweaver
             // draws them, which are not in LocalSessions: Muse writes no status file. Null means
             // this server offers none, as every build before this did. The cookie behind them never
             // leaves this machine; what a peer gets is what this desktop already renders.
-            Func<IReadOnlyList<(string SessionId, SessionStatus Status)>>? MuseSessions = null);
+            Func<IReadOnlyList<(string SessionId, SessionStatus Status)>>? MuseSessions = null,
+
+            // CB-521: the one place a Muse chat is served from and its send gate is read.
+            // `muse.send` on a roster entry is this host's SendEnabled and nothing else. Null
+            // (no live host yet, or an older harness) reads as send off.
+            IMuseRemoteHost? MuseHost = null);
 
         // What running a slash line on the far machine came to: one of
         // MirrorProtocol.ViaTyped/ViaControl/ViaRefused, and for a refusal the
@@ -518,7 +523,7 @@ namespace Orbweaver
                 sendFrame,
                 localSessions,
                 () => AgentRoster.Read(profileDir),
-                ReplyEnabledFor,
+                source => CliChatFormat.For(source).ReplyEnabled(),
                 status => TerminalFocuser.CanSendQuietly(status),
                 (status, text) => TerminalFocuser.SendTextAndSubmit(status, text),
                 CanDeliver: status => RegistryEntryFor(status) is { } entry && SessionRegistry.Speaks(entry),
@@ -543,7 +548,8 @@ namespace Orbweaver
                 RunControls: RunControlsLive.Shared,
                 DialogCapture: status => LocalCliChatSession.PickCapture(TerminalFocuser.RouteFor(status))(status),
                 DialogCanRead: status => TerminalFocuser.CanReadPane(status) || ScreenReaders.For(status) is not null,
-                MuseSessions: LiveMuseSessions);
+                MuseSessions: LiveMuseSessions,
+                MuseHost: MuseHostProvider());
         }
 
         // CB-307: shadow mode, read the way the local panel's gate reads it —
@@ -1409,12 +1415,9 @@ namespace Orbweaver
             return matched.Count == 1 ? matched[0] : null;
         }
 
-        // CB-521: the one send switch a source answers to. Muse has its own (museReplyEnabled,
-        // off by default), read here so a peer is refused exactly as the desktop's own panel is.
-        internal static bool ReplyEnabledFor(SessionSource source) =>
-            source == SessionSource.Muse
-                ? OrbweaverSettings.MuseReplyEnabled
-                : CliChatFormat.For(source).ReplyEnabled();
+        // The live host, set once Muse's remote thread exists on this desktop. Read when the seams
+        // are built, so a host installed later is picked up by the next one.
+        internal static Func<IMuseRemoteHost?> MuseHostProvider { get; set; } = () => null;
 
         // This desktop's Muse orbs for a peer: the scan's own rows, nothing when Muse is off.
         internal static IReadOnlyList<(string SessionId, SessionStatus Status)> LiveMuseSessions() =>
@@ -1430,7 +1433,7 @@ namespace Orbweaver
         // lead when that orb is in the same roster.
         internal MirrorProtocol.MirrorRosterEntry MuseEntry(string sessionId, SessionStatus status, bool mainOffered)
         {
-            var send = _seams.ReplyEnabled(SessionSource.Muse);
+            var send = _seams.MuseHost?.SendEnabled ?? false;
             var isTask = status.Kind == SessionKind.Cron;
             var muse = new MirrorProtocol.PeerMuse(
                 isTask ? (status.Heartbeat ? MirrorProtocol.MuseKindHeartbeat : MirrorProtocol.MuseKindCron)

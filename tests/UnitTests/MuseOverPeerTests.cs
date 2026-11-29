@@ -22,22 +22,6 @@ public class MuseOverPeerTests
         Assert.True(RemoteMirrorClient.Shows(new MirrorProtocol.MirrorRosterEntry("a", "claude", true, false)));
 
     [Fact]
-    public void MuseSendsAnswerToTheMuseSwitchAndNothingElse()
-    {
-        var before = OrbweaverSettings.MuseReplyEnabled;
-        try
-        {
-            OrbweaverSettings.MuseReplyEnabled = false;
-            Assert.False(RemoteMirrorServer.ReplyEnabledFor(SessionSource.Muse));
-            OrbweaverSettings.MuseReplyEnabled = true;
-            Assert.True(RemoteMirrorServer.ReplyEnabledFor(SessionSource.Muse));
-            Assert.Equal(
-                CliChatFormat.ClaudeCode.ReplyEnabled(), RemoteMirrorServer.ReplyEnabledFor(SessionSource.ClaudeCode));
-        }
-        finally { OrbweaverSettings.MuseReplyEnabled = before; }
-    }
-
-    [Fact]
     public void NothingIsOfferedWhileMuseIsOff()
     {
         var before = OrbweaverSettings.MuseEnabled;

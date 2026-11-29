@@ -39,14 +39,14 @@ public partial class MirrorRoundTripTests
     }
 
     [Fact]
-    public async Task TheMuseSendSwitchTravelsAsTheDeliveryFlag()
+    public async Task TheHostsSendGateTravelsAsTheDeliveryFlagAndNotTheCliSwitch()
     {
-        var off = new Harness(_dir) { ReplyEnabled = false };
+        var off = new Harness(_dir) { ReplyEnabled = true, MuseHost = new Harness.FakeMuseHost { SendEnabled = false } };
         off.MuseRows.Add((MuseScan.MainKey, MuseStatus("Aria")));
         await off.Client.AskWhatTheyHaveAsync(off.Peers);
         Assert.False(off.Client.Known().Single().Entry.CanDeliver);
 
-        var on = new Harness(_dir) { ReplyEnabled = true };
+        var on = new Harness(_dir) { ReplyEnabled = false, MuseHost = new Harness.FakeMuseHost { SendEnabled = true } };
         on.MuseRows.Add((MuseScan.MainKey, MuseStatus("Aria")));
         await on.Client.AskWhatTheyHaveAsync(on.Peers);
         Assert.True(on.Client.Known().Single().Entry.CanDeliver);
@@ -104,7 +104,7 @@ public partial class MirrorRoundTripTests
     [Fact]
     public async Task SideChatsAndTasksCarryTheirShape()
     {
-        var harness = new Harness(_dir) { ReplyEnabled = true };
+        var harness = new Harness(_dir) { MuseHost = new Harness.FakeMuseHost { SendEnabled = true } };
         var main = MuseStatus("Aria");
         main.MuseClipState = "waiting_for_subagents";
         main.StatusDetail = "Waking your Muse…";
@@ -142,5 +142,18 @@ public partial class MirrorRoundTripTests
         await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
 
         Assert.Null(harness.Client.Known().Single().Entry.Lead);
+    }
+
+    [Fact]
+    public async Task WithNoLiveHostTheSendFlagIsOff()
+    {
+        var harness = new Harness(_dir) { ReplyEnabled = true };
+        harness.MuseRows.Add((MuseScan.MainKey, MuseStatus("Aria")));
+
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+
+        var entry = harness.Client.Known().Single().Entry;
+        Assert.False(entry.CanDeliver);
+        Assert.Null(entry.Muse!.Send);
     }
 }
