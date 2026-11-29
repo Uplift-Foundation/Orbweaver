@@ -18,8 +18,7 @@ public class MuseSettingsGroupTests : IDisposable
     {
         public MuseSignIn? Stored;
         public int Cleared;
-        public bool Throws;
-        public MuseSignIn? Load() => Throws ? throw new IOException("unreadable") : Stored;
+        public MuseSignIn? Load() => Stored;
         public MuseSaveOutcome Save(MuseSignIn c) { Stored = c; return MuseSaveOutcome.Saved; }
         public void Clear() { Cleared++; Stored = null; }
     }
@@ -150,17 +149,6 @@ public class MuseSettingsGroupTests : IDisposable
         var w = NewWindow();
         w.MuseRows();
         Assert.StartsWith("Signed in. Sign-in expires in 2", w.MuseStatusText);
-    }
-
-    [AvaloniaFact]
-    public void An_unreadable_store_reads_as_not_signed_in()
-    {
-        OrbweaverSettings.MuseEnabled = true;
-        _store.Throws = true;
-        var w = NewWindow();
-        w.MuseRows();
-        Assert.Equal("Not signed in", w.MuseStatusText);
-        w.OnMuseSignOut();   // a failing Clear is swallowed too: Load throwing does not stop it
     }
 
     [AvaloniaFact]

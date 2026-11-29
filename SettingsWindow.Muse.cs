@@ -48,11 +48,9 @@ namespace Orbweaver
             return ($"Signed in. Sign-in expires in {days} {(days == 1 ? "day" : "days")}", days <= 3);
         }
 
-        private MuseSignIn? MuseStored()
-        {
-            try { return SessionManager.MuseStoreFactory().Load(); }
-            catch (Exception) { return null; }
-        }
+        // Load returns null for nothing stored or unreadable (IMuseCookieStore), so
+        // nothing is caught here.
+        private MuseSignIn? MuseStored() => SessionManager.MuseStoreFactory().Load();
 
         // Changes under the user's hands: the poll publishes, the sign-in changes.
         private string MuseKey()

@@ -4138,11 +4138,7 @@ namespace Orbweaver
 
         // Whether the sign-in store holds a sign-in, which is what tells "Not signed in"
         // from "expired". A seam so a test does not read the real store.
-        internal static Func<bool> MuseSignedInProvider { get; set; } = () =>
-        {
-            try { return MuseStoreFactory().Load() != null; }
-            catch (Exception) { return false; }
-        };
+        internal static Func<bool> MuseSignedInProvider { get; set; } = () => MuseStoreFactory().Load() != null;
 
         // The sign-in store, for Settings and the scan; a seam for the UI suite.
         internal static Func<IMuseCookieStore> MuseStoreFactory { get; set; } = () => MuseCookieStore.Default();
