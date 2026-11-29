@@ -147,7 +147,7 @@ namespace Orbweaver.Tests
 
             Assert.NotNull(start);
             Assert.Equal("wt.exe", start.FileName);
-            Assert.True(start.UseShellExecute);
+            Assert.False(start.UseShellExecute); // CB-525
             Assert.Equal(@"C:\work\with spaces", start.WorkingDirectory);
             Assert.Equal(new[]
             {
@@ -238,16 +238,16 @@ namespace Orbweaver.Tests
         // --- WindowsProcessStartInfo: CB-201's account picker ----------------
 
         // No config dir: the start info is exactly what the general builder
-        // would have produced — UseShellExecute untouched (true, since
-        // GeneralWindowsStartInfo always sets it) and the same ArgumentList
+        // would have produced — UseShellExecute false (CB-525: GeneralWindowsStartInfo
+        // sets it for every launch, because the launcher scrubs the environment and .NET
+        // refuses that on a shell-execute start) and the same ArgumentList
         // wt mode already proves elsewhere in this file. Not asserted on
         // Environment.ContainsKey here: ProcessStartInfo.Environment starts
         // out holding whatever this test process itself inherited, which on
         // this repo's own dev machines is routinely a real CLAUDE_CONFIG_DIR
         // (this very run's shell has one) — the interesting claim is that
-        // WindowsProcessStartInfo never *writes* the key, which UseShellExecute
-        // staying true already establishes, since the write always comes
-        // paired with flipping it to false.
+        // WindowsProcessStartInfo never *writes* the key; the next test
+        // reads the dictionary only where a config dir was given.
         [Fact]
         public void NoConfigDirLeavesTheStartInfoUnchanged()
         {
@@ -256,7 +256,7 @@ namespace Orbweaver.Tests
                 useWindowsTerminal: true, configDir: null);
 
             Assert.NotNull(start);
-            Assert.True(start.UseShellExecute);
+            Assert.False(start.UseShellExecute);
             Assert.Equal(new[] { "-d", @"C:\work", "cmd.exe", "/k", @"C:\Program Files\Claude\claude.exe" },
                 start.ArgumentList);
         }
