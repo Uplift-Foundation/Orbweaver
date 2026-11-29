@@ -19,7 +19,7 @@ namespace Orbweaver
 
     internal sealed record MuseSnapshot(
         MuseLinkState Link, string StatusText,
-        IReadOnlyList<MuseChat> Chats, IReadOnlyList<MuseTask> Tasks)
+        IReadOnlyList<MuseChat> Chats, IReadOnlyList<MuseTask> Tasks, MuseIdentity? Identity = null)
     {
         internal static readonly MuseSnapshot Empty =
             new(MuseLinkState.Off, "", Array.Empty<MuseChat>(), Array.Empty<MuseTask>());

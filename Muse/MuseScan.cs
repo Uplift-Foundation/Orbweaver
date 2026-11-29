@@ -48,7 +48,13 @@ namespace Orbweaver
             {
                 var status = Chat(main, parked: expired, lead: "", snapshot.Link, now, signedIn);
                 status.KeptRegardlessOfAge = true;
-                if (string.IsNullOrWhiteSpace(main.Title)) status.Title = "Muse";
+                // The agent's own name, when /identity gave one, is what the orb and the panel
+                // header call it; its picture is the orb's face.
+                var identity = snapshot.Identity;
+                if (!string.IsNullOrWhiteSpace(identity?.Name)) status.Title = identity!.Name;
+                else if (string.IsNullOrWhiteSpace(main.Title)) status.Title = "Muse";
+                status.MuseAvatarFile = identity?.ImageFile;
+                status.MuseAvatarDarkFile = identity?.DarkImageFile;
                 rows.Add(new SessionManager.ScanEntry(MainKey, status, main.LastActivityUtc));
             }
 

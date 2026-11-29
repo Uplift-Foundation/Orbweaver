@@ -8,7 +8,8 @@ namespace Orbweaver
         Func<bool> Enabled,
         Func<CancellationToken, Task<(IMuseGateway? Gateway, MuseLinkState State)>> Connect,
         Func<string?> SignInStamp,
-        Func<DateTime> Now);
+        Func<DateTime> Now,
+        MuseAvatarCache? Avatars = null);
 
     // The loop around MuseSessions.StepAsync (CB-521): a while and a wait, plus the
     // one thing a step cannot do for itself, which is owning the subscription that
@@ -88,7 +89,7 @@ namespace Orbweaver
                     MuseStepResult step;
                     try
                     {
-                        step = await StepAsync(enabled, runtime.Connect, runtime.SignInStamp, st, live, runtime.Now(), ct).ConfigureAwait(false);
+                        step = await StepAsync(enabled, runtime.Connect, runtime.SignInStamp, st, live, runtime.Now(), ct, null, runtime.Avatars).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
                     {
@@ -142,11 +143,11 @@ namespace Orbweaver
         internal static MuseRuntime Build(
             IMuseHttp http, IMuseCookieStore store, MuseSocketConnector connector, Uri? gatewayBase,
             Func<DateTime> utcNow, Func<TimeSpan, CancellationToken, Task> delay,
-            Func<bool> enabled, Action<string>? log = null)
+            Func<bool> enabled, Action<string>? log = null, MuseAvatarCache? avatars = null)
         {
             var auth = new MuseAuth(http, store, utcNow);
             var link = new MuseLink(auth, connector, utcNow, delay, gatewayBase, log);
-            return new MuseRuntime(enabled, link.ConnectAsync, () => SignInStamp(store), utcNow);
+            return new MuseRuntime(enabled, link.ConnectAsync, () => SignInStamp(store), utcNow, avatars);
         }
 
         // Identifies the stored sign-in without ever reading its value: Peek is the
@@ -159,6 +160,7 @@ namespace Orbweaver
         [ExcludeFromCodeCoverage] // constructs the real settings, store, HTTP client and WebSocket; Build above is what is tested
         private static MuseRuntime Production() => Build(
             new MuseHttp(), MuseCookieStore.Default(), MuseWebSocket.Connector(), null,
-            () => DateTime.UtcNow, (d, ct) => Task.Delay(d, ct), () => OrbweaverSettings.MuseEnabled);
+            () => DateTime.UtcNow, (d, ct) => Task.Delay(d, ct), () => OrbweaverSettings.MuseEnabled,
+            avatars: new MuseAvatarCache(Path.Combine(OrbweaverSettings.Directory, "muse-avatar")));
     }
 }

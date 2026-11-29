@@ -1459,6 +1459,10 @@ namespace Orbweaver
             if (status.Source == SessionSource.Paperclip)
                 return PaperclipAvatars.For(status.PaperclipAvatarFile);
 
+            // CB-521: the Muse agent's own picture on its main orb; side chats and tasks carry none.
+            if (status.Source == SessionSource.Muse)
+                return MuseAvatars.For(status.MuseAvatarFile, status.MuseAvatarDarkFile);
+
             if (!status.IsLocalCli) return null;
 
             var localPersona = LocalPersonas.For(SessionId);

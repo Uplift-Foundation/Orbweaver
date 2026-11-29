@@ -138,6 +138,15 @@ namespace Orbweaver
                 return avatar is null ? Unknown : new Face(agent!.Name, null, avatar, Gateway: false);
             }
 
+            // CB-521: the main Muse chat wears the agent's own picture and name. A side chat, a task, or a
+            // main chat with no picture is Unknown, so the header borrows the orb's letters as before.
+            if (sessionId == MuseScan.MainKey)
+            {
+                var identity = MuseSessions.Snapshot().Identity;
+                var avatar = MuseAvatars.For(identity?.ImageFile, identity?.DarkImageFile);
+                return avatar is null ? Unknown : new Face(identity!.Name, null, avatar, Gateway: false);
+            }
+
             var localPersona = LocalPersonas.For(sessionId);
             if (localPersona is null) return Unknown;
 

@@ -83,6 +83,14 @@ namespace Orbweaver
         // CB-445: the cached picture of a Paperclip agent, a file path; null draws initials.
         public string? PaperclipAvatarFile { get; set; }
 
+        // CB-521: the Muse agent's cached still avatar, light and dark, for its main orb. Local paths,
+        // so never sent to a phone.
+        [JsonIgnore]
+        public string? MuseAvatarFile { get; set; }
+
+        [JsonIgnore]
+        public string? MuseAvatarDarkFile { get; set; }
+
         // The agent's own page, so an orb that stops asking points there again.
         [JsonIgnore]
         public string PaperclipAgentUrl { get; set; } = "";
