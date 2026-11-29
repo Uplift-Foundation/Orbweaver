@@ -29,7 +29,8 @@ public partial class MirrorRoundTripTests
         Assert.All(known, e => Assert.False(e.HasTranscript || e.HasPane));
 
         var main = known.Single(e => e.Name == "Aria");
-        Assert.Equal(RemoteMirrorServer.RouteFor(MuseScan.MainKey), main.Route);
+        Assert.Equal(MuseScan.MainKey, main.Route);
+        Assert.Equal(MirrorProtocol.MuseKindChat, main.Muse!.Kind);
         Assert.Equal("generating", main.Status);
         Assert.True(main.Parked is null or false);
 
@@ -87,5 +88,59 @@ public partial class MirrorRoundTripTests
         var entry = harness.Client.Known().Single().Entry;
         Assert.Equal("Muse", entry.Name);
         Assert.Equal("#8844cc", entry.Color);
+    }
+
+    [Fact]
+    public async Task AnOlderNearBuddyIsOfferedNoMuseOrbs()
+    {
+        var harness = new Harness(_dir) { NearPredatesMuse = true };
+        harness.MuseRows.Add((MuseScan.MainKey, MuseStatus("Aria")));
+
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+
+        Assert.Empty(harness.Client.Known());
+    }
+
+    [Fact]
+    public async Task SideChatsAndTasksCarryTheirShape()
+    {
+        var harness = new Harness(_dir) { ReplyEnabled = true };
+        var main = MuseStatus("Aria");
+        main.MuseClipState = "waiting_for_subagents";
+        main.StatusDetail = "Waking your Muse…";
+        var waking = MuseStatus("Waker");
+        waking.MuseClipState = "waking";
+        harness.MuseRows.Add((MuseScan.MainKey, main));
+        harness.MuseRows.Add((MuseScan.KeyFor("c1"), MuseStatus("Side")));
+        harness.MuseRows.Add(("muse:waker", waking));
+        harness.MuseRows.Add((MuseScan.TaskKeyFor("t1"),
+            new SessionStatus { Source = SessionSource.Muse, Kind = SessionKind.Cron, Title = "Digest" }));
+        harness.MuseRows.Add((MuseScan.TaskKeyFor("t2"),
+            new SessionStatus { Source = SessionSource.Muse, Kind = SessionKind.Cron, Heartbeat = true, Title = "Beat" }));
+
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+
+        var by = harness.Client.Known().Select(k => k.Entry).ToDictionary(e => e.Name);
+        Assert.Equal(MuseScan.MainKey, by["Side"].Lead);
+        Assert.Null(by["Aria"].Lead);
+        Assert.Null(by["Digest"].Lead);
+        Assert.Equal(MirrorProtocol.MuseKindCron, by["Digest"].Muse!.Kind);
+        Assert.Equal(MirrorProtocol.MuseKindHeartbeat, by["Beat"].Muse!.Kind);
+        Assert.True(by["Aria"].Muse!.Send);
+        Assert.Equal("waiting_for_subagents", by["Aria"].Muse!.Clip);
+        Assert.Equal("waking", by["Waker"].Muse!.Clip);
+        Assert.Null(by["Side"].Muse!.Clip);
+        Assert.Equal("Waking your Muse…", by["Aria"].Muse!.Detail);
+    }
+
+    [Fact]
+    public async Task ASideChatHasNoLeadWhenTheMainOrbIsNotOffered()
+    {
+        var harness = new Harness(_dir);
+        harness.MuseRows.Add((MuseScan.KeyFor("c1"), MuseStatus("Side")));
+
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+
+        Assert.Null(harness.Client.Known().Single().Entry.Lead);
     }
 }

@@ -681,7 +681,30 @@ namespace Orbweaver
             // Buddy knows the far one understands the `run` INPUT flag. Null for
             // a session that has no run controls there, and then omitted, so an
             // ordinary roster keeps its CB-216 hash.
-            [property: JsonPropertyName("run")] PeerRun? Run = null);
+            [property: JsonPropertyName("run")] PeerRun? Run = null,
+
+            // CB-521: set only on a Muse orb. Trailing and optional like every member since
+            // Status, so an ordinary entry serialises exactly as before and keeps its CB-216 hash.
+            [property: JsonPropertyName("muse")] PeerMuse? Muse = null);
+
+        // CB-521: what a near Buddy needs to draw another desktop's Muse orb: whether it is a
+        // chat, a scheduled task or a heartbeat; the orb's first hover line (which carries "sign-in
+        // expired" when it is dimmed); whether that desktop's send switch is on; and which clip it
+        // is playing when that is not the one its state implies. Nothing here is a credential.
+        public sealed record PeerMuse(
+            [property: JsonPropertyName("kind")] string Kind,
+            [property: JsonPropertyName("detail")] string? Detail = null,
+            [property: JsonPropertyName("send")] bool? Send = null,
+            [property: JsonPropertyName("clip")] string? Clip = null,
+            [property: JsonPropertyName("tint")] string? Tint = null);
+
+        public const string MuseKindChat = "chat";
+        public const string MuseKindCron = "cron";
+        public const string MuseKindHeartbeat = "heartbeat";
+
+        // CB-521: the asker says it can draw Muse entries. An older Buddy never sends it and is
+        // offered today's roster byte for byte, so its roster hash does not move.
+        public const string MuseField = "mu";
 
         // The portable part of LocalPersona.Persona. Avatar is the already
         // bounded image bytes, never AvatarPath: the latter has meaning only

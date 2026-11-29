@@ -4851,6 +4851,7 @@ public partial class MirrorRoundTripTests : IDisposable
 
         // CB-521: the far desktop's Muse orbs, as its Muse scan draws them.
         public List<(string, SessionStatus)> MuseRows { get; } = new();
+        public bool NearPredatesMuse { get; set; }
         public bool CanType { get; init; } = true;
 
         // Sessions that have no pane to type into, by title, while every
@@ -5193,6 +5194,17 @@ public partial class MirrorRoundTripTests : IDisposable
             if (frame is null) return false;
 
             if (frame.Type == MirrorProtocol.Resend) Resends++;
+
+            // CB-521: a near Buddy that predates Muse never says mu=1.
+            if (NearPredatesMuse && frame.Fields.ContainsKey(MirrorProtocol.MuseField))
+            {
+                frame = frame with
+                {
+                    Fields = frame.Fields
+                        .Where(field => field.Key != MirrorProtocol.MuseField)
+                        .ToDictionary(field => field.Key, field => field.Value, StringComparer.Ordinal)
+                };
+            }
 
             if (FarPredatesSlash && frame.Fields.ContainsKey(MirrorProtocol.SlashField))
             {

@@ -268,6 +268,7 @@ namespace Orbweaver
                 {
                     ["pv"] = "1",
                     [MirrorProtocol.AvatarsByIdField] = "1",
+                    [MirrorProtocol.MuseField] = "1",
                 };
                 lock (_gate)
                 {

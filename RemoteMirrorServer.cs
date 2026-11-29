@@ -843,9 +843,14 @@ namespace Orbweaver
 
             // CB-521: this desktop's Muse orbs, on the complete roster only (as Codex and Grok
             // are). They come from the Muse scan, not HeadlessSnapshot.
-            if (everything && _seams.MuseSessions is { } muse)
-                foreach (var (museId, museStatus) in muse())
-                    if (museStatus.Source == SessionSource.Muse) entries.Add(MuseEntry(museId, museStatus));
+            // Only to an asker that said it can draw them (mu=1), so an older Buddy's roster is
+            // byte for byte what it was.
+            if (everything && frame.Get(MirrorProtocol.MuseField) == "1" && _seams.MuseSessions is { } muse)
+            {
+                var museRows = muse().Where(m => m.Status.Source == SessionSource.Muse).ToList();
+                foreach (var (museId, museStatus) in museRows)
+                    entries.Add(MuseEntry(museId, museStatus, museRows.Any(m => m.SessionId == MuseScan.MainKey)));
+            }
 
             // CB-307: the one case where a quiet session is still left out — a
             // parked copy beside a live copy of the same name, which is two
@@ -1421,18 +1426,59 @@ namespace Orbweaver
                 : Array.Empty<(string, SessionStatus)>();
 
         // One roster entry for a Muse orb. Dimmed (expired or not signed in) rides the existing
-        // `parked` flag, which a peer already draws dimmed.
-        internal MirrorProtocol.MirrorRosterEntry MuseEntry(string sessionId, SessionStatus status) =>
-            new(
+        // `parked` flag, which a peer already draws dimmed. A side chat names the main orb as its
+        // lead when that orb is in the same roster.
+        internal MirrorProtocol.MirrorRosterEntry MuseEntry(string sessionId, SessionStatus status, bool mainOffered)
+        {
+            var send = _seams.ReplyEnabled(SessionSource.Muse);
+            var isTask = status.Kind == SessionKind.Cron;
+            var muse = new MirrorProtocol.PeerMuse(
+                isTask ? (status.Heartbeat ? MirrorProtocol.MuseKindHeartbeat : MirrorProtocol.MuseKindCron)
+                       : MirrorProtocol.MuseKindChat,
+                MuseDetail(status.StatusDetail),
+                send ? true : null,
+                ClipOverride(status),
+                isTask ? null : MuseTint());
+
+            return new(
                 string.IsNullOrWhiteSpace(status.Title) ? "Muse" : status.Title,
                 MirrorProtocol.CliMuse,
                 HasTranscript: false,
                 HasPane: false,
                 Color: string.IsNullOrWhiteSpace(status.Color) ? null : status.Color,
                 Status: status.State,
-                CanDeliver: _seams.ReplyEnabled(SessionSource.Muse),
-                Route: RouteFor(sessionId),
-                Parked: status.Presence == OrbPresence.Parked ? true : null);
+                CanDeliver: send,
+                Route: sessionId,
+                Lead: !isTask && sessionId != MuseScan.MainKey && mainOffered ? MuseScan.MainKey : null,
+                Parked: status.Presence == OrbPresence.Parked ? true : null,
+                Muse: muse);
+        }
+
+        // The orb's first hover line, at most 200 UTF-8 bytes, cut on a character boundary.
+        internal static string? MuseDetail(string? line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return null;
+            if (Encoding.UTF8.GetByteCount(line) <= 200) return line;
+            var cut = line;
+            while (Encoding.UTF8.GetByteCount(cut) > 200) cut = cut[..^1];
+            return cut;
+        }
+
+        // Written only when the clip being played is not the one the row's state implies
+        // (generating implies working, anything else implies idle): waking, or idle-with-helpers.
+        internal static string? ClipOverride(SessionStatus status)
+        {
+            var implied = status.State == "generating" ? "working" : "idle";
+            var playing = status.MuseClipState;
+            return string.IsNullOrEmpty(playing) || playing == implied ? null : playing;
+        }
+
+        // The agent's theme colour as #rrggbb, lowercase, or nothing when it is not one.
+        internal static string? MuseTint()
+        {
+            var colour = MuseSessions.Snapshot().Identity?.ThemeColor?.Trim().ToLowerInvariant();
+            return colour is { Length: 7 } && colour[0] == '#' && colour[1..].All(Uri.IsHexDigit) ? colour : null;
+        }
 
         internal const string RoutePrefix = "sid:";
         internal static string RouteFor(string sessionId) => RoutePrefix + sessionId;

@@ -70,4 +70,41 @@ public class MuseOverPeerTests
             MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty);
         }
     }
+
+    [Fact]
+    public void ADetailLongerThanTwoHundredBytesIsCutOnACharacter()
+    {
+        Assert.Null(RemoteMirrorServer.MuseDetail(null));
+        Assert.Null(RemoteMirrorServer.MuseDetail("  "));
+        Assert.Equal("short", RemoteMirrorServer.MuseDetail("short"));
+        var cut = RemoteMirrorServer.MuseDetail(new string('\u00e9', 150))!;
+        Assert.Equal(100, cut.Length);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(cut) <= 200);
+    }
+
+    [Theory]
+    [InlineData("generating", "working", null)]
+    [InlineData("idle", "idle", null)]
+    [InlineData("idle", "working", "working")]
+    [InlineData("idle", "waking", "waking")]
+    [InlineData("generating", "idle", "idle")]
+    [InlineData("idle", null, null)]
+    public void AClipIsNamedOnlyWhenItIsNotTheOneTheStateImplies(string state, string? playing, string? expected) =>
+        Assert.Equal(expected, RemoteMirrorServer.ClipOverride(new SessionStatus { State = state, MuseClipState = playing }));
+
+    [Theory]
+    [InlineData("#A1B2C3", "#a1b2c3")]
+    [InlineData("a1b2c3", null)]
+    [InlineData("#12345", null)]
+    [InlineData("#12345g", null)]
+    [InlineData(null, null)]
+    public void TheTintIsALowercaseHexColourOrNothing(string? themeColor, string? expected)
+    {
+        try
+        {
+            MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty with { Identity = new MuseIdentity("A", themeColor, null, null) });
+            Assert.Equal(expected, RemoteMirrorServer.MuseTint());
+        }
+        finally { MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty); }
+    }
 }
