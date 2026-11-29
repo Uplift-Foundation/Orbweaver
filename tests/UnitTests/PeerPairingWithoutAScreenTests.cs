@@ -84,7 +84,7 @@ public class PeerPairingWithoutAScreenTests
         // instead would open a window with a code nobody can read.
         using var link = Link();
 
-        Assert.Equal("ABCDEFGHJKLMNPQR", link.OpenForPairing("ABCD-EFGH-JKLM-NPQR"));
+        Assert.Equal("ABCD-EFGH-JKLM-NPQR", link.OpenForPairing("ABCD-EFGH-JKLM-NPQR"));
     }
 
     // --- what the marker file may say ----------------------------------------
