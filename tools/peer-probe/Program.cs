@@ -134,7 +134,9 @@ internal static class Program
         {
             Console.WriteLine(
                 $"  {entry.Name}  cli={entry.Cli}  transcript={entry.HasTranscript}  " +
-                $"pane={entry.HasPane}  status={entry.Status ?? "(none)"}  via={peer}");
+                $"pane={entry.HasPane}  status={entry.Status ?? "(none)"}  via={peer}" +
+                // CB-521: a Muse entry's kind, hover line, send switch, clip and tint (nothing here is a credential).
+                (entry.Muse is { } mu ? $"  muse[kind={mu.Kind} send={(mu.Send is true ? "on" : "off")} clip={mu.Clip ?? "-"} tint={mu.Tint ?? "-"} detail=\"{mu.Detail ?? ""}\"]" : ""));
         }
 
         if (session is null) return 0;
