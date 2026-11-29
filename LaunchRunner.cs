@@ -392,8 +392,9 @@ namespace Orbweaver
             FolderResolver.ResolveReal);
 
         // The three real calls: read a pane, press a key under CB-315's
-        // approval, close a pane. A status carrying only a pane id routes to
-        // tmux on its default socket, which is what PlaceForPhone starts on.
+        // approval, close a pane. A bare "%N" pane is on the default tmux server (the
+        // attached-client window); a pane PlaceForPhone started on the desk's own
+        // server carries its socket (CB-514, DeskTmuxPane) and is aimed there.
         // Each looks TrustForTests up when it is called, like the start does.
         // CB-434: this desk's own index and version gate. Older included: a
         // session the caller saw in an "Older" listing must still be found.
@@ -433,11 +434,20 @@ namespace Orbweaver
         internal static Task ClosePane(string pane) =>
             TrustForTests is { } fake ? fake.ClosePane(pane)
             : WindowsConsolePane.Host(pane) is not null ? Console.Value.ClosePane(pane)
-            : Task.Run(() => TerminalFocuser.TryRun(
-                TerminalFocuser.ResolveTmuxBinary(null) ?? "tmux", out _, TerminalScripts.TmuxKillPaneArgs(pane)));
+            : Task.Run(() =>
+            {
+                var (socket, id) = DeskTmuxPane.Split(pane);
+                return TerminalFocuser.TryRun(
+                    TerminalFocuser.ResolveTmuxBinary(null) ?? "tmux", out _, TerminalScripts.TmuxKillPaneArgs(id, socket));
+            });
 
-        internal static SessionStatus PaneStatus(string pane) =>
-            new() { Source = SessionSource.ClaudeCode, TmuxPane = pane };
+        // CB-514: a pane on the desk's own tmux server carries its socket (DeskTmuxPane), so
+        // the look, the key and the close below are aimed at the server that holds it.
+        internal static SessionStatus PaneStatus(string pane)
+        {
+            var (socket, id) = DeskTmuxPane.Split(pane);
+            return new() { Source = SessionSource.ClaudeCode, TmuxPane = id, TmuxSocket = socket ?? "" };
+        }
 
         // Looked up when the start is called, not when the seams are built:
         // PeerLaunchServer.Shared builds its seams once per process, so an

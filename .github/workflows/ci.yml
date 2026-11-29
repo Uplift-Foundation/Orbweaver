@@ -329,6 +329,22 @@ jobs:
         timeout-minutes: 15
         run: dotnet test tests/UnitTests -c Release --blame-hang-timeout 5m --blame-hang-dump-type none --logger "trx;LogFileName=unit-tests.trx" --results-directory TestResults
 
+      # CB-514: the real-tmux integration tests (DeskTmuxSocketTests and the placement
+      # tests before them) return early where tmux is missing, which reads as a pass. The
+      # macOS runner image does not carry tmux at any path the app looks in, so on CI they
+      # were not running at all; DeskTmuxSocketTests.Where_these_tests_must_run_tmux_is_installed
+      # fails a macOS CI run without it, and this puts it there.
+      - name: Install tmux (real-tmux integration tests)
+        if: ${{ !cancelled() && matrix.unit && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          command -v tmux >/dev/null 2>&1 || brew install tmux
+          tmux -V
+          ls -l /opt/homebrew/bin/tmux /usr/local/bin/tmux 2>/dev/null || true
+
       - name: Integration tests (xUnit)
         if: ${{ !cancelled() && matrix.unit }}
         timeout-minutes: 10

@@ -60,7 +60,8 @@ namespace Orbweaver
 
         // CB-397: closes the one pane a launch started. The pane id is tmux's
         // own ("%12"); nothing else is ever passed.
-        internal static string[] TmuxKillPaneArgs(string pane) => ["kill-pane", "-t", pane];
+        internal static string[] TmuxKillPaneArgs(string pane, string? socket = null) =>
+            TmuxArgs(socket, "kill-pane", "-t", pane);
 
         // One argument, safe to hand to `sh -c`.
         //
@@ -447,22 +448,51 @@ namespace Orbweaver
         // this at all.
         // CB-316: where a phone's launch goes on a Mac with no attached tmux
         // client — a detached session named orbweaver, created the first time
-        // and given a new window by every later launch, so a person can
-        // `tmux attach -t orbweaver` and find every phone-started session in
-        // one place. -P -F '#{pane_id}' as the other builders, so the caller
-        // learns the pane either way.
+        // and given a new window by every later launch.
+        //
+        // CB-514: on the desk's OWN tmux server, `-L orbweaver`, never the default one.
+        // A tmux server keeps the security session of whoever started it, and a claude in
+        // its panes inherits that. The default server on the MacBook was an ssh login's
+        // (started Nov 23, launchd parent, SSH_CONNECTION in its environment), so a launch
+        // that joined it ran claude with no access to the login keychain and it printed
+        // "Not logged in" with the keychain unlocked. Measured: `claude auth status`
+        // loggedIn false there and true in a server started from the GUI session, same
+        // machine, same config dir. A named socket makes the has-session / new-session
+        // decision independent of whatever default server exists. A person attaches with
+        // `tmux -L orbweaver attach -t orbweaver`.
+        //
+        // -P -F '#{socket_path}|#{pane_id}': the pane id is only unique within one server,
+        // so the caller learns the socket too and every later look, key and close is aimed
+        // there (DeskTmuxPane).
         internal const string DetachedSession = "orbweaver";
+
+        // The desk's socket name for `-L`. The path tmux makes of it is read back from the
+        // server (#{socket_path}), not guessed, since TMUX_TMPDIR moves it.
+        internal const string DesktopSocketName = "orbweaver";
+
+        internal const string DetachedFormat = "#{socket_path}|#{pane_id}";
+
+        // CB-514: the server is created with no user config (`-f /dev/null`, which only a
+        // creating call reads). A user's ~/.tmux.conf can carry a session-restore plugin
+        // (tmux-resurrect / continuum with restore on): measured on the MacBook, a new server
+        // started with that config recreated the user's saved sessions, one second after the
+        // server started, and its auto-save could write the desk server's state over the
+        // user's saved layout. Sessions on the desk's server use stock tmux keys.
 
         // The one launch failure that is no_terminal rather than launch_failed.
         internal const string NoTmuxWhy = "tmux is not installed";
 
+        // Is the desk's session already on the desk's server? Exit status only.
+        internal static string[] TmuxDetachedHasSessionArgs() =>
+            ["-L", DesktopSocketName, "has-session", "-t", "=" + DetachedSession];
+
         internal static string[] TmuxDetachedArgs(bool sessionExists, string cwd, string command) =>
-            sessionExists
-                ? TmuxNewWindowArgs(null, DetachedSession, cwd, command)
-                : ["new-session", "-d", "-s", DetachedSession, "-c", cwd, "-P", "-F", "#{pane_id}", AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command))];
+            ["-L", DesktopSocketName, .. sessionExists
+                ? TmuxNewWindowArgs(null, DetachedSession, cwd, command, DetachedFormat)
+                : ["-f", "/dev/null", "new-session", "-d", "-s", DetachedSession, "-c", cwd, "-P", "-F", DetachedFormat, AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command))]];
 
         internal static string[] TmuxNewWindowArgs(
-            string? socket, string session, string? cwd, string command)
+            string? socket, string session, string? cwd, string command, string format = "#{pane_id}")
         {
             var args = new List<string> { "new-window", "-t", session + ":" };
 
@@ -474,7 +504,7 @@ namespace Orbweaver
 
             args.Add("-P");
             args.Add("-F");
-            args.Add("#{pane_id}");
+            args.Add(format);
             args.Add(AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command)));
 
             return TmuxArgs(socket, args.ToArray());

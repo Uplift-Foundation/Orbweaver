@@ -150,13 +150,21 @@ namespace Orbweaver
         {
             var tmux = ResolveTmux();
             if (tmux is null) return (null, TerminalScripts.NoTmuxWhy);
-            if (PlaceInOwnTmuxWindow(command, cwd) is { } pane) return (pane, null);
+            // CB-514: an attached client's server only when that server can reach the login
+            // keychain (AttachedPlacement); a server an ssh login started cannot, and a claude
+            // placed in it is "Not logged in". Anything else goes to the desk's own server.
+            var route = AttachedPlacement.Decide(
+                OperatingSystem.IsMacOS(), AttachedClients(tmux, "").Count > 0,
+                () => AttachedPlacement.Read(
+                    TerminalFocuser.TryRun(tmux, AttachedPlacement.ProbeTimeoutMs, out var probed, AttachedPlacement.ProbeArgs()), probed));
+            if (route == AttachedPlacement.Route.Attached && PlaceInOwnTmuxWindow(command, cwd) is { } pane) return (pane, null);
 
-            var exists = TryRun(tmux, out _, "has-session", "-t", "=" + TerminalScripts.DetachedSession);
+            // CB-514: the desk's own server, so what is decided here does not depend on
+            // whatever default server exists (see TerminalScripts.DetachedSession).
+            var exists = TryRun(tmux, out _, TerminalScripts.TmuxDetachedHasSessionArgs());
             if (!TryRun(tmux, out var id, TerminalScripts.TmuxDetachedArgs(exists, cwd, command)))
                 return (null, "tmux could not start a session");
-            var trimmed = id.Trim();
-            return trimmed.StartsWith('%') ? (trimmed, null) : (null, "tmux did not name the new pane");
+            return DeskTmuxPane.FromTmuxOutput(id) is { } desk ? (desk, null) : (null, "tmux did not name the new pane");
         }
 
         // CB-316: a phone's launch on Windows — its own conhost through
@@ -264,6 +272,7 @@ namespace Orbweaver
                 // CB-413: never target a tmux server by inheritance (TMUX) or
                 // hand a launched session this app's inherited agent identity.
                 AgentEnvironment.Scrubbed(psi);
+                TmuxChildEnv.Apply(psi);
                 foreach (var arg in TerminalScripts.TmuxProcessArgs(exe, args)) psi.ArgumentList.Add(arg);
 
                 using var process = Process.Start(psi);
