@@ -2121,6 +2121,18 @@ Paste and file are what to use when the code flow answers **Muse needs you to fi
 - **Sign out deletes the local copy and stops Muse's orbs. It does not end the session on muse.ai's side**; that session otherwise lasts about 30 days.
 - **This is the web app's own sign-in, not an official integration, and it may stop working** whenever muse.ai changes it. When it does, the orbs go and Settings says why; nothing else in Orbweaver is affected. What was measured, and what is only assumed, is in [`docs/muse-findings.md`](docs/muse-findings.md); the email-code flow was run end to end once, on one account, and a second account, two-factor and a wrong code were not.
 
+### Your Muse agent on your phone and on another machine
+
+The orbs, the chat and the animated picture also reach two other places, and in both the sign-in stays on the one desktop that holds it.
+
+**On a paired phone**, the Muse chat, each side chat and each scheduled task are rows with the orchid Muse badge, dimmed when the sign-in has expired, with a stopwatch on a task. A chat opens with its history, pictures included, and loads older messages as you scroll. A message you type there is sent by your desktop, through the same **Allow replying from Orbweaver** switch, so with that switch off the phone's box is read-only and says why. A send your desktop could not confirm reads "Muse did not confirm it got that message. Check the conversation before sending it again." on the phone exactly as on the desktop, and a message is never sent twice.
+
+**On another desktop of yours** (a machine paired under Settings, Other machines), a Muse agent signed in on machine B shows on machine A: the same orbs, the same history and pictures, and the same animated face. Machine A draws them only while it has no Muse link of its own, so the same account signed in on both never draws every orb twice. A message typed on A is sent by B, under B's switch: replying is allowed or not by the machine that holds the sign-in, and A's own switch is not consulted. While B's switch is off, A's message box is replaced by a note saying so, and a scheduled task never takes a message.
+
+**Signing in stays on the desktop, and that is a stated exception to "works on every machine".** The cookie that proves your Muse login is a full account credential. It never leaves the desktop that stores it: it is not sent to a paired phone, not sent to another desktop, and not sent through the relay, which sees only sealed boxes it cannot read. A phone or another desktop is shown only what the desktop already renders: the rows, the words, the pictures and the frames of the agent's clips. To sign in, or to sign out, use Settings on the desktop. A desktop that is signed out simply stops offering the orbs.
+
+The animated picture crosses as still frames, never as the video, so no machine runs a video decoder on bytes from another. A clip that does not fit the budget is left out and the still picture stays. What was measured for the sizes is in [`docs/muse-findings.md`](docs/muse-findings.md).
+
 ## Adding a persona from a paired phone (CB-506)
 
 The phone's Personas screen has an **Add** button. It does not create a persona

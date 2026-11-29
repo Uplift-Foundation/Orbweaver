@@ -329,3 +329,21 @@ Read-only, on the real account, through `tools/muse-probe call GET`. **Confirmed
 **Also confirmed (same day):** the `working`, `waking` and `waiting_for_subagents` clips, light and dark, are all square 720x720 H.264 at 24 fps (5 s light, 8 s dark), 259 to 491 KiB, and decode through the app's decoders. `waiting_for_subagents` is the same file as `working` in both themes. Run through the real `/identity` reply, `MuseClipCache.PathFor` resolves every state to the right file, dark or light, and an unknown state to idle. A frame from each: `working` is the agent typing at a laptop with headphones, `waking` is a full-body stretch, so the waking clip reads smaller inside a round orb than the head-and-shoulders ones.
 
 **Not measured:** what changes `assets_revision` versus `updated_ms`. The app reads `/identity` about once a minute and refetches a file only when its name, a hash of path, revision and `updated_ms`, is new. `identity.subscribe` was not used.
+
+## The animated avatar over the peer link: real clip sizes (measured 2026-11-29, CB-521 round 2)
+
+Read-only, on the one signed-in account on a MacBook, with `tools/muse-probe clips <dir>` (two kinds of GET and nothing else: `/identity`, then `/media/raw/<path>` for each state; no chat message, no wake). The source videos were then decoded with **ffmpeg** (first 48 frames at 12 fps, 144 px, then 72 px), which mirrors the app's decoder (`VideoFrameDecoders`: 48 frames, 12 fps, 144 px, scaled to 72 for the orb) but is **not** the app's own decoder, and run through the real `MuseClipBundle.Build` to get the frames the relay sends. The peer wraps those frames as one JSON document of base64 frames.
+
+| clip | source video | frames | peer bundle (JSON) | share of the 2 MiB cap | largest frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| idle, light | 479,774 B | 48 at 72x72 | 111,509 B | 5.3% | 1,708 B |
+| working, light | 302,770 B | 48 at 72x72 | 106,856 B | 5.1% | 1,588 B |
+| waking, light | 259,052 B | 48 at 72x72 | 80,220 B | 3.8% | 1,250 B |
+| idle, dark | 734,940 B | 48 at 72x72 | 135,604 B | 6.5% | 2,044 B |
+| working, dark | 490,565 B | 48 at 72x72 | 119,962 B | 5.7% | 1,764 B |
+| waking, dark | 279,518 B | 48 at 72x72 | 84,173 B | 4.0% | 1,318 B |
+
+`waiting_for_subagents` is the same file as `working` in both themes (302,770 and 490,565 bytes), so it has no bundle of its own. The source videos are 720x720, 24 fps, 5 s (light) and 8 s (dark).
+
+**Not measured:** any other account; the app's own decoder on these files (the frame count and pixels are the ffmpeg approximation); 144 px frames through the relay's builder (at four times the pixels the bundles are expected to be about four times larger, so under 600 KB, but that is an estimate and not a measurement); a clip on a second machine, a phone or Windows.
+
