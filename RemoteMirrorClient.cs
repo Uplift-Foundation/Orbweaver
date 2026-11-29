@@ -615,12 +615,17 @@ namespace Orbweaver
             Window,
 
             // Appended since.
-            Delta
+            Delta,
+
+            // CB-521: rows already held, now carrying more (a Muse picture that resolved after its row was
+            // sent). They replace the rows at From.. in place, under the same generation, so nothing the
+            // panel holds is thrown away.
+            Replace
         }
 
         internal readonly record struct MirrorRows(
             string Name, MirrorDelivery Mode,
-            IReadOnlyList<MirrorProtocol.MirrorTurn> Turns, string Cli, long Gen);
+            IReadOnlyList<MirrorProtocol.MirrorTurn> Turns, string Cli, long Gen, long From = 0);
 
         // Verified rows, ready to be parsed by the same parsers a local panel
         // uses. Raised on a background thread; the chat session marshals.
@@ -825,7 +830,7 @@ namespace Orbweaver
                 }
             }
 
-            Deliver(new MirrorRows(name, MirrorDelivery.Window, turns, cli, gen));
+            Deliver(new MirrorRows(name, MirrorDelivery.Window, turns, cli, gen, Num(reply.Fields, "wfrom")));
 
             await RenewWatchAsync(name).ConfigureAwait(false);
 
@@ -1718,13 +1723,22 @@ namespace Orbweaver
                 return;
             }
 
-            Deliver(new MirrorRows(name, MirrorDelivery.Delta, turns, cli, gen));
+            var from = Num(frame.Fields, "wfrom");
+            var replace = string.Equals(frame.Get("rep"), "1", StringComparison.Ordinal);
+            Deliver(new MirrorRows(name, replace ? MirrorDelivery.Replace : MirrorDelivery.Delta, turns, cli, gen, from));
+        }
+
+        // Where the oldest row this feed holds sits in the far chat's numbering (a Muse chat is numbered by
+        // row, not by byte), so a panel can tell which of its rows an update names.
+        internal long BacklogOf(string name)
+        {
+            lock (_gate) return _feeds.TryGetValue(name, out var feed) ? feed.BacklogFrom : 0;
         }
 
         private void Deliver(MirrorRows rows)
         {
             Log("delivered",
-                $"n={rows.Name} mode={(rows.Mode == MirrorDelivery.Window ? "window" : "delta")} turns={rows.Turns.Count}");
+                $"n={rows.Name} mode={(rows.Mode == MirrorDelivery.Window ? "window" : rows.Mode == MirrorDelivery.Replace ? "replace" : "delta")} turns={rows.Turns.Count}");
             Delivered?.Invoke(rows);
         }
 

@@ -108,7 +108,11 @@ namespace Orbweaver
         // Two rows are the same row when a reader would see the same thing. Not the time: a row Muse gave
         // no time for is stamped when it is read, so comparing it would see every read as a change.
         internal static bool SameRow(TranscriptWatch.WireLine a, TranscriptWatch.WireLine b) =>
-            a.Role == b.Role && a.Text == b.Text && a.Error == b.Error && a.Cut == b.Cut && a.Img == b.Img;
+            SameWords(a, b) && a.Img == b.Img;
+
+        // The same row but for its picture: what a row that only gained (or lost) its picture looks like.
+        internal static bool SameWords(TranscriptWatch.WireLine a, TranscriptWatch.WireLine b) =>
+            a.Role == b.Role && a.Text == b.Text && a.Error == b.Error && a.Cut == b.Cut;
 
         // A turn with a picture carries its id (hash:length). The bytes are the host's one served form of the
         // picture, offered here so MEDIA answers for the id and for nothing else; a picture the host no
@@ -232,16 +236,22 @@ namespace Orbweaver
 
                 bool restate;
                 List<TranscriptWatch.WireLine> fresh;
-                long from, to, gen;
+                List<TranscriptWatch.WireLine>? replaced = null;
+                long from, to, gen, replacedFrom = 0;
                 lock (_gate)
                 {
                     // What this peer holds is compared with what the thread holds at the same rows.
                     // Rows another holder loaded below do not matter (the offset skips them), and the
                     // clock does not either (SameRow ignores the time a row says it was made).
                     var offset = (int)(hold.SentBase - snap.Base);
-                    restate = snap.Epoch != hold.Epoch || offset < 0
-                        || snap.Lines.Count < offset + hold.Sent.Count
-                        || !hold.Sent.Select((row, i) => SameRow(row, snap.Lines[offset + i])).All(same => same);
+                    var lost = snap.Epoch != hold.Epoch || offset < 0 || snap.Lines.Count < offset + hold.Sent.Count;
+                    var changed = lost ? new List<int>()
+                        : Enumerable.Range(0, hold.Sent.Count).Where(i => !SameRow(hold.Sent[i], snap.Lines[offset + i])).ToList();
+
+                    // A row whose only change is its picture (it resolved after the row was sent) is a
+                    // replacement in place under the same generation: the near side keeps everything it
+                    // holds, including an older page it just loaded. Any other change restates.
+                    restate = lost || changed.Any(i => !SameWords(hold.Sent[i], snap.Lines[offset + i]));
 
                     if (restate)
                     {
@@ -253,6 +263,15 @@ namespace Orbweaver
                     }
                     else
                     {
+                        if (changed.Count > 0)
+                        {
+                            var first = changed[0];
+                            var last = changed[^1];
+                            replacedFrom = hold.SentBase + first;
+                            replaced = snap.Lines.Skip(offset + first).Take(last - first + 1).ToList();
+                            foreach (var i in changed) hold.Sent[i] = snap.Lines[offset + i];
+                        }
+
                         fresh = snap.Lines.Skip(offset + hold.Sent.Count).ToList();
                         from = hold.SentBase + hold.Sent.Count;
                         hold.Sent = hold.Sent.Concat(fresh).ToList();
@@ -262,6 +281,21 @@ namespace Orbweaver
                     gen = hold.Gen;
                     hold.Epoch = snap.Epoch;
                     hold.Version = snap.Version;
+                }
+
+                if (replaced is not null)
+                {
+                    var repFields = new Dictionary<string, string>
+                    {
+                        ["wfrom"] = replacedFrom.ToString(),
+                        ["wto"] = (replacedFrom + replaced.Count).ToString(),
+                        ["flen"] = (snap.Base + snap.Lines.Count).ToString(),
+                        ["gen"] = gen.ToString(),
+                        ["rep"] = "1"
+                    };
+
+                    await SendTransferAsync(hold.Peer, MirrorProtocol.NewId(), MirrorProtocol.EncodeTurns(TurnsOf(replaced)), repFields, sub: hold.SubId)
+                        .ConfigureAwait(false);
                 }
 
                 if (fresh.Count == 0) continue;

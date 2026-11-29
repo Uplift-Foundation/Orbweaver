@@ -27,8 +27,12 @@ public class MuseOverPeerLinkTests
         public byte[]? PictureBytes;
         public string PictureHash = new('a', 64);
 
-        public Link(int events = 3, string key = Chat, bool sendOn = true, bool withPicture = false)
+        // Held shut, the pictures resolve only when a test opens it: rows go out first, as they do for real.
+        public readonly TaskCompletionSource PictureGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Link(int events = 3, string key = Chat, bool sendOn = true, bool withPicture = false, bool gatePictures = false)
         {
+            if (!gatePictures) PictureGate.SetResult();
             Muse = new MuseWorld(events, key) { Reply = sendOn };
             if (withPicture)
             {
@@ -40,7 +44,7 @@ public class MuseOverPeerLinkTests
             var host = new MuseRemoteThreads(() => true, () => Muse.Reply, _ => new MuseRemoteThread.Seams(
                 () => Muse.Gw, () => Muse.Reply, () => "0123456789abcdef", () => Muse.Signal,
                 on => { Muse.Changed = on; return new Off(Muse); }, () => Muse.Clock.Now, Muse.Clock.Delay,
-                (_, _) => Task.FromResult<string?>(withPicture ? PictureHash : null), TimeSpan.FromSeconds(30)),
+                async (_, _) => { await PictureGate.Task; return withPicture ? PictureHash : null; }, TimeSpan.FromSeconds(30)),
                 hash => hash == PictureHash && PictureBytes is { } bytes ? new MusePictureOffer.Offered(hash, "image/jpeg", bytes) : null);
             var status = new SessionStatus { Source = SessionSource.Muse, Title = key == Chat ? "Aria" : "Digest", State = "idle",
                 Kind = key.StartsWith("muse:task:") ? SessionKind.Cron : SessionKind.Unknown };
@@ -247,5 +251,44 @@ public class MuseOverPeerLinkTests
 
         Assert.Null(await link.Client.FetchMuseMediaAsync(Chat, MirrorProtocol.AvatarIdOf(Encoding.UTF8.GetBytes("something else"))));
         Assert.Null(await link.Client.FetchMuseMediaAsync("muse:nobody", "x:1"));   // no machine serves that chat
+    }
+
+    [Fact]
+    public async Task APictureResolvingOnAnAlreadySentRowReplacesItInPlaceAndTheLoadedPageSurvives()
+    {
+        var link = new Link(120, withPicture: true, gatePictures: true) { PictureBytes = Encoding.UTF8.GetBytes("pretend jpeg bytes") };
+        await link.OpenAsync();
+        Assert.All(link.Windows.Single().Turns, t => Assert.Null(t.Picture));   // rows first, no picture yet
+
+        var older = await link.Client.LoadOlderAsync(Chat);
+        Assert.Equal(50, older!.Count);
+
+        link.PictureGate.SetResult();   // the pictures resolve a moment after
+        await MuseWorld.WaitAsync(() =>
+        {
+            link.Server.TickAsync().GetAwaiter().GetResult();
+            return link.Deltas.Any(d => d.Mode == RemoteMirrorClient.MirrorDelivery.Replace);
+        });
+
+        var replace = link.Deltas.First(d => d.Mode == RemoteMirrorClient.MirrorDelivery.Replace);
+        Assert.Equal(99950, replace.From);                        // starts at the first row of the older page
+        Assert.Equal(100, replace.Turns.Count);                   // the older page and the tail, in one piece
+        Assert.All(replace.Turns, t => Assert.Equal(MirrorProtocol.AvatarIdOf(link.PictureBytes!), t.Picture));
+        Assert.Single(link.Windows);                              // never refetched: nothing the near side holds was thrown away
+        Assert.Equal(replace.Gen, link.Windows.Single().Gen);     // under the same generation
+    }
+
+    [Fact]
+    public async Task ARowThatChangesInItsWordsAsWellAsItsPictureStillRestates()
+    {
+        var link = new Link(3, withPicture: true, gatePictures: true) { PictureBytes = Encoding.UTF8.GetBytes("pretend jpeg bytes") };
+        await link.OpenAsync();
+        link.Muse.Convo.Events[2] = link.Muse.Convo.Events[2].Replace("m2", "m2 edited");
+        link.PictureGate.SetResult();
+        await link.Muse.ChangeAsync("s1", () => link.Muse.Convo.Reads > 1);
+
+        await MuseWorld.WaitAsync(() => { link.Server.TickAsync().GetAwaiter().GetResult(); return link.Windows.Count >= 2; });
+
+        Assert.DoesNotContain(link.Deltas, d => d.Mode == RemoteMirrorClient.MirrorDelivery.Replace);
     }
 }

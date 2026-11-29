@@ -624,11 +624,20 @@ namespace Orbweaver
             // much to relay as the turns they produce. So there is nothing to
             // parse here, only turns to adopt.
             var mapped = MirrorProtocol.AdoptTurns(rows.Turns);
-            ShowPictures(mapped);
 
             OnUi(() =>
             {
                 if (_disposed) return;
+
+                // CB-521: rows already held that now carry a picture. Nothing is added or thrown away.
+                if (rows.Mode == RemoteMirrorClient.MirrorDelivery.Replace)
+                {
+                    ReplaceMuseRows(rows.From, mapped);
+                    return;
+                }
+
+                TrackMuseRows(rows, mapped);
+                ShowPictures(mapped);
 
                 if (rows.Mode == RemoteMirrorClient.MirrorDelivery.Window)
                 {
@@ -684,6 +693,43 @@ namespace Orbweaver
                     Add(row.Turn);
                 }
             });
+        }
+
+        // CB-521: which far rows the panel's turns are, by the far chat's own numbering. A Muse chat is
+        // numbered by row, so a row that gains a picture later can be found by its index and updated where it
+        // stands. Only kept for a Muse chat.
+        private long _museFrom;
+        private readonly List<ChatTurn> _museTurns = new();
+
+        private void TrackMuseRows(RemoteMirrorClient.MirrorRows rows, List<MirrorProtocol.MirroredRow> mapped)
+        {
+            if (!_isMuse) return;
+
+            if (rows.Mode == RemoteMirrorClient.MirrorDelivery.Window)
+            {
+                _museFrom = rows.From;
+                _museTurns.Clear();
+            }
+            else if (rows.From != _museFrom + _museTurns.Count)
+            {
+                // A gap: rows this panel never saw. Start again from the tail rather than guess.
+                if (RemoteControlSessions.MirrorClientFor(_account) is { } client) Observe(client.OpenAsync(_remoteName));
+                return;
+            }
+
+            _museTurns.AddRange(mapped.Select(m => m.Turn));
+        }
+
+        private void ReplaceMuseRows(long from, List<MirrorProtocol.MirroredRow> mapped)
+        {
+            if (!_isMuse) return;
+
+            for (var i = 0; i < mapped.Count; i++)
+            {
+                var at = from + i - _museFrom;
+                if (at < 0 || at >= _museTurns.Count) continue;   // older than anything this panel holds
+                if (mapped[i].Picture is { Length: > 0 } id) Observe(FetchPictureAsync(_museTurns[(int)at], id));
+            }
         }
 
         // CB-521: a far Muse turn names its picture by id; the bytes are fetched once, off the UI thread, and
@@ -775,6 +821,11 @@ namespace Orbweaver
 
             _history.InsertRange(at, older);
             ShowPictures(mapped);
+            if (_isMuse)
+            {
+                _museTurns.InsertRange(0, mapped.Select(m => m.Turn));
+                _museFrom = client.BacklogOf(_remoteName);
+            }
 
             HistoryPrepended?.Invoke(older.Count);
             return true;

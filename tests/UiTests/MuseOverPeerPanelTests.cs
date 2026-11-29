@@ -30,8 +30,19 @@ public class MuseOverPeerPanelTests : IDisposable
     private byte[]? _pictureBytes;
     private readonly string _pictureHash = new('b', 64);
     private int _streams;
+    private TaskCompletionSource _pictureGate = Done();
 
-    public MuseOverPeerPanelTests() => OrbweaverSettings.PeerLinkEnabled = true;
+    private static TaskCompletionSource Done()
+    {
+        var open = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        open.SetResult();
+        return open;
+    }
+
+    public MuseOverPeerPanelTests()
+    {
+        OrbweaverSettings.PeerLinkEnabled = true;
+    }
 
     private readonly List<string> _panels = new();
 
@@ -53,13 +64,19 @@ public class MuseOverPeerPanelTests : IDisposable
     private void Build(string route = Chat, bool task = false)
     {
         _gateway = new ScriptedMuseGateway(
-            r => r.Path.StartsWith("/chat/history") ? Ok(History(false, _events.ToArray())) : Ok("{}"),
+            r =>
+            {
+                if (!r.Path.StartsWith("/chat/history")) return Ok("{}");
+                // Muse answers the newest `limit` events and says whether there are more.
+                var limit = int.Parse(System.Web.HttpUtility.ParseQueryString(r.Path[(r.Path.IndexOf('?') + 1)..])["limit"]!);
+                return Ok(History(_events.Count > limit, _events.Skip(Math.Max(0, _events.Count - limit)).ToArray()));
+            },
             (_, _) => { Interlocked.Increment(ref _streams); return One("{\"ok\":true}"); });
 
         var host = new MuseRemoteThreads(() => true, () => _sendOn, _ => new MuseRemoteThread.Seams(
             () => _gateway, () => _sendOn, () => "0123456789abcdef", () => "s0",
             on => new Nothing(), () => DateTime.UtcNow, (t, ct) => Task.Delay(t, ct),
-            (_, _) => Task.FromResult<string?>(_pictureBytes is null ? null : _pictureHash), TimeSpan.FromMilliseconds(300)),
+            async (_, _) => { await _pictureGate.Task; return _pictureBytes is null ? null : _pictureHash; }, TimeSpan.FromMilliseconds(300)),
             hash => hash == _pictureHash && _pictureBytes is { } b ? new MusePictureOffer.Offered(hash, "image/jpeg", b) : null);
 
         var status = new SessionStatus
@@ -296,5 +313,30 @@ public class MuseOverPeerPanelTests : IDisposable
     {
         var session = new RemoteControlChatSession($"rc:{Account}:job", Account, "job");
         Assert.False(session.IsReadOnly);
+    }
+
+    // The architect's case: an older page is loaded, then its pictures resolve. The page must stay, and the
+    // turns on it must gain their pictures where they stand.
+    [AvaloniaFact]
+    public async Task AnOlderPagesPicturesResolvingLaterGoOnItsTurnsAndTheLoadedPageStays()
+    {
+        _pictureGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pictureBytes = Encoding.UTF8.GetBytes("pretend jpeg");
+        for (var i = 0; i < 120; i++) Say(i % 2 == 0 ? "message.user" : "message.assistant", "m" + i, picture: true);
+        Build();
+        var session = await OpenAsync();
+        await PumpUntilAsync(() => Said(session).Count == 50);
+        Assert.True(session.HasMore);
+        Assert.True(await session.LoadOlderAsync(default));
+        var before = Said(session).ToList();
+        Assert.Equal(100, before.Count);
+        Assert.All(before, t => Assert.Null(t.ImageBytes));
+
+        _pictureGate.SetResult();   // the pictures resolve a moment after the rows
+        await PumpUntilAsync(() => { _server.TickAsync().GetAwaiter().GetResult(); return before.All(t => t.ImageBytes is not null); });
+
+        Assert.All(before, t => Assert.Equal(_pictureBytes, t.ImageBytes));
+        Assert.Equal(before, Said(session));                  // the same 100 turns, none thrown away or repeated
+        Assert.Equal("m20", Said(session)[0].Text);           // the older page is still at the top
     }
 }
