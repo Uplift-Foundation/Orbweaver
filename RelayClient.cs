@@ -582,7 +582,7 @@ namespace Orbweaver
         private static async Task Quietly(Task t)
         {
             try { await t.ConfigureAwait(false); }
-            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or ChannelClosedException) { }
+            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or ChannelClosedException or ObjectDisposedException) { }
         }
 
         // One writer per connection, in order, paced under the relay's frame
