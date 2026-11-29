@@ -992,6 +992,10 @@ namespace Orbweaver
             // UI thread, where the scan state lives; Paperclip-only.
             PaperclipSessions.Changed += () => Dispatcher.UIThread.Post(OnPaperclipChanged);
 
+            // CB-521: the same for Muse. Its snapshot is replaced whole by the poll loop,
+            // so a change is just "scan now".
+            MuseSessions.Changed += () => Dispatcher.UIThread.Post(RequestScan);
+
             StartupTimeline.Default.Mark("first scan requested");
             _ = ScheduleScan();
         }
@@ -3118,6 +3122,15 @@ namespace Orbweaver
                 paperclipSnapshot, PaperclipSessions.Link, PaperclipSessions.StatusText,
                 OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered));
 
+            // Muse (CB-521): the main chat, side chats and scheduled tasks, from the
+            // poll loop's snapshot. The loop publishes an empty one while museEnabled is
+            // off; the check here is the same gate said twice so a stale snapshot can
+            // never draw an orb for a feature that has been switched off.
+            if (OrbweaverSettings.MuseEnabled)
+                found.AddRange(MuseScan.Entries(
+                    MuseSessions.Snapshot(), OrbweaverSettings.MuseSideChats,
+                    OrbweaverSettings.MuseCronMode, DateTime.UtcNow));
+
             // Before InheritTerminalInfo, so this describes the files as the
             // hooks wrote them. It happens to be immune to the donation — pid and
             // source are not among the fields moved — but this ordering is the one
@@ -3968,6 +3981,11 @@ namespace Orbweaver
             // to TerminalFocuser and hunt a pane for an agent that has no terminal.
             if (status.Source == SessionSource.Paperclip) return PaperclipChatFor(sessionId, status);
 
+            // CB-521: a Muse chat (main or side). Task orbs ("muse:task:<id>") get the
+            // read-only runs panel instead. Cached like the others: the history came
+            // over the network and a rebuilt panel would reload it.
+            if (status.Source == SessionSource.Muse) return MuseChatFor(sessionId, status);
+
             if (status.Source == SessionSource.OpenClaw)
                 return OpenClawSessions.ChatFor(sessionId, status.Title);
 
@@ -4105,6 +4123,30 @@ namespace Orbweaver
         // are: the transcript came over the network and there is nothing on this
         // disk to read it back from.
         private readonly Dictionary<string, PaperclipChatSession> _paperclipChats = new();
+
+        private readonly Dictionary<string, IRemoteChatSession> _museChats = new(StringComparer.Ordinal);
+
+        // The open Muse gateway the poll loop holds, or null while there is none. Set
+        // where the loop is built at app start; panels read it per call so a
+        // reconnect is picked up without rebuilding them.
+        internal static Func<IMuseGateway?> MuseGatewayProvider { get; set; } = () => null;
+
+        internal static string MuseMediaDir => System.IO.Path.Combine(OrbweaverSettings.Directory, "muse-media");
+
+        internal IRemoteChatSession MuseChatFor(string sessionId, SessionStatus status)
+        {
+            if (_museChats.TryGetValue(sessionId, out var existing)) return existing;
+            IRemoteChatSession chat = sessionId.StartsWith(MuseScan.TaskKeyPrefix, StringComparison.Ordinal)
+                ? new MuseTaskRunsSession(
+                    sessionId, status.Title, () => MuseGatewayProvider(),
+                    post: a => Dispatcher.UIThread.Post(a))
+                : new MuseChatSession(
+                    sessionId, status.Title, () => MuseGatewayProvider(),
+                    () => OrbweaverSettings.MuseReplyEnabled, MuseChatSession.EnsureNodeId, MuseMediaDir,
+                    post: a => Dispatcher.UIThread.Post(a));
+            _museChats[sessionId] = chat;
+            return chat;
+        }
 
         // The live feed for one agent's panel, replaced by a fake in the UI suite. It is handed the
         // session's own task chooser, which is what the feed reads on every tick.
