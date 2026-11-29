@@ -47,6 +47,10 @@ using static Orbweaver.RelayCrypto;
 //   chat <session_id> [before=N]             CB-521: send a watch request for one session (a Muse chat is
 //                                            "muse:<id>") and print every chat window that comes back — line
 //                                            count, first/last line number, any picture refs; before=N pages older
+//   prefs [muse_rows] [paperclip_personas]   CB-521: send the phone's prefs frame (class pair, done_alerts "leads"); the
+//                                            named keys are sent true. A desk admits Muse rows to a phone only
+//                                            after muse_rows:true, so send it, then `roster`. `prefs` alone is the
+//                                            negative control (the roster must lose its Muse rows again)
 //   unchat <session_id>                      stop the watch
 //   persona <hash>                           send a persona_image request (the animated avatar frames)
 //   sendtext <session_id> <text>             a frames-v4 input frame. NEVER aimed at a real Muse account without
@@ -251,6 +255,14 @@ internal static class AnswerPhone
                     var frame = $"{{\"t\":\"{ct0}\",\"session_id\":{JsonSerializer.Serialize(words[1], Relaxed)}{(words[0] == "chat" ? before : "")}}}";
                     var id = await SendSealed(frame);
                     Console.WriteLine($"{Now()} sent {frame} id={id}");
+                    break;
+                }
+                case "prefs":
+                {
+                    var keys = words.Skip(1).Where(w => w is "muse_rows" or "paperclip_personas").ToList();
+                    var frame = "{\"t\":\"prefs\",\"done_alerts\":\"leads\"" + string.Concat(keys.Select(k => $",\"{k}\":true")) + "}";
+                    await SendSealed(frame, "pair");
+                    Console.WriteLine($"{Now()} sent {frame}");
                     break;
                 }
                 case "persona":
