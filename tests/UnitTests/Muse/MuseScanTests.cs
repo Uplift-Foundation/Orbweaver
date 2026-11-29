@@ -216,4 +216,36 @@ public class MuseScanTests
         Assert.Equal(["y"], rows[1].Status.HoverLines);
         Assert.Equal(OrbPresence.Present, rows[0].Status.Presence);
     }
+
+    // ---- what the relay and the peer link send (contract 2.13 and 2.14) ----------------------
+
+    [Fact]
+    public void A_live_chats_detail_is_its_snippet_and_a_parked_ones_is_the_sentence_saying_why()
+    {
+        var live = Rows(Snap(MuseLinkState.Connected, [Chat("m", primary: true, snippet: "hello there")]))[0].Status;
+        Assert.Equal("hello there", live.MuseDetail);
+        var parked = MuseScan.Entries(Snap(MuseLinkState.SignInExpired, [Chat("m", primary: true)]), true, ClusterMode.WithChats, Now, signedIn: true)[0].Status;
+        Assert.Equal(MuseScan.ExpiredLine, parked.MuseDetail);
+        var never = MuseScan.Entries(Snap(MuseLinkState.SignInExpired, [Chat("m", primary: true)]), true, ClusterMode.WithChats, Now, signedIn: false)[0].Status;
+        Assert.Equal(MuseScan.NotSignedInLine, never.MuseDetail);
+        Assert.Null(Rows(Snap(MuseLinkState.Connected, [Chat("m", primary: true)]))[0].Status.MuseDetail);
+    }
+
+    [Fact]
+    public void A_tasks_detail_is_its_cadence_words_and_never_a_line_that_moves_with_the_clock()
+    {
+        var next = Now.AddHours(3);
+        var row = TaskRows(Snap(MuseLinkState.Connected, [], [Task("t", cadence: "cron", next: next, status: "ok", summary: "did it", last: Now.AddHours(-2))]))[0].Status;
+        Assert.Equal("on a schedule", row.MuseDetail);
+        Assert.DoesNotContain("next run", row.MuseDetail);
+        Assert.DoesNotContain("ago", row.MuseDetail);
+        Assert.Equal((next, Now.AddHours(-2), "ok", "did it"), (row.MuseNextRun, row.MuseLastRun, row.MuseLastStatus, row.MuseLastSummary));
+        // Two scans a minute apart say the same thing about the same task: nothing the relay sends moves.
+        var later = MuseScan.Entries(Snap(MuseLinkState.Connected, [], [Task("t", cadence: "cron", next: next, status: "ok", summary: "did it", last: Now.AddHours(-2))]),
+            true, ClusterMode.WithChats, Now.AddMinutes(1)).Single(r => r.SessionId == "muse:task:t").Status;
+        Assert.Equal((row.MuseDetail, row.MuseNextRun, row.MuseLastRun, row.MuseLastStatus, row.MuseLastSummary),
+            (later.MuseDetail, later.MuseNextRun, later.MuseLastRun, later.MuseLastStatus, later.MuseLastSummary));
+        var bare = TaskRows(Snap(MuseLinkState.Connected, [], [Task("b", cadence: "")]))[0].Status;
+        Assert.Equal((null, null, null, null, null), (bare.MuseDetail, bare.MuseNextRun, bare.MuseLastRun, bare.MuseLastStatus, bare.MuseLastSummary));
+    }
 }

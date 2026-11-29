@@ -88,6 +88,25 @@ namespace Orbweaver
         [JsonIgnore]
         public string? MuseClipState { get; set; }
 
+        // CB-521 round 2 (contract 2.13, 2.14): what the relay and the peer link send for a Muse orb, set by MuseScan
+        // so both paths send the same words. MuseDetail is the one hover line that does not move with the clock (the
+        // sentence saying why an orb is parked, a live chat's last-message snippet, a task's cadence words). The rest
+        // are a task's schedule as data, for the far end to word against its own clock.
+        [JsonIgnore]
+        public string? MuseDetail { get; set; }
+
+        [JsonIgnore]
+        public DateTime? MuseNextRun { get; set; }
+
+        [JsonIgnore]
+        public DateTime? MuseLastRun { get; set; }
+
+        [JsonIgnore]
+        public string? MuseLastStatus { get; set; }
+
+        [JsonIgnore]
+        public string? MuseLastSummary { get; set; }
+
         // The agent's own page, so an orb that stops asking points there again.
         [JsonIgnore]
         public string PaperclipAgentUrl { get; set; } = "";

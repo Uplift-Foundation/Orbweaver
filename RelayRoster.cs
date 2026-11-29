@@ -52,7 +52,13 @@ namespace Orbweaver
         string? MuseKind = null,
         bool MuseDim = false,
         string? MuseDetail = null,
-        string? MuseClip = null)
+        string? MuseClip = null,
+        // CB-521 (contract 2.14), a task row's schedule as numbers the phone words against its own clock, after clip:
+        // `next_run`, `last_run` (Unix seconds), `last_status` (at most 40 bytes) and `last_summary` (at most 200).
+        long? MuseNextRun = null,
+        long? MuseLastRun = null,
+        string? MuseLastStatus = null,
+        string? MuseLastSummary = null)
     {
         // When this session entered State, as this desktop saw it. Not part of
         // what Project produces — the book stamps it — and not compared when
@@ -63,7 +69,11 @@ namespace Orbweaver
         // part of the shape: a break is a delta (carrying the "broke" push), never a roster.
         internal bool SameShape(RelaySession other) =>
             Cli == other.Cli && Cwd == other.Cwd && ParentSessionId == other.ParentSessionId && Persona == other.Persona
-            && MuseKind == other.MuseKind && MuseDim == other.MuseDim && MuseDetail == other.MuseDetail && MuseClip == other.MuseClip;
+            && MuseKind == other.MuseKind && MuseDim == other.MuseDim && MuseClip == other.MuseClip
+            && MuseNextRun == other.MuseNextRun && MuseLastRun == other.MuseLastRun
+            && MuseLastStatus == other.MuseLastStatus && MuseLastSummary == other.MuseLastSummary;
+        // `detail` is deliberately not in the shape (contract 2.13): it changes with every message, and is sent in a
+        // roster when there is one and afterwards as a throttled delta.
     }
 
     // From is the state the session left (null when the state did not change):
@@ -71,7 +81,9 @@ namespace Orbweaver
     // BrokeWhy: set when the row's mark became Broke on this scan (frames-v16 broke_push.fires). The delta then
     // always carries State and Since, restated when they did not change, so a break that moves
     // neither still has a frame for the push to ride.
-    internal sealed record RelayDelta(string SessionId, string? State, string? Title, DateTimeOffset? Since, bool Removed, string? From = null, string? BrokeWhy = null)
+    internal sealed record RelayDelta(string SessionId, string? State, string? Title, DateTimeOffset? Since, bool Removed, string? From = null, string? BrokeWhy = null,
+        // CB-521 (contract 2.13): a Muse row's `detail` changing, after removed. The empty string means it has none now.
+        string? Detail = null)
     {
         internal bool Finished => From == RelayRoster.Generating && State == RelayRoster.Idle;
         internal bool Broke => BrokeWhy is not null;
@@ -150,8 +162,12 @@ namespace Orbweaver
                     persona(s.SessionId, s.Status),
                     MuseKind: s.Status.Kind == SessionKind.Cron ? (s.Status.Heartbeat ? "heartbeat" : "cron") : null,
                     MuseDim: s.Status.Presence == OrbPresence.Parked,
-                    MuseDetail: s.Status.Presence == OrbPresence.Parked ? MuseDetailOf(s.Status.StatusDetail) : null,
-                    MuseClip: MuseClipOf(s.Status))
+                    MuseDetail: MuseScan.DetailOf(s.Status),
+                    MuseClip: MuseClipOf(s.Status),
+                    MuseNextRun: s.Status.Kind == SessionKind.Cron ? MuseScan.Seconds(s.Status.MuseNextRun) : null,
+                    MuseLastRun: s.Status.Kind == SessionKind.Cron ? MuseScan.Seconds(s.Status.MuseLastRun) : null,
+                    MuseLastStatus: s.Status.Kind == SessionKind.Cron ? MuseScan.LastStatusOf(s.Status) : null,
+                    MuseLastSummary: s.Status.Kind == SessionKind.Cron ? MuseScan.LastSummaryOf(s.Status) : null)
                 : s.Status.Source == SessionSource.Paperclip
                 ? new RelaySession(
                     s.SessionId,
@@ -174,11 +190,6 @@ namespace Orbweaver
                     s.Status.Source == SessionSource.ClaudeCode && !string.IsNullOrEmpty(s.Status.Lead) ? s.Status.Lead : null,
                     persona(s.SessionId, s.Status))).ToList();
         }
-
-        // frames-v21 `detail`: the orb's first hover line, at most 200 UTF-8 bytes cut the way v4 cuts a line.
-        internal const int MuseDetailBytes = 200;
-        internal static string? MuseDetailOf(string? detail) =>
-            string.IsNullOrEmpty(detail) ? null : TranscriptWatch.CutText(detail, MuseDetailBytes).Text;
 
         // frames-v21 `clip`: written only when the clip the desktop plays is not the one the row's state implies
         // (generating implies working, anything else idle). waking is the main chat while the VM wakes;
@@ -287,6 +298,10 @@ namespace Orbweaver
                     if (s.MuseDim) w.WriteBoolean("dim", true);
                     if (s.MuseDetail is { } detail) w.WriteString("detail", detail);
                     if (s.MuseClip is { } clip) w.WriteString("clip", clip);
+                    if (s.MuseNextRun is { } next) w.WriteNumber("next_run", next);
+                    if (s.MuseLastRun is { } last) w.WriteNumber("last_run", last);
+                    if (s.MuseLastStatus is { } lastStatus) w.WriteString("last_status", lastStatus);
+                    if (s.MuseLastSummary is { } lastSummary) w.WriteString("last_summary", lastSummary);
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();
@@ -308,6 +323,7 @@ namespace Orbweaver
                 if (d.Title is { } title) w.WriteString("title", title);
                 if (d.Since is { } since) w.WriteNumber("since", Timestamp(since));
                 if (d.Removed) w.WriteBoolean("removed", true);
+                if (d.Detail is { } detail) w.WriteString("detail", detail);
                 w.WriteEndObject();
             }
             return buffer.ToArray();
@@ -318,6 +334,12 @@ namespace Orbweaver
     internal sealed class RelaySessionBook
     {
         private readonly Dictionary<string, RelaySession> _rows = new(StringComparer.Ordinal);
+
+        // CB-521 (contract 2.13): the `detail` last sent for each Muse row, and when. A change is a delta, at most one
+        // per row every DetailEvery, the latest value when the window ends; one that coincides with a state or title
+        // delta rides it and does not wait.
+        private readonly Dictionary<string, (string Value, DateTimeOffset At)> _detail = new(StringComparer.Ordinal);
+        internal static readonly TimeSpan DetailEvery = TimeSpan.FromSeconds(10);
 
         internal RelaySession? Find(string sessionId) => _rows.GetValueOrDefault(sessionId);
 
@@ -338,6 +360,7 @@ namespace Orbweaver
                 if (!_rows.TryGetValue(row.SessionId, out var old))
                 {
                     _rows[row.SessionId] = row with { Since = now };
+                    if (row.Cli == MirrorProtocol.CliMuse) _detail[row.SessionId] = (row.MuseDetail ?? "", now);
                     needsRoster = true;
                     continue;
                 }
@@ -353,7 +376,21 @@ namespace Orbweaver
                 // seen Broke (start, reconnect, a new agent) is old news the roster already shows.
                 var broke = row.Cli == MirrorProtocol.CliPaperclip && row.Broke is not null && old.Broke is null;
 
-                if (stateChanged || titleChanged || broke)
+                // Muse detail: what the phones last heard against what the row says now.
+                string? detailNow = null;
+                if (row.Cli == MirrorProtocol.CliMuse)
+                {
+                    var (sentValue, sentAt) = _detail.TryGetValue(row.SessionId, out var d) ? d : (row.MuseDetail ?? "", now);
+                    var cur = row.MuseDetail ?? "";
+                    if (cur != sentValue && (stateChanged || titleChanged || now - sentAt >= DetailEvery))
+                    {
+                        detailNow = cur;
+                        _detail[row.SessionId] = (cur, now);
+                    }
+                    else if (!_detail.ContainsKey(row.SessionId)) _detail[row.SessionId] = (sentValue, sentAt);
+                }
+
+                if (stateChanged || titleChanged || broke || detailNow is not null)
                     deltas.Add(new RelayDelta(row.SessionId,
                         stateChanged || broke ? row.State : null,
                         titleChanged ? row.Title : null,
@@ -362,7 +399,8 @@ namespace Orbweaver
                         // A Paperclip agent finishing a routine run is not news (principle 4):
                         // no From, so no `done` push and no summary.
                         From: stateChanged && row.Cli != MirrorProtocol.CliPaperclip && row.Cli != MirrorProtocol.CliMuse ? old.State : null,
-                        BrokeWhy: broke ? row.Broke : null));
+                        BrokeWhy: broke ? row.Broke : null,
+                        Detail: detailNow));
             }
 
             // Gone from the scan: one last delta saying it ended, and the row
@@ -373,6 +411,7 @@ namespace Orbweaver
             foreach (var id in gone)
             {
                 _rows.Remove(id);
+                _detail.Remove(id);
                 deltas.Add(new RelayDelta(id, RelayRoster.Ended, null, now, Removed: true));
             }
 
