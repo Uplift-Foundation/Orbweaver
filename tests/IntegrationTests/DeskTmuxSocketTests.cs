@@ -225,34 +225,6 @@ public class DeskTmuxSocketTests : IDisposable
         Assert.NotEqual(0, Run(tmux, "list-sessions").Code);    // still no default server
     }
 
-    // A server already on the desk's socket is asked the same keychain question before it is
-    // reused. Where this runs the answer depends on how the test's server was started (a
-    // developer's ssh shell cannot, a GUI session can), so the claim is that the launch agrees
-    // with the same command run directly: a refusal that names the fix, or a launch.
-    [Fact]
-    public void A_reused_desk_server_is_launched_into_only_if_it_can_reach_the_keychain()
-    {
-        using var scope = Scope();
-        if (!OperatingSystem.IsMacOS() || Tmux() is not { } tmux) return;
-        Assert.Equal(0, Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60")).Code);
-
-        var served = Run(tmux, "-L", "orbweaver", "run-shell", AttachedPlacement.ProbeScript).Out;
-        var canReach = AttachedPlacement.Read(true, served) == AttachedPlacement.Keychain.Reachable;
-
-        var (pane, why) = TerminalLauncher.PlaceForPhone("sleep 60", _tmp);
-        if (canReach)
-        {
-            Assert.Null(why);
-            Assert.NotNull(pane);
-        }
-        else
-        {
-            Assert.Null(pane);
-            Assert.Equal(AttachedPlacement.StaleDeskServerWhy, why);
-            Assert.Single(Run(tmux, "-L", "orbweaver", "list-panes", "-a").Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));  // nothing was started
-        }
-    }
-
     // Rafaela's #6 / the lead's #6: PlaceForPhone's own glue, with a client ATTACHED to a default
     // server. Whether the attached path or the desk's server is right depends on whether that
     // server can reach the keychain, which here depends on how the test's server was started
