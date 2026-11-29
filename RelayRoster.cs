@@ -39,7 +39,11 @@ namespace Orbweaver
         string? ParentSessionId,
         RelayPersona? Persona,
         string? Broke = null,
-        bool Unseen = false)
+        bool Unseen = false,
+        // CB-521 round 2 (names provisional until the architect's contract lands): a Muse scheduled task, which
+        // wears the cron glyph, and a Muse orb whose sign-in is expired or missing, which is drawn dimmed.
+        bool MuseTask = false,
+        bool MuseDim = false)
     {
         // When this session entered State, as this desktop saw it. Not part of
         // what Project produces — the book stamps it — and not compared when
@@ -49,7 +53,8 @@ namespace Orbweaver
         // CB-428 (frames-v16): the why of a Paperclip row whose mark is Broke (run_failed, timed_out or error), else null. Like State it is not
         // part of the shape: a break is a delta (carrying the "broke" push), never a roster.
         internal bool SameShape(RelaySession other) =>
-            Cli == other.Cli && Cwd == other.Cwd && ParentSessionId == other.ParentSessionId && Persona == other.Persona;
+            Cli == other.Cli && Cwd == other.Cwd && ParentSessionId == other.ParentSessionId && Persona == other.Persona
+            && MuseTask == other.MuseTask && MuseDim == other.MuseDim;
     }
 
     // From is the state the session left (null when the state did not change):
@@ -116,12 +121,27 @@ namespace Orbweaver
             // it names a parent only when that lead is itself a row, so a lead
             // the scan folded away or never drew leaves the report a root.
             var admitted = sessions
-                .Where(s => s.Status.IsLocalCli || s.Status.Source == SessionSource.Paperclip)
+                .Where(s => s.Status.IsLocalCli || s.Status.Source == SessionSource.Paperclip || s.Status.Source == SessionSource.Muse)
                 .OrderBy(s => s.SessionId, StringComparer.Ordinal)
                 .ToList();
             var paperclipIds = admitted.Where(s => s.Status.Source == SessionSource.Paperclip)
                 .Select(s => s.SessionId).ToHashSet(StringComparer.Ordinal);
-            return admitted.Select(s => s.Status.Source == SessionSource.Paperclip
+            var museIds = admitted.Where(s => s.Status.Source == SessionSource.Muse)
+                .Select(s => s.SessionId).ToHashSet(StringComparer.Ordinal);
+            return admitted.Select(s => s.Status.Source == SessionSource.Muse
+                // CB-521: a Muse chat or task is a row with no cwd. Its parent is the main chat when that is itself a
+                // row; a dim orb is one MuseScan parked (sign-in expired or never made), a task is Kind cron.
+                ? new RelaySession(
+                    s.SessionId,
+                    MirrorProtocol.CliMuse,
+                    TrayController.DisplayName(new TrayController.SessionEntry(s.SessionId, s.Status)),
+                    "",
+                    MapState(s.Status.State),
+                    museIds.Contains(s.Status.Lead) ? s.Status.Lead : null,
+                    persona(s.SessionId, s.Status),
+                    MuseTask: s.Status.Kind == SessionKind.Cron,
+                    MuseDim: s.Status.Presence == OrbPresence.Parked)
+                : s.Status.Source == SessionSource.Paperclip
                 ? new RelaySession(
                     s.SessionId,
                     MirrorProtocol.CliFor(s.Status.Source),
@@ -210,6 +230,10 @@ namespace Orbweaver
                     w.WriteString("state", s.State);
                     w.WriteNumber("since", Timestamp(s.Since));
                     if (s.ParentSessionId is { } parent) w.WriteString("parent_session_id", parent);
+                    // CB-521 round 2: written only when true, so every non-Muse row is byte for byte what it was.
+                    // Wire names are provisional until the contract names them.
+                    if (s.MuseTask) w.WriteBoolean("muse_task", true);
+                    if (s.MuseDim) w.WriteBoolean("muse_dim", true);
                     if (s.Persona is { } p)
                     {
                         w.WriteStartObject("persona");
@@ -294,7 +318,7 @@ namespace Orbweaver
                         Removed: false,
                         // A Paperclip agent finishing a routine run is not news (principle 4):
                         // no From, so no `done` push and no summary.
-                        From: stateChanged && row.Cli != MirrorProtocol.CliPaperclip ? old.State : null,
+                        From: stateChanged && row.Cli != MirrorProtocol.CliPaperclip && row.Cli != MirrorProtocol.CliMuse ? old.State : null,
                         BrokeWhy: broke ? row.Broke : null));
             }
 

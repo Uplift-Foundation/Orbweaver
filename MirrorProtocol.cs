@@ -719,6 +719,8 @@ namespace Orbweaver
         public const string CliCodex = "codex";
         public const string CliGrok = "grok";
         public const string CliPaperclip = "paperclip";
+        // CB-521 round 2: a Muse (muse.ai) agent row. Provisional until the contract names it.
+        public const string CliMuse = "muse";
 
         private static readonly JsonSerializerOptions RosterJson = new()
         {
@@ -837,8 +839,7 @@ namespace Orbweaver
             SessionSource.Codex => CliCodex,
             SessionSource.Grok => CliGrok,
             SessionSource.Paperclip => CliPaperclip,
-            // Muse is deliberately not mapped: RelayRoster keeps Muse orbs off the relay
-            // (CB-521, v1), so no Muse row reaches here, and the default is not a claim.
+            SessionSource.Muse => CliMuse,
             _ => CliClaudeCode
         };
 
