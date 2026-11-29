@@ -149,10 +149,12 @@ namespace Orbweaver
             return new MuseRuntime(enabled, link.ConnectAsync, () => SignInStamp(store), utcNow);
         }
 
-        // Identifies the stored sign-in without holding its value: when this changes
-        // the user has signed in again, and a SignInExpired answer is stale.
+        // Identifies the stored sign-in without ever reading its value: Peek is the
+        // store's metadata (import time, expiry, source), so nothing is decrypted every
+        // few seconds, on Windows least of all. When this changes the user has signed in
+        // again, and a SignInExpired answer is stale.
         internal static string? SignInStamp(IMuseCookieStore store) =>
-            store.Load() is { } s ? $"{s.ImportedUtc.Ticks}:{s.HatchSess.Length}" : null;
+            store.Peek() is { } i ? $"{i.ImportedUtc.Ticks}:{i.ExpiresUtc?.Ticks}:{i.Source}" : null;
 
         [ExcludeFromCodeCoverage] // constructs the real settings, store, HTTP client and WebSocket; Build above is what is tested
         private static MuseRuntime Production() => Build(

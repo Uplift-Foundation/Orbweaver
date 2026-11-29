@@ -690,7 +690,10 @@ public sealed class MuseSessionsTests : IDisposable
 
     private sealed class FixedStore(MuseSignIn? signIn) : IMuseCookieStore
     {
-        public MuseSignIn? Load() => signIn;
+        public int Loads;
+        public MuseSignIn? Load() { Loads++; return signIn; }
+        // What a real store answers from its metadata, without decrypting the value.
+        public MuseSignInInfo? Peek() => signIn is { } s ? new MuseSignInInfo(s.ExpiresUtc, s.ImportedUtc, s.Source) : null;
         public MuseSaveOutcome Save(MuseSignIn candidate) => MuseSaveOutcome.Saved;
         public void Clear() { }
     }
@@ -723,5 +726,20 @@ public sealed class MuseSessionsTests : IDisposable
         Assert.Equal(a, same);
         Assert.NotEqual(a, later);
         Assert.DoesNotContain(value, a!);
+
+        // A change of expiry or source is a change too, and a store with nothing stored has no stamp.
+        Assert.NotEqual(a, MuseSessions.SignInStamp(new FixedStore(new MuseSignIn(value, Now.AddDays(1), "paste", Now))));
+        Assert.NotEqual(a, MuseSessions.SignInStamp(new FixedStore(new MuseSignIn(value, null, "file", Now))));
+        Assert.Null(MuseSessions.SignInStamp(new FixedStore(null)));
+    }
+
+    [Fact]
+    public void The_sign_in_stamp_never_loads_the_sign_in()
+    {
+        var store = new FixedStore(new MuseSignIn("hatch-sess-VALUE-0123456789", null, "paste", Now));
+
+        for (var i = 0; i < 5; i++) MuseSessions.SignInStamp(store);
+
+        Assert.Equal(0, store.Loads);
     }
 }
