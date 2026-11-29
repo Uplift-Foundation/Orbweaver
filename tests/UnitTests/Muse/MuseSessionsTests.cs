@@ -115,6 +115,41 @@ public sealed class MuseSessionsTests : IDisposable
 
     // ── a step ───────────────────────────────────────────────────────────────
 
+    // A Restart that lands while the old loop's last read is still running (a read that does not look at its
+    // token) has started the next loop by the time the old one gets to hand over its gateway. The old gateway must
+    // not replace the new loop's, and the old loop's cleanup must not clear it. The read is held so the order is forced.
+    [Fact]
+    public async Task A_loop_cancelled_during_its_last_read_does_not_publish_its_gateway_over_the_next_loops()
+    {
+        var oldGw = new FakeGateway();
+        var newGw = new FakeGateway();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        oldGw.Reply = r => { entered.TrySetResult(); gate.Task.Wait(Wait); return FakeGateway.DefaultReply(r); };
+        IMuseGateway next = oldGw;
+        MuseSessions.RuntimeFactory = () =>
+        {
+            var g = next;
+            return new MuseRuntime(() => true, _ => Task.FromResult<(IMuseGateway?, MuseLinkState)>((g, MuseLinkState.Connected)), () => "stamp", () => Now);
+        };
+
+        var oldLoop = MuseSessions.Restart();
+        await entered.Task.WaitAsync(Wait);
+
+        next = newGw;
+        var newLoop = MuseSessions.Restart();
+        using var cts = new CancellationTokenSource(Wait);
+        while (!ReferenceEquals(MuseSessions.CurrentGateway, newGw)) { cts.Token.ThrowIfCancellationRequested(); await Task.Yield(); }
+
+        gate.SetResult();
+        await oldLoop.WaitAsync(Wait);
+
+        Assert.Same(newGw, MuseSessions.CurrentGateway);
+        Assert.Equal(1, oldGw.Disposals);   // the old gateway was closed with the old loop
+        Assert.Equal(0, newGw.Disposals);
+        Assert.False(newLoop.IsCompleted);
+    }
+
     [Fact]
     public async Task A_full_step_reads_the_three_lists_publishes_and_waits_five_seconds()
     {

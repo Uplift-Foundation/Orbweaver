@@ -15,8 +15,10 @@ public class MuseOverPeerAvatarTests : IDisposable
 {
     private readonly Func<MuseIdentity?, string, OpenClawAvatars.Avatar?> _source = MusePeerArt.Source;
 
-    // CI runners have the OS "reduce motion" on, which hands the orb the clip's first frame and keeps it
-    // still by design; the animated-orb case needs it off.
+    // With the OS "reduce motion" on, the orb is handed the clip's first frame and kept still by design, and the
+    // animated-orb case needs it off. Forcing it on locally fails that case at the same assertion CI failed at; the
+    // CI runners' own setting was not read, so that they have it on is inferred from this, and the CI run at the
+    // fixing commit is the evidence.
     public MuseOverPeerAvatarTests() => MotionPolicy.ReduceMotionProbe = () => false;
 
     public void Dispose()

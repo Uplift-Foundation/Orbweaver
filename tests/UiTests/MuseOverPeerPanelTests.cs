@@ -54,14 +54,14 @@ public class MuseOverPeerPanelTests : IDisposable
         MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty);
     }
 
-    private void Say(string name, string text, bool picture = false)
+    private void Say(string name, string text, bool picture = false, string label = "cat")
     {
         var seq = _events.Count + 1;
         _events.Add(Ev(name, seq, "id" + seq, text, "",
-            picture ? ",\"resources\":[{\"kind\":\"image\",\"label\":\"cat\",\"mime_type\":\"image/png\",\"uri\":\"sandbox://workspace/a.png\"}]" : ""));
+            picture ? ",\"resources\":[{\"kind\":\"image\",\"label\":\"" + label + "\",\"mime_type\":\"image/png\",\"uri\":\"sandbox://workspace/a.png\"}]" : ""));
     }
 
-    private void Build(string route = Chat, bool task = false)
+    private void Build(string route = Chat, bool task = false, string? title = null)
     {
         _gateway = new ScriptedMuseGateway(
             r =>
@@ -85,7 +85,7 @@ public class MuseOverPeerPanelTests : IDisposable
 
         var status = new SessionStatus
         {
-            Source = SessionSource.Muse, Title = task ? "Digest" : "Aria", State = "idle",
+            Source = SessionSource.Muse, Title = title ?? (task ? "Digest" : "Aria"), State = "idle",
             Kind = task ? SessionKind.Cron : SessionKind.Unknown,
         };
         _server = new RemoteMirrorServer(Account, new RemoteMirrorServer.Seams(
@@ -125,9 +125,10 @@ public class MuseOverPeerPanelTests : IDisposable
         for (var i = 0; i < 300 && !done(); i++) { Dispatcher.UIThread.RunJobs(); await Task.Delay(10); }
     }
 
-    private async Task<RemoteControlChatSession> OpenAsync(string route = Chat)
+    private async Task<RemoteControlChatSession> OpenAsync(string route = Chat, Action<string, string>? log = null)
     {
         var session = new RemoteControlChatSession($"rc:{Account}:{route}", Account, route);
+        if (log is not null) session.Log = log;
         session.PanelOpened();
         await _client.AskWhatTheyHaveAsync(new[] { Far });
         await PumpUntilAsync(() => session.History.Count > 1);
@@ -251,6 +252,44 @@ public class MuseOverPeerPanelTests : IDisposable
         Assert.Equal(ChatSendOutcome.Failed, outcome);
         Assert.Contains(session.History, t => t.Text == RemoteControlChatSession.NotConnectedNote);
         Assert.Equal(0, _streams);
+    }
+
+    // Nothing the chat says reaches the panel's own log. A title, message text, a picture label and a sent text go
+    // through open, an older page, a picture arriving after its row (a Replace), a confirmed send and a refused
+    // one, and the session's Log seam (what MirrorLog.Say carries in the app) must hold none of them. The control:
+    // the markers do reach the panel's history, and the seam did receive lines.
+    [AvaloniaFact]
+    public async Task NoChatTextTitleOrPictureLabelReachesThePanelsLog()
+    {
+        const string title = "ZQTITLE7f31", msg = "ZQMSG7f31", label = "ZQPIC7f31", sent = "ZQSENT7f31";
+        for (var i = 0; i < 80; i++) Say(i % 2 == 0 ? "message.user" : "message.assistant", msg + i, picture: true, label: label);
+        _pictureBytes = Encoding.UTF8.GetBytes("pretend jpeg");
+        _pictureGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);   // rows first, pictures later
+        Build(title: title);
+        var lines = new List<string>();
+        void Keep(string what, string detail) { lock (lines) lines.Add(what + " " + detail); }
+        MirrorLog.Heard += Keep;
+        try
+        {
+            var session = await OpenAsync(log: Keep);
+            Assert.Contains(session.History, t => t.Text.StartsWith(msg, StringComparison.Ordinal));   // control: the text did arrive
+
+            await session.LoadOlderAsync(CancellationToken.None);   // an older page
+
+            _pictureGate.SetResult();   // the pictures resolve a moment after the rows
+            await PumpUntilAsync(() => { _server.TickAsync().GetAwaiter().GetResult(); return Said(session).Any(t => t.ImageBytes is not null); });
+
+            await session.SendAsync(sent);   // confirmed
+            _gateway = null!;
+            await session.SendAsync(sent);   // refused by the far desk
+        }
+        finally { MirrorLog.Heard -= Keep; }
+
+        string[] all;
+        lock (lines) all = lines.ToArray();
+        Assert.NotEmpty(all);   // control: the seams were live
+        foreach (var mark in new[] { title, msg, label, sent })
+            Assert.DoesNotContain(all, l => l.Contains(mark, StringComparison.Ordinal));
     }
 
     [AvaloniaFact]

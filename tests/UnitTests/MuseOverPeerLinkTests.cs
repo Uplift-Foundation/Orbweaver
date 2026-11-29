@@ -357,6 +357,12 @@ public class MuseOverPeerLinkTests
         Assert.True(second.Gen > first.Gen);
         Assert.Contains("m2 edited", second.Turns.Select(t => t.Text));
         Assert.DoesNotContain(link.Deltas, d => d.Mode == RemoteMirrorClient.MirrorDelivery.Replace && d.Gen == first.Gen);
+
+        // And the end state is the one that matters: once things settle the edited row carries its picture, whether it
+        // arrived in the second window or as a Replace under the second generation.
+        IEnumerable<MirrorProtocol.MirrorTurn> Latest() => link.Windows.Skip(1).Concat(link.Deltas.Where(d => d.Gen == second.Gen)).SelectMany(x => x.Turns);
+        await MuseWorld.WaitAsync(() => { link.Server.TickAsync().GetAwaiter().GetResult(); return Latest().Any(t => t.Text == "m2 edited" && t.Picture is not null); });
+        Assert.All(Latest().Where(t => t.Text == "m2 edited"), t => Assert.Equal(MirrorProtocol.AvatarIdOf(link.PictureBytes!), t.Picture));
     }
 
     // Nothing the chat says reaches a log. A title, a message, a picture label and a sent text go through the
@@ -547,6 +553,35 @@ public class MuseOverPeerLinkTests
 
         Assert.Contains(log, l => l.StartsWith("older-failed ") && l.Contains("undecodable payload bytes=3"));
         Assert.True(link.Client.HasMore(Chat));   // nothing was consumed: a later try can still page
+    }
+
+    // A cold far desk can take longer to answer an older page than the near side waits. The load then ends with
+    // nothing, and that must not end scrollback: the backlog offset is untouched, so there is still more and the
+    // next scroll asks again and is served. The silence is forced (the far side's replies are dropped) rather than
+    // waited for.
+    [Fact]
+    public async Task AnOlderLoadThatTimesOutLeavesMoreToLoadAndTheNextAskIsServed()
+    {
+        var link = new Link(120);
+        await link.OpenAsync();
+        Assert.True(link.Client.HasMore(Chat));
+        var log = new List<string>();
+        link.Client.Log = (what, detail) => log.Add(what + " " + detail);
+        link.Client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(200);
+        link.DropReplies = true;
+
+        Assert.Null(await link.Client.LoadOlderAsync(Chat));   // the far side never answered in time
+
+        Assert.Contains(log, l => l.StartsWith("older-failed ") && l.Contains("ok=False"));
+        Assert.True(link.Client.HasMore(Chat));                // still more: nothing was consumed
+        Assert.Equal(100000, link.Client.BacklogOf(Chat));     // and the offset is where it was
+
+        link.DropReplies = false;
+        link.Client.TimeoutOverrideForTests = null;
+        var page = await link.Client.LoadOlderAsync(Chat);
+
+        Assert.Equal(50, page!.Count);                         // the retry is served
+        Assert.True(link.Client.BacklogOf(Chat) < 100000);
     }
 
     [Fact]

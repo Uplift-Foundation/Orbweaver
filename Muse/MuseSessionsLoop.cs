@@ -101,7 +101,10 @@ namespace Orbweaver
                     if (st.GatewayChanged || (st.Gateway != null && (subscription == null || subscription.IsCompleted)))
                     {
                         await StopSubscription().ConfigureAwait(false);
-                        Publish(st.Gateway);
+                        // A Restart that cancelled this loop while its step was still running has already started the
+                        // next one, so this loop's gateway must not be handed over (nor, later, cleared over theirs).
+                        // It is closed with the rest of this loop's state below.
+                        if (!Publish(st.Gateway, ct)) break;
                         published = st.Gateway;
                         if (st.Gateway is { } gateway)
                         {
@@ -131,9 +134,16 @@ namespace Orbweaver
             }
         }
 
-        private static void Publish(IMuseGateway? gateway)
+        // False, and nothing stored, when this loop has been cancelled: checked under the lock Restart and Stop
+        // cancel under, so a cancelled loop can never write over the loop that replaced it.
+        private static bool Publish(IMuseGateway? gateway, CancellationToken ct)
         {
-            lock (LoopGate) _currentGateway = gateway;
+            lock (LoopGate)
+            {
+                if (ct.IsCancellationRequested) return false;
+                _currentGateway = gateway;
+                return true;
+            }
         }
 
         private static string? PrimaryId() => Snapshot().Chats.FirstOrDefault(c => c.IsPrimary)?.SessionId;
