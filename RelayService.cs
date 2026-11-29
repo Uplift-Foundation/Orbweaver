@@ -361,7 +361,29 @@ namespace Orbweaver
         // CB-505: this desk answers `interrupt` and `refresh_usage` whenever the relay runs (a refresh with usage
         // off is answered `unavailable`, a desk that cannot press a key into a session answers `untypeable`), so
         // both names are offered unconditionally.
-        internal static string CapsFrame() => BrowseFrames.CapsFor(PaperclipChatAvailable, interrupt: true, usageRefresh: true);
+        // CB-506 (frames-v20): and `profile_gen` while the profile-gen skill is installed for Claude Code on this
+        // desk, asked afresh each time the frame is built (no watcher), so installing or removing the skill flips
+        // the name within a scan.
+        internal static string CapsFrame() =>
+            BrowseFrames.CapsFor(PaperclipChatAvailable, interrupt: true, usageRefresh: true, profileGen: ProfileGenInstalled);
+
+        // Whether this desk names `profile_gen`. Replaceable, as PaperclipChatAvailableSource is, so a test does
+        // not depend on whether the machine it runs on happens to have the skill.
+        internal static Func<bool> ProfileGenInstalledSource { get; set; } = () => ProfileGenAnswer(() => ProfileGenSkill.InstalledOnThisDesk());
+
+        internal static bool ProfileGenInstalled => ProfileGenInstalledSource();
+
+        // The caps frame is built on every scan, and a scan must not die of a question about a skill: a check
+        // that throws is "not installed", with the exception's type (never a path) in the log.
+        internal static bool ProfileGenAnswer(Func<bool> ask)
+        {
+            try { return ask(); }
+            catch (Exception e)
+            {
+                MirrorLog.Say("relay", $"profile_gen not checked: {e.GetType().Name}");
+                return false;
+            }
+        }
 
         internal static void OnScanned(IReadOnlyList<(string SessionId, SessionStatus Status)> snapshot)
         {
