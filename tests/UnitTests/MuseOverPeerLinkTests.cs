@@ -636,9 +636,35 @@ public class MuseOverPeerLinkTests
         Assert.Equal(1, Medias());
     }
 
+    // A shared ask that fails stays retryable: both waiters get the failure, the in-flight entry is gone, and a later
+    // ask sends a fresh request that succeeds. The first request is made to time out (the far side's replies dropped).
+    [Fact]
+    public async Task AFailedSharedPictureAskFailsEveryWaiterAndALaterAskSendsAFreshRequest()
+    {
+        var link = new Link(2, withPicture: true) { PictureBytes = Encoding.UTF8.GetBytes("pretend jpeg bytes") };
+        await link.OpenAsync();
+        var id = link.Windows.Single().Turns.First(t => t.Picture is not null).Picture!;
+        int Medias() { lock (link.ToServer) return link.ToServer.Count(f => f.Type == MirrorProtocol.Media); }
+        link.Client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(200);
+        link.DropReplies = true;
+
+        var first = link.Client.FetchMuseMediaAsync(Chat, id);
+        await MuseWorld.WaitAsync(() => Medias() == 1);
+        var second = link.Client.FetchMuseMediaAsync(Chat, id);   // shares the first
+        Assert.Null(await first);
+        Assert.Null(await second);
+        Assert.Equal(1, Medias());
+
+        link.DropReplies = false;
+        link.Client.TimeoutOverrideForTests = null;
+        Assert.Equal(link.PictureBytes, await link.Client.FetchMuseMediaAsync(Chat, id));   // not stuck on the failure
+        Assert.Equal(2, Medias());                                                         // a second request, sent fresh
+    }
+
     // A FETCH for an older page waits on the far gateway while the same peer's UNWATCH is served. The hold the watch
     // and the fetch share goes with the UNWATCH, and the FETCH finishing afterwards takes nothing back: the thread
-    // ends with no holder and makes no further read, however long the clock runs on.
+    // ends with no holder and makes no further read, however long the clock runs on. This passed on the code as it
+    // was before the test existed: it pins the behaviour, it is not the test of a fix.
     [Fact]
     public async Task AnUnwatchServedWhileAnOlderFetchIsHeldEndsTheThreadAndTheFetchTakesNothingBack()
     {
