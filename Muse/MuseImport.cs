@@ -21,8 +21,12 @@ namespace Orbweaver
     // sources that plug into the same MuseSourceResult.
     internal static class MuseCookieSources
     {
-        internal const string PasteHint =
-            "Open muse.ai, press F12, Application, Cookies, copy the value of hatch_sess, and paste it here.";
+        internal static readonly string PasteHint = PasteHintFor(OperatingSystem.IsMacOS());
+
+        // The developer-tools shortcut differs by platform; F12 does nothing useful on most Macs.
+        internal static string PasteHintFor(bool mac) =>
+            "Open muse.ai, open developer tools (" + (mac ? "Cmd+Option+I" : "F12")
+            + "), go to Application, Cookies, copy the value of hatch_sess, and paste it here.";
         internal const long MaxFileBytes = 1 << 20;
 
         internal static MuseSourceResult FromPaste(string? text, DateTime utcNow) =>
@@ -86,6 +90,7 @@ namespace Orbweaver
             {
                 MuseSaveOutcome.Saved => new(MuseImportOutcome.SignedIn, "Signed in."),
                 MuseSaveOutcome.RefusedExpired => new(MuseImportOutcome.Expired, "That sign-in has already expired. Sign in to muse.ai again and import the new one."),
+                MuseSaveOutcome.RefusedUnwritable => new(MuseImportOutcome.NotAccepted, "That sign-in could not be saved on this machine."),
                 _ => new(MuseImportOutcome.NotAccepted, "That sign-in could not be saved."),
             };
         }

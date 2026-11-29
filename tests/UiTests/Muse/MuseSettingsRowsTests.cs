@@ -67,7 +67,8 @@ public class MuseSettingsRowsTests : IDisposable
 
     public MuseSettingsRowsTests()
     {
-        SettingsWindow.MuseSignInFactory = onSignedIn => new MuseSignInController(_http, _store, () => Now, onSignedIn);
+        SettingsWindow.MuseSignInFactory = onSignedIn => new MuseSignInController(_http, _store, () => Now, onSignedIn,
+            post: a => Dispatcher.UIThread.Post(a));
         MuseSessions.TakeNudge();   // drop any nudge left by another class
     }
 
@@ -208,6 +209,22 @@ public class MuseSettingsRowsTests : IDisposable
         Assert.Contains("Signed in.", Text(rows));
         Assert.False(Has(rows, SettingsWindow.MuseCodeName));      // the code box is gone, and with it the code
         Assert.True(MuseSessions.TakeNudge());
+    }
+
+    [AvaloniaFact]
+    public async Task SignIn_IsProvedByAuthCheck_BeforeAnythingIsSaved_AndARefusalSavesNothing()
+    {
+        _http.Reply = p => p == "/api/auth/check" ? R(401, "{}") : Happy(p);
+        var w = NewWindow();
+        Enter(Named<TextBox>(Rows(w), SettingsWindow.MuseContactName), "someone@example.org");
+        await w.OnMuseSendCodeAsync();
+        Enter(Named<TextBox>(Rows(w), SettingsWindow.MuseCodeName), "482913");
+        await w.OnMuseConfirmAsync();
+        Assert.Equal("/api/auth/native/confirm-otp", _http.Paths[^2]);
+        Assert.Equal("/api/auth/check", _http.Paths[^1]);
+        Assert.Null(_store.Value);
+        Assert.Contains("That sign-in was not accepted", Text(Rows(w)));
+        Assert.False(MuseSessions.TakeNudge());
     }
 
     [AvaloniaFact]

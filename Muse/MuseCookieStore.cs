@@ -71,17 +71,34 @@ namespace Orbweaver
         internal static MuseCookieStore Default() => new(OrbweaverSettings.Directory,
             OperatingSystem.IsWindows() ? new MuseDpapiWrap() : new MusePlainWrap(), () => DateTime.UtcNow);
 
+        // The stored record if there is one this machine can read. A file written under
+        // the other wrap (a profile copied between machines or operating systems)
+        // cannot be read here: nothing stored, not an error.
+        private Stored? Read()
+        {
+            if (!File.Exists(_path)) return null;
+            var s = JsonSerializer.Deserialize<Stored>(File.ReadAllText(_path));
+            return s is null || s.Version != 1 || s.Wrap != _wrap.Kind || string.IsNullOrEmpty(s.Value) ? null : s;
+        }
+
+        // Answers without unwrapping, so DPAPI is not asked to decrypt the secret just
+        // to say yes or no.
+        public bool HasSignIn()
+        {
+            lock (_gate)
+            {
+                try { return Read() is not null; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return false; }
+            }
+        }
+
         public MuseSignIn? Load()
         {
             lock (_gate)
             {
                 try
                 {
-                    if (!File.Exists(_path)) return null;
-                    var s = JsonSerializer.Deserialize<Stored>(File.ReadAllText(_path));
-                    // A file written under the other wrap (a profile copied between machines
-                    // or operating systems) cannot be read here: nothing stored, not an error.
-                    if (s is null || s.Version != 1 || s.Wrap != _wrap.Kind || string.IsNullOrEmpty(s.Value)) return null;
+                    if (Read() is not { } s) return null;
                     var plain = _wrap.Unwrap(s.Value);
                     return string.IsNullOrEmpty(plain) ? null : new MuseSignIn(plain, s.ExpiresUtc, s.Source, s.ImportedUtc);
                 }
@@ -94,7 +111,7 @@ namespace Orbweaver
 
         public MuseSaveOutcome Save(MuseSignIn candidate)
         {
-            if (string.IsNullOrWhiteSpace(candidate.HatchSess)) return MuseSaveOutcome.RefusedEmpty;
+            if (!MuseCookies.IsCookieValue(candidate.HatchSess)) return MuseSaveOutcome.RefusedEmpty;
             if (candidate.ExpiresUtc is { } e && e <= _utcNow()) return MuseSaveOutcome.RefusedExpired;
             lock (_gate)
             {
@@ -102,7 +119,8 @@ namespace Orbweaver
                 if (string.IsNullOrEmpty(wrapped)) return MuseSaveOutcome.RefusedEmpty;
                 var json = JsonSerializer.Serialize(new Stored(1, _wrap.Kind, wrapped,
                     candidate.ExpiresUtc, candidate.Source, candidate.ImportedUtc));
-                OwnerOnlyFile.WriteAllText(_path, json);
+                try { OwnerOnlyFile.WriteAllText(_path, json); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return MuseSaveOutcome.RefusedUnwritable; }
                 return MuseSaveOutcome.Saved;
             }
         }

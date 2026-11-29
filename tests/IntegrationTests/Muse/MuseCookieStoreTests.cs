@@ -178,4 +178,65 @@ public sealed class MuseCookieStoreTests : IDisposable
         Assert.Null(wrap.Unwrap(foreign));
         Assert.NotNull(wrap.Wrap(Secret));
     }
+
+    [Fact]
+    public void Save_IntoADirectoryThatCannotBeWritten_IsRefusedNotThrown()
+    {
+        // The settings "directory" is a file, so the write fails with an IOException on every OS.
+        var blocker = Path.Combine(Path.GetTempPath(), "muse-block-" + Guid.NewGuid().ToString("N"));
+        File.WriteAllText(blocker, "x");
+        try
+        {
+            var store = new MuseCookieStore(blocker, new MusePlainWrap(), () => Now);
+            Assert.Equal(MuseSaveOutcome.RefusedUnwritable, store.Save(SignIn()));
+        }
+        finally { File.Delete(blocker); }
+    }
+
+    [Theory]
+    [InlineData("has space")]
+    [InlineData("semi;colon")]
+    [InlineData("new\nline")]
+    public void Save_RefusesAValueThatCouldNotBeSentInAHeader(string value) =>
+        Assert.Equal(MuseSaveOutcome.RefusedEmpty, Store().Save(SignIn(value: value)));
+
+    [Fact]
+    public void HasSignIn_FalseWhenNothingStored_TrueAfterSave_FalseAfterClear()
+    {
+        var store = Store();
+        Assert.False(store.HasSignIn());
+        store.Save(SignIn());
+        Assert.True(store.HasSignIn());
+        store.Clear();
+        Assert.False(store.HasSignIn());
+    }
+
+    [Fact]
+    public void HasSignIn_DoesNotUnwrapTheSecret()
+    {
+        Store().Save(SignIn());
+        var unwraps = 0;
+        var counting = new FakeWrap("plain", p => p, w => { unwraps++; return w; });
+        Assert.True(Store(counting).HasSignIn());
+        Assert.Equal(0, unwraps);
+    }
+
+    [Fact]
+    public void HasSignIn_FalseForAFileWrittenUnderAnotherWrap_ACorruptFile_AndAnEmptyValue()
+    {
+        Store().Save(SignIn());
+        Assert.False(Store(new FakeWrap("other", p => p, w => w)).HasSignIn());
+        File.WriteAllText(FilePath, "{not json");
+        Assert.False(Store().HasSignIn());
+        File.WriteAllText(FilePath, "{\"Version\":1,\"Wrap\":\"plain\",\"Value\":\"\"}");
+        Assert.False(Store().HasSignIn());
+    }
+
+    [Fact]
+    public void HasSignIn_FalseWhenTheFileCannotBeRead()
+    {
+        // A directory where the file should be: reading it throws, and the answer is "no", not a crash.
+        Directory.CreateDirectory(FilePath);
+        Assert.False(Store().HasSignIn());
+    }
 }

@@ -30,8 +30,21 @@ namespace Orbweaver
                 : text.Contains('\t') ? FromJar(text)
                 : FromCookieLine(text) ?? FromBare(text);
 
-            if (found is null || string.IsNullOrEmpty(found.Value.Value)) return null;
+            if (found is null || !IsCookieValue(found.Value.Value)) return null;
             return new MuseSignIn(found.Value.Value, found.Value.Expires, source, utcNow);
+        }
+
+        // RFC 6265 cookie-octets: printable ASCII except space, double quote, comma,
+        // semicolon and backslash. One rule for every path into the Cookie header, so a
+        // value carrying CR, LF, ';' or a control character can never be sent.
+        internal static bool IsCookieValue(string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+            foreach (var c in value)
+                if (!(c == 0x21 || c is >= (char)0x23 and <= (char)0x2B || c is >= (char)0x2D and <= (char)0x3A
+                      || c is >= (char)0x3C and <= (char)0x5B || c is >= (char)0x5D and <= (char)0x7E))
+                    return false;
+            return true;
         }
 
         private static (string, DateTime?)? FromJar(string text)

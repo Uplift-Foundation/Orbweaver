@@ -376,12 +376,49 @@ namespace Orbweaver.UnitTests.Muse
         }
 
         [Fact]
-        public async Task AnUnexpected4xxBeforeTheCode_IsUnreachable_WithTheServersDetail()
+        public async Task A400OnSendOtp_IsInvalidContact_WithTheServersDetail_NotAnUnreachable()
         {
             var http = Happy().On("/api/auth/native/send-otp", R(400, "{\"type\":\"invalidContactPoint\",\"detail\":\"Enter a valid email.\"}"));
             var f = Flow(http);
-            Assert.Equal(MuseSignInResult.Unreachable, await Code_(f));
+            Assert.Equal(MuseSignInResult.InvalidContact, await Code_(f));
             Assert.Equal("Enter a valid email.", f.Detail);
+        }
+
+        [Fact]
+        public async Task AnUnknown4xxOnRestartOrResend_IsStillUnreachable_WithItsDetail()
+        {
+            var http = Happy().On("/api/auth/native/restart", R(400, "{\"detail\":\"Nope.\"}"));
+            var f = Flow(http);
+            Assert.Equal(MuseSignInResult.Unreachable, await Code_(f));
+            Assert.Equal("Nope.", f.Detail);
+
+            var h2 = Happy().On("/api/auth/native/resend-otp", R(400, "{\"detail\":\"Nope.\"}"));
+            var g = Flow(h2);
+            await Code_(g);
+            Assert.Equal(MuseSignInResult.Unreachable, await g.ResendAsync(default));
+        }
+
+        [Theory]
+        [InlineData("a;b")]
+        [InlineData("a b")]
+        [InlineData("a,b")]
+        [InlineData("a\"b")]
+        [InlineData("a\\b")]
+        [InlineData("a\u0001b")]
+        [InlineData("a\u00e9b")]
+        public async Task AHatchSessWithAnIllegalCookieOctet_IsNeverAccepted(string value)
+        {
+            // The cookie header cannot carry these anyway; a value that decodes to one is refused, not stored.
+            var http = Happy().On("/api/auth/native/confirm-otp", R(200, "{}", "hatch_sess=" + value));
+            var f = Flow(http);
+            await Code_(f);
+            var r = await f.ConfirmAsync(Code, default);
+            if (value.Contains(';')) Assert.Equal("a", f.SignIn?.HatchSess);   // Set-Cookie ends at ';': what precedes it is the value
+            else
+            {
+                Assert.Equal(MuseSignInResult.NeedsBrowser, r);
+                Assert.Null(f.SignIn);
+            }
         }
 
         [Theory]

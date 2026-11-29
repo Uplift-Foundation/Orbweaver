@@ -90,7 +90,7 @@ namespace Orbweaver
                     var r = await _http.SendAsync(HttpMethod.Post, "/api/hatch/vm/wake", Cookie(signIn), access, body, ct).ConfigureAwait(false);
                     return r.Status is >= 200 and < 300;
                 }
-                catch (Exception ex) when (ex is HttpRequestException or TimeoutException or JsonException)
+                catch (Exception ex) when (ex is HttpRequestException or TimeoutException or JsonException or InvalidOperationException)
                 {
                     return false;
                 }

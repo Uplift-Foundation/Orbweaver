@@ -15,6 +15,8 @@ namespace Orbweaver
     // `detail`, which the flow has already stripped of anything secret.
     internal sealed class MuseSignInController
     {
+        internal const string FaultText = "Something went wrong signing in. Try again.";
+
         internal const string NeedsBrowserText =
             "Muse needs you to finish signing in in a browser. Sign in at muse.ai, then paste your sign-in below.";
 
@@ -23,6 +25,7 @@ namespace Orbweaver
         private readonly Func<DateTime> _utcNow;
         private readonly Action? _signedIn;
         private readonly Func<MuseSignInFlow> _newFlow;
+        private readonly Action<Action> _post;
         private MuseSignInFlow? _flow;
 
         internal IMuseCookieStore Store => _store;
@@ -33,8 +36,11 @@ namespace Orbweaver
         public event Action? Changed;
 
         public MuseSignInController(IMuseHttp http, IMuseCookieStore store, Func<DateTime> utcNow,
-            Action? signedIn = null, Func<MuseSignInFlow>? newFlow = null)
+            Action? signedIn = null, Func<MuseSignInFlow>? newFlow = null, Action<Action>? post = null)
         {
+            // Changed is raised through `post`, so a UI that updates controls from it is
+            // handed the UI thread whatever thread the awaited network call resumed on.
+            _post = post ?? (a => a());
             _http = http;
             _store = store;
             _utcNow = utcNow;
@@ -57,7 +63,9 @@ namespace Orbweaver
                 MuseSignInResult.RegionNotSupported => "Muse is not available in your region.",
                 MuseSignInResult.NoMuseAccount => "No Muse account was found for that email or phone number.",
                 MuseSignInResult.TooManyAttempts => "Too many attempts. Wait a few minutes and try again.",
-                _ => "Could not sign in to muse.ai." + tail,
+                MuseSignInResult.InvalidContact => "Muse did not accept that email or phone number." + tail,
+                _ when tail.Length > 0 => "Muse answered:" + tail,
+                _ => "Could not reach muse.ai. Check your connection and try again.",
             };
         }
 
@@ -110,13 +118,25 @@ namespace Orbweaver
                 Busy = false;
                 Set(TextFor(result, _flow?.Detail));
             }
-            catch
+            catch (Exception ex)
             {
-                // Cancelled or faulted: never leave the rows stuck on "Working...".
-                Busy = false;
-                Set("");
-                throw;
+                Fault(ex, ct);
             }
+        }
+
+        // Never leave the rows stuck on "Working...", and never let an exception reach an
+        // async click handler. Only the caller's own cancellation is passed on; anything
+        // else becomes a fixed line, and only the exception's type name is recorded.
+        private void Fault(Exception ex, CancellationToken ct)
+        {
+            Busy = false;
+            if (ex is OperationCanceledException && ct.IsCancellationRequested)
+            {
+                Set("");
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(ex);
+            }
+            System.Diagnostics.Debug.WriteLine("Muse sign-in: " + ex.GetType().Name);
+            Set(FaultText);
         }
 
         private async Task ImportAsync(Func<MuseSourceResult> source, CancellationToken ct)
@@ -128,11 +148,9 @@ namespace Orbweaver
             {
                 Finish(await MuseImport.RunAsync(source(), _http, _store, _utcNow, ct).ConfigureAwait(false));
             }
-            catch
+            catch (Exception ex)
             {
-                Busy = false;
-                Set("");
-                throw;
+                Fault(ex, ct);
             }
         }
 
@@ -147,7 +165,7 @@ namespace Orbweaver
         private void Set(string status)
         {
             Status = status;
-            Changed?.Invoke();
+            _post(() => Changed?.Invoke());
         }
     }
 }

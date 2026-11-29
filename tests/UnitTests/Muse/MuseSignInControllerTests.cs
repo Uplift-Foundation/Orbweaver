@@ -29,6 +29,13 @@ namespace Orbweaver.UnitTests.Muse
             public void Clear() => Value = null;
         }
 
+        private sealed class ThrowingStore : IMuseCookieStore
+        {
+            public MuseSignIn? Load() => null;
+            public MuseSaveOutcome Save(MuseSignIn c) => MuseSaveOutcome.RefusedUnwritable;
+            public void Clear() { }
+        }
+
         private static MuseHttpResponse R(int status, string json, params string[] cookies) =>
             new(status, Encoding.UTF8.GetBytes(json)) { SetCookies = cookies };
 
@@ -156,8 +163,10 @@ namespace Orbweaver.UnitTests.Muse
         [InlineData("RegionNotSupported", null, "Muse is not available in your region.")]
         [InlineData("NoMuseAccount", null, "No Muse account was found for that email or phone number.")]
         [InlineData("TooManyAttempts", null, "Too many attempts. Wait a few minutes and try again.")]
-        [InlineData("Unreachable", null, "Could not sign in to muse.ai.")]
-        [InlineData("Unreachable", "Enter a valid email.", "Could not sign in to muse.ai. Enter a valid email.")]
+        [InlineData("Unreachable", null, "Could not reach muse.ai. Check your connection and try again.")]
+        [InlineData("Unreachable", "Nope.", "Muse answered: Nope.")]
+        [InlineData("InvalidContact", null, "Muse did not accept that email or phone number.")]
+        [InlineData("InvalidContact", "Enter a valid email.", "Muse did not accept that email or phone number. Enter a valid email.")]
         public void TextFor_EachResult(string result, string? detail, string expected) =>
             Assert.Equal(expected, MuseSignInController.TextFor(Enum.Parse<MuseSignInResult>(result), detail));
 
@@ -173,14 +182,68 @@ namespace Orbweaver.UnitTests.Muse
         }
 
         [Fact]
-        public async Task AFlowThatThrows_LeavesTheRowsUsable()
+        public async Task AFlowThatThrows_BecomesAFixedLine_AndIsNotRethrown()
         {
             var h = Http();
-            h.Routes["/api/auth/native/restart"] = () => throw new OperationCanceledException();
+            h.Routes["/api/auth/native/restart"] = () => throw new InvalidOperationException("secret detail");
             var (c, _, _, _, _) = Make(h);
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => c.RequestCodeAsync("a@b.co", default));
+            await c.RequestCodeAsync("a@b.co", default);
+            Assert.False(c.Busy);
+            Assert.Equal(MuseSignInController.FaultText, c.Status);
+            Assert.DoesNotContain("secret", c.Status);
+        }
+
+        [Fact]
+        public async Task TheCallersOwnCancellation_IsTheOnlyThingRethrown()
+        {
+            var h = Http();
+            using var cts = new CancellationTokenSource();
+            h.Routes["/api/auth/native/restart"] = () => { cts.Cancel(); throw new OperationCanceledException(cts.Token); };
+            var (c, _, _, _, _) = Make(h);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => c.RequestCodeAsync("a@b.co", cts.Token));
             Assert.False(c.Busy);
             Assert.Equal("", c.Status);
+
+            // A cancellation that is not the caller's (a stray timeout token) is just a fault.
+            var h2 = Http();
+            h2.Routes["/api/auth/native/restart"] = () => throw new OperationCanceledException();
+            var (c2, _, _, _, _) = Make(h2);
+            await c2.RequestCodeAsync("a@b.co", default);
+            Assert.Equal(MuseSignInController.FaultText, c2.Status);
+        }
+
+        [Fact]
+        public async Task AStoreThatCannotSave_IsAPlainSentence_NotACrash()
+        {
+            var h = Http();
+            var store = new ThrowingStore();
+            var c = new MuseSignInController(h, store, () => T0);
+            await c.RequestCodeAsync("a@b.co", default);
+            await c.ConfirmAsync("123456", default);
+            Assert.Equal("That sign-in could not be saved on this machine.", c.Status);
+            Assert.False(c.Busy);
+        }
+
+        [Fact]
+        public async Task Changed_IsRaisedThroughThePostSeam_NotOnTheCallingThread()
+        {
+            var posted = 0;
+            var raised = 0;
+            var c = new MuseSignInController(Http(), new FakeStore(), () => T0, post: a => { posted++; a(); });
+            c.Changed += () => raised++;
+            await c.RequestCodeAsync("a@b.co", default);
+            Assert.True(posted >= 2);
+            Assert.Equal(posted, raised);
+
+            // A seam that holds the action back means nothing is raised until it is run.
+            var held = new List<Action>();
+            var d = new MuseSignInController(Http(), new FakeStore(), () => T0, post: held.Add);
+            var seen = 0;
+            d.Changed += () => seen++;
+            await d.RequestCodeAsync("a@b.co", default);
+            Assert.Equal(0, seen);
+            held.ForEach(a => a());
+            Assert.Equal(held.Count, seen);
         }
 
         [Fact]
@@ -244,13 +307,14 @@ namespace Orbweaver.UnitTests.Muse
         }
 
         [Fact]
-        public async Task AnImportThatThrows_LeavesTheRowsUsable()
+        public async Task AnImportThatThrows_LeavesTheRowsUsable_WithAFixedLine()
         {
             var h = Http();
-            h.Routes["/api/auth/check"] = () => throw new OperationCanceledException();
+            h.Routes["/api/auth/check"] = () => throw new InvalidOperationException();
             var (c, _, _, _, _) = Make(h);
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => c.ImportPasteAsync(Pasted, default));
+            await c.ImportPasteAsync(Pasted, default);
             Assert.False(c.Busy);
+            Assert.Equal(MuseSignInController.FaultText, c.Status);
         }
 
         [Fact]

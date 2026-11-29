@@ -144,7 +144,7 @@ namespace Orbweaver.UnitTests.Muse
             Assert.Null(ok.Problem);
             var bad = MuseCookieSources.FromPaste("nonsense", Now);
             Assert.Null(bad.SignIn);
-            Assert.Contains("F12", bad.Problem);
+            Assert.Contains("developer tools", bad.Problem);
             Assert.Null(MuseCookieSources.FromPaste(null, Now).SignIn);
         }
 
@@ -179,5 +179,24 @@ namespace Orbweaver.UnitTests.Muse
         [InlineData("  ")]
         public void File_NoPath_AsksForOne(string? path) =>
             Assert.Equal("Choose a cookies file first.", MuseCookieSources.FromFile(path, Now).Problem);
+
+        [Theory]
+        [InlineData(true, "Cmd+Option+I")]
+        [InlineData(false, "F12")]
+        public void PasteHint_NamesThePlatformsShortcut(bool mac, string shortcut)
+        {
+            Assert.Contains(shortcut, MuseCookieSources.PasteHintFor(mac));
+            Assert.Contains("hatch_sess", MuseCookieSources.PasteHintFor(mac));
+            Assert.Contains(OperatingSystem.IsMacOS() ? "Cmd+Option+I" : "F12", MuseCookieSources.PasteHint);
+        }
+
+        [Fact]
+        public async Task AStoreThatCannotWrite_IsReportedInPlainWords_NotThrown()
+        {
+            var st = new FakeStore { Outcome = MuseSaveOutcome.RefusedUnwritable };
+            var r = await Run(Ok(Now.AddDays(30)), new FakeHttp(), st);
+            Assert.Equal(MuseImportOutcome.NotAccepted, r.Outcome);
+            Assert.Equal("That sign-in could not be saved on this machine.", r.Message);
+        }
     }
 }

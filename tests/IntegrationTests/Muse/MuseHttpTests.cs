@@ -132,6 +132,24 @@ public sealed class MuseHttpTests
     }
 
     [Fact]
+    public async Task AResponseBiggerThanTheCap_IsAnExceptionNotAnAllocation()
+    {
+        var (resp, _, err) = await Run(r => Ok(r, 200, new string('x', MuseHttp.MaxResponseBytes + 1)),
+            h => h.SendAsync(HttpMethod.Get, "/x", "c=1", null, null, default));
+        Assert.Null(resp);
+        Assert.IsType<HttpRequestException>(err);
+    }
+
+    [Fact]
+    public async Task AResponseAtTheCap_Arrives()
+    {
+        var (resp, _, err) = await Run(r => Ok(r, 200, new string('x', MuseHttp.MaxResponseBytes)),
+            h => h.SendAsync(HttpMethod.Get, "/x", "c=1", null, null, default));
+        Assert.Null(err);
+        Assert.Equal(MuseHttp.MaxResponseBytes, resp!.Body.Length);
+    }
+
+    [Fact]
     public async Task Redirect_IsNotFollowed_SoTheCookieGoesNowhereElse()
     {
         var (resp, _, err) = await Run(r => { r.RedirectLocation = "http://127.0.0.1:1/elsewhere"; return Ok(r, 302, ""); },

@@ -115,5 +115,26 @@ namespace Orbweaver.UnitTests.Muse
         [Fact]
         public void SourceLabelIsCarried()
             => Assert.Equal("cookies file", MuseCookies.Parse(Value, Now, "cookies file")!.Source);
+
+        [Theory]
+        [InlineData("ab;cd")]
+        [InlineData("ab cd")]
+        [InlineData("ab,cd")]
+        [InlineData("ab\\\"cd")]
+        [InlineData("ab\\\\cd")]
+        [InlineData("ab\\r\\ncd")]
+        [InlineData("ab\\u0001cd")]
+        [InlineData("ab\\u00e9cd")]
+        public void JsonValueWithAnIllegalCookieOctet_IsRefused(string escaped) =>
+            Assert.Null(MuseCookies.Parse("{\"hatch_sess\":\"" + escaped + "\"}", new DateTime(2026, 11, 28, 0, 0, 0, DateTimeKind.Utc)));
+
+        [Theory]
+        [InlineData(null, false)]
+        [InlineData("", false)]
+        [InlineData("abc123%-._~+/", true)]
+        [InlineData("a=b", true)]
+        [InlineData("a\tb", false)]
+        [InlineData("a\u007fb", false)]
+        public void IsCookieValue_Boundaries(string? v, bool ok) => Assert.Equal(ok, MuseCookies.IsCookieValue(v));
     }
 }

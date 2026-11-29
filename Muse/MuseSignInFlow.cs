@@ -11,7 +11,9 @@ namespace Orbweaver
 {
     internal enum MuseSignInResult
     {
-        CodeSent, SignedIn, WrongCode, NeedsBrowser, RegionNotSupported, NoMuseAccount, TooManyAttempts, Unreachable
+        CodeSent, SignedIn, WrongCode, NeedsBrowser, RegionNotSupported, NoMuseAccount, TooManyAttempts, Unreachable,
+        // muse.ai answered the email or phone number with a 4xx it did not name: shown with its own detail.
+        InvalidContact
     }
 
     // muse.ai's own email-code sign-in, over plain HTTP (docs/muse-findings.md,
@@ -129,7 +131,7 @@ namespace Orbweaver
             foreach (var line in r.Cookies)
             {
                 var (name, value, attrs) = SplitCookie(line);
-                if (name != MuseCookies.CookieName || value.Length == 0) continue;
+                if (name != MuseCookies.CookieName || !MuseCookies.IsCookieValue(value)) continue;
                 DateTime? expires = null;
                 if (attrs.TryGetValue("max-age", out var age)
                     && long.TryParse(age, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
@@ -191,7 +193,8 @@ namespace Orbweaver
             if (resp.Status >= 500) return Failed(MuseSignInResult.Unreachable);
             if (type == "regionNotSupported") return Failed(MuseSignInResult.RegionNotSupported);
             if (type is not null && BrowserTypes.Contains(type)) return Failed(MuseSignInResult.NeedsBrowser);
-            return Failed(confirm ? MuseSignInResult.WrongCode : MuseSignInResult.Unreachable);
+            return Failed(confirm ? MuseSignInResult.WrongCode
+                : name == "send-otp" ? MuseSignInResult.InvalidContact : MuseSignInResult.Unreachable);
         }
 
         private static Step Failed(MuseSignInResult r) => new(r, default, Array.Empty<string>());
@@ -228,7 +231,11 @@ namespace Orbweaver
 
         private static JsonElement Parse(byte[] body)
         {
-            try { return JsonDocument.Parse(body).RootElement.Clone(); }
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                return doc.RootElement.Clone();
+            }
             catch (JsonException) { return default; }
         }
 

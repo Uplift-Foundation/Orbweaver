@@ -19,6 +19,7 @@ namespace Orbweaver
     {
         internal const string UserAgent =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36";
+        internal const int MaxResponseBytes = 1 << 20;
         internal const string DefaultBase = "https://muse.ai";
 
         private static readonly Lazy<HttpClient> Shared = new(() => Build());
@@ -40,7 +41,11 @@ namespace Orbweaver
             AllowAutoRedirect = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         })
-        { Timeout = Timeout.InfiniteTimeSpan }; // the per-call timeout below is the one that applies
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+            // No muse.ai auth reply comes near this; a misbehaving endpoint costs an exception, not memory.
+            MaxResponseContentBufferSize = MaxResponseBytes,
+        }; // the per-call timeout below is the one that applies
 
         public async Task<MuseHttpResponse> SendAsync(HttpMethod method, string path, string cookieHeader,
             string? bearer, byte[]? jsonBody, CancellationToken ct,

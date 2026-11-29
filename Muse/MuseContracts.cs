@@ -150,13 +150,17 @@ namespace Orbweaver
 
     internal sealed record MuseSignIn(string HatchSess, DateTime? ExpiresUtc, string Source, DateTime ImportedUtc);
 
-    internal enum MuseSaveOutcome { Saved, RefusedExpired, RefusedEmpty }
+    internal enum MuseSaveOutcome { Saved, RefusedExpired, RefusedEmpty, RefusedUnwritable }
 
     internal interface IMuseCookieStore
     {
         MuseSignIn? Load();                        // null: nothing stored, or unreadable
         MuseSaveOutcome Save(MuseSignIn candidate);
         void Clear();
+
+        // True when a sign-in is stored. A store that can answer without unwrapping the
+        // secret (DPAPI) overrides this; the scan calls it on every pass.
+        bool HasSignIn() => Load() is not null;
     }
 
     internal sealed record MuseTicket(string VmId, string HatchToken, DateTime IssuedUtc);

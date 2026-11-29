@@ -272,6 +272,8 @@ namespace Orbweaver.UnitTests.Muse
             Assert.False(await auth.WakeAsync("vm1", default));
             http.Reply = _ => J("not json");
             Assert.False(await auth.WakeAsync("vm1", default));
+            http.Reply = _ => throw new InvalidOperationException();
+            Assert.False(await auth.WakeAsync("vm1", default));
         }
 
         [Fact]
