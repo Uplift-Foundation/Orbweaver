@@ -178,13 +178,16 @@ namespace Orbweaver
 
         // The picture's bytes, read back from the cached file: the panel draws ImageBytes, since
         // ImageUrl is for the OpenClaw gateway's own media route and would be fetched from there.
+        // The same, for one message; a test seam for the cancel path.
+        internal Task<byte[]?> PictureOfAsync(IMuseGateway gw, MuseMessage m, CancellationToken ct) => FirstImageAsync(gw, m, ct);
+
         private async Task<byte[]?> FirstImageAsync(IMuseGateway gw, MuseMessage m, CancellationToken ct)
         {
             var image = m.Resources.FirstOrDefault(MuseHistory.IsImage);
             if (image == null || await DownloadAsync(gw, image, ct) is not { } file) return null;
             try { return await File.ReadAllBytesAsync(file, ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (IOException) { return null; }
+            catch (Exception) { return null; }   // a file that cannot be read back: no picture
         }
 
         // The file name comes from a hash of the reference, never from the

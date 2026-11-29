@@ -257,4 +257,50 @@ public class MuseOrbTests : IDisposable
         m.ScanAndUpdate();
         Assert.NotSame(second, m.RemoteChatFor("muse:main"));
     }
+
+    private sealed class OneShotGateway : IMuseGateway
+    {
+        public int Reads;
+        public Task<MuseReply> RequestAsync(MuseRequest request, CancellationToken ct)
+        {
+            Reads++;
+            var body = request.Path.StartsWith("/tasks/runs")
+                ? "{\"runs\":[]}" : "{\"has_more\":false,\"chat_events\":[]}";
+            return Task.FromResult(new MuseReply(200, [], System.Text.Encoding.UTF8.GetBytes("{\"ok\":true,\"result\":" + body + "}")));
+        }
+        public IAsyncEnumerable<System.Text.Json.JsonElement> SubscribeAsync(MuseRequest request, CancellationToken ct) => throw new NotSupportedException();
+        public event Action<Exception?>? Closed { add { } remove { } }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    // The three lambdas MuseChatFor hands each panel (the gateway, the reply setting, the UI-thread
+    // post) are only called when a panel works, so each is driven through a real one.
+    [AvaloniaFact]
+    public async Task The_panels_the_manager_builds_read_through_the_gateway_provider_and_the_reply_setting()
+    {
+        var was = SessionManager.MuseGatewayProvider;
+        var gw = new OneShotGateway();
+        try
+        {
+            SessionManager.MuseGatewayProvider = () => gw;
+            OrbweaverSettings.MuseEnabled = true;
+            SessionManager.MuseSignedInProvider = () => true;
+            MuseSessions.SetSnapshotForTests(Snapshot());
+            var m = Manager();
+            m.ScanAndUpdate();
+
+            var chat = Assert.IsType<MuseChatSession>(m.RemoteChatFor("muse:main"));
+            await chat.LoadInitialAsync(CancellationToken.None);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();          // the posted state changes
+            Assert.Equal(RemoteChatState.Connected, chat.State);
+            Assert.Equal(!OrbweaverSettings.MuseReplyEnabled, chat.IsReadOnly);
+
+            var task = Assert.IsType<MuseTaskRunsSession>(m.RemoteChatFor("muse:task:t"));
+            await task.LoadAsync(CancellationToken.None);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.Equal(RemoteChatState.Connected, task.State);
+            Assert.Equal(2, gw.Reads);
+        }
+        finally { SessionManager.MuseGatewayProvider = was; }
+    }
 }

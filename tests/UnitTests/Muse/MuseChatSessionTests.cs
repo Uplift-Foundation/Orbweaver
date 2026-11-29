@@ -625,4 +625,40 @@ public class MuseChatSessionTests : IDisposable
         Assert.Equal("Cancelled. It may already have been sent, check before resending.", MuseChatSession.CancelledNote);
         Assert.DoesNotContain("never", MuseChatSession.CancelledNote);
     }
+
+    [Fact]
+    public async Task A_cancelled_load_stops_at_the_cached_picture_read_and_does_not_swallow_it()
+    {
+        var uri = "workspace/c.png";
+        Directory.CreateDirectory(_dir);
+        File.WriteAllBytes(Path.Combine(_dir, MuseChatSession.FileNameFor(new MuseResource("image", "", "image/png", uri))), [1]);
+        var gw = new ScriptedMuseGateway(r => Ok(History(false, Ev("message.assistant", 2, "a1", "look", extra: Image(uri)))));
+        var s = Session(gw);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        // The history read itself would throw on a cancelled token, so go straight to the picture.
+        var m = new MuseMessage(2, "a1", "message.assistant", "look", "", DateTime.UtcNow,
+            [new MuseResource("image", "", "image/png", uri)]);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => s.PictureOfAsync(gw, m, cts.Token));
+    }
+
+    [Fact]
+    public async Task A_cached_picture_that_cannot_be_read_back_is_no_picture()
+    {
+        if (OperatingSystem.IsWindows()) return;   // permission bits: covered on the other leg
+        var uri = "workspace/locked.png";
+        Directory.CreateDirectory(_dir);
+        var file = Path.Combine(_dir, MuseChatSession.FileNameFor(new MuseResource("image", "", "image/png", uri)));
+        File.WriteAllBytes(file, [1]);
+        File.SetUnixFileMode(file, UnixFileMode.None);
+        try
+        {
+            var gw = new ScriptedMuseGateway(r => Ok(History(false, Ev("message.assistant", 2, "a1", "look", extra: Image(uri)))));
+            var s = Session(gw);
+            await s.LoadInitialAsync(CancellationToken.None);
+            Assert.Null(s.History[0].ImageBytes);
+            Assert.Equal("look", s.History[0].Text);
+        }
+        finally { File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
+    }
 }
