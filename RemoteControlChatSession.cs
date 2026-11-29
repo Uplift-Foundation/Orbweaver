@@ -845,7 +845,7 @@ namespace Orbweaver
             {
                 case MirrorProtocol.ViaRefused:
                     var name = SlashRouting.Split(line)?.Name ?? line;
-                    Note(SlashRouting.RefusalNote(name, outcome.Why ?? "it can't run on that machine"));
+                    Note(SlashRouting.RefusalNote(name, outcome.Why ?? "it can't run on that machine", MachineName));
                     return ChatSendOutcome.Failed;
 
                 case MirrorProtocol.ViaControl:

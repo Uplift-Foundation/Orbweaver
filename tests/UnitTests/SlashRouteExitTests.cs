@@ -30,6 +30,24 @@ public class SlashRouteExitTests
         Assert.Contains("on the machine that runs it", note);
     }
 
+    [Fact]
+    public void TheNoteNamesTheMachineWhenTheRowHasOne()
+    {
+        var note = SlashRouting.RefusalNote("/exit", SlashRouting.PeerMessageReason, machine: "the Mac mini");
+
+        Assert.Contains("on the Mac mini", note);
+        Assert.DoesNotContain("on the machine that runs it", note);
+    }
+
+    [Fact]
+    public void TheNotePointsToTheOrbMenuWhenItOffersEndThisSession()
+    {
+        var note = SlashRouting.RefusalNote("/quit", SlashRouting.PeerMessageReason, canEndFromOrb: true);
+
+        Assert.Contains("End this session", note);
+        Assert.Contains("orb's menu", note);
+    }
+
     [Theory]
     [InlineData("/model")]
     [InlineData("/compact")]
@@ -38,6 +56,7 @@ public class SlashRouteExitTests
         var plain = $"Not sent: {name} can't run from here — {SlashRouting.PeerMessageReason}.";
 
         Assert.Equal(plain, SlashRouting.RefusalNote(name, SlashRouting.PeerMessageReason));
+        Assert.Equal(plain, SlashRouting.RefusalNote(name, SlashRouting.PeerMessageReason, "the Mac mini", true));
     }
 
     [Fact]

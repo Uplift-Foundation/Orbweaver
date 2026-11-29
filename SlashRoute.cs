@@ -298,7 +298,24 @@ namespace Orbweaver
         }
 
         // The note a session writes when a typed command cannot run here.
-        public static string RefusalNote(string name, string reason) =>
-            $"Not sent: {name} can't run from here — {reason}.";
+        //
+        // CB-517: for /exit and /quit the note also says how to end the session,
+        // because the refusal alone left nothing to do. `canEndFromOrb` is the
+        // orb menu's own gate (SessionPresence.CanEndSession) for a session on
+        // this machine; `machine` is the far machine's name when the row has one.
+        public static string RefusalNote(string name, string reason, string? machine = null, bool canEndFromOrb = false)
+        {
+            var note = $"Not sent: {name} can't run from here — {reason}.";
+            if (!IsEndCommand(name)) return note;
+
+            return canEndFromOrb
+                ? note + " To end the session, choose End this session from its orb's menu."
+                : note + $" To end the session, stop it on {machine ?? "the machine that runs it"}: "
+                    + "type /exit in its terminal, or stop its claude process there.";
+        }
+
+        private static bool IsEndCommand(string name) =>
+            string.Equals(name, "/exit", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "/quit", StringComparison.OrdinalIgnoreCase);
     }
 }
