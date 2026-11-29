@@ -196,11 +196,11 @@ namespace Orbweaver
         // CB-316: a phone's launch on Windows — its own conhost through
         // cmd.exe /k, never wt.exe (whose single-instance handoff drops the
         // launching process's environment). The started process's id, or null.
-        [ExcludeFromCodeCoverage]
         //
         // CB-525: the reason a start failed goes to note instead of being thrown away. The
         // bare `catch { return null; }` that used to be here hid CB-413's throw on every
         // default-account launch behind a launch_failed that said nothing about why.
+        [ExcludeFromCodeCoverage]
         public static int? StartConsole(ProcessStartInfo start, Action<string>? note = null)
         {
             try { return Process.Start(AgentEnvironment.Scrubbed(start))?.Id; }
