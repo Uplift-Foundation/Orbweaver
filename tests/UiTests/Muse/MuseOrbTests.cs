@@ -188,6 +188,57 @@ public class MuseOrbTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void A_panel_is_dropped_when_its_orb_goes_and_the_others_are_kept()
+    {
+        OrbweaverSettings.MuseEnabled = true;
+        OrbweaverSettings.MuseSideChats = true;
+        SessionManager.MuseSignedInProvider = () => true;
+        var full = Snapshot();
+        MuseSessions.SetSnapshotForTests(full);
+        var m = Manager();
+        m.ScanAndUpdate();
+        var main = m.RemoteChatFor("muse:main");
+        m.RemoteChatFor("muse:s1");
+        Assert.Equal(2, m.MuseChatCount);
+
+        // The side chat disappears from the VM's list.
+        MuseSessions.SetSnapshotForTests(full with { Chats = full.Chats.Where(c => c.SessionId != "s1").ToList() });
+        m.ScanAndUpdate();
+
+        Assert.False(Orbs(m).ContainsKey("muse:s1"));
+        Assert.Equal(1, m.MuseChatCount);
+        Assert.Same(main, m.RemoteChatFor("muse:main"));
+    }
+
+    [AvaloniaFact]
+    public void An_aged_out_side_chat_and_a_disabled_task_lose_their_panels_with_their_orbs()
+    {
+        OrbweaverSettings.MuseEnabled = true;
+        OrbweaverSettings.MuseSideChats = true;
+        SessionManager.MuseSignedInProvider = () => true;
+        var live = Snapshot();
+        MuseSessions.SetSnapshotForTests(live);
+        var m = Manager();
+        m.ScanAndUpdate();
+        m.RemoteChatFor("muse:s1");
+        m.RemoteChatFor("muse:task:t");
+        Assert.Equal(2, m.MuseChatCount);
+
+        // The side chat has been quiet for forty days (past "Keep orbs for") and the task is switched off.
+        var aged = live with
+        {
+            Chats = live.Chats.Select(c => c.SessionId == "s1" ? c with { LastActivityUtc = DateTime.UtcNow.AddDays(-40) } : c).ToList(),
+            Tasks = live.Tasks.Select(t => t with { Enabled = false }).ToList(),
+        };
+        MuseSessions.SetSnapshotForTests(aged);
+        m.ScanAndUpdate();
+
+        Assert.False(Orbs(m).ContainsKey("muse:s1"));
+        Assert.False(Orbs(m).ContainsKey("muse:task:t"));
+        Assert.Equal(0, m.MuseChatCount);
+    }
+
+    [AvaloniaFact]
     public void Sign_out_and_switching_off_drop_the_cached_panels_so_the_next_open_is_fresh()
     {
         OrbweaverSettings.MuseEnabled = true;

@@ -3640,6 +3640,11 @@ namespace Orbweaver
                 if (_chats.Remove(id, out var chat)) chat.Dispose();
                 if (_paperclipChats.Remove(id, out var gonePaperclip)) gonePaperclip.PanelClosed();
 
+                // And the Muse panel: a side chat archived or deleted on the VM, or a
+                // task removed, would otherwise keep its history and its history
+                // reads for as long as the app runs, as the Paperclip panel above would.
+                if (_museChats.Remove(id, out var goneMuse)) { goneMuse.Cancel(); ChatPanel.HideFor(id); }
+
                 // A cloud panel is kept (see _cloudChats), but it hears that its
                 // row has gone — the orb can go for reasons of its own, so the
                 // roster is asked directly rather than the orb's absence trusted.
@@ -4156,6 +4161,8 @@ namespace Orbweaver
             }
             _museChats.Clear();
         }
+
+        internal int MuseChatCount => _museChats.Count;
 
         // museReplyEnabled flipped: every open Muse panel re-reads whether it is read-only.
         internal void MuseReplySettingChanged()
