@@ -427,7 +427,8 @@ public class MuseGatewayTests
         await using var _gw = gw;
 
         var reasons = new List<Exception?>();
-        gw.Closed += r => { lock (reasons) reasons.Add(r); };
+        var closedFired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gw.Closed += r => { lock (reasons) reasons.Add(r); closedFired.TrySetResult(); };
 
         var a = gw.RequestAsync(Get("/a"), CancellationToken.None);
         await far.ReadRequestAsync();
@@ -443,6 +444,9 @@ public class MuseGatewayTests
         var subError = await Assert.ThrowsAsync<MuseSocketClosedException>(() => sub.WaitAsync(Wait));
         Assert.IsType<MuseSocketClosedException>(subError.InnerException);
 
+        // The gateway completes every waiter first and raises Closed after it (Finish), so a waiter's
+        // exception proves nothing about the handler: wait for the handler itself before counting it.
+        await closedFired.Task.WaitAsync(Wait);
         var single = Assert.Single(reasons);
         Assert.IsType<MuseSocketClosedException>(single);
         Assert.Contains(log, l => l.Contains("connection ended"));
