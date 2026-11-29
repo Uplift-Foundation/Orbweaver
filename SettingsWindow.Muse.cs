@@ -30,7 +30,7 @@ namespace Orbweaver
         // The status line as pure text plus whether it should be amber: not signed
         // in, expired, waking, unreachable, or signed in with the days left.
         internal static (string Text, bool Amber) MuseStatusLine(
-            MuseSnapshot snapshot, MuseSignIn? stored, DateTime nowUtc)
+            MuseSnapshot snapshot, MuseSignInInfo? stored, DateTime nowUtc)
         {
             if (stored == null) return (MuseScan.StatusLine(snapshot, signedIn: false), false);
             switch (snapshot.Link)
@@ -48,9 +48,10 @@ namespace Orbweaver
             return ($"Signed in. Sign-in expires in {days} {(days == 1 ? "day" : "days")}", days <= 3);
         }
 
-        // Load returns null for nothing stored or unreadable (IMuseCookieStore), so
-        // nothing is caught here.
-        private MuseSignIn? MuseStored() => SessionManager.MuseStoreFactory().Load();
+        // Peek reads the expiry and source without unwrapping the secret (never the value),
+        // and returns null for nothing stored or unreadable (IMuseCookieStore), so nothing
+        // is caught here. This runs on every status tick.
+        private MuseSignInInfo? MuseStored() => SessionManager.MuseStoreFactory().Peek();
 
         // Changes under the user's hands: the poll publishes, the sign-in changes.
         private string MuseKey()

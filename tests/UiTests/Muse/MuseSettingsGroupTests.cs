@@ -60,6 +60,7 @@ public class MuseSettingsGroupTests : IDisposable
             BindingFlags.NonPublic | BindingFlags.Instance, types: Type.EmptyTypes)
             ?? throw new MissingMethodException("SettingsWindow", ".ctor()")).Invoke(null);
 
+    private static MuseSignInInfo Info(DateTime? ends) => new(ends, Now, "test");
     private static MuseSignIn SignIn(DateTime? ends) => new("v", ends, "test", Now);
     private static MuseSnapshot Snap(MuseLinkState link, string text) => new(link, text, [], []);
 
@@ -77,19 +78,19 @@ public class MuseSettingsGroupTests : IDisposable
     {
         var connected = Snap(MuseLinkState.Connected, "Connected");
         Assert.Equal(("Not signed in", false), SettingsWindow.MuseStatusLine(connected, null, Now));
-        Assert.Equal(("Signed in. Sign-in expiry unknown", false), SettingsWindow.MuseStatusLine(connected, SignIn(null), Now));
-        Assert.Equal(("Signed in. Sign-in expires in 23 days", false), SettingsWindow.MuseStatusLine(connected, SignIn(Now.AddDays(22.5)), Now));
-        Assert.Equal(("Signed in. Sign-in expires in 3 days", true), SettingsWindow.MuseStatusLine(connected, SignIn(Now.AddDays(3)), Now));
-        Assert.Equal(("Signed in. Sign-in expires in 1 day", true), SettingsWindow.MuseStatusLine(connected, SignIn(Now.AddHours(5)), Now));
-        Assert.Equal(("Muse sign-in expired. Re-import below", true), SettingsWindow.MuseStatusLine(connected, SignIn(Now.AddMinutes(-1)), Now));
+        Assert.Equal(("Signed in. Sign-in expiry unknown", false), SettingsWindow.MuseStatusLine(connected, Info(null), Now));
+        Assert.Equal(("Signed in. Sign-in expires in 23 days", false), SettingsWindow.MuseStatusLine(connected, Info(Now.AddDays(22.5)), Now));
+        Assert.Equal(("Signed in. Sign-in expires in 3 days", true), SettingsWindow.MuseStatusLine(connected, Info(Now.AddDays(3)), Now));
+        Assert.Equal(("Signed in. Sign-in expires in 1 day", true), SettingsWindow.MuseStatusLine(connected, Info(Now.AddHours(5)), Now));
+        Assert.Equal(("Muse sign-in expired. Re-import below", true), SettingsWindow.MuseStatusLine(connected, Info(Now.AddMinutes(-1)), Now));
         Assert.Equal(("Muse sign-in expired. Re-import below", true),
-            SettingsWindow.MuseStatusLine(Snap(MuseLinkState.SignInExpired, "Muse sign-in expired. Re-import below"), SignIn(Now.AddDays(9)), Now));
+            SettingsWindow.MuseStatusLine(Snap(MuseLinkState.SignInExpired, "Muse sign-in expired. Re-import below"), Info(Now.AddDays(9)), Now));
         Assert.Equal(("Waking your Muse…", false),
-            SettingsWindow.MuseStatusLine(Snap(MuseLinkState.Waking, "Waking your Muse…"), SignIn(Now.AddDays(9)), Now));
+            SettingsWindow.MuseStatusLine(Snap(MuseLinkState.Waking, "Waking your Muse…"), Info(Now.AddDays(9)), Now));
         Assert.Equal(("Could not reach muse.ai", false),
-            SettingsWindow.MuseStatusLine(Snap(MuseLinkState.Unreachable, "Could not reach muse.ai"), SignIn(Now.AddDays(9)), Now));
+            SettingsWindow.MuseStatusLine(Snap(MuseLinkState.Unreachable, "Could not reach muse.ai"), Info(Now.AddDays(9)), Now));
         Assert.Equal(("Connecting…", false),
-            SettingsWindow.MuseStatusLine(Snap(MuseLinkState.Connecting, "Connecting…"), SignIn(Now.AddDays(9)), Now));
+            SettingsWindow.MuseStatusLine(Snap(MuseLinkState.Connecting, "Connecting…"), Info(Now.AddDays(9)), Now));
     }
 
     [Fact]

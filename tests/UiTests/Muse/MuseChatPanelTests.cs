@@ -25,14 +25,27 @@ public class MuseChatPanelTests : IDisposable
         try { Directory.Delete(_media, recursive: true); } catch { }
     }
 
-    private sealed class Gateway(Func<MuseRequest, MuseReply> answer) : IMuseGateway
+    private sealed class Gateway(Func<MuseRequest, MuseReply> answer,
+        Func<MuseRequest, CancellationToken, IAsyncEnumerable<JsonElement>>? subscribe = null) : IMuseGateway
     {
         public List<MuseRequest> Requests { get; } = new();
         public Task<MuseReply> RequestAsync(MuseRequest request, CancellationToken ct)
         { lock (Requests) Requests.Add(request); return Task.FromResult(answer(request)); }
+
+        // A subscription is a request whose answer decides the outcome: non-2xx is the gateway
+        // refusing it, 2xx yields the one confirming record. `subscribe` overrides that.
         public IAsyncEnumerable<JsonElement> SubscribeAsync(MuseRequest request, CancellationToken ct)
-        { lock (Requests) Requests.Add(request); answer(request); return One(); }
-        private static async IAsyncEnumerable<JsonElement> One() { await Task.CompletedTask; yield return JsonDocument.Parse("{\"ok\":true}").RootElement.Clone(); }
+        {
+            lock (Requests) Requests.Add(request);
+            var reply = answer(request);
+            if (subscribe != null) return subscribe(request, ct);
+            if (!reply.Ok) throw new MuseGatewayException(reply.Status, null, "the request failed");
+            return One();
+        }
+
+        private static async IAsyncEnumerable<JsonElement> One()
+        { await Task.CompletedTask; yield return JsonDocument.Parse("{\"ok\":true}").RootElement.Clone(); }
+        public static async IAsyncEnumerable<JsonElement> NoRecords() { await Task.CompletedTask; yield break; }
         public event Action<Exception?>? Closed { add { } remove { } }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
@@ -50,18 +63,18 @@ public class MuseChatPanelTests : IDisposable
     private int _clock;
     private bool _sent;
 
-    private Gateway Chat(bool withImage = false)
+    private Gateway Chat(bool withImage = false, bool refuse = false, Func<MuseRequest, CancellationToken, IAsyncEnumerable<JsonElement>>? subscribe = null)
     {
         var picture = withImage
             ? ",\"resources\":[{\"kind\":\"image\",\"label\":\"p\",\"mime_type\":\"image/png\",\"uri\":\"workspace/p.png\"}]" : "";
         return new Gateway(r =>
         {
             if (r.Path.StartsWith("/media/raw/")) return new MuseReply(200, [], [137, 80, 78, 71]);
-            if (r.Path.StartsWith("/chat/stream")) { _sent = true; return Ok("{}"); }
+            if (r.Path.StartsWith("/chat/stream")) { if (refuse) return new MuseReply(500, [], []); _sent = true; return Ok("{}"); }
             var events = new List<string> { Ev("message.user", 1, "u1", "Hello"), Ev("message.assistant", 2, "a1", "Hi there", picture) };
             if (_sent) events.Add(Ev("message.assistant", 3, "a2", "Got it"));
             return Ok(History([.. events]));
-        });
+        }, subscribe);
     }
 
     private MuseChatSession Make(Gateway gw, bool reply)
@@ -156,5 +169,60 @@ public class MuseChatPanelTests : IDisposable
         Assert.False(panel.FindControl<Control>("ComposerRow")!.IsVisible);
         Assert.Contains("recent runs", panel.FindControl<TextBlock>("ReadOnlyNote")!.Text);
         Assert.Single(s.History);
+    }
+
+    private static async Task Type(ChatPanel panel, MuseChatSession s, string text)
+    {
+        var input = InputOf(panel);
+        input.Text = text;
+        PressEnter(input);
+        if (s.Waiting != null) await s.Waiting;
+        await Task.Yield();
+        FlushRender();
+    }
+
+    [AvaloniaFact]
+    public async Task A_refused_send_keeps_the_words_in_the_box_and_says_so()
+    {
+        var gw = Chat(refuse: true);
+        var s = Make(gw, reply: true);
+        var panel = Open(s);
+        await Loaded(s);
+        await Type(panel, s, "Remember the milk");
+
+        Assert.Equal("Remember the milk", InputOf(panel).Text);
+        Assert.Equal("Muse did not accept the message.", s.History.Last().Text);
+        Assert.DoesNotContain(s.History, t => t.Text == "Remember the milk");
+    }
+
+    [AvaloniaFact]
+    public async Task A_send_muse_does_not_confirm_clears_the_box_and_warns_before_any_resend()
+    {
+        var gw = Chat(subscribe: (r, ct) => Gateway.NoRecords());
+        var s = Make(gw, reply: true);
+        var panel = Open(s);
+        await Loaded(s);
+        await Type(panel, s, "Remember the milk");
+
+        Assert.Equal("", InputOf(panel).Text ?? "");
+        Assert.Contains(s.History, t => t.Text == "Remember the milk");
+        Assert.Contains(s.History, t => t.Text == MuseChatSession.UnconfirmedNote);
+        Assert.Equal(1, gw.Requests.Count(r => r.Path == "/chat/stream"));   // never retried by itself
+    }
+
+    [AvaloniaFact]
+    public async Task A_send_cancelled_before_it_was_confirmed_keeps_the_words_and_is_not_reported_sent()
+    {
+        MuseChatSession? s = null;
+        var gw = Chat(subscribe: (r, ct) => { s!.Cancel(); return Gateway.NoRecords(); });
+        s = Make(gw, reply: true);
+        var panel = Open(s);
+        await Loaded(s);
+        await Type(panel, s, "Remember the milk");
+
+        Assert.Equal("Remember the milk", InputOf(panel).Text);
+        Assert.Contains("Cancelled", s.History.Last().Text);
+        Assert.DoesNotContain(s.History, t => t.Text == MuseChatSession.UnconfirmedNote);
+        Assert.Null(s.Waiting);
     }
 }
