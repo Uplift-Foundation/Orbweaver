@@ -256,6 +256,70 @@ public class MuseAvatarTests : IDisposable
         finally { MotionPolicy.ReduceMotionProbe = () => false; MuseAvatars.Clips = saved; }
     }
 
+    // CB-521: the peer link builds its roster off the UI thread. IsDark reads an Avalonia property, which
+    // throws there ("the calling thread cannot access this object") and took the whole roster down on a desk
+    // with an identity. The UI thread keeps DarkSnapshot, the peer art reads that, and a desk's own Reduce
+    // Motion does not strip the clips it offers (the near desktop applies its own).
+    [AvaloniaFact]
+    public async Task The_peer_art_is_read_off_the_ui_thread_and_ignores_this_desks_reduce_motion()
+    {
+        var rig = new Rig();
+        var cache = Ready(rig);
+        var saved = MuseAvatars.Clips;
+        MuseAvatars.Clips = cache;
+        // The real, thread-affine reading, which other tests in this file replace.
+        MuseAvatars.IsDark = () => Avalonia.Application.Current?.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
+        MotionPolicy.ReduceMotionProbe = () => true;
+        var id = new MuseIdentity("Juno", null, File2("s.png"), null, Clips());
+        try
+        {
+            MuseAvatars.ForState(id, "idle");   // the orb drawing on the UI thread is what keeps the snapshot
+
+            var (still, clip) = await Task.Run(() => (MusePeerArt.Source(id, MusePeerArt.Still), MusePeerArt.Source(id, "idle")));
+
+            Assert.NotNull(still);
+            Assert.True(clip!.IsAnimated);   // offered although THIS desk has reduced motion on
+            // And the whole offer, as the roster builds it, from a pool thread.
+            var offered = await Task.Run(() => MusePeerArt.Offer(id, "Juno", new PeerMuseMedia()));
+            Assert.NotNull(offered.Persona);
+        }
+        finally { MotionPolicy.ReduceMotionProbe = () => false; MuseAvatars.Clips = saved; MuseAvatars.IsDark = () => false; }
+    }
+
+    // The relay builds a phone's roster on its own thread too, and used to hand MuseAvatars.IsDark (the
+    // thread-affine reading) to the avatar offer. Run through the real relay entry from a pool thread.
+    [AvaloniaFact]
+    public async Task The_relay_builds_the_muse_persona_off_the_ui_thread_without_reading_the_theme_there()
+    {
+        MuseAvatars.IsDark = () => Avalonia.Application.Current?.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
+        Identity(File2("relay.png"), null, null, name: "Juno");
+        MuseAvatars.ForState(MuseSessions.Snapshot().Identity, "idle");   // the UI thread keeps the snapshot
+        var live = typeof(RelayService).GetMethod("LiveMusePersona", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        try
+        {
+            var persona = await Task.Run(() => live.Invoke(null, new object[] { "Juno" }));
+            Assert.NotNull(persona);
+        }
+        finally { MuseAvatars.IsDark = () => false; }
+    }
+
+    [AvaloniaFact]
+    public void The_dark_snapshot_follows_what_the_ui_thread_last_saw()
+    {
+        var id = new MuseIdentity("Juno", null, File2("l.png"), File2("d.png"), null);
+        try
+        {
+            MuseAvatars.IsDark = () => true;
+            MuseAvatars.ForState(id, "idle");
+            Assert.True(MuseAvatars.DarkSnapshot);
+
+            MuseAvatars.IsDark = () => false;
+            MuseAvatars.ForState(id, "idle");
+            Assert.False(MuseAvatars.DarkSnapshot);
+        }
+        finally { MuseAvatars.IsDark = () => false; }
+    }
+
     [AvaloniaFact]
     public void A_theme_switch_nudges_the_scan_so_open_faces_redraw()
     {

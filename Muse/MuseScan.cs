@@ -93,6 +93,12 @@ namespace Orbweaver
                         KeptRegardlessOfAge = true,
                     };
                     status.StatusDetail = status.HoverLines.Count > 0 ? status.HoverLines[0] : null;
+                    // The cadence words and nothing else: next run and last run move with the clock, and are sent as numbers.
+                    status.MuseDetail = string.IsNullOrEmpty(task.CadenceKind) ? null : CadenceWords(task.CadenceKind);
+                    status.MuseNextRun = task.NextRunUtc;
+                    status.MuseLastRun = task.LastRunUtc;
+                    status.MuseLastStatus = string.IsNullOrEmpty(task.LastRunStatus) ? null : task.LastRunStatus;
+                    status.MuseLastSummary = string.IsNullOrWhiteSpace(task.LastRunSummary) ? null : task.LastRunSummary;
                     rows.Add(new SessionManager.ScanEntry(
                         TaskKeyFor(task.Id), status, task.LastRunUtc ?? DateTime.MinValue));
                 }
@@ -132,8 +138,26 @@ namespace Orbweaver
                 HoverLines = lines,
             };
             status.StatusDetail = lines.Count > 0 ? lines[0] : null;
+            // Parked: the fixed sentence saying why. Live: the last-message snippet (or the waking line).
+            status.MuseDetail = status.StatusDetail;
             return status;
         }
+
+        // The `detail` both the relay and the peer link send for a Muse orb: MuseDetail cut to at most 200 UTF-8 bytes on
+        // a scalar boundary, or null when there is none. One function so the two paths send the same words.
+        internal const int DetailBytes = 200, LastStatusBytes = 40;
+
+        internal static string? DetailOf(SessionStatus status) =>
+            string.IsNullOrEmpty(status.MuseDetail) ? null : TranscriptWatch.CutText(status.MuseDetail, DetailBytes).Text;
+
+        internal static string? LastStatusOf(SessionStatus status) =>
+            string.IsNullOrEmpty(status.MuseLastStatus) ? null : TranscriptWatch.CutText(status.MuseLastStatus, LastStatusBytes).Text;
+
+        internal static string? LastSummaryOf(SessionStatus status) =>
+            string.IsNullOrEmpty(status.MuseLastSummary) ? null : TranscriptWatch.CutText(status.MuseLastSummary, DetailBytes).Text;
+
+        internal static long? Seconds(DateTime? utc) =>
+            utc is { } t && t != DateTime.MinValue ? new DateTimeOffset(DateTime.SpecifyKind(t, DateTimeKind.Utc)).ToUnixTimeSeconds() : null;
 
         // The cadence word as a user reads it; one this app does not know is shown as sent.
         internal static string CadenceWords(string kind) => kind.ToLowerInvariant() switch

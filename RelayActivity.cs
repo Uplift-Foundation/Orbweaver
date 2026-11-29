@@ -74,6 +74,8 @@ namespace Orbweaver
                 // the island or the Live Activity.
                 // CB-428: it is counted as amber, and only as amber, while a prompt for it is pending.
                 if (row.Cli == MirrorProtocol.CliPaperclip && !(row.State == RelayRoster.Waiting && pending(row.SessionId) is not null)) continue;
+                // CB-521 round 2: a Muse chat or task never moves the island or the Live Activity either.
+                if (row.Cli == MirrorProtocol.CliMuse) continue;
                 switch (row.State)
                 {
                     case RelayRoster.Waiting:

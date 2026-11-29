@@ -386,7 +386,7 @@ namespace Orbweaver
                     ? PaperclipOrb.TipBody(WithPaperclipNote(status.HoverLines), status.FoldedCount, status.FoldedNames)
                     // CB-521: a Muse orb has no folder; what it says is MuseScan's hover lines
                     // (why it is dimmed, when a task runs next), one per line, or nothing.
-                    : status.Source == SessionSource.Muse
+                    : status.Source == SessionSource.Muse || status.Source == SessionSource.RemoteControl && status.HoverLines.Count > 0
                         ? (status.HoverLines.Count == 0 ? null : string.Join("\n", status.HoverLines))
                         : string.IsNullOrEmpty(status.Cwd) ? null : status.Cwd;
 
@@ -1069,7 +1069,9 @@ namespace Orbweaver
                 source = string.Equals(remoteCli, MirrorProtocol.CliGrok, StringComparison.OrdinalIgnoreCase)
                     ? SessionSource.Grok
                     : string.Equals(remoteCli, MirrorProtocol.CliCodex, StringComparison.OrdinalIgnoreCase)
-                        ? SessionSource.Codex : SessionSource.ClaudeCode;
+                        ? SessionSource.Codex
+                        : string.Equals(remoteCli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase)
+                            ? SessionSource.Muse : SessionSource.ClaudeCode;
             }
             var mark = CliMark.For(source);
             if (mark is null)
@@ -1449,6 +1451,10 @@ namespace Orbweaver
             // letters, which is what it did before any of this.
             if (status.Source == SessionSource.RemoteControl)
             {
+                // CB-521: another desktop's Muse agent plays the clip its desktop is playing, once the
+                // bundle has arrived; until then, and when it does not fit, it wears the still.
+                if (PeerMuseClips.For(status.PeerMuse, status.State, MotionPolicy.ReduceMotion) is { } clip) return clip;
+
                 var persona = PeerPersonas.For(SessionId);
                 return persona?.Avatar is null
                     ? null

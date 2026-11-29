@@ -4848,6 +4848,28 @@ public partial class MirrorRoundTripTests : IDisposable
         public int RecordReads { get; private set; }
 
         public bool ReplyEnabled { get; init; } = true;
+
+        // CB-521: the far desktop's Muse orbs, as its Muse scan draws them.
+        public List<(string, SessionStatus)> MuseRows { get; } = new();
+        public bool NearPredatesMuse { get; set; }
+        public FakeMuseHost? MuseHost { get; set; }
+
+        // CB-521: stands in for the live Muse host; only the send gate is read by the roster.
+        public sealed class FakeMuseHost : IMuseRemoteHost
+        {
+            public bool Available { get; set; } = true;
+            public bool SendEnabled { get; set; }
+            public MuseRemoteThread? Acquire(string key) => null;
+
+            // The harness builds its server before a test sets MuseHost, so the server holds this
+            // and asks for the current one each time.
+            public sealed class Forward(Func<FakeMuseHost?> current) : IMuseRemoteHost
+            {
+                public bool Available => current()?.Available ?? false;
+                public bool SendEnabled => current()?.SendEnabled ?? false;
+                public MuseRemoteThread? Acquire(string key) => current()?.Acquire(key);
+            }
+        }
         public bool CanType { get; init; } = true;
 
         // Sessions that have no pane to type into, by title, while every
@@ -4948,6 +4970,8 @@ public partial class MirrorRoundTripTests : IDisposable
                 // because a peer has completed a TLS handshake with a certificate
                 // somebody pinned by typing a code. A harness says yes explicitly.
                 PeerAllowed: _ => true,
+                MuseSessions: () => MuseRows,
+                MuseHost: new FakeMuseHost.Forward(() => MuseHost),
                 UserConfigDirs: machineUserConfigDirs ? null : () => UserConfigDirs,
                 PersonaFor: (status, dirs, byId) => PersonaCache is { } personas
                     ? personas.Peek(status, dirs, byId)
@@ -5189,6 +5213,17 @@ public partial class MirrorRoundTripTests : IDisposable
             if (frame is null) return false;
 
             if (frame.Type == MirrorProtocol.Resend) Resends++;
+
+            // CB-521: a near Buddy that predates Muse never says mu=1.
+            if (NearPredatesMuse && frame.Fields.ContainsKey(MirrorProtocol.MuseField))
+            {
+                frame = frame with
+                {
+                    Fields = frame.Fields
+                        .Where(field => field.Key != MirrorProtocol.MuseField)
+                        .ToDictionary(field => field.Key, field => field.Value, StringComparer.Ordinal)
+                };
+            }
 
             if (FarPredatesSlash && frame.Fields.ContainsKey(MirrorProtocol.SlashField))
             {

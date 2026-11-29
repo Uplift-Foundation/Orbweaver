@@ -35,7 +35,7 @@ namespace Orbweaver
     // makes that free — the panel already redraws from History when it fires.
     internal sealed partial class RemoteControlChatSession :
         IRemoteChatSession, IRemoteChatComposer, IRemoteChatSlashCommands, IRemoteChatSlashRunner, IRemoteChatBacklog,
-        IRemoteChatFetchWait, IRemoteChatMachine, IRemoteChatComposerChanges, IDisposable
+        IRemoteChatFetchWait, IRemoteChatMachine, IRemoteChatComposerChanges, IRemoteChatReadOnly, IDisposable
     {
         private readonly List<ChatTurn> _history = new();
 
@@ -141,7 +141,48 @@ namespace Orbweaver
         // Said in the input box itself. "Message…" would be a lie by omission
         // here: this one leaves the machine, and in live view it is typed into
         // somebody else's terminal, which is worth being even plainer about.
-        public string ComposerHint => ComposerHintFor(_mirroring, _canType, _canDeliver, FarTitle, _saidNoLiveView);
+        public string ComposerHint => _isMuse && _mirroring
+            ? MuseComposerHintFor(_canDeliver, FarTitle, _museTask)
+            : ComposerHintFor(_mirroring, _canType, _canDeliver, FarTitle, _saidNoLiveView);
+
+        // CB-521: another desktop's Muse chat. Its send is that desktop's one switch, off by default,
+        // and there is no terminal or socket to talk about, so the hint says only which it is.
+        internal static string MuseComposerHintFor(bool canSend, string name, bool task = false) =>
+            task
+                ? RemoteMirrorServer.MuseTaskNote
+                : canSend
+                ? $"Message {name}…"
+                : $"Replying is off on {name}'s machine. Reply in the Muse app, or turn it on there.";
+
+        internal static string MuseBannerFor(bool canSend, string name, bool empty = false, bool task = false) =>
+            task
+                ? $"{name} is a scheduled task on the other machine. This panel shows its recent runs; it takes no messages."
+                : (empty ? $"No messages yet in {name}. " : $"Live view: this panel mirrors {name}'s Muse conversation from the other machine. ")
+            + (canSend
+                ? "Messages you send go to it through that machine."
+                : "Replying is off on that machine, so this is read-only here.");
+
+        // Set once the roster says this entry is a Muse chat; read by the composer and the send.
+        private bool _isMuse;
+
+        // CB-521: another desktop's Muse chat is read-only here while that desktop's send switch is off (it
+        // is the machine holding the sign-in, so it is its switch), and always for a scheduled task. The box
+        // is disabled with the hint in its place, as the desktop's own Muse panel is with sending off.
+        // Everything else keeps the composer it always had.
+        public bool IsReadOnly => _isMuse && _mirroring && (_museTask || !_canDeliver);
+
+        public string? ReplyUrl => null;
+
+        public event Action? ReadOnlyChanged;
+        private bool _readOnlyWas;
+
+        private void RaiseReadOnlyIfChanged()
+        {
+            if (IsReadOnly == _readOnlyWas) return;
+            _readOnlyWas = IsReadOnly;
+            ReadOnlyChanged?.Invoke();
+        }
+        private bool _museTask;
 
         // Pure and static so the three-way choice is a unit test rather than
         // a screenshot — the same arrangement WaitLabel and FetchingNote are
@@ -303,6 +344,10 @@ namespace Orbweaver
         // Re-read on every roster landing rather than on reopening the panel,
         // because the roster arrives whether or not a panel is open. Says nothing
         // when nothing it shows has changed.
+        private string BannerText() => _isMuse
+            ? MuseBannerFor(_canDeliver, FarTitle, _bannerEmpty, _museTask)
+            : LiveViewBannerFor(_canType, _canDeliver, FarTitle, _bannerEmpty);
+
         private void RefreshReach()
         {
             if (_disposed || !_mirroring) return;
@@ -322,9 +367,10 @@ namespace Orbweaver
             _canType = canType;
             _canDeliver = canDeliver;
 
-            if (_banner is not null) _banner.Text = LiveViewBannerFor(_canType, _canDeliver, FarTitle, _bannerEmpty);
+            if (_banner is not null) _banner.Text = BannerText();
 
             ComposerHintChanged?.Invoke();
+            RaiseReadOnlyIfChanged();
         }
 
         private void TryUpgrade()
@@ -348,6 +394,9 @@ namespace Orbweaver
             _mirroring = true;
             _canType = entry.HasPane;
             _canDeliver = entry.CanDeliver ?? false;
+            _isMuse = string.Equals(entry.Cli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase);
+            _museTask = _isMuse && entry.Muse is { } m && m.Kind != MirrorProtocol.MuseKindChat;
+            RaiseReadOnlyIfChanged();
             _format = CliChatFormat.For(entry.Cli.Equals(MirrorProtocol.CliGrok, StringComparison.OrdinalIgnoreCase)
                 ? SessionSource.Grok
                 : entry.Cli.Equals(MirrorProtocol.CliCodex, StringComparison.OrdinalIgnoreCase)
@@ -580,6 +629,16 @@ namespace Orbweaver
             {
                 if (_disposed) return;
 
+                // CB-521: rows already held that now carry a picture. Nothing is added or thrown away.
+                if (rows.Mode == RemoteMirrorClient.MirrorDelivery.Replace)
+                {
+                    ReplaceMuseRows(rows.From, mapped);
+                    return;
+                }
+
+                if (!TrackMuseRows(rows, mapped)) return;   // a gap: none of these rows are added
+                ShowPictures(mapped);
+
                 if (rows.Mode == RemoteMirrorClient.MirrorDelivery.Window)
                 {
                     _history.Clear();
@@ -607,7 +666,7 @@ namespace Orbweaver
                     {
                         Role = ChatRole.System,
                         IsComplete = true,
-                        Text = LiveViewBannerFor(_canType, _canDeliver, FarTitle, _bannerEmpty)
+                        Text = BannerText()
                     };
                     _history.Insert(0, _banner);
 
@@ -634,6 +693,88 @@ namespace Orbweaver
                     Add(row.Turn);
                 }
             });
+        }
+
+        // CB-521: which far rows the panel's turns are, by the far chat's own numbering. A Muse chat is
+        // numbered by row, so a row that gains a picture later can be found by its index and updated where it
+        // stands. Only kept for a Muse chat.
+        private long _museFrom;
+        private readonly List<ChatTurn> _museTurns = new();
+
+        // False when the rows do not follow on from what the panel holds: the caller adds none of them, and the
+        // tail has been asked for again, so the next window replaces the panel's rows.
+        private bool TrackMuseRows(RemoteMirrorClient.MirrorRows rows, List<MirrorProtocol.MirroredRow> mapped)
+        {
+            if (!_isMuse) return true;
+
+            if (rows.Mode == RemoteMirrorClient.MirrorDelivery.Window)
+            {
+                _museFrom = rows.From;
+                _museTurns.Clear();
+                _museLater.Clear();   // renumbered: what was announced for old indexes means nothing now
+            }
+            else if (rows.From != _museFrom + _museTurns.Count)
+            {
+                // A gap: rows this panel never saw. Start again from the tail rather than guess.
+                if (RemoteControlSessions.MirrorClientFor(_account) is { } client) Observe(client.OpenAsync(_remoteName));
+                return false;
+            }
+
+            _museTurns.AddRange(mapped.Select(m => m.Turn));
+            return true;
+        }
+
+        private void ReplaceMuseRows(long from, List<MirrorProtocol.MirroredRow> mapped)
+        {
+            if (!_isMuse) return;
+
+            for (var i = 0; i < mapped.Count; i++)
+            {
+                if (mapped[i].Picture is not { Length: > 0 } id) continue;
+                var at = from + i - _museFrom;
+                if (at >= _museTurns.Count) continue;   // newer than anything held: the tail will bring it
+                if (at < 0)
+                {
+                    // Older than anything this panel holds yet. If an older page is on its way in (the client has moved
+                    // its offset and the panel has not yet inserted the page) the row is about to exist, so the picture
+                    // is remembered and applied when the page is in; if not, it is simply older than what is shown.
+                    if (_museLater.Count >= MuseLaterLimit) _museLater.RemoveAt(0);
+                    _museLater.Add((from + i, id));
+                    continue;
+                }
+                if (_museTurns[(int)at].ImageBytes is null) Observe(FetchPictureAsync(_museTurns[(int)at], id));
+            }
+        }
+
+        private const int MuseLaterLimit = 64;
+        private readonly List<(long Index, string Id)> _museLater = new();
+
+        // After an older page went in: the pictures that were announced for its rows while it was on its way.
+        private void DrainMuseLater()
+        {
+            for (var i = _museLater.Count - 1; i >= 0; i--)
+            {
+                var at = _museLater[i].Index - _museFrom;
+                if (at < 0 || at >= _museTurns.Count) continue;   // still older than what is held; kept for a later page
+                if (_museTurns[(int)at].ImageBytes is null) Observe(FetchPictureAsync(_museTurns[(int)at], _museLater[i].Id));
+                _museLater.RemoveAt(i);
+            }
+        }
+
+        // CB-521: a far Muse turn names its picture by id; the bytes are fetched once, off the UI thread, and
+        // put on the turn when they arrive. A picture that does not arrive leaves the turn's text as it is.
+        private void ShowPictures(IEnumerable<MirrorProtocol.MirroredRow> rows)
+        {
+            if (!_isMuse) return;
+            foreach (var row in rows)
+                if (row.Picture is { Length: > 0 } id) Observe(FetchPictureAsync(row.Turn, id));
+        }
+
+        private async Task FetchPictureAsync(ChatTurn turn, string id)
+        {
+            if (RemoteControlSessions.MirrorClientFor(_account) is not { } client) return;
+            if (await client.FetchMuseMediaAsync(_remoteName, id).ConfigureAwait(false) is not { } bytes) return;
+            OnUi(() => { if (!_disposed) turn.ImageBytes = bytes; });
         }
 
         private void OnMirrorFailed(string name, string why)
@@ -708,6 +849,13 @@ namespace Orbweaver
             }
 
             _history.InsertRange(at, older);
+            ShowPictures(mapped);
+            if (_isMuse)
+            {
+                _museTurns.InsertRange(0, mapped.Select(m => m.Turn));
+                _museFrom = client.BacklogOf(_remoteName);
+                DrainMuseLater();
+            }
 
             HistoryPrepended?.Invoke(older.Count);
             return true;
@@ -750,6 +898,8 @@ namespace Orbweaver
                 Note(RemoteControlOffNote);
                 return ChatSendOutcome.Failed;
             }
+
+            if (_mirroring && _isMuse) return await SendMuseAsync(mine, text).ConfigureAwait(true);
 
             if (_mirroring)
             {
@@ -974,6 +1124,56 @@ namespace Orbweaver
             return ChatSendOutcome.Failed;
         }
 
+        // CB-521: a Muse chat's send switch is the far desktop's, and the near panel is read-only while
+        // it is off.
+        internal static string MuseSendOffNote(string name) =>
+            $"Replying from Orbweaver is off on {name}'s machine. Turn it on there, or reply in the Muse app.";
+
+        // A send to another desktop's Muse chat. That desktop runs it under its own switch and its own
+        // confirm rule, so this side only reports. Never retried here: a send that got no answer in
+        // time, or that the far side could not confirm, says to check before sending again. The far
+        // desktop's thread adds the unconfirmed note to the chat itself, so it arrives with the rows.
+        private async Task<ChatSendOutcome> SendMuseAsync(ChatTurn mine, string text)
+        {
+            if (_museTask)
+            {
+                Note(RemoteMirrorServer.MuseTaskNote);
+                return ChatSendOutcome.Failed;
+            }
+
+            if (!_canDeliver)
+            {
+                Note(MuseSendOffNote(FarTitle));
+                return ChatSendOutcome.Failed;
+            }
+
+            var client = RemoteControlSessions.MirrorClientFor(_account);
+            if (client is null)
+            {
+                Note(NotConnectedNote);
+                return ChatSendOutcome.Failed;
+            }
+
+            _pending = mine;
+            _pendingText = text.Trim();
+            _pendingAt = DateTimeOffset.Now;
+
+            var outcome = await client.SendInputDetailedAsync(_remoteName, text).ConfigureAwait(true);
+
+            if (outcome.Error is null || outcome.Error == MirrorProtocol.ErrMuseUnconfirmed)
+                return ChatSendOutcome.Sent;
+
+            if (outcome.Error == MirrorProtocol.ErrNoReply)
+            {
+                Note(MuseSend.UnconfirmedNote);
+                return ChatSendOutcome.Sent;
+            }
+
+            _pending = null;
+            Note(TypingRefusal(outcome.Error, FarTitle, outcome.Why));
+            return ChatSendOutcome.Failed;
+        }
+
         // What a send that got no answer in time says: not that it failed.
         internal static string NoReplyNote(string remoteName) =>
             $"{remoteName}'s machine didn't answer in time, so this may have been delivered. "
@@ -1025,6 +1225,15 @@ namespace Orbweaver
                 MirrorProtocol.ErrReplyOff =>
                     $"{remoteName}'s machine has replying to sessions switched off, so nothing was typed. "
                     + "That is its own setting, and it has to be turned on over there.",
+
+                // CB-521: a Muse send. The far desktop holds the sign-in and the one send switch, so
+                // each answer is in its own words where it has them.
+                MirrorProtocol.ErrMuseSendOff =>
+                    MuseSendOffNote(remoteName),
+                MirrorProtocol.ErrMuseRefused =>
+                    string.IsNullOrWhiteSpace(detail) ? MuseSend.RefusedNote : detail,
+                MirrorProtocol.ErrMuseUnconfirmed =>
+                    MuseSend.UnconfirmedNote,
 
                 // No longer reached from a mirrored send: CB-43 routes this code
                 // to the messaging channel instead (see FallsBackToMessaging),

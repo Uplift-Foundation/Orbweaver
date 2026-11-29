@@ -23,13 +23,14 @@ public class MuseIntegrationPointsTests
         Assert.False(ClickRouting.OpensInABrowser(new SessionStatus { Source = SessionSource.Muse }));
     }
 
-    // Muse stays off the relay in v1. This pins the fact, so nobody "fixes" the roster later.
+    // v1 kept Muse off the relay; CB-521 round 2 admits it as a row of its own. A Muse orb is still not a local
+    // CLI session, so nothing that types into a pane or reads a transcript can reach it.
     [Fact]
-    public void A_muse_orb_is_not_a_local_cli_and_never_reaches_the_phone_roster()
+    public void A_muse_orb_is_not_a_local_cli_but_is_a_phone_roster_row()
     {
         var muse = new SessionStatus { Source = SessionSource.Muse, Title = "Muse" };
         Assert.False(muse.IsLocalCli);
-        Assert.Empty(RelayRoster.Project([("muse:main", muse)]));
+        Assert.Equal("muse", Assert.Single(RelayRoster.Project([("muse:main", muse)])).Cli);
     }
 
     private static SessionManager.ScanVerdict Judge(SessionStatus s, DateTime written) =>

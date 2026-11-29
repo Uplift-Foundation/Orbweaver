@@ -55,6 +55,24 @@ namespace Orbweaver
             Changed?.Invoke();
         }
 
+        // What a running loop publishes. A step that was already in flight when Restart or Stop ran (a connect
+        // that returns after the switch went off) must not put its answer over the Empty snapshot the stop
+        // published, so the cancelled check and the store happen under the lock Restart and Stop take: either
+        // the loop stores first and the stop's Empty replaces it, or the stop's cancel is seen and nothing is
+        // stored. The event fires outside the lock so a handler can never wait on a thread holding it.
+        private static void PublishLive(MuseSnapshot snapshot, CancellationToken ct)
+        {
+            var sig = Signature(snapshot);
+            lock (LoopGate)
+            {
+                if (ct.IsCancellationRequested) return;
+                _snapshot = snapshot;
+                if (sig == _signature) return;
+                _signature = sig;
+            }
+            Changed?.Invoke();
+        }
+
         internal static string Signature(MuseSnapshot s) =>
             $"{s.Link}|{s.StatusText}|" +
             string.Join(";", s.Chats.Select(c => $"{c.SessionId},{c.Title},{c.IsPrimary},{c.Pinned},{c.Archived},{c.State},{c.Snippet},{c.Unread},{c.LastActivityUtc.Ticks}")) + "|" +
@@ -120,7 +138,7 @@ namespace Orbweaver
                 await Drop(st);
                 st.Identity = null;
                 var off = MuseSnapshot.Empty;
-                Publish(off);
+                PublishLive(off, ct);
                 return new MuseStepResult(off, IdleEvery);
             }
 
@@ -129,7 +147,7 @@ namespace Orbweaver
                 if (st.ExpiredFor == (signInStamp() ?? ""))
                 {
                     var still = before with { Link = MuseLinkState.SignInExpired, StatusText = StatusFor(MuseLinkState.SignInExpired) };
-                    Publish(still);
+                    PublishLive(still, ct);
                     return new MuseStepResult(still, IdleEvery);
                 }
                 st.ExpiredFor = null;   // the sign-in changed: try again
@@ -149,7 +167,7 @@ namespace Orbweaver
                 {
                     if (state == MuseLinkState.SignInExpired) st.ExpiredFor = signInStamp() ?? "";
                     var failed = before with { Link = state, StatusText = StatusFor(state) };
-                    Publish(failed);
+                    PublishLive(failed, ct);
                     return new MuseStepResult(failed, IdleEvery);
                 }
                 st.Gateway = gateway;
@@ -168,7 +186,7 @@ namespace Orbweaver
                 var snapshot = new MuseSnapshot(
                     MuseLinkState.Connected, StatusFor(MuseLinkState.Connected),
                     ParseChats(sessions, live, now), ParseTasks(tasks, runs), identity);
-                Publish(snapshot);
+                PublishLive(snapshot, ct);
                 return new MuseStepResult(snapshot, ConnectedEvery);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -180,7 +198,7 @@ namespace Orbweaver
                 (log ?? DiagnosticsLog.Write)($"muse: a poll step failed: {e.GetType().Name}");
                 await Drop(st);
                 var lost = before with { Link = MuseLinkState.Unreachable, StatusText = StatusFor(MuseLinkState.Unreachable) };
-                Publish(lost);
+                PublishLive(lost, ct);
                 return new MuseStepResult(lost, IdleEvery);
             }
         }

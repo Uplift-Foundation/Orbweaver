@@ -182,6 +182,18 @@ namespace Orbweaver
             messages.Where(m => m.IsAssistant && m.Seq > baselineSeq && m.ReplyTo.Length == 0)
                 .OrderBy(m => m.Seq).FirstOrDefault();
 
+        // The lowest seq of any event in a read, message or not (long.MaxValue for a read with none): the cursor an older
+        // page is asked for with, and how a page that holds no message at all is told from the start of the chat.
+        internal static long OldestSeq(JsonElement result)
+        {
+            var oldest = long.MaxValue;
+            if (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("chat_events", out var events) && events.ValueKind == JsonValueKind.Array)
+                foreach (var e in events.EnumerateArray())
+                    if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty("seq", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var v) && v < oldest)
+                        oldest = v;
+            return oldest;
+        }
+
         // The newest seq in a read, or 0 for none.
         internal static long NewestSeq(IEnumerable<MuseMessage> messages) =>
             messages.Select(m => m.Seq).DefaultIfEmpty(0).Max();

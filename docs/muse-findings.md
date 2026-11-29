@@ -329,3 +329,48 @@ Read-only, on the real account, through `tools/muse-probe call GET`. **Confirmed
 **Also confirmed (same day):** the `working`, `waking` and `waiting_for_subagents` clips, light and dark, are all square 720x720 H.264 at 24 fps (5 s light, 8 s dark), 259 to 491 KiB, and decode through the app's decoders. `waiting_for_subagents` is the same file as `working` in both themes. Run through the real `/identity` reply, `MuseClipCache.PathFor` resolves every state to the right file, dark or light, and an unknown state to idle. A frame from each: `working` is the agent typing at a laptop with headphones, `waking` is a full-body stretch, so the waking clip reads smaller inside a round orb than the head-and-shoulders ones.
 
 **Not measured:** what changes `assets_revision` versus `updated_ms`. The app reads `/identity` about once a minute and refetches a file only when its name, a hash of path, revision and `updated_ms`, is new. `identity.subscribe` was not used.
+
+## The animated avatar over the peer link: real clip sizes (measured 2026-11-29, CB-521 round 2)
+
+Read-only, on the one signed-in account on a MacBook, with `tools/muse-probe clips <dir>` (two kinds of GET and nothing else: `/identity`, then `/media/raw/<path>` for each state; no chat message, no wake). The source videos were then decoded with **ffmpeg** (first 48 frames at 12 fps, 144 px, then 72 px), which mirrors the app's decoder (`VideoFrameDecoders`: 48 frames, 12 fps, 144 px, scaled to 72 for the orb) but is **not** the app's own decoder, and run through the real `MuseClipBundle.Build` to get the frames the relay sends. The peer wraps those frames as one JSON document of base64 frames.
+
+| clip | source video | frames | peer bundle (JSON) | share of the 2 MiB cap | largest frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| idle, light | 479,774 B | 48 at 72x72 | 111,509 B | 5.3% | 1,708 B |
+| working, light | 302,770 B | 48 at 72x72 | 106,856 B | 5.1% | 1,588 B |
+| waking, light | 259,052 B | 48 at 72x72 | 80,220 B | 3.8% | 1,250 B |
+| idle, dark | 734,940 B | 48 at 72x72 | 135,604 B | 6.5% | 2,044 B |
+| working, dark | 490,565 B | 48 at 72x72 | 119,962 B | 5.7% | 1,764 B |
+| waking, dark | 279,518 B | 48 at 72x72 | 84,173 B | 4.0% | 1,318 B |
+
+`waiting_for_subagents` is the same file as `working` in both themes (302,770 and 490,565 bytes), so it has no bundle of its own. The source videos are 720x720, 24 fps, 5 s (light) and 8 s (dark).
+
+**Not measured:** any other account; the app's own decoder on these files (the frame count and pixels are the ffmpeg approximation); 144 px frames through the relay's builder (at four times the pixels the bundles are expected to be about four times larger, so under 600 KB, but that is an estimate and not a measurement); a clip on a second machine, a phone or Windows.
+
+
+## History reads are capped at 200 events, and `before_seq` is the cursor (QA, real account, 2026-11-29)
+
+**Measured (confirmed, read-only against the real account, by QA with `muse-probe` GETs):** `chat.history` returns at most 200 events whatever `limit` says: `limit=200`, `250` and `400` each returned `chat_events` of exactly 200. So a client that pages by growing `limit` (round 1's panel, `docs/muse-plan.md` around line 286, and the first headless thread) reaches 200 events and then gets the same 200 back for ever, which read as "nothing older" and left every older message unreachable.
+
+**The cursor that works (confirmed):** `/chat/history?limit=<n>&before_seq=<seq>` returns the events with a seq below it, newest first up to `limit`. `before_seq=1` returned no events; `limit=200` with `before_seq=10000` returned 200; `before_seq=3000` returned 107, `1000` returned 78 and `300` returned 44. History is therefore at least a few thousand events deep.
+
+**What the code does now:** both the desktop panel (`MuseChatSession.LoadOlderAsync`) and the shared remote thread (`MuseRemoteThread`) ask for one page of 50 with `before_seq` set to the lowest seq of any event read so far (messages or not, `MuseHistory.OldestSeq`), and prepend only that page. A page with no event at all is the start of the chat whatever `has_more` says; a page of events that are not messages shows nothing and does not end the chat, since the next cursor moves past it. The thread's catch-up read after a burst pages back the same way rather than widening the limit.
+
+**Not confirmed:** whether `has_more` is reliable on a `before_seq` page (the code does not depend on it alone: an empty page ends the chat), and whether events are ever numbered non-monotonically across `before_seq`.
+
+## The clips at 144 px through the relay's builder (measured 2026-11-29, CB-521 round 2, contract 2.17)
+
+Real Muse clips from the one signed-in account (the same six source videos the table above lists, byte-identical in size: 479,774 / 734,940 / 302,770 / 490,565 / 259,052 / 279,518 bytes), decoded with **ffmpeg** to 48 frames at 12 fps and 144 px (not with the app's own decoder, so the frames are an approximation of what it holds), and run through the real `MuseClipBundle.Build`, which is what `MuseClipFrames.BundleOf` calls for the 144 px frames:
+
+| clip | frames | size after the ladder | bundle bytes (frames) | largest frame | v5 windows |
+| --- | ---: | --- | ---: | ---: | ---: |
+| idle, light | 48 | 144x144 | 144,638 | 3,200 B | 5 |
+| working, light | 48 | 144x144 | 139,630 | 3,026 B | 5 |
+| waking, light | 48 | 144x144 | 95,180 | 2,108 B | 3 |
+| idle, dark | 48 | 144x144 | 187,630 | 4,132 B | 6 |
+| working, dark | 48 | 144x144 | 164,488 | 3,482 B | 5 |
+| waking, dark | 48 | 144x144 | 105,814 | 2,382 B | 4 |
+
+Every clip kept all 48 frames at 144 px with no rung of the reduction ladder used: the largest bundle is 187,630 bytes, 9% of v5's 2 MiB, and the largest frame 4,132 bytes, 13% of its 32,768-byte cap. (The earlier estimate of up to 550 KB was four times the 72 px bundles; the real ratio is nearer 1.3.) The mechanism that makes the offer per clip is `PersonaImageBundle.Fit`: at 144 px it tries each frame at quality 80, 60, 40, drops every other frame if the total is over 2 MiB, and when a frame fits no quality halves the side for that clip alone; `MuseClipFrames.BundleOf` falls back to the orb's own 72 px frames only when no bundle fits at any side. The fall back to 72 is covered by a test with a fake encoder, not by any real clip, none of which needed it.
+
+**Not measured:** the app's own decoder on these files (AVFoundation or Media Foundation), a second account, and a phone drawing the 144 px frames.

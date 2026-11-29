@@ -230,6 +230,9 @@ namespace Orbweaver
             public bool ImageWindow(string phoneId, string hash, string plaintext) =>
                 client.Dispatch(() => client._link.SendImageWindow(phoneId, hash, plaintext));
 
+            public bool ChatImageWindow(string phoneId, string hash, string plaintext) =>
+                client.Dispatch(() => client._link.SendChatImageWindow(phoneId, hash, plaintext));
+
             public void Run(string phoneId, string sessionId, string plaintext) =>
                 client.Dispatch(() => client._link.SendRun(phoneId, sessionId, plaintext));
         }
@@ -256,7 +259,7 @@ namespace Orbweaver
             RelayLog)
         {
             // CB-321: pictures are answered only from a finished bundle.
-            Images = hash => PersonaImageStore.Find(hash, PersonaImageStore.Shared, PersonaImageStore.Accounts),
+            Images = hash => PersonaImageStore.Find(hash, PersonaImageStore.Shared, PersonaImageStore.Accounts, PersonaImageStore.Muse),
             Accounts = new RelayRemote.AccountSeams(RelayAccounts.Choices, OrbweaverSettings.PhoneLaunchProfileFor),
             Summarize = RelayAccounts.Summarize,
             Settle = () => Task.Delay(500),
@@ -268,6 +271,9 @@ namespace Orbweaver
             Resume = LaunchRunner.DefaultResumeSeams(),
             // CB-447: a phone's watch and input on a Paperclip row, while the desk is connected to Paperclip.
             Paperclip = PaperclipPhoneThreads.Live,
+            // CB-521 round 2: a phone's watch and input on a Muse row, through the desktop's own Muse session.
+            Muse = MuseRemoteThreads.Live,
+            ChatImages = MusePictureOffer.Shared.ByHash,
             // CB-505 (frames-v19): Escape through the same press the prompt answers use, and a usage read made
             // due through whichever side owns the pump.
             Interrupt = new RelayRemote.InterruptSeams(

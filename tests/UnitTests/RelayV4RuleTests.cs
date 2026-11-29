@@ -43,8 +43,8 @@ public class RelayV4RuleTests
         // 18 from v4, plus v5's unknown_image (CB-321), the launch account's unknown_account and
         // frames-v11's four folder-picker codes (CB-339), frames-v13's three set_run codes (CB-404), frames-v17's
         // two resume codes and frames-v18's send_failed (CB-447), which carries why, and frames-v19's
-        // not_generating (CB-505), which does too.
-        Assert.Equal(31, RelayReplies.ErrCodes.Length);
+        // not_generating (CB-505), which does too, and frames-v21's send_unconfirmed (CB-521), which carries why.
+        Assert.Equal(32, RelayReplies.ErrCodes.Length);
         Assert.Equal("""{"t":"err","ref":"r","code":"not_generating","session_id":"s","why":"It isn't running a turn."}""",
             RelayReplies.Err("r", InterruptFrames.NotGenerating, "s", InterruptFrames.IdleWhy));
         Assert.Equal("""{"t":"err","ref":"r","code":"send_failed","session_id":"s","why":"Can't reach Paperclip."}""",

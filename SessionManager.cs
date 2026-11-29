@@ -88,6 +88,25 @@ namespace Orbweaver
         [JsonIgnore]
         public string? MuseClipState { get; set; }
 
+        // CB-521 round 2 (contract 2.13, 2.14): what the relay and the peer link send for a Muse orb, set by MuseScan
+        // so both paths send the same words. MuseDetail is the one hover line that does not move with the clock (the
+        // sentence saying why an orb is parked, a live chat's last-message snippet, a task's cadence words). The rest
+        // are a task's schedule as data, for the far end to word against its own clock.
+        [JsonIgnore]
+        public string? MuseDetail { get; set; }
+
+        [JsonIgnore]
+        public DateTime? MuseNextRun { get; set; }
+
+        [JsonIgnore]
+        public DateTime? MuseLastRun { get; set; }
+
+        [JsonIgnore]
+        public string? MuseLastStatus { get; set; }
+
+        [JsonIgnore]
+        public string? MuseLastSummary { get; set; }
+
         // The agent's own page, so an orb that stops asking points there again.
         [JsonIgnore]
         public string PaperclipAgentUrl { get; set; } = "";
@@ -232,6 +251,11 @@ namespace Orbweaver
         // OpenClawHeartbeat.
         [JsonIgnore]
         public bool Heartbeat { get; set; }
+
+        // CB-521: another desktop's Muse orb, as that desktop described it (kind, clip, the ids of its
+        // animated clips). [JsonIgnore]: derived from the peer roster, never a status file's.
+        [JsonIgnore]
+        internal MirrorProtocol.PeerMuse? PeerMuse { get; set; }
 
         // CB-270: whether the gateway lists this session with no chat surface
         // behind it. [JsonIgnore] for the same reason Heartbeat is — derived
@@ -2984,6 +3008,11 @@ namespace Orbweaver
             // machine sends no team shape, and its rows stay flat.
             foreach (var remote in RemoteControlSessions.Snapshot())
             {
+                // CB-521: another desktop's Muse orbs, unless this one has its own Muse link (the same
+                // account signed in on both would draw every orb twice).
+                if (string.Equals(remote.Cli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase)
+                    && !MuseOverPeer.ShouldDraw(MuseSessions.Snapshot().Link)) continue;
+
                 // Received data only. A remote cwd is intentionally absent
                 // from this ScanEntry, so ApplyPersona below returns before any
                 // local candidate path can be constructed for it.
@@ -3033,7 +3062,10 @@ namespace Orbweaver
                         Agent = remote.LeadKey is null ? "" : remote.Agent ?? "",
                         AgentColor = remote.LeadKey is null ? "" : remote.AgentColor ?? "",
 
-                        Kind = SessionKind.Remote,
+                        Kind = MuseOverPeer.KindFor(remote.Muse),
+                        Heartbeat = remote.Muse?.Kind == MirrorProtocol.MuseKindHeartbeat,
+                        PeerMuse = remote.Muse,
+                        HoverLines = MuseOverPeer.HoverLines(remote.Muse, DateTime.UtcNow),
 
                         // CB-307: the host's own verdict that nobody has spoken
                         // to this session for a while, carried on the roster.

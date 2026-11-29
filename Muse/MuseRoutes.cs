@@ -21,8 +21,12 @@ namespace Orbweaver
     {
         private static readonly string[] SubscribeCapabilities = ["chat_cancel", "delta_stream"];
 
-        public static MuseRequest ChatHistory(string? sessionId, int limit) =>
-            Get("/chat/history", ("limit", Num(limit)), ("session_id", sessionId));
+        // Measured on the real account (docs/muse-findings.md): a read returns at most 200 events whatever `limit` says, so
+        // a growing limit stops at 200. `before_seq` is the cursor that goes further back: it returns the events with a
+        // seq below it, newest first up to the limit, and history is thousands deep.
+        public static MuseRequest ChatHistory(string? sessionId, int limit, long? beforeSeq = null) =>
+            Get("/chat/history", ("limit", Num(limit)), ("session_id", sessionId),
+                ("before_seq", beforeSeq is { } b ? b.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
 
         public static MuseRequest ChatSubscribe(string? sessionId)
         {

@@ -85,7 +85,22 @@ internal static class Program
             fileRequest = parsed.Request;
         }
 
-        var session = fileRequest is null && args.Length > 2 ? args[2] : null;
+        // `muse-chat` likewise: a session is never called that. Parsed (and a send refused) before anything is
+        // dialled, so a refused send never touches the network.
+        PeerProbeMuse.Request? museRequest = null;
+        if (args.Length > 2 && args[2] == "muse-chat")
+        {
+            var parsed = PeerProbeMuse.Parse(args[3..], Environment.GetEnvironmentVariable);
+            if (parsed.Request is null)
+            {
+                Console.Error.WriteLine($"{parsed.Error}\n\n{PeerProbeMuse.Usage}");
+                return 2;
+            }
+
+            museRequest = parsed.Request;
+        }
+
+        var session = fileRequest is null && museRequest is null && args.Length > 2 ? args[2] : null;
 
         if (PeerIdentity.PeerFor(machine) is null)
         {
@@ -122,6 +137,7 @@ internal static class Program
         var known = client.Known();
 
         if (fileRequest is { } file) return await ReadFileAsync(client, machine, file);
+        if (museRequest is { } muse) return await PeerProbeMuse.RunAsync(client, muse, Console.WriteLine, Console.Error.WriteLine);
 
         if (known.Count == 0)
         {
