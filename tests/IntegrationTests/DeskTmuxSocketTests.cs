@@ -16,6 +16,7 @@ public class DeskTmuxSocketTests : IDisposable
 
     // Short on purpose: a unix socket path is capped at 104 bytes.
     private readonly string _tmp = Path.Combine("/tmp", "cb514-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _home = Path.Combine(Path.GetTempPath(), "cb514h-" + Guid.NewGuid().ToString("N")[..8]);
 
     // The launch seams under test (LaunchRunner.ReadPane / PressKey / ClosePane, and
     // TerminalLauncher.PlaceForPhone) start tmux as THIS process's child, so the scratch
@@ -25,6 +26,7 @@ public class DeskTmuxSocketTests : IDisposable
     public DeskTmuxSocketTests()
     {
         Directory.CreateDirectory(_tmp);
+        Directory.CreateDirectory(_home);
         Environment.SetEnvironmentVariable("TMUX_TMPDIR", _tmp);
     }
 
@@ -37,6 +39,7 @@ public class DeskTmuxSocketTests : IDisposable
         }
         Environment.SetEnvironmentVariable("TMUX_TMPDIR", _savedTmuxTmpdir);
         try { Directory.Delete(_tmp, recursive: true); } catch { }
+        try { Directory.Delete(_home, recursive: true); } catch { }
     }
 
     // A real-tmux test that returns early where tmux is missing reads as a pass. On a Mac in
@@ -56,6 +59,7 @@ public class DeskTmuxSocketTests : IDisposable
     {
         var psi = new ProcessStartInfo(exe) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.Environment["TMUX_TMPDIR"] = _tmp;
+        psi.Environment["HOME"] = _home;   // a developer's own ~/.tmux.conf (plugins and all) is never read by these servers
         psi.Environment.Remove("TMUX");
         foreach (var a in args) psi.ArgumentList.Add(a);
         using var p = Process.Start(psi)!;
@@ -294,6 +298,41 @@ public class DeskTmuxSocketTests : IDisposable
         {
             try { client.Kill(true); } catch { }
         }
+    }
+
+    // CB-514: a user's tmux config must not run in the desk's server. Measured on the MacBook:
+    // ~/.tmux.conf loads tmux-resurrect and continuum with restore on, and a new server
+    // started with it recreated the user's saved sessions. Here a scratch HOME carries a config
+    // whose run-shell leaves a marker: a default server (the control) runs it, the desk's does not.
+    [Fact]
+    public void The_desks_server_runs_no_user_config_while_a_default_server_does()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+        var marker = Path.Combine(_home, "config-ran");
+        File.WriteAllText(Path.Combine(_home, ".tmux.conf"), "run-shell \"touch '" + marker + "'\"\n");
+
+        bool WaitForMarker(int ms)
+        {
+            for (var waited = 0; waited < ms; waited += 100)
+            {
+                if (File.Exists(marker)) return true;
+                Thread.Sleep(100);
+            }
+            return File.Exists(marker);
+        }
+
+        // Control: a server started with the user's config runs it.
+        Assert.Equal(0, Run(tmux, "new-session", "-d", "-s", "ctl", "sleep 60").Code);
+        Assert.True(WaitForMarker(5000), "the control server never ran the config, so the test proves nothing");
+        File.Delete(marker);
+        Run(tmux, "kill-server");
+
+        // The desk's server: up and holding the session, and the config never ran.
+        var (code, output) = Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60"));
+        Assert.Equal(0, code);
+        Assert.NotNull(DeskTmuxPane.FromTmuxOutput(output));
+        Assert.False(WaitForMarker(2500), "the user's config ran in the desk's server");
+        Assert.Single(Run(tmux, "-L", "orbweaver", "list-sessions", "-F", "#{session_name}").Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
     }
 
     // The negative control: the arguments this replaced put the session on the default server,

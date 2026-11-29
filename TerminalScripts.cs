@@ -472,6 +472,13 @@ namespace Orbweaver
 
         internal const string DetachedFormat = "#{socket_path}|#{pane_id}";
 
+        // CB-514: the server is created with no user config (`-f /dev/null`, which only a
+        // creating call reads). A user's ~/.tmux.conf can carry a session-restore plugin
+        // (tmux-resurrect / continuum with restore on): measured on the MacBook, a new server
+        // started with that config recreated the user's saved sessions, one second after the
+        // server started, and its auto-save could write the desk server's state over the
+        // user's saved layout. Sessions on the desk's server use stock tmux keys.
+
         // The one launch failure that is no_terminal rather than launch_failed.
         internal const string NoTmuxWhy = "tmux is not installed";
 
@@ -482,7 +489,7 @@ namespace Orbweaver
         internal static string[] TmuxDetachedArgs(bool sessionExists, string cwd, string command) =>
             ["-L", DesktopSocketName, .. sessionExists
                 ? TmuxNewWindowArgs(null, DetachedSession, cwd, command, DetachedFormat)
-                : ["new-session", "-d", "-s", DetachedSession, "-c", cwd, "-P", "-F", DetachedFormat, AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command))]];
+                : ["-f", "/dev/null", "new-session", "-d", "-s", DetachedSession, "-c", cwd, "-P", "-F", DetachedFormat, AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command))]];
 
         internal static string[] TmuxNewWindowArgs(
             string? socket, string session, string? cwd, string command, string format = "#{pane_id}")

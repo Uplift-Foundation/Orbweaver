@@ -632,7 +632,7 @@ public class RelayV4RuleTests
     public void Detached_tmux_creates_the_orbweaver_session_once_then_adds_windows()
     {
         string[] Unwrapped(string[] a) => [.. a[..^1], AgentEnvironment.Unwrap(a[^1])];
-        Assert.Equal(["-L", "orbweaver", "new-session", "-d", "-s", "orbweaver", "-c", "/w", "-P", "-F", "#{socket_path}|#{pane_id}", "cd -- '/w' || exit 1; cmd"],
+        Assert.Equal(["-L", "orbweaver", "-f", "/dev/null", "new-session", "-d", "-s", "orbweaver", "-c", "/w", "-P", "-F", "#{socket_path}|#{pane_id}", "cd -- '/w' || exit 1; cmd"],
             Unwrapped(TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd")));
         Assert.Equal(["-L", "orbweaver", "new-window", "-t", "orbweaver:", "-c", "/w", "-P", "-F", "#{socket_path}|#{pane_id}", "cd -- '/w' || exit 1; cmd"],
             Unwrapped(TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd")));

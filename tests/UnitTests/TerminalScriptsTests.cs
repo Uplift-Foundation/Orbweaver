@@ -1405,6 +1405,10 @@ namespace Orbweaver.Tests
             // The other new-window builders keep the pane-only answer.
             Assert.Contains("#{pane_id}", TerminalScripts.TmuxNewWindowArgs(null, "s", "/w", "cmd"));
             Assert.DoesNotContain("-L", TerminalScripts.TmuxNewWindowArgs(null, "s", "/w", "cmd"));
+            // CB-514: only the creating call reads a config, and the desk's server reads none.
+            var create = TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd");
+            Assert.Equal(["-L", "orbweaver", "-f", "/dev/null", "new-session"], create[..5]);
+            Assert.DoesNotContain("-f", TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd"));
         }
     }
 }
