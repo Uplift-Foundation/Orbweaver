@@ -1,4 +1,6 @@
 using System.Text;
+using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using Xunit;
@@ -31,8 +33,11 @@ public class MuseOverPeerPanelTests : IDisposable
 
     public MuseOverPeerPanelTests() => OrbweaverSettings.PeerLinkEnabled = true;
 
+    private readonly List<string> _panels = new();
+
     public void Dispose()
     {
+        foreach (var id in _panels) ChatPanel.HideFor(id);
         OrbweaverSettings.PeerLinkEnabled = _peerWas;
         RemoteControlSessions.ResetForTests();
         MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty);
@@ -79,6 +84,17 @@ public class MuseOverPeerPanelTests : IDisposable
         _client.TimeoutOverrideForTests = TimeSpan.FromSeconds(10);
         RemoteControlSessions.UseMirrorClientForTests(Account, _client);
         PeerSessions.UseClientForTests(_client);
+        _client.RosterUpdated += () => RemoteControlSessions.RaiseMirrorChanged(Account);
+    }
+
+    private ChatPanel Panel(RemoteControlChatSession session)
+    {
+        ChatPanel.OpenFor(new OrbWindow(Guid.NewGuid().ToString()), session);
+        _panels.Add(session.SessionId);
+        Dispatcher.UIThread.RunJobs();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        Dispatcher.UIThread.RunJobs();
+        return ChatPanelTestAccess.Instance!;
     }
 
     private sealed class Nothing : IDisposable { public void Dispose() { } }
@@ -215,5 +231,70 @@ public class MuseOverPeerPanelTests : IDisposable
         Dispatcher.UIThread.RunJobs();
 
         Assert.Null(Said(session).Single().ImageBytes);
+    }
+
+    // The box itself, not only the send: with the far switch off, or on a task, the message box is replaced by
+    // the hint, as the desktop's own Muse panel is with sending off.
+    [AvaloniaFact]
+    public async Task WithTheFarSwitchOffTheMessageBoxIsReplacedByTheHint()
+    {
+        Say("message.user", "hello");
+        _sendOn = false;
+        Build();
+        var session = await OpenAsync();
+
+        var panel = Panel(session);
+
+        Assert.True(session.IsReadOnly);
+        Assert.False(panel.FindControl<Control>("ComposerRow")!.IsVisible);
+        Assert.True(panel.FindControl<Control>("ReadOnlyBox")!.IsVisible);
+        Assert.Equal("Replying is off on Aria's machine. Reply in the Muse app, or turn it on there.",
+            panel.FindControl<TextBlock>("ReadOnlyNote")!.Text);
+    }
+
+    [AvaloniaFact]
+    public async Task OnATaskTheMessageBoxIsReplacedByTheHintWhateverTheSwitchSays()
+    {
+        _sendOn = true;
+        Build("muse:task:J1", task: true);
+        var session = await OpenAsync("muse:task:J1");
+
+        var panel = Panel(session);
+
+        Assert.True(session.IsReadOnly);
+        Assert.False(panel.FindControl<Control>("ComposerRow")!.IsVisible);
+        Assert.Equal(RemoteMirrorServer.MuseTaskNote, panel.FindControl<TextBlock>("ReadOnlyNote")!.Text);
+    }
+
+    [AvaloniaFact]
+    public async Task WithTheFarSwitchOnTheBoxIsThereAndFlippingTheSwitchThereTakesItAwayAndBack()
+    {
+        Say("message.user", "hello");
+        Build();
+        var session = await OpenAsync();
+        var panel = Panel(session);
+
+        Assert.False(session.IsReadOnly);
+        Assert.True(panel.FindControl<Control>("ComposerRow")!.IsVisible);
+        Assert.False(panel.FindControl<Control>("ReadOnlyBox")!.IsVisible);
+
+        _sendOn = false;   // somebody turns it off on the far desktop; the next roster says so
+        await _client.AskWhatTheyHaveAsync(new[] { Far });
+        await PumpUntilAsync(() => session.IsReadOnly);
+        Assert.False(panel.FindControl<Control>("ComposerRow")!.IsVisible);
+        Assert.True(panel.FindControl<Control>("ReadOnlyBox")!.IsVisible);
+
+        _sendOn = true;
+        await _client.AskWhatTheyHaveAsync(new[] { Far });
+        await PumpUntilAsync(() => !session.IsReadOnly);
+        Assert.True(panel.FindControl<Control>("ComposerRow")!.IsVisible);
+        Assert.Null(session.ReplyUrl);
+    }
+
+    [AvaloniaFact]
+    public void AnOrdinaryRemoteSessionIsNeverReadOnlyBecauseOfThis()
+    {
+        var session = new RemoteControlChatSession($"rc:{Account}:job", Account, "job");
+        Assert.False(session.IsReadOnly);
     }
 }

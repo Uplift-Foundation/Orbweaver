@@ -35,7 +35,7 @@ namespace Orbweaver
     // makes that free — the panel already redraws from History when it fires.
     internal sealed partial class RemoteControlChatSession :
         IRemoteChatSession, IRemoteChatComposer, IRemoteChatSlashCommands, IRemoteChatSlashRunner, IRemoteChatBacklog,
-        IRemoteChatFetchWait, IRemoteChatMachine, IRemoteChatComposerChanges, IDisposable
+        IRemoteChatFetchWait, IRemoteChatMachine, IRemoteChatComposerChanges, IRemoteChatReadOnly, IDisposable
     {
         private readonly List<ChatTurn> _history = new();
 
@@ -164,6 +164,24 @@ namespace Orbweaver
 
         // Set once the roster says this entry is a Muse chat; read by the composer and the send.
         private bool _isMuse;
+
+        // CB-521: another desktop's Muse chat is read-only here while that desktop's send switch is off (it
+        // is the machine holding the sign-in, so it is its switch), and always for a scheduled task. The box
+        // is disabled with the hint in its place, as the desktop's own Muse panel is with sending off.
+        // Everything else keeps the composer it always had.
+        public bool IsReadOnly => _isMuse && _mirroring && (_museTask || !_canDeliver);
+
+        public string? ReplyUrl => null;
+
+        public event Action? ReadOnlyChanged;
+        private bool _readOnlyWas;
+
+        private void RaiseReadOnlyIfChanged()
+        {
+            if (IsReadOnly == _readOnlyWas) return;
+            _readOnlyWas = IsReadOnly;
+            ReadOnlyChanged?.Invoke();
+        }
         private bool _museTask;
 
         // Pure and static so the three-way choice is a unit test rather than
@@ -352,6 +370,7 @@ namespace Orbweaver
             if (_banner is not null) _banner.Text = BannerText();
 
             ComposerHintChanged?.Invoke();
+            RaiseReadOnlyIfChanged();
         }
 
         private void TryUpgrade()
@@ -377,6 +396,7 @@ namespace Orbweaver
             _canDeliver = entry.CanDeliver ?? false;
             _isMuse = string.Equals(entry.Cli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase);
             _museTask = _isMuse && entry.Muse is { } m && m.Kind != MirrorProtocol.MuseKindChat;
+            RaiseReadOnlyIfChanged();
             _format = CliChatFormat.For(entry.Cli.Equals(MirrorProtocol.CliGrok, StringComparison.OrdinalIgnoreCase)
                 ? SessionSource.Grok
                 : entry.Cli.Equals(MirrorProtocol.CliCodex, StringComparison.OrdinalIgnoreCase)
