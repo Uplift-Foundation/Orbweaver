@@ -19,8 +19,12 @@ public class MuseAvatarScreenshots : IDisposable
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "cb521-avshot-" + Guid.NewGuid().ToString("N"));
     private readonly MuseClipCache _saved = MuseAvatars.Clips;
 
+    // CI runners have the OS "reduce motion" on, which keeps the clips off by design.
+    public MuseAvatarScreenshots() => MotionPolicy.ReduceMotionProbe = () => false;
+
     public void Dispose()
     {
+        MotionPolicy.ReduceMotionProbe = null;
         ChatPanel.HideFor("muse:main");
         MuseAvatars.Clips = _saved;
         MuseAvatars.IsDark = () => false;

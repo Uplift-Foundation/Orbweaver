@@ -19,8 +19,13 @@ public class MuseAvatarTests : IDisposable
     private static readonly byte[] Png2 = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==");
 
+    // The CI runners have the OS "reduce motion" setting on, which correctly keeps the clips
+    // off; these tests are about the clips, so the setting is pinned off for them.
+    public MuseAvatarTests() => MotionPolicy.ReduceMotionProbe = () => false;
+
     public void Dispose()
     {
+        MotionPolicy.ReduceMotionProbe = null;
         MuseAvatars.IsDark = () => false;
         MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty);
         try { Directory.Delete(_dir, true); } catch (Exception) { }

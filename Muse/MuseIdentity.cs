@@ -118,6 +118,7 @@ namespace Orbweaver
                 ".jpg" or ".jpeg" => ".jpg",
                 ".gif" => ".gif",
                 ".webp" => ".webp",
+                ".mp4" => ".mp4",
                 _ => ".bin",
             };
             return hash + ext;

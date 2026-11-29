@@ -146,9 +146,10 @@ public sealed class MuseIdentityTests : IDisposable
     [InlineData("a.jpeg", ".jpg")]
     [InlineData("a.gif", ".gif")]
     [InlineData("a.webp", ".webp")]
+    [InlineData("a.mp4", ".mp4")]
     [InlineData("a.exe", ".bin")]
     [InlineData("a", ".bin")]
-    public void The_extension_is_one_of_five_whatever_the_path_says(string path, string ext) =>
+    public void The_extension_is_one_of_six_whatever_the_path_says(string path, string ext) =>
         Assert.EndsWith(ext, MuseAvatarCache.FileNameFor("workspace/" + path, "r", 1));
 
     private sealed class Gw(Func<MuseRequest, MuseReply> answer) : IMuseGateway
