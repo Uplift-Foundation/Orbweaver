@@ -39,6 +39,11 @@ namespace Orbweaver
             // A WebSocket connect has no timeout of its own, so one that hangs
             // (a SYN into the void) would stall the loop with nothing logged.
             internal TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(20);
+            // CB-336: how long a finished connection waits for its writer and
+            // pinger to wind down before moving on. They end on cancellation,
+            // but a send that never observes its token must not hold the
+            // reconnect loop, StopAsync or Dispose.
+            internal TimeSpan WinddownTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
             // On in every real build. Off only for tools/relay-probe's burst
             // test of the relay's own limiter (--no-pacer).
@@ -573,7 +578,10 @@ namespace Orbweaver
                 Remote.Disconnected();
                 outbox.Writer.TryComplete();
                 connection.Cancel();
-                await Task.WhenAll(Quietly(writer), Quietly(pinger)).ConfigureAwait(false);
+                // CB-336: bounded; a writer stuck in a send that ignores its
+                // token is left to finish (or fault) on its own.
+                try { await Task.WhenAll(Quietly(writer), Quietly(pinger)).WaitAsync(_options.WinddownTimeout).ConfigureAwait(false); }
+                catch (TimeoutException) { MirrorLog.Say("relay", "writer did not wind down in time; moving on"); }
                 RunDeferred();
                 Raise(() => PhonesChanged());
             }
@@ -582,7 +590,7 @@ namespace Orbweaver
         private static async Task Quietly(Task t)
         {
             try { await t.ConfigureAwait(false); }
-            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or ChannelClosedException) { }
+            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or ChannelClosedException or ObjectDisposedException) { }
         }
 
         // One writer per connection, in order, paced under the relay's frame
@@ -897,8 +905,10 @@ namespace Orbweaver
         internal static async Task CloseBounded(Func<CancellationToken, Task> close, TimeSpan timeout)
         {
             using var cts = new CancellationTokenSource(timeout);
-            try { await close(cts.Token).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException
+            // CB-336: the token alone is a bound only if the close observes it;
+            // WaitAsync makes the bound hold for one that does not.
+            try { await close(cts.Token).WaitAsync(timeout).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or TimeoutException
                                        || (ex is OperationCanceledException && cts.IsCancellationRequested)) { }
         }
 

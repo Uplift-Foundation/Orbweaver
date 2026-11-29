@@ -1514,6 +1514,90 @@ public class RelayClientTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_close_that_ignores_its_token_still_gives_up_within_its_bound()
+    {
+        // CB-336: the token is not a bound when the close never looks at it.
+        var returned = WebSocketRelayTransport.CloseBounded(_ => new TaskCompletionSource().Task, TimeSpan.FromMilliseconds(100));
+        await returned.WaitAsync(TimeSpan.FromSeconds(10));   // a hang fails here, not at the host
+    }
+
+    private sealed class SendIgnoresToken(IRelayTransport inner) : IRelayTransport
+    {
+        public async Task<IRelaySocket> ConnectAsync(Uri uri, CancellationToken token) => new Socket(await inner.ConnectAsync(uri, token));
+
+        private sealed class Socket(IRelaySocket inner) : IRelaySocket
+        {
+            public Task SendAsync(string frame, CancellationToken token) => new TaskCompletionSource().Task;   // never completes, never looks at token
+            public Task<string?> ReceiveAsync(CancellationToken token) => inner.ReceiveAsync(token);
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Stopping_a_client_whose_writer_is_stuck_in_a_send_returns_within_its_bound()
+    {
+        // CB-336: the connection's wind-down waited on the writer with no bound.
+        var options = new RelayClient.Options(_stub.Base, "mac", "9.9.9", "Test Mac")
+        {
+            PingInterval = TimeSpan.FromMinutes(5),
+            Silence = TimeSpan.FromMinutes(5),
+            MinBackoff = TimeSpan.FromMilliseconds(20),
+            MaxBackoff = TimeSpan.FromMilliseconds(100),
+            WinddownTimeout = TimeSpan.FromMilliseconds(200),
+        };
+        _client = new RelayClient(Identity(), options, new SendIgnoresToken(new WebSocketRelayTransport()));
+        _client.Start();
+        await Until(() => _stub.Connections >= 1);
+        await _client.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));   // a hang fails here, not at the host
+    }
+
+    private sealed class SendFailsWhenReleased(IRelayTransport inner, TaskCompletionSource send) : IRelayTransport
+    {
+        public async Task<IRelaySocket> ConnectAsync(Uri uri, CancellationToken token) => new Socket(await inner.ConnectAsync(uri, token), send);
+
+        private sealed class Socket(IRelaySocket inner, TaskCompletionSource send) : IRelaySocket
+        {
+            public Task SendAsync(string frame, CancellationToken token) => send.Task;   // ignores the token
+            public Task<string?> ReceiveAsync(CancellationToken token) => inner.ReceiveAsync(token);
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task An_abandoned_writer_that_faults_with_ObjectDisposed_raises_no_unobserved_exception()
+    {
+        // CB-336: after the wind-down gives up on a stuck send, the socket is
+        // disposed and the send may fault with ObjectDisposedException. That
+        // fault belongs to a task nobody awaits any more; it must be filtered,
+        // not left to surface as an unobserved task exception.
+        var send = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unobserved = new List<Exception>();
+        void OnUnobserved(object? s, UnobservedTaskExceptionEventArgs e) { lock (unobserved) unobserved.AddRange(e.Exception.Flatten().InnerExceptions); }
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            var options = new RelayClient.Options(_stub.Base, "mac", "9.9.9", "Test Mac")
+            {
+                PingInterval = TimeSpan.FromMinutes(5),
+                Silence = TimeSpan.FromMinutes(5),
+                MinBackoff = TimeSpan.FromMilliseconds(20),
+                MaxBackoff = TimeSpan.FromMilliseconds(100),
+                WinddownTimeout = TimeSpan.FromMilliseconds(200),
+            };
+            _client = new RelayClient(Identity(), options, new SendFailsWhenReleased(new WebSocketRelayTransport(), send));
+            _client.Start();
+            await Until(() => _stub.Connections >= 1);
+            await _client.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));   // wind-down timed out and moved on
+
+            send.SetException(new ObjectDisposedException("ws"));            // the stuck send faults after the timeout
+            await Task.Delay(100);
+            for (var i = 0; i < 3; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
+            lock (unobserved) Assert.DoesNotContain(unobserved, e => e is ObjectDisposedException { ObjectName: "ws" });   // ours; other tests' stubs may report their own
+        }
+        finally { TaskScheduler.UnobservedTaskException -= OnUnobserved; }
+    }
+
+    [Fact]
     public async Task A_close_that_fails_is_given_up_quietly()
     {
         await WebSocketRelayTransport.CloseBounded(_ => throw new WebSocketException("gone"), TimeSpan.FromSeconds(10));
