@@ -83,6 +83,11 @@ namespace Orbweaver
         // CB-445: the cached picture of a Paperclip agent, a file path; null draws initials.
         public string? PaperclipAvatarFile { get; set; }
 
+        // CB-521: which of the Muse agent's clips this orb plays: idle, working, waking or
+        // waiting_for_subagents. Null on a Muse task, which keeps its cron glyph.
+        [JsonIgnore]
+        public string? MuseClipState { get; set; }
+
         // The agent's own page, so an orb that stops asking points there again.
         [JsonIgnore]
         public string PaperclipAgentUrl { get; set; } = "";

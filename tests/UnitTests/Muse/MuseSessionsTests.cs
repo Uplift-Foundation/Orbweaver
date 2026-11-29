@@ -127,7 +127,7 @@ public sealed class MuseSessionsTests : IDisposable
         {
             var step = await rig.Step();
 
-            Assert.Equal(["/api/session/list", "/tasks", "/tasks/runs?limit=40"], gw.Requested());
+            Assert.Equal(["/api/session/list", "/tasks", "/tasks/runs?limit=40", "/identity"], gw.Requested());
             Assert.Equal(MuseLinkState.Connected, step.Snapshot.Link);
             Assert.Equal("Connected", step.Snapshot.StatusText);
             Assert.Equal(MuseSessions.ConnectedEvery, step.Wait);
@@ -145,7 +145,7 @@ public sealed class MuseSessionsTests : IDisposable
             Assert.Equal(1, rig.ConnectCalls);
             Assert.False(rig.St.GatewayChanged);
             Assert.Equal(1, changes);
-            Assert.Equal(6, gw.Requested().Length);
+            Assert.Equal(7, gw.Requested().Length);   // the identity is read once, not on the second poll
             Assert.Equal(MuseLinkState.Connected, again.Snapshot.Link);
         }
         finally { MuseSessions.Changed -= OnChanged; }

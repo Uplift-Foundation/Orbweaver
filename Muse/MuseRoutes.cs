@@ -45,6 +45,9 @@ namespace Orbweaver
             return Post("/chat/stream", body);
         }
 
+        // Who the agent is: name, chat theme colour and avatar paths (CB-521 addendum).
+        public static MuseRequest Identity() => Get("/identity");
+
         public static MuseRequest SessionsList() => Get("/api/session/list");
 
         public static MuseRequest TasksList() => Get("/tasks");

@@ -48,7 +48,12 @@ namespace Orbweaver
             {
                 var status = Chat(main, parked: expired, lead: "", snapshot.Link, now, signedIn);
                 status.KeptRegardlessOfAge = true;
-                if (string.IsNullOrWhiteSpace(main.Title)) status.Title = "Muse";
+                // The agent's own name, when /identity gave one, is what the orb and the panel
+                // header call it; its picture is the orb's face.
+                var identity = snapshot.Identity;
+                if (!string.IsNullOrWhiteSpace(identity?.Name)) status.Title = identity!.Name;
+                else if (string.IsNullOrWhiteSpace(main.Title)) status.Title = "Muse";
+                status.MuseClipState = ClipState(snapshot, main);
                 rows.Add(new SessionManager.ScanEntry(MainKey, status, main.LastActivityUtc));
             }
 
@@ -64,6 +69,7 @@ namespace Orbweaver
                 {
                     var status = Chat(chat, parked: false, lead, snapshot.Link, now, signedIn);
                     status.KeptRegardlessOfAge = chat.Pinned;
+                    status.MuseClipState = ClipState(snapshot, chat);   // a side chat is the same agent, so it wears the same face
                     rows.Add(new SessionManager.ScanEntry(KeyFor(chat.SessionId), status, chat.LastActivityUtc));
                 }
             }
@@ -92,6 +98,17 @@ namespace Orbweaver
                 }
             }
             return rows;
+        }
+
+        // Which clip a chat's face plays. The main orb is waking while the VM wakes, working while
+        // it generates, waiting_for_subagents while it is idle but a side chat is generating (the
+        // helpers it started), and idle otherwise. A side chat is working or idle.
+        internal static string ClipState(MuseSnapshot s, MuseChat c)
+        {
+            if (!c.IsPrimary) return c.State == "generating" ? "working" : "idle";
+            if (s.Link == MuseLinkState.Waking) return "waking";
+            if (c.State == "generating") return "working";
+            return s.Chats.Any(o => !o.IsPrimary && !o.Archived && o.State == "generating") ? "waiting_for_subagents" : "idle";
         }
 
         private static SessionStatus Chat(MuseChat c, bool parked, string lead, MuseLinkState link, DateTime now, bool signedIn)

@@ -16,6 +16,10 @@ namespace Orbweaver
         internal volatile bool Closed;
         internal string? ExpiredFor;
         internal bool GatewayChanged;
+        // What /identity last said and when it was asked, so it is read once per
+        // connection and then every IdentityEvery, never on the 5 s poll.
+        internal MuseIdentity? Identity;
+        internal DateTime? IdentityAt;
     }
 
     internal sealed record MuseStepResult(MuseSnapshot Snapshot, TimeSpan Wait);
@@ -28,6 +32,9 @@ namespace Orbweaver
         internal static readonly TimeSpan ConnectedEvery = TimeSpan.FromSeconds(5);
         internal static readonly TimeSpan IdleEvery = TimeSpan.FromSeconds(30);
         private const int RunsLimit = 40;
+        internal static readonly TimeSpan IdentityEvery = TimeSpan.FromMinutes(1);
+        private static readonly IReadOnlyDictionary<string, string> EmptyClips = new Dictionary<string, string>();
+        internal static readonly TimeSpan IdentityRetry = TimeSpan.FromSeconds(30);
 
         private static volatile MuseSnapshot _snapshot = MuseSnapshot.Empty;
         private static string _signature = "";
@@ -51,7 +58,12 @@ namespace Orbweaver
         internal static string Signature(MuseSnapshot s) =>
             $"{s.Link}|{s.StatusText}|" +
             string.Join(";", s.Chats.Select(c => $"{c.SessionId},{c.Title},{c.IsPrimary},{c.Pinned},{c.Archived},{c.State},{c.Snippet},{c.Unread},{c.LastActivityUtc.Ticks}")) + "|" +
-            string.Join(";", s.Tasks.Select(t => $"{t.Id},{t.Title},{t.Enabled},{t.IsHeartbeat},{t.CadenceKind},{t.NextRunUtc?.Ticks},{t.LastRunStatus},{t.LastRunSummary},{t.LastRunUtc?.Ticks}"));
+            string.Join(";", s.Tasks.Select(t => $"{t.Id},{t.Title},{t.Enabled},{t.IsHeartbeat},{t.CadenceKind},{t.NextRunUtc?.Ticks},{t.LastRunStatus},{t.LastRunSummary},{t.LastRunUtc?.Ticks}")) + "|" +
+            $"{s.Identity?.Name},{s.Identity?.ThemeColor},{s.Identity?.ImageFile},{s.Identity?.DarkImageFile},{s.Identity?.Clips?.Revision},{s.Identity?.Clips?.UpdatedMs}";
+
+        // Something a drawn picture depends on changed outside the snapshot (a clip finished
+        // decoding, the theme flipped): scan again without publishing a new snapshot.
+        internal static void NotifyChanged() => Changed?.Invoke();
 
         internal static void SetSnapshotForTests(MuseSnapshot s) { _snapshot = s; _signature = Signature(s); }
 
@@ -98,7 +110,7 @@ namespace Orbweaver
             Func<CancellationToken, Task<(IMuseGateway? Gateway, MuseLinkState State)>> connect,
             Func<string?> signInStamp,
             MuseStepState st, MuseLiveState live, DateTime now, CancellationToken ct,
-            Action<string>? log = null)
+            Action<string>? log = null, MuseAvatarCache? avatars = null)
         {
             var before = _snapshot;
             st.GatewayChanged = false;
@@ -106,6 +118,7 @@ namespace Orbweaver
             if (!enabled)
             {
                 await Drop(st);
+                st.Identity = null;
                 var off = MuseSnapshot.Empty;
                 Publish(off);
                 return new MuseStepResult(off, IdleEvery);
@@ -151,9 +164,10 @@ namespace Orbweaver
                 var sessions = (await gw.RequestAsync(MuseRoutes.SessionsList(), ct).ConfigureAwait(false)).Result();
                 var tasks = (await gw.RequestAsync(MuseRoutes.TasksList(), ct).ConfigureAwait(false)).Result();
                 var runs = (await gw.RequestAsync(MuseRoutes.TasksRuns(RunsLimit, null), ct).ConfigureAwait(false)).Result();
+                var identity = await ReadIdentityAsync(gw, st, avatars, now, ct, log).ConfigureAwait(false);
                 var snapshot = new MuseSnapshot(
                     MuseLinkState.Connected, StatusFor(MuseLinkState.Connected),
-                    ParseChats(sessions, live, now), ParseTasks(tasks, runs));
+                    ParseChats(sessions, live, now), ParseTasks(tasks, runs), identity);
                 Publish(snapshot);
                 return new MuseStepResult(snapshot, ConnectedEvery);
             }
@@ -171,12 +185,47 @@ namespace Orbweaver
             }
         }
 
+        // The agent's name, theme colour and still avatar (CB-521 addendum). Asked on a
+        // new connection and then every IdentityEvery; an unchanged picture costs no
+        // download, because the cache file's name carries the revision. It never fails
+        // the step: any error keeps what was last known and tries again in a minute.
+        internal static async Task<MuseIdentity?> ReadIdentityAsync(
+            IMuseGateway gw, MuseStepState st, MuseAvatarCache? avatars, DateTime now, CancellationToken ct, Action<string>? log)
+        {
+            if (st.IdentityAt is { } at && now - at < IdentityEvery) return st.Identity;
+            st.IdentityAt = now;
+            try
+            {
+                var reply = await gw.RequestAsync(MuseRoutes.Identity(), ct).ConfigureAwait(false);
+                var info = MuseIdentityParse.Parse(reply.Result());
+                if (info == null) { st.IdentityAt = now - IdentityEvery + IdentityRetry; return st.Identity; }
+                string? light = null, dark = null;
+                if (avatars != null)
+                {
+                    if (info.ImagePath != null) light = await avatars.FetchAsync(gw, info.ImagePath, info.Revision, info.UpdatedMs, ct).ConfigureAwait(false);
+                    if (light != null && info.DarkImagePath != null) dark = await avatars.FetchAsync(gw, info.DarkImagePath, info.Revision, info.UpdatedMs, ct).ConfigureAwait(false);
+                    avatars.Prune(light, dark);
+                }
+                var clips = info.Videos == null && info.DarkVideos == null ? null
+                    : new MuseClips(info.Revision, info.UpdatedMs, info.Videos ?? EmptyClips, info.DarkVideos ?? EmptyClips);
+                return st.Identity = new MuseIdentity(info.Name, info.ThemeColor, light, dark, clips);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception e)
+            {
+                (log ?? DiagnosticsLog.Write)($"muse: reading the identity failed: {e.GetType().Name}");
+                st.IdentityAt = now - IdentityEvery + IdentityRetry;
+                return st.Identity;
+            }
+        }
+
         private static async Task Drop(MuseStepState st)
         {
             var gw = st.Gateway;
             st.Gateway = null;
             st.Closed = false;
             st.GatewayChanged = true;
+            st.IdentityAt = null;   // a new connection reads /identity again
             if (gw != null)
             {
                 try { await gw.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* already gone */ }
