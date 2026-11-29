@@ -147,8 +147,16 @@ namespace Orbweaver
             foreach (var name in Removals(environment.Keys.ToArray())) environment.Remove(name);
         }
 
+        // CB-525: reading Environment creates the block, and .NET refuses a
+        // shell-execute start once it exists, so a ShellExecute info here could only ever
+        // throw. It did, for every default-account Windows launch since CB-413, with the
+        // generic .NET message swallowed by the caller. Refused first, before Environment
+        // is touched, by a message that names the cause. Not flipped to false here: that
+        // would change what is launched at a distance and hide the mistake from the builder.
         internal static ProcessStartInfo Scrubbed(ProcessStartInfo psi)
         {
+            if (psi.UseShellExecute)
+                throw new InvalidOperationException("CB-525: a scrubbed start must not shell-execute");
             Scrub(psi.Environment);
             return psi;
         }

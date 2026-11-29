@@ -218,9 +218,16 @@ namespace Orbweaver
         // line to CreateProcess untouched, and ArgumentList quotes each word the
         // way the CLI's own argv parser reads it back. The window then closes
         // when the CLI exits (accepted, PM).
+        //
+        // CB-525: UseShellExecute is false. TerminalLauncher.StartConsole scrubs the start's
+        // environment (CB-413), reading Environment, and .NET refuses a shell-execute start
+        // once that block exists, so the true this builder used to carry made every
+        // default-account launch throw before conhost started. conhost is a console-subsystem
+        // child of a GUI parent, so CreateProcess gives it a fresh console window on the
+        // parent's desktop either way, exactly as ConsoleStartInfoForAccount already runs.
         internal static ProcessStartInfo ConsoleStartInfo(string exe, string cwd, IReadOnlyList<string> args, bool viaCmd = true)
         {
-            var start = new ProcessStartInfo("conhost.exe") { UseShellExecute = true, WorkingDirectory = cwd };
+            var start = new ProcessStartInfo("conhost.exe") { UseShellExecute = false, WorkingDirectory = cwd };
             if (viaCmd)
             {
                 start.ArgumentList.Add("cmd.exe");
@@ -241,7 +248,7 @@ namespace Orbweaver
         //
         // UseShellExecute is false because ShellExecute ignores Environment. The window is
         // still conhost's own (CB-316's reason for naming conhost): conhost is what owns the
-        // console either way; ShellExecute was only inherited from the general builder.
+        // console either way. Since CB-525 the default-account builder is false too.
         // viaCmd keeps Claude's `cmd /k`, exactly as the default-account launch does, so the
         // window behaves the same either way (stays open when the CLI exits). cmd still
         // re-parses the exe and args, so those stay held to CmdSafe; the folder never meets
@@ -273,9 +280,12 @@ namespace Orbweaver
         {
             if (string.IsNullOrEmpty(exe)) return null;
 
+            // CB-525: false, never ShellExecute. TerminalLauncher.StartWindowsProcess scrubs the
+            // start's environment, which .NET refuses on a shell-execute start, so true made
+            // wt and the cmd fallback both throw and every default-account New Chat fail.
             var start = new ProcessStartInfo(useWindowsTerminal ? "wt.exe" : "cmd.exe")
             {
-                UseShellExecute = true,
+                UseShellExecute = false,
                 WorkingDirectory = cwd
             };
 
@@ -302,12 +312,12 @@ namespace Orbweaver
         // just the CLI, in the chosen folder.
         //
         // configDir null reproduces the general builder's output byte for
-        // byte. Set, the start info additionally switches to
-        // UseShellExecute = false and carries the CLI's own account variable
-        // (NewChatAccountHome — CLAUDE_CONFIG_DIR, CODEX_HOME or GROK_HOME) on
-        // Environment — true, wt.exe/cmd.exe's shared default, launches
-        // through ShellExecuteEx and ignores ProcessStartInfo.Environment
-        // entirely, so the variable would silently never leave this process.
+        // byte. Set, the start info additionally carries the CLI's own account
+        // variable (NewChatAccountHome — CLAUDE_CONFIG_DIR, CODEX_HOME or
+        // GROK_HOME) on Environment — which only a UseShellExecute = false start
+        // honours (ShellExecuteEx ignores ProcessStartInfo.Environment entirely,
+        // so the variable would silently never leave this process). The general
+        // builder is false for every launch since CB-525.
         //
         // **Measured on the `windows` box (192.168.1.24), 26 Sep 2026,
         // confirmed rather than assumed:** a scheduled task run in the
@@ -341,7 +351,6 @@ namespace Orbweaver
 
             if (start is not null && configDir is not null)
             {
-                start.UseShellExecute = false;
                 start.Environment[NewChatAccountHome.For(cli).EnvVar] = configDir;
             }
 

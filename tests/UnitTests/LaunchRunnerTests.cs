@@ -329,4 +329,87 @@ public class LaunchRunnerTests
             LaunchRunner.StartForTests = null;
         }
     }
+
+    // ---- CB-525 ----
+
+    // The start override's failure text reaches the log the seams were built with, and a fake
+    // that fails silently, or a seam built with no log, adds nothing and throws nothing.
+    [Fact]
+    public void AFailedStartSaysWhyInTheLogItWasBuiltWith()
+    {
+        var lines = new List<string>();
+        var seams = LaunchRunner.DefaultLaunchSeams(lines.Add);
+        var silent = LaunchRunner.DefaultLaunchSeams();
+
+        LaunchRunner.StartForTests = new LaunchRunner.StartOverride((_, _) => (null, null), _ => null)
+        {
+            StartError = "Win32Exception: The directory name is invalid.",
+        };
+        try
+        {
+            Assert.Null(seams.StartWindows(new ProcessStartInfo("claude")));
+            Assert.Equal(["launch start failed: Win32Exception: The directory name is invalid."], lines);
+            Assert.Null(silent.StartWindows(new ProcessStartInfo("claude")));
+
+            // A start that worked says nothing, and neither does a failure with no text.
+            lines.Clear();
+            LaunchRunner.StartForTests = new LaunchRunner.StartOverride((_, _) => (null, null), _ => 5) { StartError = "ignored" };
+            Assert.Equal(5, seams.StartWindows(new ProcessStartInfo("claude")));
+            LaunchRunner.StartForTests = new LaunchRunner.StartOverride((_, _) => (null, null), _ => null);
+            Assert.Null(seams.StartWindows(new ProcessStartInfo("claude")));
+            Assert.Empty(lines);
+        }
+        finally
+        {
+            LaunchRunner.StartForTests = null;
+        }
+    }
+
+    // The real start path, without starting anything: a shell-execute info is refused by the
+    // CB-525 guard, StartConsole returns null and hands the reason to the note.
+    [Fact]
+    public void StartConsoleReturnsNullAndNamesTheReasonWhenTheStartThrows()
+    {
+        var notes = new List<string>();
+        Assert.Null(TerminalLauncher.StartConsole(new ProcessStartInfo("conhost.exe") { UseShellExecute = true }, notes.Add));
+        Assert.Equal(["InvalidOperationException: CB-525: a scrubbed start must not shell-execute"], notes);
+        Assert.Null(TerminalLauncher.StartConsole(new ProcessStartInfo("conhost.exe") { UseShellExecute = true }));
+    }
+
+    [Fact]
+    public void StartWindowsProcessNamesBothAttemptsWhenBothThrow()
+    {
+        var notes = new List<string>();
+        var asked = new List<bool>();
+        Assert.False(TerminalLauncher.StartWindowsProcess(wt =>
+        {
+            asked.Add(wt);
+            return new ProcessStartInfo("x") { UseShellExecute = true };
+        }, notes.Add));
+        Assert.Equal([true, false], asked);
+        Assert.Equal([
+            "wt.exe: InvalidOperationException: CB-525: a scrubbed start must not shell-execute",
+            "cmd.exe: InvalidOperationException: CB-525: a scrubbed start must not shell-execute"], notes);
+
+        // No note given, and a builder that has nothing to start, are both quiet false.
+        Assert.False(TerminalLauncher.StartWindowsProcess(_ => new ProcessStartInfo("x") { UseShellExecute = true }));
+        Assert.False(TerminalLauncher.StartWindowsProcess(_ => null, notes.Add));
+    }
+
+    // The runner's own answer for a console that will not open, for the default account and a
+    // named one, and the start info it handed over: never shell-execute, so the scrub can run.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(".claude-b")]
+    public async Task AConsoleThatWillNotOpenIsLaunchFailedForBothAccountKinds(string? account)
+    {
+        var desk = new Desk { Windows = true, Binary = @"C:\bin\claude.exe", WindowsPid = null };
+        var outcome = await desk.Runner().RunAsync(new LaunchFields(@"C:\w", "claude", "", "", "", "", "n", 0, account ?? ""));
+
+        Assert.Equal(new LaunchRunner.Outcome(RelayReplies.LaunchFailed, "Couldn't open a console for Claude Code.", null), outcome);
+        var start = desk.WindowsStarts.Single();
+        Assert.False(start.UseShellExecute);
+        Assert.Same(start, AgentEnvironment.Scrubbed(start));
+    }
 }
+

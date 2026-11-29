@@ -196,11 +196,23 @@ namespace Orbweaver
         // cmd.exe /k, never wt.exe (whose single-instance handoff drops the
         // launching process's environment). The started process's id, or null.
         [ExcludeFromCodeCoverage]
-        public static int? StartConsole(ProcessStartInfo start)
+        //
+        // CB-525: the reason a start failed goes to note instead of being thrown away. The
+        // bare `catch { return null; }` that used to be here hid CB-413's throw on every
+        // default-account launch behind a launch_failed that said nothing about why.
+        public static int? StartConsole(ProcessStartInfo start, Action<string>? note = null)
         {
             try { return Process.Start(AgentEnvironment.Scrubbed(start))?.Id; }
-            catch { return null; }
+            catch (Exception e)
+            {
+                note?.Invoke(StartFailure(e));
+                return null;
+            }
         }
+
+        // One line a log can carry: the exception's type and message, folded to a single line
+        // and cut. Neither the working directory nor any argument is added here.
+        internal static string StartFailure(Exception e) => LogText.OneLine(e.GetType().Name + ": " + e.Message);
 
         [ExcludeFromCodeCoverage]
         public static string? ResolveTmux()
@@ -258,7 +270,7 @@ namespace Orbweaver
         // that throws (no Windows Terminal installed). Both callers used to
         // inline this try/wt/catch/cmd shape; this is the one copy of it.
         [ExcludeFromCodeCoverage]
-        public static bool StartWindowsProcess(Func<bool, ProcessStartInfo?> startInfoFor)
+        public static bool StartWindowsProcess(Func<bool, ProcessStartInfo?> startInfoFor, Action<string>? note = null)
         {
             try
             {
@@ -266,16 +278,18 @@ namespace Orbweaver
                 Process.Start(AgentEnvironment.Scrubbed(wt));
                 return true;
             }
-            catch
+            catch (Exception e)
             {
+                note?.Invoke("wt.exe: " + StartFailure(e));
                 try
                 {
                     if (startInfoFor(false) is not { } cmd) return false;
                     Process.Start(AgentEnvironment.Scrubbed(cmd));
                     return true;
                 }
-                catch
+                catch (Exception e2)
                 {
+                    note?.Invoke("cmd.exe: " + StartFailure(e2));
                     return false;
                 }
             }

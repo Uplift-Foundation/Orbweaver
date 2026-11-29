@@ -75,6 +75,9 @@ namespace Orbweaver
             var fields = new LaunchFields(request.Cwd, request.Cli, request.Persona, request.Model,
                 request.ParentSessionId, request.FirstMessage, request.Nonce, request.ExpiresAt, request.Account,
                 request.ResumeSessionId ?? "");
+            // CB-525: the shape of the request (CLI, default or named account, resume or not),
+            // never the folder; the same triple the relay logs.
+            _seams.Log($"peer-launch {machine} request {LogText.Shape(fields)}");
             var signer = new LaunchGate.PeerSigner(_seams.KnownPeer(machine)?.Pin ?? "", _seams.OwnPin(), certDer);
 
             if (LaunchGate.Decide(new LaunchRequest("peer", fields, request.Sig), signer, _seams.Now(), _nonces,
@@ -214,7 +217,7 @@ namespace Orbweaver
 
         private PeerLaunchResult Refuse(string machine, string code, string? why = null)
         {
-            _seams.Log($"peer-launch {machine} {code}");
+            _seams.Log($"peer-launch {machine} {code}{LogText.Why(why)}");
             return new PeerLaunchResult(false, code, null, why);
         }
 
@@ -237,6 +240,8 @@ namespace Orbweaver
         // Internal so PeerLaunchRealSnapshotTests can run a launch through the
         // real session source with only the process start faked: the one
         // seam whose absence a fake snapshot would hide.
+        private static void PeerLog(string line) => MirrorLog.Say("peer-launch", line);
+
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
         internal static Seams RealSeams() => new(
             () => OrbweaverSettings.PeerLaunchInboundEnabled,
@@ -252,11 +257,11 @@ namespace Orbweaver
             // that file, which is all the check-in compares. The same provider
             // the peer link already serves its roster from.
             RemoteControlSessions.LocalSessions,
-            LaunchRunner.DefaultLaunchSeams(),
+            LaunchRunner.DefaultLaunchSeams(PeerLog),
             new RelayRemote.AccountSeams(RelayAccounts.Choices, _ => null),
             () => DateTimeOffset.UtcNow,
             Task.Delay,
-            line => MirrorLog.Say("peer-launch", line))
+            PeerLog)
         {
             Resume = LaunchRunner.DefaultResumeSeams(),
         };

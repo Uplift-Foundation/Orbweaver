@@ -523,7 +523,7 @@ namespace Orbweaver
         // unknown_session one included, since the request named it.
         private void RunErr(string phoneId, SetRunRequest r, string code, string? why = null)
         {
-            _seams.Log($"err {RelayLink.Safe(r.Ref)} {code}");
+            _seams.Log($"err {RelayLink.Safe(r.Ref)} {code}{LogText.Why(why)}");
             _send.Reply(phoneId, r.SessionId, RelayReplies.Err(r.Ref, code, r.SessionId, why));
         }
 
@@ -531,7 +531,7 @@ namespace Orbweaver
 
         private void Err(string phoneId, string reference, string code, string? sessionId = null, string? why = null)
         {
-            _seams.Log($"err {RelayLink.Safe(reference)} {code}");
+            _seams.Log($"err {RelayLink.Safe(reference)} {code}{LogText.Why(why)}");
             _send.Reply(phoneId, sessionId is not null && (Local(sessionId) is not null || Listed(sessionId)) ? sessionId : null,
                 RelayReplies.Err(reference, code, sessionId, why));
         }
@@ -802,6 +802,10 @@ namespace Orbweaver
         {
             var f = r.Fields;
             var runner = Runner();
+            // CB-525: the shape of the request, never its folder or message: which CLI, the
+            // default account or a named one, a resume or not. "default vs named" is what the
+            // missing launch_failed reason needed.
+            _seams.Log($"launch {RelayLink.Safe(r.Ref)} {LogText.Shape(f)}");
             if (LaunchGate.Decide(r, phoneId, phoneIdPublic, _seams.Now(), _nonces, runner.Environment()) is { } refused)
             {
                 Err(phoneId, r.Ref, refused);

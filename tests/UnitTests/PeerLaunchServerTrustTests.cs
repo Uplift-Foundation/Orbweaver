@@ -117,6 +117,7 @@ public class PeerLaunchServerTrustTests
         Assert.False(r.Trust.Hooks);
         Assert.Equal(1, w.Server.PendingCount);
         Assert.Contains($"peer-launch mbp trust_needed pane=%1", w.Log);
+        Assert.Contains("peer-launch mbp request cli=claude account=default resume=no", w.Log);
         Assert.DoesNotContain(w.Log, l => l.Contains("proj"));
         Assert.Empty(w.Desk.Presses);
     }
@@ -176,6 +177,9 @@ public class PeerLaunchServerTrustTests
         Refused(r, RelayReplies.LaunchFailed);
         Assert.Equal("The trust question was no longer on screen.", r.Why);
         Assert.Empty(w.Desk.Presses);
+        // CB-525: the why is in the log with the code, and the folder is not.
+        Assert.Contains("peer-launch mbp launch_failed why=\"The trust question was no longer on screen.\"", w.Log);
+        Assert.DoesNotContain(w.Log, l => l.Contains(Folder));
     }
 
     [Fact]

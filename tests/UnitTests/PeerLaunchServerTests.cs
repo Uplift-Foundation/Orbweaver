@@ -36,8 +36,9 @@ public class PeerLaunchServerTests
         public int KnownPeerCalls;
         public readonly PeerLaunchServer Server;
 
-        public World()
+        public World(Action<LaunchRunnerTests.Desk>? configure = null)
         {
+            configure?.Invoke(Desk);
             Server = new PeerLaunchServer(new PeerLaunchServer.Seams(
                 () => Enabled,
                 m => { KnownPeerCalls++; return Paired.GetValueOrDefault(m); },
@@ -91,7 +92,7 @@ public class PeerLaunchServerTests
 
         Assert.Equal(new PeerLaunchResult(true, PeerLaunchCodes.Launched, "new", null), r);
         Assert.Equal("/w", w.Desk.MacStarts.Single().Cwd);
-        Assert.Equal(["peer-launch mbp launched"], w.Log);
+        Assert.Equal(["peer-launch mbp request cli=claude account=default resume=no", "peer-launch mbp launched"], w.Log);
     }
 
     // The switch first: before parsing, before any signature work, and with
@@ -250,5 +251,36 @@ public class PeerLaunchServerTests
         Assert.Equal(PeerLaunchServer.FirstMessageWhy, r.Why);
         Assert.Empty(w.Desk.MacStarts);
         Assert.Equal(1, w.Server.NoncesSeen);
+    }
+
+    // CB-525: a launch that fails says why in the log, and the request line says which kind of
+    // account it was for. Neither carries the folder.
+    [Theory]
+    [InlineData("default", "default")]
+    [InlineData(".claude-b", "named")]
+    public async Task A_console_that_will_not_start_logs_its_code_why_and_the_account_kind(string account, string kind)
+    {
+        var w = new World(d => { d.Windows = true; d.Binary = @"C:\bin\claude.exe"; d.WindowsPid = null; });
+
+        var r = await w.Handle(Body(w, cwd: @"C:\secret-folder-cb525", account: account));
+
+        Refused(r, RelayReplies.LaunchFailed);
+        Assert.Equal([
+            $"peer-launch mbp request cli=claude account={kind} resume=no",
+            "peer-launch mbp launch_failed why=\"Couldn't open a console for Claude Code.\""], w.Log);
+        Assert.DoesNotContain(w.Log, l => l.Contains("secret-folder-cb525"));
+    }
+
+    [Fact]
+    public async Task A_refusal_without_a_why_logs_the_code_alone()
+    {
+        var w = new World();
+        Refused(await w.Handle(Body(w, message: "secret message cb525")), RelayReplies.BadInput);
+        Assert.Contains(w.Log, l => l.StartsWith("peer-launch mbp bad_input why=\""));
+        Assert.DoesNotContain(w.Log, l => l.Contains("secret message cb525"));
+
+        var unsigned = new World();
+        Refused(await unsigned.Handle(Body(unsigned, by: Stranger)), RelayReplies.BadSignature);
+        Assert.Equal("peer-launch mbp bad_signature", unsigned.Log[^1]);
     }
 }

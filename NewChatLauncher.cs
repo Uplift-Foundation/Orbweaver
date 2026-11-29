@@ -69,7 +69,8 @@ namespace Orbweaver
             if (OperatingSystem.IsWindows())
             {
                 var started = TerminalLauncher.StartWindowsProcess(useWindowsTerminal =>
-                    NewChatCommand.WindowsProcessStartInfo(cli, binary, directory, useWindowsTerminal, configDir));
+                    NewChatCommand.WindowsProcessStartInfo(cli, binary, directory, useWindowsTerminal, configDir),
+                    WindowsStartNote);
 
                 return Decide(name, binary, directory, NewChatPlatform.Windows, started, null, null);
             }
@@ -220,7 +221,8 @@ namespace Orbweaver
             if (OperatingSystem.IsWindows())
             {
                 var started = TerminalLauncher.StartWindowsProcess(useWindowsTerminal =>
-                    NewChatCommand.WindowsProcessStartInfo(cli, binary, directory, useWindowsTerminal, configDir, args));
+                    NewChatCommand.WindowsProcessStartInfo(cli, binary, directory, useWindowsTerminal, configDir, args),
+                    WindowsStartNote);
                 return Decide(name, binary, directory, NewChatPlatform.Windows, started, null, null, "resumed");
             }
 
@@ -232,6 +234,10 @@ namespace Orbweaver
 
             return Decide(name, binary, directory, NewChatPlatform.MacOS, null, tmuxPane, terminalLaunched, "resumed");
         }
+
+        // CB-525: why a local Windows start failed, in diagnostics.log. The exception text only;
+        // never the folder or the account path.
+        internal static void WindowsStartNote(string text) => DiagnosticsLog.Write("new chat: windows start failed: " + text);
 
         private static LaunchResult SpawnFailed(string displayName) =>
             new(LaunchOutcome.SpawnFailed, "Couldn't open a terminal for " + displayName + ".");
