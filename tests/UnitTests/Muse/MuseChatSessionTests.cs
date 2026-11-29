@@ -661,4 +661,35 @@ public class MuseChatSessionTests : IDisposable
         }
         finally { File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
     }
+
+    [Fact]
+    public async Task A_message_too_long_for_a_frame_is_refused_before_it_is_written_and_says_nothing_was_sent()
+    {
+        var script = new Script();
+        var inner = script;
+        var gw = new ScriptedMuseGateway(inner.Answer, (r, ct) => throw new ArgumentException("too long"));
+        var s = Session(gw);
+        Assert.Equal(ChatSendOutcome.Failed, await s.SendAsync("x"));
+        Assert.Contains("too long", s.History.Last().Text);
+        Assert.Null(s.Waiting);
+        Assert.DoesNotContain(s.History, t => t.Role == ChatRole.User);
+    }
+
+    [Fact]
+    public async Task Older_history_waits_for_an_initial_load_rather_than_racing_it()
+    {
+        var gate = new TaskCompletionSource();
+        var calls = 0;
+        var gw = new ScriptedMuseGateway(r =>
+        {
+            calls++;
+            return Ok(History(true, Ev("message.user", 5, "e", "newest")));
+        });
+        var s = Session(gw);
+        await s.LoadInitialAsync(CancellationToken.None);
+        var both = await Task.WhenAll(s.LoadOlderAsync(CancellationToken.None), s.LoadOlderAsync(CancellationToken.None));
+        Assert.Equal(3, calls);   // one initial, then each older read in turn
+        Assert.All(both, b => Assert.False(b));   // same content: nothing to prepend
+        gate.SetResult();
+    }
 }

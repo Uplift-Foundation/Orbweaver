@@ -117,10 +117,6 @@ public class MuseBranchCoverageTests : IDisposable
 
     // ---- MuseHistory ---------------------------------------------------------------
 
-    // NOTE: a seq or occurred_at_ms that is present but not a number (a string, null) makes
-    // JsonElement.TryGetInt64 throw InvalidOperationException, which fails the whole history
-    // parse. That is a production defect, reported to the lead and not tested here until it is
-    // decided; these cover the missing-property arms.
     [Fact]
     public void An_event_with_no_seq_or_no_time_still_parses_with_defaults()
     {
@@ -131,6 +127,26 @@ public class MuseBranchCoverageTests : IDisposable
         Assert.Equal(-1, m.First(x => x.MessageId == "a").Seq);
         Assert.Equal(DateTime.MinValue, m.First(x => x.MessageId == "a").AtUtc);
         Assert.Equal(DateTime.MinValue, m.First(x => x.MessageId == "c").AtUtc);
+    }
+
+    [Fact]
+    public void A_seq_or_time_that_is_a_string_null_or_out_of_range_falls_back_and_the_history_still_loads()
+    {
+        var m = MuseHistory.Parse(J("{\"chat_events\":[" +
+            "{\"event_name\":\"message.user\",\"seq\":\"x\",\"message_id\":\"s\",\"display_text\":\"string\",\"occurred_at_ms\":\"y\"}," +
+            "{\"event_name\":\"message.user\",\"seq\":null,\"message_id\":\"n\",\"display_text\":\"null\",\"occurred_at_ms\":null}," +
+            "{\"event_name\":\"message.user\",\"seq\":4,\"message_id\":\"h\",\"display_text\":\"huge\",\"occurred_at_ms\":9223372036854775000}," +
+            "{\"event_name\":\"message.user\",\"seq\":5,\"message_id\":\"ok\",\"display_text\":\"fine\",\"occurred_at_ms\":1795930213903}]}"), out _);
+        Assert.Equal(4, m.Count);
+        foreach (var id in new[] { "s", "n" })
+        {
+            Assert.Equal(-1, m.First(x => x.MessageId == id).Seq);
+            Assert.Equal(DateTime.MinValue, m.First(x => x.MessageId == id).AtUtc);
+        }
+        Assert.Equal(DateTime.MinValue, m.First(x => x.MessageId == "h").AtUtc);
+        Assert.Equal(4, m.First(x => x.MessageId == "h").Seq);
+        Assert.Equal(5, m.First(x => x.MessageId == "ok").Seq);
+        Assert.NotEqual(DateTime.MinValue, m.First(x => x.MessageId == "ok").AtUtc);
     }
 
     [Fact]

@@ -140,6 +140,8 @@ namespace Orbweaver
         public async Task<bool> LoadOlderAsync(CancellationToken ct)
         {
             if (!_hasMore || _gateway() is not { } gw) return false;
+            try { await _loadGate.WaitAsync(ct); }
+            catch (OperationCanceledException) { throw; }
             var before = _history.Count;
             try
             {
@@ -156,6 +158,7 @@ namespace Orbweaver
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception) { return false; }
+            finally { _loadGate.Release(); }
         }
 
         // One chat.history read as turns, remembering has_more, the newest seq
@@ -291,8 +294,15 @@ namespace Orbweaver
             catch (OperationCanceledException) { return Note(CancelledNote); }
             catch (MuseGatewayException)
             {
-                // The gateway answered with an error or reset the stream: it did not take it.
+                // The server answered with a non-2xx status, so it did not take the message. A reset
+                // does NOT land here: in a subscription a reset ends the sequence quietly, which is
+                // the zero-record case above, and it is reported as unconfirmed.
                 return Note("Muse did not accept the message.");
+            }
+            catch (ArgumentException)
+            {
+                // Thrown before anything is written (a message too long for one frame).
+                return Note("That message is too long to send. Nothing was sent.");
             }
             catch (Exception)
             {

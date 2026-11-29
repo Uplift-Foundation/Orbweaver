@@ -80,8 +80,12 @@ namespace Orbweaver
             }
             Collect(e, resources, skipHtml: true);
 
-            var seq = e.TryGetProperty("seq", out var s) && s.TryGetInt64(out var sv) ? sv : -1;
-            var at = e.TryGetProperty("occurred_at_ms", out var o) && o.TryGetInt64(out var ov)
+            // TryGetInt64 throws on a value that is not a number at all, so the kind is checked first:
+            // a seq or time that is a string or null falls back to its default and the event still
+            // reads, and so does a time too large for a DateTime.
+            var seq = e.TryGetProperty("seq", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var sv) ? sv : -1;
+            var at = e.TryGetProperty("occurred_at_ms", out var o) && o.ValueKind == JsonValueKind.Number
+                && o.TryGetInt64(out var ov) && ov is >= -62135596800000L and <= 253402300799999L
                 ? DateTimeOffset.FromUnixTimeMilliseconds(ov).UtcDateTime : DateTime.MinValue;
             return new MuseMessage(seq, Str(e, "message_id"), name, CleanText(text), Str(e, "reply_to_message_id"), at, resources);
         }
