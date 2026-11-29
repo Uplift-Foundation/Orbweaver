@@ -672,6 +672,8 @@ namespace Orbweaver
             entry.HasTranscript || entry.HasPane
             || string.Equals(entry.Cli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase);
 
+        internal static bool IsMuseRoute(string? name) => RemoteMirrorServer.IsMuseRoute(name);
+
         // Narrow on purpose: only when the roster itself said there was no
         // transcript. If it said there was one and the server cannot read it,
         // that stays a failure, or a later watch would replay a whole existing
@@ -830,6 +832,21 @@ namespace Orbweaver
 
             var turns = MirrorProtocol.DecodeTurns(reply.Payload);
             if (turns is null) return null;
+
+            // CB-521: a Muse load that reached the start renumbers every row, so the far side answers
+            // with the whole chat under a new generation. Prepending that would show everything twice;
+            // the held rows are thrown away and the tail refetched, as for a replaced transcript.
+            if (IsMuseRoute(name))
+            {
+                var farGen = Num(reply.Fields, "gen");
+                bool renumbered;
+                lock (_gate) renumbered = _feeds.TryGetValue(name, out var held) && held.Gen != farGen;
+                if (renumbered)
+                {
+                    _ = OpenAsync(name);
+                    return null;
+                }
+            }
 
             lock (_gate)
             {

@@ -91,6 +91,23 @@ public class MuseOverPeerScanTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void AFarHeartbeatDrawsAsAHeartbeatAndAFarCronDoesNot()
+    {
+        RemoteControlSessions.SetSnapshotForTests(new[]
+        {
+            Far("muse:task:beat", "Beat", new MirrorProtocol.PeerMuse("heartbeat")),
+            Far("muse:task:cron", "Digest", new MirrorProtocol.PeerMuse("cron")),
+        });
+        var m = NewManager();
+        m.ScanAndUpdate();
+
+        var orbs = Windows(m);
+        Assert.True(orbs["rc:.claude:muse:task:beat"].IsHeartbeat);
+        Assert.False(orbs["rc:.claude:muse:task:cron"].IsHeartbeat);
+        Assert.Equal("cron", orbs["rc:.claude:muse:task:beat"].KindLabel);
+    }
+
+    [AvaloniaFact]
     public void AnOrdinaryFarOrbKeepsItsRemoteMarkAndNoMuseBadge()
     {
         RemoteControlSessions.SetSnapshotForTests(new[]
