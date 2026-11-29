@@ -242,105 +242,32 @@ namespace Orbweaver
 
         public async Task<ChatSendOutcome> SendAsync(string text)
         {
-            if (!_replyEnabled()) return Note("Replying from Orbweaver is switched off in Settings.");
-            if (_gateway() is not { } gw) return Note("Muse is not connected.");
-            _wait?.Cancel();
-            var cts = _wait = new CancellationTokenSource();
-
-            long baseline;
-            try
+            // The rule itself is MuseSend's, shared with the relay and the peer link; this adds what the panel
+            // does with the outcome.
+            CancellationTokenSource? cts = null;
+            var r = await MuseSend.RunAsync(_gateway, _muse, text, _replyEnabled, _nodeId, _sendConfirmWithin, () =>
             {
-                var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, 20), cts.Token)).Result();
-                baseline = MuseHistory.NewestSeq(MuseHistory.Parse(result, out _));
-            }
-            catch (Exception)
-            {
-                // Without a baseline the reply rule cannot tell the answer from an
-                // older message, so nothing is sent.
-                return Note("Could not read Muse's chat first, so nothing was sent.");
-            }
-
-            string? sentId = null;
-            var unconfirmed = false;
-            try
-            {
-                var node = _nodeId();
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
-                linked.CancelAfter(_sendConfirmWithin);
-                try
-                {
-                    // chat.stream is sent as a subscription and read for its first record,
-                    // then cancelled: the reply is read from chat.history, not from here.
-                    // The first record means Muse took it. A stream that ends with none (its own
-                    // token, a reset, an empty end) confirms nothing: SubscribeAsync ends
-                    // quietly in each of those, so zero records is counted rather than
-                    // waiting for an exception that never comes.
-                    var records = 0;
-                    await foreach (var record in gw.SubscribeAsync(MuseRoutes.ChatStream(_muse, text, node), linked.Token))
-                    {
-                        records++;
-                        sentId = MessageIdOf(record);
-                        break;
-                    }
-                    // The user's own Cancel is never "sent" and never "unconfirmed".
-                    if (records == 0 && cts.IsCancellationRequested) return Note(CancelledNote);
-                    if (records == 0) unconfirmed = true;
-                }
-                catch (OperationCanceledException) when (!cts.IsCancellationRequested)
-                {
-                    unconfirmed = true;   // our own confirm timeout: the write may have landed
-                }
-            }
-            catch (OperationCanceledException) { return Note(CancelledNote); }
-            catch (MuseGatewayException)
-            {
-                // The server answered with a non-2xx status, so it did not take the message. A reset
-                // does NOT land here: in a subscription a reset ends the sequence quietly, which is
-                // the zero-record case above, and it is reported as unconfirmed.
-                return Note("Muse did not accept the message.");
-            }
-            catch (ArgumentException)
-            {
-                // Thrown before anything is written (a message too long for one frame).
-                return Note("That message is too long to send. Nothing was sent.");
-            }
-            catch (Exception)
-            {
-                // A dropped socket or a transport failure after the write started: it may
-                // have landed, so it is not retried and not reported as refused.
-                unconfirmed = true;
-            }
+                _wait?.Cancel();
+                return cts = _wait = new CancellationTokenSource();
+            });
+            if (r.Outcome == MuseSend.Kind.Refused) return Note(r.Note!);
+            var gw = r.Gateway!;
+            var sentId = r.SentId;
 
             Add(new ChatTurn { Role = ChatRole.User, Text = text, IsComplete = true, At = DateTimeOffset.Now });
             if (sentId is { Length: > 0 }) _shown.Add(sentId);
-            if (unconfirmed)
+            if (r.Outcome == MuseSend.Kind.Unconfirmed)
                 Add(new ChatTurn { Role = ChatRole.System, Text = UnconfirmedNote, IsComplete = true, At = DateTimeOffset.Now });
             SetState(RemoteChatState.Connecting);   // working until the reply or the timeout
-            Waiting = WaitForReplyAsync(gw, baseline, sentId is null ? text : null, cts.Token);
+            Waiting = WaitForReplyAsync(gw, r.Baseline, sentId is null ? text : null, cts!.Token);
             return ChatSendOutcome.Sent;
         }
 
-        // A Cancel after the request went out cannot say whether Muse got it, so it does not claim
-        // the message was never sent.
-        internal const string CancelledNote = "Cancelled. It may already have been sent, check before resending.";
+        internal const string CancelledNote = MuseSend.CancelledNote;
 
-        internal const string UnconfirmedNote = "Muse did not confirm it got that message. Check the conversation before sending it again.";
+        internal const string UnconfirmedNote = MuseSend.UnconfirmedNote;
 
-        // The id of the message just sent, from whichever shape the record carries it in:
-        // at the top level, in its payload, or in a result.
-        internal static string? MessageIdOf(JsonElement record)
-        {
-            if (record.ValueKind != JsonValueKind.Object) return null;
-            foreach (var holder in new[] { record, Child(record, "payload"), Child(record, "result") })
-                if (holder.ValueKind == JsonValueKind.Object
-                    && holder.TryGetProperty("message_id", out var id) && id.ValueKind == JsonValueKind.String
-                    && id.GetString() is { Length: > 0 } s)
-                    return s;
-            return null;
-        }
-
-        private static JsonElement Child(JsonElement e, string name) =>
-            e.TryGetProperty(name, out var c) ? c : default;
+        internal static string? MessageIdOf(JsonElement record) => MuseSend.MessageIdOf(record);
 
         public void Cancel() { _wait?.Cancel(); }
 

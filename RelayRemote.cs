@@ -96,7 +96,7 @@ namespace Orbweaver
             // CB-521 round 2: what a phone's watch and input on a Muse row are served from. Null, or not
             // Available, answers a Muse row as a Paperclip row without its cap is answered: watching succeeds
             // with nothing in it, and input is untypeable.
-            internal IMusePhoneHost? Muse { get; init; }
+            internal IMuseRemoteHost? Muse { get; init; }
 
             // CB-505 (frames-v19): what an `interrupt` presses through, and what a `refresh_usage` makes due.
             // Null means this desk does neither: an interrupt is untypeable, a refresh unavailable.
@@ -126,7 +126,7 @@ namespace Orbweaver
         private readonly Dictionary<(string Phone, string Session), PaperclipPhoneWatcher> _paperclipWatches = new();
         // CB-521: a phone's watch on a Muse row, held apart as the Paperclip ones are: each holds a share of the
         // chat's headless session, released when the watch ends.
-        private readonly Dictionary<(string Phone, string Session), MusePhoneWatcher> _museWatches = new();
+        private readonly Dictionary<(string Phone, string Session), MuseRelayWatcher> _museWatches = new();
         private IReadOnlyList<(string SessionId, SessionStatus Status)> _snapshot = [];
 
         // CB-404: the run frame each watch was last sent, so one goes only when
@@ -168,7 +168,7 @@ namespace Orbweaver
         internal void OnStatuses(IReadOnlyList<(string SessionId, SessionStatus Status)> snapshot)
         {
             List<PaperclipPhoneWatcher> gone;
-            List<MusePhoneWatcher> goneMuse;
+            List<MuseRelayWatcher> goneMuse;
             lock (_gate)
             {
                 _snapshot = snapshot;
@@ -257,7 +257,7 @@ namespace Orbweaver
         internal void PhoneOffline(string phoneId)
         {
             List<PaperclipPhoneWatcher> gone;
-            List<MusePhoneWatcher> goneMuse;
+            List<MuseRelayWatcher> goneMuse;
             lock (_gate)
             {
                 foreach (var key in _watches.Keys.Where(k => k.Phone == phoneId).ToList()) Drop(key);
@@ -270,7 +270,7 @@ namespace Orbweaver
             foreach (var w in goneMuse) w.Release();
         }
 
-        private MusePhoneWatcher TakeMuse((string Phone, string Session) key)
+        private MuseRelayWatcher TakeMuse((string Phone, string Session) key)
         {
             var watcher = _museWatches[key];
             _museWatches.Remove(key);
@@ -312,7 +312,7 @@ namespace Orbweaver
         internal void Disconnected()
         {
             List<PaperclipPhoneWatcher> gone;
-            List<MusePhoneWatcher> goneMuse;
+            List<MuseRelayWatcher> goneMuse;
             lock (_gate)
             {
                 _watches.Clear();
@@ -332,7 +332,7 @@ namespace Orbweaver
         {
             List<TranscriptWatcher> watchers;
             List<PaperclipPhoneWatcher> paperclip;
-            List<MusePhoneWatcher> muse;
+            List<MuseRelayWatcher> muse;
             lock (_gate)
             {
                 watchers = _watches.Values.ToList();
@@ -676,20 +676,30 @@ namespace Orbweaver
             }
             if (w.Before is not null)
             {
-                MusePhoneWatcher? held;
+                MuseRelayWatcher? held;
                 lock (_gate) _museWatches.TryGetValue(key, out held);
-                if (held is not null) _ = held.LoadOlderAsync(CancellationToken.None);
-                Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, held?.Total ?? 0);
+                if (held is null)
+                {
+                    Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, 0);
+                    return;
+                }
+                // The load is awaited off the relay's tick, and the answer goes out when it lands.
+                _ = Task.Run(async () =>
+                {
+                    var windows = await held.OlderAsync(CancellationToken.None).ConfigureAwait(false);
+                    Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, held.Total);
+                    foreach (var window in windows) _send.Window(phoneId, w.SessionId, window);
+                });
                 return;
             }
-            var thread = host.Acquire(w.SessionId, TitleOf(w.SessionId));
+            var thread = host.Acquire(w.SessionId);
             if (thread is null)
             {
                 Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, 0);
                 return;
             }
-            var watcher = new MusePhoneWatcher(phoneId, w.SessionId, thread);
-            MusePhoneWatcher? replaced;
+            var watcher = new MuseRelayWatcher(phoneId, w.SessionId, thread);
+            MuseRelayWatcher? replaced;
             lock (_gate)
             {
                 _museWatches.TryGetValue(key, out replaced);
@@ -726,7 +736,7 @@ namespace Orbweaver
         {
             if (IsMuse(u.SessionId))
             {
-                MusePhoneWatcher? endedMuse = null;
+                MuseRelayWatcher? endedMuse = null;
                 lock (_gate)
                     if (_museWatches.ContainsKey((phoneId, u.SessionId))) endedMuse = TakeMuse((phoneId, u.SessionId));
                 endedMuse?.Release();
@@ -808,39 +818,65 @@ namespace Orbweaver
             }
         }
 
-        // CB-521. The text goes through the desktop's own Muse send, so the switch that gates it is the desktop's
-        // (Replying from Orbweaver, off by default): off, or no chat, is send_failed with the desktop's sentence.
-        // A message Muse did not confirm is also send_failed, carrying "Muse did not confirm it got that message.
-        // Check the conversation before sending it again.", and is never retried here: the line is in the
-        // conversation the phone is watching, so the person can look before sending it again.
+        // CB-521 (frames-v21 input). The text goes through the shared Muse send rule under the desk's one send
+        // gate, asked now. `ok typed` when Muse took it; `send_failed` with the desk's own sentence when nothing
+        // was sent (switch off, not connected, baseline unread, refused, too long, another send still waiting);
+        // `send_unconfirmed` with the unconfirmed sentence when the write may have landed. A task row is
+        // untypeable. Each input ref is remembered for 10 minutes and a repeat is answered with the reply already
+        // given, so a resend by the phone or the relay never sends twice.
+        internal static readonly TimeSpan MuseInputMemory = TimeSpan.FromMinutes(10);
+        private readonly Dictionary<(string Phone, string Ref), (DateTimeOffset Until, bool Ok, string Code, string? Why)> _museInputs = new();
+
         private async Task InputMuseAsync(string phoneId, InputRequest i)
         {
-            if (_seams.Muse is not { Available: true } host)
+            var now = _seams.Now();
+            (DateTimeOffset Until, bool Ok, string Code, string? Why) given;
+            lock (_gate)
+            {
+                foreach (var stale in _museInputs.Where(e => e.Value.Until <= now).Select(e => e.Key).ToList()) _museInputs.Remove(stale);
+                if (!_museInputs.TryGetValue((phoneId, i.Ref), out given)) given = default;
+            }
+            if (given.Code is not null)
+            {
+                if (given.Ok) Ok(phoneId, i.Ref, given.Code, i.SessionId);
+                else Err(phoneId, i.Ref, given.Code, i.SessionId, given.Why);
+                return;
+            }
+            // Refused before anything is asked of Muse, and not remembered: nothing was sent and a repeat is the
+            // same refusal.
+            if (_seams.Muse is not { Available: true } host || host.Acquire(i.SessionId) is not { } thread)
             {
                 Err(phoneId, i.Ref, RelayReplies.Untypeable, i.SessionId);
                 return;
             }
-            MusePhoneWatcher? watching;
+            MuseRelayWatcher? watching;
             lock (_gate) _museWatches.TryGetValue((phoneId, i.SessionId), out watching);
-            var thread = watching?.Thread ?? host.Acquire(i.SessionId, TitleOf(i.SessionId));
-            if (thread is null)
-            {
-                Err(phoneId, i.Ref, RelayReplies.SendFailed, i.SessionId, MuseNotConnectedWhy);
-                return;
-            }
             try
             {
-                var (result, why) = await thread.SendAsync(i.Text).ConfigureAwait(false);
-                if (result == MuseSendResult.Sent) Ok(phoneId, i.Ref, RelayReplies.Typed, i.SessionId);
-                else Err(phoneId, i.Ref, RelayReplies.SendFailed, i.SessionId, Clip(why ?? MuseNotConnectedWhy));
+                if (thread.IsTask)
+                {
+                    Err(phoneId, i.Ref, RelayReplies.Untypeable, i.SessionId);
+                    return;
+                }
+                var r = await thread.SendAsync(i.Text).ConfigureAwait(false);
+                var (ok, code, why) = r.Outcome switch
+                {
+                    MuseSend.Kind.Sent => (true, RelayReplies.Typed, (string?)null),
+                    MuseSend.Kind.Unconfirmed => (false, RelayReplies.SendUnconfirmed, MuseSend.UnconfirmedNote),
+                    _ => (false, RelayReplies.SendFailed, Clip(r.Note ?? MuseSend.NotConnectedNote)),
+                };
+                // A reply is remembered once the message is out of our hands. A refusal that was only "still
+                // sending the last one" is not, since that one is about the moment, not the message.
+                if (r.Note != MuseRemoteThread.StillSendingNote)
+                    lock (_gate) _museInputs[(phoneId, i.Ref)] = (now + MuseInputMemory, ok, code, why);
+                if (ok) Ok(phoneId, i.Ref, code, i.SessionId);
+                else Err(phoneId, i.Ref, code, i.SessionId, why);
             }
             finally
             {
-                if (watching is null) thread.Release();
+                thread.Release();   // the share taken for this send; a watch holds its own
             }
         }
-
-        internal const string MuseNotConnectedWhy = "Muse is not connected.";
 
         // send_failed's `why` is at most 140 characters; a long agent name in "Reconnect to Paperclip to message
         // <name>." is what could pass it. Cut on a scalar boundary, with the ellipsis the other cuts use.

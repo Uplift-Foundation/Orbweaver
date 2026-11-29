@@ -22,7 +22,10 @@ namespace Orbweaver
         // every other line, and every pinned vector, is byte for byte what it was.
         internal readonly record struct WireLine(
             string Role, string Text, long At, bool Error, bool Cut,
-            string? Kind = null, string? Body = null, bool BodyCut = false);
+            string? Kind = null, string? Body = null, bool BodyCut = false,
+            // CB-521 round 2 (frames-v21): the SHA-256 of the chat picture the desk will serve for this line, 64 lowercase
+            // hex, written only on a Muse line that has one, so every other line is byte for byte what it was.
+            string? Img = null);
 
         internal const string CompactionKind = "compaction";
 
@@ -75,6 +78,7 @@ namespace Orbweaver
         {
             var json = new CanonicalJson().Str("role", l.Role).Str("text", l.Text).Num("at", l.At)
                 .Flag("error", l.Error).Flag("cut", l.Cut);
+            if (l.Img is { } img) json = json.Str("img", img);
             if (l.Kind is { } kind) json = json.Str("kind", kind);
             if (l.Body is { } body) json = json.Str("body", body).Flag("body_cut", l.BodyCut);
             return json.ToString();

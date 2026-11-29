@@ -78,6 +78,10 @@ namespace Orbweaver
         internal const string SendFailed = "send_failed";
         internal const int SendFailedWhyLimit = 140;
 
+        // CB-521 round 2 (frames-v21): a Muse message the desk could not confirm. The write may have landed, so
+        // the phone says only the why and offers no resend. `why` required, at most 140 characters.
+        internal const string SendUnconfirmed = "send_unconfirmed";
+
         // CB-339 (frames-v11 errors_added.sealed_err_codes): the folder picker's four. forbidden_path is
         // the one answer for everything outside the roots, whether or not the folder exists.
         internal const string ForbiddenPath = "forbidden_path", UnknownPath = "unknown_path",
@@ -96,6 +100,8 @@ namespace Orbweaver
             UnknownResume, ResumeUnsupported,
             // CB-447 (frames-v18).
             SendFailed,
+            // CB-521 (frames-v21).
+            SendUnconfirmed,
             // CB-505 (frames-v19).
             InterruptFrames.NotGenerating,
         ];
@@ -104,7 +110,7 @@ namespace Orbweaver
         // copy is the phone's (frames-v4 err.rules).
         // frames-v13 adds two: a set the desk cannot make here, and one the CLI refused.
         internal static readonly string[] CodesWithWhy =
-            [NotAtPrompt, TypingFailed, NoTerminal, LaunchFailed, RunFrames.Unavailable, RunFrames.SetFailed, ResumeUnsupported, SendFailed, InterruptFrames.NotGenerating];
+            [NotAtPrompt, TypingFailed, NoTerminal, LaunchFailed, RunFrames.Unavailable, RunFrames.SetFailed, ResumeUnsupported, SendFailed, SendUnconfirmed, InterruptFrames.NotGenerating];
 
         internal static string Ok(string reference, string code, string sessionId, long? total = null)
         {

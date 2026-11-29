@@ -1,8 +1,338 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
 namespace Orbweaver
 {
-    // Placeholder so the interface compiles; the implementation follows in the next commit.
+    // CB-521 round 2: one Muse chat as a phone or a remote Buddy sees it, held headless and thread-safe. The
+    // relay and the peer link both serve a chat from this class, the way PaperclipPhoneThread serves phones;
+    // MuseChatSession is the UI thread's and is never reached from them.
+    //
+    // Rows are what the desktop panel shows (MuseHistory.Parse, the same order and text). They are read when
+    // a holder arrives (the newest 50), and afterwards only when something says the chat moved: the desk's
+    // existing Muse poll publishing a changed entry for this chat (MuseSessions.Changed, which does not name a
+    // chat, so the thread compares its own entry in the snapshot), one safety re-read every 60 s while held, and
+    // 2 s reads while one of its own sends waits for the reply. Nothing is read while nobody holds it.
+    //
+    // Numbering, since Muse pages newest-first and only says has_more: while there is more to load, the first
+    // held row is BaseWhileMore (100000) and loading older extends downward from it; reaching the start
+    // renumbers everything from 0 once (Epoch bumps, and a holder sends a reset). Rows are never dropped while
+    // held, so an index a holder has been given keeps meaning the same row.
     internal sealed class MuseRemoteThread
     {
-        internal void Release() { }
+        internal const int BaseWhileMore = 100000;
+        internal const int PageSize = 50;
+        internal static readonly TimeSpan SafetyEvery = TimeSpan.FromSeconds(60);
+        internal static readonly TimeSpan SendPollEvery = TimeSpan.FromSeconds(2);
+        internal static readonly TimeSpan SendWaitFor = TimeSpan.FromSeconds(120);
+        internal static readonly TimeSpan CheckEvery = TimeSpan.FromSeconds(1);
+        internal const string StillSendingNote = "Still sending the last message.";
+
+        internal sealed record Snapshot(IReadOnlyList<TranscriptWatch.WireLine> Lines, long Version, int Base, int Epoch, bool HasMore);
+
+        // A held row. Local rows are the desk's own additions (the line just sent, an unconfirmed note) until
+        // history carries the message itself.
+        private sealed record Held(long Seq, string MessageId, TranscriptWatch.WireLine Line, bool Local, string? Text);
+
+        // What the thread needs from the rest of the app, as constructor arguments so a test builds it with fakes.
+        internal sealed record Seams(
+            Func<IMuseGateway?> Gateway,
+            Func<bool> ReplyEnabled,
+            Func<string> NodeId,
+            // This chat's entry in the published snapshot, as a string that changes when the entry does.
+            Func<string?> Signal,
+            // Subscribes to the poll's published changes; returns what ends it.
+            Func<Action, IDisposable> OnChanged,
+            Func<DateTime> Now,
+            Func<TimeSpan, CancellationToken, Task> Delay,
+            // The hash of the picture the desk will serve for a message, or null when none can be offered.
+            Func<MuseMessage, CancellationToken, Task<string?>> Picture,
+            TimeSpan SendConfirmWithin);
+
+        private readonly string _key;
+        private readonly string? _muse;       // the session id Muse knows; null is the main chat
+        private readonly string? _job;        // the task's job id when this is a task
+        private readonly Seams _s;
+        private readonly Action<MuseRemoteThread> _onEmpty;
+        private readonly object _gate = new();
+        private readonly object _life = new();
+        private readonly SemaphoreSlim _read = new(1, 1);
+        private List<Held> _rows = new();
+        private readonly Dictionary<string, string?> _pictures = new(StringComparer.Ordinal);
+        private long _version;
+        private int _epoch;
+        private int _base;
+        private bool _hasMore;
+        private bool _loaded;
+        private int _holders;
+        private string? _lastSignal;
+        private DateTime _lastRead;
+        private IDisposable? _subscription;
+        private CancellationTokenSource? _life_cts;
+        private int _sending;
+        private long _newest;
+        private int _historyLimit = PageSize;
+
+        internal MuseRemoteThread(string key, Seams seams, Action<MuseRemoteThread> onEmpty)
+        {
+            _key = key;
+            _s = seams;
+            _onEmpty = onEmpty;
+            if (key.StartsWith(MuseScan.TaskKeyPrefix, StringComparison.Ordinal)) _job = key[MuseScan.TaskKeyPrefix.Length..];
+            else _muse = key == MuseScan.MainKey ? null
+                : key.StartsWith(MuseScan.KeyPrefix, StringComparison.Ordinal) ? key[MuseScan.KeyPrefix.Length..] : key;
+        }
+
+        internal string Key => _key;
+        internal bool IsTask => _job is not null;
+        internal int Holders { get { lock (_gate) return _holders; } }
+        internal Task? Waiting { get; private set; }
+
+        internal Snapshot Current()
+        {
+            lock (_gate) return new Snapshot(_rows.Select(r => r.Line).ToList(), _version, _base, _epoch, _hasMore);
+        }
+
+        // ---- lifetime ----------------------------------------------------------
+
+        internal void Hold()
+        {
+            lock (_life)
+            {
+                bool first;
+                lock (_gate) first = ++_holders == 1;
+                if (!first) return;
+                _life_cts = new CancellationTokenSource();
+                _lastSignal = _s.Signal();
+                _subscription = _s.OnChanged(OnPublished);
+                var ct = _life_cts.Token;
+                _ = ReadAsync(ct);
+                _ = SafetyLoopAsync(ct);
+            }
+        }
+
+        internal void Release()
+        {
+            lock (_life)
+            {
+                bool last;
+                lock (_gate)
+                {
+                    if (_holders == 0) return;
+                    last = --_holders == 0;
+                }
+                if (!last) return;
+                _subscription?.Dispose();
+                _subscription = null;
+                _life_cts?.Cancel();
+                _life_cts = null;
+            }
+            _onEmpty(this);
+        }
+
+        // ---- reads -------------------------------------------------------------
+
+        // The poll published something: re-read only when this chat's own entry moved.
+        private void OnPublished()
+        {
+            var cts = _life_cts;
+            if (cts is null) return;
+            var now = _s.Signal();
+            bool moved;
+            lock (_gate)
+            {
+                moved = now != _lastSignal;
+                _lastSignal = now;
+            }
+            if (moved) _ = ReadAsync(cts.Token);
+        }
+
+        // One cheap local check a second, never a read of its own: a read happens when the safety interval has
+        // passed since the last one.
+        private async Task SafetyLoopAsync(CancellationToken ct)
+        {
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    await _s.Delay(CheckEvery, ct).ConfigureAwait(false);
+                    bool due;
+                    lock (_gate) due = _s.Now() - _lastRead >= SafetyEvery;
+                    if (due) await ReadAsync(ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        // The newest page of the chat (or a task's recent runs), merged into the held rows.
+        internal async Task ReadAsync(CancellationToken ct)
+        {
+            if (_s.Gateway() is not { } gw) return;
+            try { await _read.WaitAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+            try
+            {
+                lock (_gate) _lastRead = _s.Now();
+                if (_job is not null) { await ReadTaskAsync(gw, ct).ConfigureAwait(false); return; }
+                var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, PageSize), ct).ConfigureAwait(false)).Result();
+                var messages = MuseHistory.Parse(result, out var more);
+                var fresh = await RowsAsync(messages, ct).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    _newest = Math.Max(_newest, MuseHistory.NewestSeq(messages));
+                    if (_awaitBaseline > 0 && MuseHistory.FindReply(messages, _awaitBaseline) != null) _replied = true;
+                    if (!_loaded) { _hasMore = more; _base = more ? BaseWhileMore : 0; _loaded = true; _rows = Merge(_rows, fresh, messages); }
+                    else _rows = Merge(_rows, fresh, messages);
+                    _version++;
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception) { /* a failed read keeps what is held; the next trigger tries again */ }
+            finally { _read.Release(); }
+        }
+
+        private async Task ReadTaskAsync(IMuseGateway gw, CancellationToken ct)
+        {
+            var result = (await gw.RequestAsync(MuseRoutes.TasksRuns(MuseTaskRunsSession.RunLimit, _job), ct).ConfigureAwait(false)).Result();
+            var turns = MuseTaskRunsSession.Turns(result, _s.Now());
+            var rows = turns.Select(t => new Held(0, "", TranscriptWatch.Line("system", t.Text, t.At.ToUnixTimeSeconds()), false, t.Text)).ToList();
+            lock (_gate)
+            {
+                _loaded = true; _hasMore = false; _base = 0;
+                _rows = rows;
+                _version++;
+            }
+        }
+
+        private async Task<List<Held>> RowsAsync(IReadOnlyList<MuseMessage> messages, CancellationToken ct)
+        {
+            var rows = new List<Held>();
+            foreach (var m in messages)
+            {
+                string? img = null;
+                if (m.Resources.FirstOrDefault(MuseHistory.IsImage) is { } image)
+                {
+                    bool known;
+                    lock (_gate) known = _pictures.TryGetValue(image.Uri, out img);
+                    if (!known)
+                    {
+                        img = await _s.Picture(m, ct).ConfigureAwait(false);
+                        lock (_gate) _pictures[image.Uri] = img;
+                    }
+                }
+                if (m.Text.Length == 0 && img is null) continue;
+                var line = TranscriptWatch.Line(m.IsUser ? "user" : "assistant", m.Text,
+                    m.AtUtc == DateTime.MinValue ? _s.Now().Ticks / TimeSpan.TicksPerSecond - DateTime.UnixEpoch.Ticks / TimeSpan.TicksPerSecond
+                        : new DateTimeOffset(m.AtUtc, TimeSpan.Zero).ToUnixTimeSeconds()) with { Img = img };
+                rows.Add(new Held(m.Seq, m.MessageId, line, false, null));
+            }
+            return rows;
+        }
+
+        // Under _gate. History rows at or after the read's oldest seq are replaced by the read (an edited or
+        // re-sent event wins); older ones stay; the desk's local rows stay at the end until history has them.
+        private List<Held> Merge(List<Held> held, List<Held> fresh, IReadOnlyList<MuseMessage> messages)
+        {
+            var oldest = messages.Count == 0 ? long.MaxValue : messages.Min(m => m.Seq);
+            var ids = messages.Where(m => m.MessageId.Length > 0).Select(m => m.MessageId).ToHashSet(StringComparer.Ordinal);
+            var userTexts = messages.Where(m => m.IsUser && m.Seq > _sendBaseline).Select(m => m.Text).ToList();
+            var kept = held.Where(h => !h.Local && h.Seq < oldest).ToList();
+            var local = new List<Held>();
+            foreach (var h in held.Where(h => h.Local))
+            {
+                if (h.MessageId.Length > 0 && ids.Contains(h.MessageId)) continue;           // history has it now
+                if (h.MessageId.Length == 0 && h.Text is not null && userTexts.Remove(h.Text)) continue;
+                local.Add(h);
+            }
+            return kept.Concat(fresh).Concat(local).ToList();
+        }
+
+        private long _sendBaseline;
+        private long _awaitBaseline;
+        private bool _replied;
+
+        // One more page of older rows. Muse's read is the newest N, so the page is the extra rows at the front.
+        // Returns the count added; 0 when there was nothing older or the read failed.
+        internal async Task<int> LoadOlderAsync(CancellationToken ct)
+        {
+            if (_job is not null || _s.Gateway() is not { } gw) return 0;
+            lock (_gate) if (!_hasMore) return 0;
+            try { await _read.WaitAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return 0; }
+            try
+            {
+                int historyCount;
+                lock (_gate) historyCount = _rows.Count(r => !r.Local);
+                var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, historyCount + PageSize), ct).ConfigureAwait(false)).Result();
+                var messages = MuseHistory.Parse(result, out var more);
+                long firstHeld;
+                lock (_gate) firstHeld = _rows.Where(r => !r.Local).Select(r => r.Seq).DefaultIfEmpty(long.MaxValue).Min();
+                var older = await RowsAsync(messages.Where(m => m.Seq < firstHeld).ToList(), ct).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    _hasMore = more;
+                    if (older.Count == 0 && more) return 0;
+                    _rows = older.Concat(_rows).ToList();
+                    if (more) _base -= older.Count;
+                    else if (_base != 0) { _base = 0; _epoch++; }     // the start: renumber from 0, once
+                    _version++;
+                    return older.Count;
+                }
+            }
+            catch (OperationCanceledException) { return 0; }
+            catch (Exception) { return 0; }
+            finally { _read.Release(); }
+        }
+
+        // ---- sending -----------------------------------------------------------
+
+        // A phone's or a remote Buddy's message, through the shared send rule under the desk's one send gate.
+        // One at a time per chat. Never retried: an unconfirmed send is reported as such and the user line and the
+        // note are in the thread, as the panel adds them.
+        internal async Task<MuseSend.Result> SendAsync(string text)
+        {
+            if (_job is not null) return new MuseSend.Result(MuseSend.Kind.Refused, MuseSend.NotConnectedNote, null, 0);
+            if (Interlocked.CompareExchange(ref _sending, 1, 0) != 0)
+                return new MuseSend.Result(MuseSend.Kind.Refused, StillSendingNote, null, 0);
+            try
+            {
+                var cts = new CancellationTokenSource();
+                var r = await MuseSend.RunAsync(_s.Gateway, _muse, text, _s.ReplyEnabled, _s.NodeId, _s.SendConfirmWithin, () => cts).ConfigureAwait(false);
+                if (r.Outcome == MuseSend.Kind.Refused) return r;
+                var now = _s.Now();
+                var at = new DateTimeOffset(DateTime.SpecifyKind(now, DateTimeKind.Utc)).ToUnixTimeSeconds();
+                lock (_gate)
+                {
+                    _sendBaseline = r.Baseline;
+                    _rows = _rows.Append(new Held(long.MaxValue, r.SentId ?? "", TranscriptWatch.Line("user", text, at), true, text)).ToList();
+                    if (r.Outcome == MuseSend.Kind.Unconfirmed)
+                        _rows = _rows.Append(new Held(long.MaxValue, "", TranscriptWatch.Line("system", MuseSend.UnconfirmedNote, at), true, null)).ToList();
+                    _version++;
+                }
+                Waiting = WaitForReplyAsync(r.Baseline, _life_cts?.Token ?? CancellationToken.None);
+                return r;
+            }
+            finally { Interlocked.Exchange(ref _sending, 0); }
+        }
+
+        // 2 s reads until the reply arrives or the wait runs out, and no longer.
+        private async Task WaitForReplyAsync(long baseline, CancellationToken ct)
+        {
+            var deadline = _s.Now() + SendWaitFor;
+            lock (_gate) { _replied = false; _awaitBaseline = baseline; }
+            try
+            {
+                while (_s.Now() < deadline)
+                {
+                    await _s.Delay(SendPollEvery, ct).ConfigureAwait(false);
+                    await ReadAsync(ct).ConfigureAwait(false);
+                    lock (_gate) if (_replied) return;
+                }
+            }
+            catch (OperationCanceledException) { }
+        }
     }
 }

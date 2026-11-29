@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 
 namespace Orbweaver
 {
@@ -17,5 +18,94 @@ namespace Orbweaver
         // The thread for a chat or task key (muse:main, muse:<id>, muse:task:<id>), held until the caller calls
         // Release() on it. Null when unavailable or when the key is not a Muse row.
         MuseRemoteThread? Acquire(string key);
+    }
+}
+
+namespace Orbweaver
+{
+    using System.Collections.Generic;
+    using System.Threading;
+    using System.Threading.Tasks;
+
+    // The live host: one MuseRemoteThread per chat, created on the first Acquire and dropped at the last Release.
+    internal sealed class MuseRemoteThreads : IMuseRemoteHost
+    {
+        private readonly Func<bool> _available;
+        private readonly Func<bool> _sendEnabled;
+        private readonly Func<string, MuseRemoteThread.Seams> _seams;
+        private readonly object _gate = new();
+        private readonly Dictionary<string, MuseRemoteThread> _threads = new(StringComparer.Ordinal);
+
+        internal MuseRemoteThreads(Func<bool> available, Func<bool> sendEnabled, Func<string, MuseRemoteThread.Seams> seams)
+        {
+            _available = available;
+            _sendEnabled = sendEnabled;
+            _seams = seams;
+        }
+
+        // The desk's own: the live gateway, snapshot and settings. Excluded from coverage: one line into each of
+        // the statics the constructor's seams stand for.
+        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
+        internal static MuseRemoteThreads Live { get; } = new(
+            () => OrbweaverSettings.MuseEnabled && SessionManager.MuseGatewayProvider() is not null
+                  && MuseSessions.Snapshot().Link is not (MuseLinkState.Off or MuseLinkState.SignInExpired),
+            () => OrbweaverSettings.MuseReplyEnabled,
+            key => new MuseRemoteThread.Seams(
+                () => SessionManager.MuseGatewayProvider(),
+                () => OrbweaverSettings.MuseReplyEnabled,
+                MuseChatSession.EnsureNodeId,
+                () => SignalOf(key),
+                on => { Action h = on; MuseSessions.Changed += h; return new Unsubscribe(() => MuseSessions.Changed -= h); },
+                () => DateTime.UtcNow,
+                (t, ct) => Task.Delay(t, ct),
+                (_, _) => Task.FromResult<string?>(null),
+                MuseChatSession.SendConfirmWithin));
+
+        private sealed class Unsubscribe(Action end) : IDisposable { public void Dispose() => end(); }
+
+        // This chat's entry in the published snapshot, as text that changes when the entry does. The poll's
+        // Changed event does not name a chat, so a thread asks this.
+        internal static string? SignalOf(string key)
+        {
+            var snap = MuseSessions.Snapshot();
+            if (key.StartsWith(MuseScan.TaskKeyPrefix, StringComparison.Ordinal))
+            {
+                var id = key[MuseScan.TaskKeyPrefix.Length..];
+                var t = snap.Tasks.FirstOrDefault(x => x.Id == id);
+                return t is null ? null : $"{t.LastRunStatus}|{t.LastRunUtc?.Ticks}|{t.LastRunSummary}";
+            }
+            var muse = key == MuseScan.MainKey ? null : key.StartsWith(MuseScan.KeyPrefix, StringComparison.Ordinal) ? key[MuseScan.KeyPrefix.Length..] : key;
+            var c = snap.Chats.FirstOrDefault(x => muse is null ? x.IsPrimary : x.SessionId == muse);
+            return c is null ? null : $"{c.State}|{c.Snippet}|{c.Unread}|{c.LastActivityUtc.Ticks}";
+        }
+
+        public bool Available => _available();
+        public bool SendEnabled => _sendEnabled();
+
+        internal int Count { get { lock (_gate) return _threads.Count; } }
+
+        public MuseRemoteThread? Acquire(string key)
+        {
+            if (!_available() || !(key == MuseScan.MainKey || key.StartsWith(MuseScan.KeyPrefix, StringComparison.Ordinal)
+                                   || key.StartsWith(MuseScan.TaskKeyPrefix, StringComparison.Ordinal))) return null;
+            MuseRemoteThread thread;
+            lock (_gate)
+            {
+                if (!_threads.TryGetValue(key, out var existing))
+                    _threads[key] = existing = new MuseRemoteThread(key, _seams(key), Forget);
+                thread = existing;
+                // Held under the table's lock, so a Release that empties the thread cannot drop it between this
+                // lookup and the hold.
+                thread.Hold();
+            }
+            return thread;
+        }
+
+        private void Forget(MuseRemoteThread thread)
+        {
+            lock (_gate)
+                if (_threads.TryGetValue(thread.Key, out var held) && ReferenceEquals(held, thread) && thread.Holders == 0)
+                    _threads.Remove(thread.Key);
+        }
     }
 }
