@@ -96,8 +96,6 @@ namespace Orbweaver.UnitTests.Muse
         [InlineData("/api/auth/check", 403)]
         [InlineData("/api/session", 401)]
         [InlineData("/api/session", 403)]
-        [InlineData("/api/hatch/token", 401)]
-        [InlineData("/api/hatch/token", 403)]
         public async Task AuthRefusal_AtAnyStep_IsSignInExpired(string path, int status)
         {
             var (auth, _, _, _, _) = Make(p => p == path ? J("{}", status) : null);
@@ -109,6 +107,8 @@ namespace Orbweaver.UnitTests.Muse
         [InlineData("/api/auth/check", 429)]
         [InlineData("/api/session", 503)]
         [InlineData("/api/hatch/token", 500)]
+        [InlineData("/api/hatch/token", 401)]
+        [InlineData("/api/hatch/token", 403)]
         public async Task ServerTrouble_AtAnyStep_IsUnreachable(string path, int status)
         {
             var (auth, _, _, _, _) = Make(p => p == path ? J("{}", status) : null);

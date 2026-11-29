@@ -27,11 +27,10 @@ namespace Orbweaver
     }
 
     // DPAPI, CurrentUser: only this Windows account on this machine can unwrap.
-    [ExcludeFromCodeCoverage] // Windows-only; MuseCookieStoreWindowsTests runs it on the Windows leg
     [SupportedOSPlatform("windows")]
     internal sealed class MuseDpapiWrap : IMuseSecretWrap
     {
-        private static readonly byte[] Entropy = "orbweaver-muse-signin-v1"u8.ToArray();
+        internal static readonly byte[] Entropy = "orbweaver-muse-signin-v1"u8.ToArray();
         public string Kind => "dpapi";
 
         public string? Wrap(string plain)

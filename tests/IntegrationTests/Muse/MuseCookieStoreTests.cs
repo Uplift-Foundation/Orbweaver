@@ -172,5 +172,10 @@ public sealed class MuseCookieStoreTests : IDisposable
         Assert.Equal(Secret, store.Load()!.HatchSess);
         Assert.Null(wrap.Unwrap("not base64 !!"));
         Assert.Null(wrap.Unwrap(Convert.ToBase64String(new byte[] { 1, 2, 3 })));
+        // A blob protected under other entropy must not unwrap: only this purpose can read it.
+        var foreign = Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(
+            System.Text.Encoding.UTF8.GetBytes(Secret), "someone-else"u8.ToArray(), System.Security.Cryptography.DataProtectionScope.CurrentUser));
+        Assert.Null(wrap.Unwrap(foreign));
+        Assert.NotNull(wrap.Wrap(Secret));
     }
 }

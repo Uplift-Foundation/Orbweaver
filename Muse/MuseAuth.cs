@@ -135,7 +135,8 @@ namespace Orbweaver
         {
             var body = JsonSerializer.SerializeToUtf8Bytes(new { vmAddress = "wss://" + vm + VmDomain + "/", vmName = vm });
             var r = await _http.SendAsync(HttpMethod.Post, "/api/hatch/token", Cookie(s), access, body, ct).ConfigureAwait(false);
-            if (r.Status is 401 or 403) return (null, MuseAuthFailure.SignInExpired);
+            // Not SignInExpired even on 401/403: that word means exactly "auth/check or session
+            // refused the cookie", because MuseLink classifies a refused upgrade through it.
             if (r.Status != 200) return (null, MuseAuthFailure.Unreachable);
             var token = Field(r.Body, "token");
             return token is null ? (null, MuseAuthFailure.Unreachable) : (token, MuseAuthFailure.None);
