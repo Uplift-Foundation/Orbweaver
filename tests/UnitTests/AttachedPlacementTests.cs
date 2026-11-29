@@ -64,4 +64,23 @@ public class AttachedPlacementTests
     {
         Assert.InRange(ProbeTimeoutMs, 500, 5000);
     }
+
+    [Fact]
+    public void An_existing_desk_server_is_reused_only_on_a_clear_yes_and_off_a_mac_without_asking()
+    {
+        var calls = 0;
+        Assert.True(CanReuse(true, () => { calls++; return Keychain.Reachable; }));
+        Assert.False(CanReuse(true, () => { calls++; return Keychain.Unreachable; }));
+        Assert.Equal(2, calls);
+        Assert.True(CanReuse(false, () => { calls++; return Keychain.Unreachable; }));
+        Assert.Equal(2, calls);   // not asked off a Mac
+    }
+
+    [Fact]
+    public void The_desk_probe_is_the_same_script_aimed_at_the_desks_socket_and_the_refusal_says_what_to_run()
+    {
+        Assert.Equal(["-L", "orbweaver", .. ProbeArgs()], DeskProbeArgs());
+        Assert.Contains("tmux -L orbweaver kill-server", StaleDeskServerWhy);
+        Assert.DoesNotContain("probe-rc", StaleDeskServerWhy);
+    }
 }

@@ -162,6 +162,14 @@ namespace Orbweaver
             // CB-514: the desk's own server, so what is decided here does not depend on
             // whatever default server exists (see TerminalScripts.DetachedSession).
             var exists = TryRun(tmux, out _, TerminalScripts.TmuxDetachedHasSessionArgs());
+            // A server already on the desk's socket may not be the app's: one started from an ssh
+            // login carries that context. Ask it, as for an attached client; a no is said to the
+            // phone instead of starting a claude that cannot sign in.
+            if (exists && !AttachedPlacement.CanReuse(
+                    OperatingSystem.IsMacOS(),
+                    () => AttachedPlacement.Read(
+                        TerminalFocuser.TryRun(tmux, AttachedPlacement.ProbeTimeoutMs, out var deskProbed, AttachedPlacement.DeskProbeArgs()), deskProbed)))
+                return (null, AttachedPlacement.StaleDeskServerWhy);
             if (!TryRun(tmux, out var id, TerminalScripts.TmuxDetachedArgs(exists, cwd, command)))
                 return (null, "tmux could not start a session");
             return DeskTmuxPane.FromTmuxOutput(id) is { } desk ? (desk, null) : (null, "tmux did not name the new pane");

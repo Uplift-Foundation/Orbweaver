@@ -189,35 +189,49 @@ public class RelayV4FileTests : IDisposable
     }
 
     // Skipped where tmux is not installed (the Windows leg, and a Mac without
-    // it) — named in the PR body. A private socket, so the user's own tmux
-    // server and any real `orbweaver` session are never touched.
+    // it) — named in the PR body. CB-514: the desk's `-L orbweaver` socket, isolated under a
+    // scratch TMUX_TMPDIR so the user's own tmux server and any real `orbweaver` session are
+    // never touched. (It used to pin a private -S socket, which wins over -L and so would no
+    // longer have exercised the desk socket.)
     [Fact]
     public void The_detached_orbweaver_session_is_created_once_then_given_windows_by_real_tmux()
     {
         if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
-        var socket = Path.Combine(Path.GetTempPath(), "cb316-" + Guid.NewGuid().ToString("N")[..8] + ".sock");
+        var tmpdir = Path.Combine("/tmp", "cb316t-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpdir);
+        (int Code, string Out) RunIn(params string[] args)
+        {
+            var psi = new ProcessStartInfo(tmux) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+            psi.Environment["TMUX_TMPDIR"] = tmpdir;
+            psi.Environment.Remove("TMUX");
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            using var p = Process.Start(psi)!;
+            var output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit(10_000);
+            return (p.ExitCode, output);
+        }
         try
         {
-            var (first, pane1) = Run(tmux, TerminalScripts.TmuxArgs(socket, TerminalScripts.TmuxDetachedArgs(false, _dir, "sleep 30")));
+            var (first, pane1) = RunIn(TerminalScripts.TmuxDetachedArgs(false, _dir, "sleep 30"));
             Assert.Equal(0, first);
             Assert.NotNull(DeskTmuxPane.FromTmuxOutput(pane1));   // CB-514: "<socket path>|%N"
 
-            Assert.Equal(0, Run(tmux, TerminalScripts.TmuxArgs(socket, "has-session", "-t", "=" + TerminalScripts.DetachedSession)).Code);
-            var (second, pane2) = Run(tmux, TerminalScripts.TmuxArgs(socket, TerminalScripts.TmuxDetachedArgs(true, _dir, "sleep 30")));
+            Assert.Equal(0, RunIn(TerminalScripts.TmuxDetachedHasSessionArgs()).Code);
+            var (second, pane2) = RunIn(TerminalScripts.TmuxDetachedArgs(true, _dir, "sleep 30"));
             Assert.Equal(0, second);
             Assert.NotEqual(pane1.Trim(), pane2.Trim());
 
-            var windows = Run(tmux, TerminalScripts.TmuxArgs(socket, "list-windows", "-t", TerminalScripts.DetachedSession, "-F", "#{pane_current_path}")).Out;
+            var windows = RunIn("-L", TerminalScripts.DesktopSocketName, "list-windows", "-t", TerminalScripts.DetachedSession, "-F", "#{pane_current_path}").Out;
             Assert.Equal(2, windows.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
 
             // The negative control: creating it again when it exists fails, which
             // is why the launcher asks has-session first.
-            Assert.NotEqual(0, Run(tmux, TerminalScripts.TmuxArgs(socket, TerminalScripts.TmuxDetachedArgs(false, _dir, "sleep 30"))).Code);
+            Assert.NotEqual(0, RunIn(TerminalScripts.TmuxDetachedArgs(false, _dir, "sleep 30")).Code);
         }
         finally
         {
-            Run(tmux, "-S", socket, "kill-server");
-            try { File.Delete(socket); } catch { }
+            RunIn("-L", TerminalScripts.DesktopSocketName, "kill-server");
+            try { Directory.Delete(tmpdir, recursive: true); } catch { }
         }
     }
 

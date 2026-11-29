@@ -9,12 +9,24 @@ namespace Orbweaver.Tests;
 // `orbweaver` session) are never touched: both the default socket and `-L orbweaver` live
 // under it. Skipped where tmux is not installed (the Windows leg, a Mac without it): named
 // in the PR body.
+[Collection("DeskTmuxProcessEnv")]
 public class DeskTmuxSocketTests : IDisposable
 {
+    private readonly string? _savedTmuxTmpdir = Environment.GetEnvironmentVariable("TMUX_TMPDIR");
+
     // Short on purpose: a unix socket path is capped at 104 bytes.
     private readonly string _tmp = Path.Combine("/tmp", "cb514-" + Guid.NewGuid().ToString("N")[..8]);
 
-    public DeskTmuxSocketTests() => Directory.CreateDirectory(_tmp);
+    // The launch seams under test (LaunchRunner.ReadPane / PressKey / ClosePane, and
+    // TerminalLauncher.PlaceForPhone) start tmux as THIS process's child, so the scratch
+    // TMUX_TMPDIR has to be this process's environment, not just the helper's. Serialised
+    // with the other classes that set it (the collection) and restored on the way out; the
+    // real default server of the machine is never reached while it is set.
+    public DeskTmuxSocketTests()
+    {
+        Directory.CreateDirectory(_tmp);
+        Environment.SetEnvironmentVariable("TMUX_TMPDIR", _tmp);
+    }
 
     public void Dispose()
     {
@@ -23,7 +35,18 @@ public class DeskTmuxSocketTests : IDisposable
             Run(tmux, "kill-server");
             Run(tmux, "-L", TerminalScripts.DesktopSocketName, "kill-server");
         }
+        Environment.SetEnvironmentVariable("TMUX_TMPDIR", _savedTmuxTmpdir);
         try { Directory.Delete(_tmp, recursive: true); } catch { }
+    }
+
+    // A real-tmux test that returns early where tmux is missing reads as a pass. On a Mac in
+    // CI that must be red, not silent: the macOS legs have tmux, and this proves it.
+    [Fact]
+    public void Where_these_tests_must_run_tmux_is_installed()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        if (Environment.GetEnvironmentVariable("CI") == "true" && OperatingSystem.IsMacOS())
+            Assert.NotNull(Tmux());
     }
 
     private static string? Tmux() =>
@@ -82,6 +105,143 @@ public class DeskTmuxSocketTests : IDisposable
         Assert.Equal("anchor", Run(tmux, "list-sessions", "-F", "#{session_name}").Out.Trim());
     }
 
+    private string PaneIds(string tmux, params string[] server) =>
+        string.Join(",", Run(tmux, [.. server, "list-panes", "-a", "-F", "#{pane_id}"]).Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+
+    // Rafaela's #1: the same %N on both servers, with different text on each. A pane id is only
+    // unique within one server, so a read, a key or a close that aimed at the wrong one would
+    // still "succeed"; only different text and a surviving pane can tell.
+    [Fact]
+    public async Task The_same_pane_id_on_both_servers_is_read_pressed_and_closed_on_the_right_one()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+
+        Assert.Equal(0, Run(tmux, "-f", "/dev/null", "new-session", "-d", "-s", "anchor", "echo DEFAULT-TEXT; exec cat").Code);
+        var (_, deskOut) = Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "echo DESK-TEXT; exec cat"));
+        var desk = DeskTmuxPane.FromTmuxOutput(deskOut)!;
+        Assert.NotNull(desk);
+        // A second desk window, so closing the first leaves the desk server alive to inspect.
+        Assert.Equal(0, Run(tmux, TerminalScripts.TmuxDetachedArgs(true, _tmp, "echo DESK-TWO; exec cat")).Code);
+
+        // The premise: both servers hand out %0.
+        Assert.Equal("%0", DeskTmuxPane.Split(desk).Pane);
+        Assert.Equal("%0", PaneIds(tmux));
+
+        string Contains(string? screen, string needle) => (screen ?? "").Contains(needle) ? needle : "-";
+        async Task<string?> Read(string pane)
+        {
+            for (var i = 0; i < 30; i++)
+            {
+                var screen = await LaunchRunner.ReadPane(pane);
+                if (!string.IsNullOrWhiteSpace(screen)) return screen;
+                await Task.Delay(100);
+            }
+            return null;
+        }
+
+        // Read: each pane answers with its own text.
+        var deskScreen = await Read(desk);
+        var defaultScreen = await Read("%0");
+        Assert.Equal("DESK-TEXT", Contains(deskScreen, "DESK-TEXT"));
+        Assert.Equal("-", Contains(deskScreen, "DEFAULT-TEXT"));
+        Assert.Equal("DEFAULT-TEXT", Contains(defaultScreen, "DEFAULT-TEXT"));
+        Assert.Equal("-", Contains(defaultScreen, "DESK-TEXT"));
+
+        // Press: a key through the real seam reaches only the desk pane (cat echoes it; a digit is a key the seam presses).
+        var pressed = await LaunchRunner.PressKey(desk, "7", _ => true);
+        Assert.True(pressed.Pressed);
+        var after = "";
+        for (var i = 0; i < 30 && !after.Contains('7'); i++) { await Task.Delay(100); after = await Read(desk) ?? ""; }
+        Assert.Contains("7", after);
+        Assert.DoesNotContain("7", await Read("%0") ?? "");
+
+        // Close: the real seam kills the desk pane only. The default server's %0 survives, and
+        // the desk server keeps its other window.
+        await LaunchRunner.ClosePane(desk);
+        for (var i = 0; i < 30 && PaneIds(tmux, "-L", "orbweaver").Split(',', StringSplitOptions.RemoveEmptyEntries).Length > 1; i++) await Task.Delay(100);
+        Assert.Equal("%0", PaneIds(tmux));
+        Assert.Single(PaneIds(tmux, "-L", "orbweaver").Split(',', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains("DEFAULT-TEXT", await Read("%0") ?? "");
+    }
+
+    // Rafaela's #2, through the real PlaceForPhone: a session literally named `orbweaver` on the
+    // DEFAULT server and no desk server. has-session must be asked on the desk socket, so the
+    // launch creates the session there and does not add a window to the default one.
+    [Fact]
+    public void A_default_session_named_orbweaver_does_not_make_the_launch_join_it()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+        Assert.Equal(0, Run(tmux, "-f", "/dev/null", "new-session", "-d", "-s", "orbweaver", "sleep 60").Code);
+
+        var (pane, why) = TerminalLauncher.PlaceForPhone("sleep 60", _tmp);
+        Assert.Null(why);
+        Assert.StartsWith(DeskTmuxPane.Prefix, pane);
+
+        Assert.Equal("orbweaver", Run(tmux, "-L", "orbweaver", "list-sessions", "-F", "#{session_name}").Out.Trim());
+        Assert.Single(Run(tmux, "-L", "orbweaver", "list-panes", "-a").Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        // The default server's own `orbweaver` still has its one window and nothing else came.
+        Assert.Single(Run(tmux, "list-windows", "-t", "orbweaver:").Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Single(Run(tmux, "list-panes", "-a").Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    // The reverse: a desk session that exists is found by has-session (exit 0) and the next launch
+    // is a new-window on the desk socket; the default server is untouched.
+    [Fact]
+    public void An_existing_desk_session_gets_a_window_and_the_default_server_is_untouched()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+        Assert.Equal(0, Run(tmux, "-f", "/dev/null", "new-session", "-d", "-s", "orbweaver", "sleep 60").Code);
+        Assert.Equal(0, Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60")).Code);
+
+        Assert.Equal(0, Run(tmux, TerminalScripts.TmuxDetachedHasSessionArgs()).Code);
+        Assert.Equal(0, Run(tmux, TerminalScripts.TmuxDetachedArgs(true, _tmp, "sleep 60")).Code);
+
+        Assert.Equal(2, Run(tmux, "-L", "orbweaver", "list-windows", "-t", "orbweaver:").Out.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.Single(Run(tmux, "list-windows", "-t", "orbweaver:").Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    // Rafaela's #3: with no server anywhere, a launch starts the desk's and no default one.
+    [Fact]
+    public void A_launch_with_no_server_anywhere_starts_no_default_server()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+        Assert.NotEqual(0, Run(tmux, "list-sessions").Code);   // none to begin with
+
+        var (pane, why) = TerminalLauncher.PlaceForPhone("sleep 60", _tmp);
+        Assert.Null(why);
+        Assert.NotNull(pane);
+
+        Assert.Equal("orbweaver", Run(tmux, "-L", "orbweaver", "list-sessions", "-F", "#{session_name}").Out.Trim());
+        Assert.NotEqual(0, Run(tmux, "list-sessions").Code);    // still no default server
+    }
+
+    // A server already on the desk's socket is asked the same keychain question before it is
+    // reused. Where this runs the answer depends on how the test's server was started (a
+    // developer's ssh shell cannot, a GUI session can), so the claim is that the launch agrees
+    // with the same command run directly: a refusal that names the fix, or a launch.
+    [Fact]
+    public void A_reused_desk_server_is_launched_into_only_if_it_can_reach_the_keychain()
+    {
+        if (!OperatingSystem.IsMacOS() || Tmux() is not { } tmux) return;
+        Assert.Equal(0, Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60")).Code);
+
+        var served = Run(tmux, "-L", "orbweaver", "run-shell", AttachedPlacement.ProbeScript).Out;
+        var canReach = AttachedPlacement.Read(true, served) == AttachedPlacement.Keychain.Reachable;
+
+        var (pane, why) = TerminalLauncher.PlaceForPhone("sleep 60", _tmp);
+        if (canReach)
+        {
+            Assert.Null(why);
+            Assert.NotNull(pane);
+        }
+        else
+        {
+            Assert.Null(pane);
+            Assert.Equal(AttachedPlacement.StaleDeskServerWhy, why);
+            Assert.Single(Run(tmux, "-L", "orbweaver", "list-panes", "-a").Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));  // nothing was started
+        }
+    }
+
     // The negative control: the arguments this replaced put the session on the default server,
     // which is the bug. If this stopped holding the test above would prove nothing about the
     // default server being avoided.
@@ -101,6 +261,7 @@ public class DeskTmuxSocketTests : IDisposable
 }
 
 // CB-514: the probe the desk runs inside an attached client's server, on real tmux.
+[Collection("DeskTmuxProcessEnv")]
 public class AttachedPlacementProbeTests : IDisposable
 {
     private readonly string _tmp = Path.Combine("/tmp", "cb514p-" + Guid.NewGuid().ToString("N")[..8]);
