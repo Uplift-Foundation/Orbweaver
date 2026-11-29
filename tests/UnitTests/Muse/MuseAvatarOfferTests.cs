@@ -6,6 +6,7 @@ namespace Orbweaver.Tests;
 
 // CB-521 round 2 (frames-v21): the Muse agent's face as a phone is offered it, and the one frame-bundle builder the
 // relay and the peer link both send a clip's frames from.
+[Collection("Settings")]
 public class MuseAvatarOfferTests
 {
     private static byte[] Png(int w, int h, int seed)
@@ -86,12 +87,75 @@ public class MuseAvatarOfferTests
         Assert.True(bundle.Bytes < PersonaFrames.MaxImageBytes / 4, $"{bundle.Bytes} bytes");
     }
 
+    // ---- BundleOf: the 144 px frames, and the per-clip fall back ------------------------------
+
+    private static VideoFrames Video(int frames, int side, Func<int, int, int, byte> pixel)
+    {
+        var bgra = Enumerable.Range(0, frames).Select(f =>
+        {
+            var px = new byte[side * side * 4];
+            for (var y = 0; y < side; y++)
+                for (var x = 0; x < side; x++)
+                {
+                    var i = (y * side + x) * 4;
+                    px[i] = pixel(f, x, y); px[i + 1] = pixel(f, y, x); px[i + 2] = pixel(f + 3, x, y); px[i + 3] = 255;
+                }
+            return px;
+        }).ToList();
+        return new VideoFrames(side, side, bgra, 83);
+    }
+
+    private static OpenClawAvatars.Avatar Held(VideoFrames v) =>
+        new(new Avalonia.Media.Imaging.Bitmap[v.Bgra.Count], Enumerable.Repeat(83, v.Bgra.Count).ToList()) { Source = v };
+
+    [Fact]
+    public void A_clip_that_fits_is_offered_at_the_144_px_it_was_decoded_at_and_not_the_72_px_the_orb_draws()
+    {
+        var smooth = Video(24, 144, (f, x, y) => (byte)((x + f * 4) * 255 / 160));   // a soft gradient that moves
+        var bundle = MuseClipFrames.BundleOf(Held(smooth))!;
+        Assert.Equal((144, 144, 24), (bundle.W, bundle.H, bundle.Frames.Count));
+        Assert.True(bundle.Bytes < PersonaFrames.MaxImageBytes);
+        Assert.All(bundle.Frames, f => Assert.True(PersonaFrames.FrameAllowed(f.Data.Length)));
+        Assert.All(bundle.Frames, f => Assert.Equal(83, f.Ms));
+        // The same clip is the same bundle.
+        Assert.Equal(bundle.Hash, MuseClipFrames.BundleOf(Held(smooth))!.Hash);
+    }
+
+    [Fact]
+    public void A_clip_whose_frames_do_not_fit_at_144_px_comes_back_at_72_per_clip_by_the_ladders_own_halving()
+    {
+        // A clip whose 144 px frames are over the 32,768-byte frame cap at every quality: the ladder halves the side for this
+        // clip (and only this clip) rather than refusing it. The encoder is a fake that says so for 144 px and fits at 72.
+        var rough = Video(8, 144, (f, x, y) => (byte)(x ^ y));
+        var bundle = MuseClipFrames.BundleOf(Held(rough), (bitmap, _, _) => new byte[bitmap.Width >= 144 ? PersonaFrames.MaxFrameBytes + 1 : 900])!;
+        Assert.Equal((72, 72, 8), (bundle.W, bundle.H, bundle.Frames.Count));
+        Assert.All(bundle.Frames, f => Assert.True(PersonaFrames.FrameAllowed(f.Data.Length)));
+        // Nothing fits at any side: not offered at all, and the caller falls back to the orb's own frames.
+        Assert.Null(MuseClipBundle.Build(MuseClipFrames.Pngs(rough)!, Enumerable.Repeat(83, 8).ToList(), (_, _, _) => new byte[PersonaFrames.MaxFrameBytes + 1]));
+        // A smooth clip of the same agent stays at 144.
+        Assert.Equal(144, MuseClipFrames.BundleOf(Held(Video(8, 144, (f, x, y) => (byte)(x + f))))!.W);
+    }
+
+    [Fact]
+    public void The_decoded_frames_become_pngs_and_a_frame_that_is_short_or_a_size_that_is_not_one_is_handled()
+    {
+        var v = Video(3, 144, (f, x, y) => (byte)(x + y));
+        var pngs = MuseClipFrames.Pngs(v)!;
+        Assert.Equal(3, pngs.Count);
+        using (var back = SKBitmap.Decode(pngs[1])) Assert.Equal((144, 144), (back.Width, back.Height));
+        Assert.Null(MuseClipFrames.Pngs(new VideoFrames(0, 144, v.Bgra, 83)));
+        Assert.Null(MuseClipFrames.Pngs(new VideoFrames(144, 0, v.Bgra, 83)));
+        // A short pixel buffer is copied as far as it goes rather than read past.
+        var shortFrames = new VideoFrames(144, 144, [new byte[100]], 83);
+        Assert.Single(MuseClipFrames.Pngs(shortFrames)!);
+    }
+
     // ---- the offer -------------------------------------------------------------------------
 
     private sealed class World
     {
         public MuseIdentity? Identity;
-        public bool Dark, Reduce;
+        public bool Dark;
         public readonly Dictionary<string, OpenClawAvatars.Avatar?> Clips = new();
         public readonly Dictionary<string, string?> Stills = new();
         public readonly List<string> Asked = new();
@@ -106,7 +170,7 @@ public class MuseAvatarOfferTests
         {
             Store = new PersonaImageStore(_ => null, _ => null, _ => null, a => { if (RunInline) a(); else Workers.Add(a); }, _ => { });
             Offer = new MuseAvatarOffer(Store, new MuseAvatarOffer.Seams(
-                () => Identity, () => Dark, () => Reduce,
+                () => Identity, () => Dark,
                 (_, state, dark) => { Asked.Add(state + (dark ? "/dark" : "")); return Clips.GetValueOrDefault(state); },
                 path => Stills.GetValueOrDefault(path),
                 avatar =>
@@ -218,16 +282,25 @@ public class MuseAvatarOfferTests
         Assert.Equal(new[] { both.ImageHash, both.ClipWaking, both.ClipWorking }.Distinct().Count(), 3);
     }
 
+    // Reduce Motion is each device's own setting: the desktop's does not strip a clip from a phone, which applies its own.
     [Fact]
-    public void While_the_desktop_reduces_motion_the_phone_is_offered_the_still_and_no_clip_and_none_is_even_asked_for()
+    public void Clips_are_offered_whatever_the_desktops_own_motion_setting_is_and_asking_for_one_starts_its_load()
     {
-        var w = new World { Identity = Id(clips: World.Clips2()), Reduce = true };
+        var w = new World { Identity = Id(clips: World.Clips2()) };
         w.Stills["/img/light.png"] = new string('1', 64);
         w.Clips["idle"] = World.Clip(4);
-        w.Clips["working"] = World.Clip(4);
-        var p = w.Offer.For("t")!;
-        Assert.Equal((new string('1', 64), null, null), (p.ImageHash, p.ClipWaking, p.ClipWorking));
-        Assert.Empty(w.Asked);
+        w.Clips["working"] = World.Clip(5);
+        MotionPolicy.ReduceMotionProbe = () => true;                      // the desktop is reducing motion
+        try
+        {
+            w.Offer.For("t");
+            var p = w.Offer.For("t")!;
+            Assert.NotEqual(new string('1', 64), p.ImageHash);             // the idle clip, not the still
+            Assert.NotNull(p.ClipWorking);
+            Assert.Contains("idle", w.Asked);                              // asked for, so a clip nobody is playing here still loads
+            Assert.Contains("working", w.Asked);
+        }
+        finally { MotionPolicy.ReduceMotionProbe = null; }
     }
 
     [Fact]

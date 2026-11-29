@@ -14,9 +14,9 @@ namespace Orbweaver
     // an animated avatar animates on the phone under v5's budget (120 frames, 256 px, 2 MiB) and its reduction
     // ladder, and a clip that does not fit is left out with the still standing.
     //
-    // What is offered is what the desktop is drawing: the same variant (light or dark) it uses, and no clip at all
-    // while the desktop is reducing motion. A clip that has not been decoded yet is the still for now, and the
-    // roster re-sends when its hash arrives.
+    // What is offered is what the desktop is drawing: the same variant (light or dark) it uses. The desktop's Reduce Motion
+    // does not strip a clip from a phone, which has its own setting. A clip that has not been decoded yet is the still for
+    // now, and the roster re-sends when its hash arrives.
     internal sealed partial class MuseAvatarOffer
     {
         [GeneratedRegex("^#[0-9A-Fa-f]{6}$")]
@@ -25,7 +25,6 @@ namespace Orbweaver
         internal sealed record Seams(
             Func<MuseIdentity?> Identity,
             Func<bool> Dark,
-            Func<bool> ReduceMotion,
             // The decoded avatar for a state, or null while it is still loading (asking starts the load).
             Func<MuseClips, string, bool, OpenClawAvatars.Avatar?> Clip,
             // The hash a still picture file is offered under, or null while it builds.
@@ -51,7 +50,8 @@ namespace Orbweaver
             if (string.IsNullOrWhiteSpace(name)) return null;
 
             var dark = _s.Dark();
-            var motion = identity?.Clips is not null && !_s.ReduceMotion();
+            // Whatever the desktop's own Reduce Motion says: that is each device's own setting, and the phone applies its own.
+            var motion = identity?.Clips is not null;
             OpenClawAvatars.Avatar? idle = motion ? _s.Clip(identity!.Clips!, "idle", dark) : null;
 
             string? image = idle is { IsAnimated: true } ? Computed(identity!.Clips!, "idle", dark, idle) : null;
@@ -84,8 +84,8 @@ namespace Orbweaver
     }
 
     // A decoded clip's frames as a v5 bundle, pure: PNG bytes and delays in, the bundle out. This is the one builder
-    // the relay and the peer link both send a clip's frames from. The clip is held as 72 px frames (decoded at 144
-    // first and scaled down for the orb, with no second copy kept), so that is what is offered; v5 allows 256.
+    // the relay and the peer link both send a clip's frames from. A clip is decoded at 144 px and the orb draws a 72 px
+    // copy; both are held (Avatar.Source), and MuseClipFrames.BundleOf offers the 144 px frames.
     internal static class MuseClipBundle
     {
         // The bundle's hash is over the frames and their delays as held, since there is no file to hash.
@@ -135,7 +135,39 @@ namespace Orbweaver
     // The one step that needs Avalonia: a decoded frame as PNG bytes, which the pure builder takes from there.
     internal static class MuseClipFrames
     {
-        internal static PersonaImageBundle? BundleOf(OpenClawAvatars.Avatar avatar)
+        // The best bundle that fits for a decoded clip: the 144 px frames it was decoded at when they are held, else the 72
+        // px copy the orb draws. PersonaImageBundle.Fit is what makes the 144 px offer per clip rather than all or nothing:
+        // at 144 px it tries each frame at quality 80, 60 and 40, drops every other frame if the total is over 2 MiB, and
+        // when a frame fits no quality (32,768 bytes) halves the side for the whole clip, so a clip that does not fit at
+        // 144 comes back at 72 and another agent's clip is unaffected. Null only when nothing fits at any side.
+        internal static PersonaImageBundle? BundleOf(OpenClawAvatars.Avatar avatar, PersonaImageBundle.Encoder? encode = null)
+        {
+            if (avatar.Source is { } video && video.Bgra.Count > 0 && video.Bgra.Count == avatar.DelaysMs.Count
+                && Pngs(video) is { } sharp
+                && MuseClipBundle.Build(sharp, avatar.DelaysMs, encode) is { } bundle)
+                return bundle;
+            return BundleOfBitmaps(avatar);
+        }
+
+        // The decoded BGRA frames as PNG bytes, which the pure builder takes from there. Null when a frame is not a picture.
+        internal static List<byte[]>? Pngs(VideoFrames video)
+        {
+            if (video.Width <= 0 || video.Height <= 0) return null;
+            var pngs = new List<byte[]>(video.Bgra.Count);
+            var info = new SkiaSharp.SKImageInfo(video.Width, video.Height, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
+            foreach (var pixels in video.Bgra)
+            {
+                using var bitmap = new SkiaSharp.SKBitmap(info);
+                System.Runtime.InteropServices.Marshal.Copy(pixels, 0, bitmap.GetPixels(), Math.Min(pixels.Length, info.BytesSize));
+                using var data = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+                if (data is null) return null;
+                pngs.Add(data.ToArray());
+            }
+            return pngs;
+        }
+
+        // The orb's own 72 px frames, saved through Avalonia's encoder: what is offered when the decoded frames are not held.
+        internal static PersonaImageBundle? BundleOfBitmaps(OpenClawAvatars.Avatar avatar)
         {
             var pngs = new List<byte[]>();
             foreach (var frame in avatar.Frames)

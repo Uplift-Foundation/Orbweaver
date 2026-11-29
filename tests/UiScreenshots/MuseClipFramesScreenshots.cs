@@ -38,4 +38,18 @@ public class MuseClipFramesScreenshots
         Assert.Equal(bundle.Hash, MuseClipFrames.BundleOf(avatar)!.Hash);
         foreach (var d in decoded) d.Dispose();
     }
+
+    [AvaloniaFact]
+    public void A_clip_with_no_decoded_frames_held_or_a_mismatched_count_is_offered_from_the_orbs_own_frames()
+    {
+        var plain = new OpenClawAvatars.Avatar([Frame(10), Frame(80)], [83, 83]);
+        Assert.Equal(72, MuseClipFrames.BundleOf(plain)!.W);                          // nothing held: the 72 px frames
+
+        var video = new VideoFrames(144, 144, [new byte[144 * 144 * 4]], 83);         // held, but one frame against two
+        var mismatched = new OpenClawAvatars.Avatar([Frame(10), Frame(80)], [83, 83]) { Source = video };
+        Assert.Equal(72, MuseClipFrames.BundleOf(mismatched)!.W);
+
+        var good = new VideoFrames(144, 144, [new byte[144 * 144 * 4], new byte[144 * 144 * 4]], 83);
+        Assert.Equal(144, MuseClipFrames.BundleOf(new OpenClawAvatars.Avatar([Frame(10), Frame(80)], [83, 83]) { Source = good })!.W);
+    }
 }

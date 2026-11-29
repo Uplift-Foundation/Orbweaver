@@ -371,9 +371,9 @@ namespace Orbweaver
             {
                 PersonaImageStore.Muse.Built += MuseSessions.NotifyChanged;
                 _museAvatars = new MuseAvatarOffer(PersonaImageStore.Muse, new MuseAvatarOffer.Seams(
-                    () => MuseSessions.Snapshot().Identity, () => MuseAvatars.DarkSnapshot, () => MotionPolicy.ReduceMotion,
+                    () => MuseSessions.Snapshot().Identity, () => MuseAvatars.DarkSnapshot,
                     (clips, state, dark) => MuseAvatars.Clips.Get(clips, state, dark), path => OfferImage(path),
-                    MuseClipFrames.BundleOf));
+                    avatar => MuseClipFrames.BundleOf(avatar)));
             }
             return _museAvatars.For(title);
         }
