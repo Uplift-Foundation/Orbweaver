@@ -76,7 +76,7 @@ public class RelayMuseRowTests
     [Fact]
     public void A_muse_row_finishing_a_reply_sends_no_done_push_but_a_claude_row_still_does()
     {
-        var book = new RelayRoster.RelaySessionBook();
+        var book = new RelaySessionBook();
         var muse = new RelaySession("m", "muse", "Muse", "", "generating", null, null);
         var claude = new RelaySession("c", "claude", "p", "/c", "generating", null, null);
         book.Update([muse, claude], T0);

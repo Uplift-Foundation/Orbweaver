@@ -93,6 +93,11 @@ namespace Orbweaver
             // no window, input is untypeable) and the desk does not advertise paperclip_chat.
             internal IPaperclipPhoneHost? Paperclip { get; init; }
 
+            // CB-521 round 2: what a phone's watch and input on a Muse row are served from. Null, or not
+            // Available, answers a Muse row as a Paperclip row without its cap is answered: watching succeeds
+            // with nothing in it, and input is untypeable.
+            internal IMusePhoneHost? Muse { get; init; }
+
             // CB-505 (frames-v19): what an `interrupt` presses through, and what a `refresh_usage` makes due.
             // Null means this desk does neither: an interrupt is untypeable, a refresh unavailable.
             internal InterruptSeams? Interrupt { get; init; }
@@ -119,6 +124,9 @@ namespace Orbweaver
         // CB-447: a phone's watch on a Paperclip row. Held apart from the transcript watches, which read a file;
         // each holds a share of the agent's thread, released when the watch ends.
         private readonly Dictionary<(string Phone, string Session), PaperclipPhoneWatcher> _paperclipWatches = new();
+        // CB-521: a phone's watch on a Muse row, held apart as the Paperclip ones are: each holds a share of the
+        // chat's headless session, released when the watch ends.
+        private readonly Dictionary<(string Phone, string Session), MusePhoneWatcher> _museWatches = new();
         private IReadOnlyList<(string SessionId, SessionStatus Status)> _snapshot = [];
 
         // CB-404: the run frame each watch was last sent, so one goes only when
@@ -144,11 +152,12 @@ namespace Orbweaver
             _nonces = nonces;
         }
 
-        internal int WatchCount { get { lock (_gate) return _watches.Count + _paperclipWatches.Count; } }
+        internal int WatchCount { get { lock (_gate) return _watches.Count + _paperclipWatches.Count + _museWatches.Count; } }
 
         internal bool IsWatching(string phoneId, string sessionId)
         {
-            lock (_gate) return _watches.ContainsKey((phoneId, sessionId)) || _paperclipWatches.ContainsKey((phoneId, sessionId));
+            lock (_gate) return _watches.ContainsKey((phoneId, sessionId)) || _paperclipWatches.ContainsKey((phoneId, sessionId))
+                || _museWatches.ContainsKey((phoneId, sessionId));
         }
 
         // ---- the desk's sessions -----------------------------------------------
@@ -159,6 +168,7 @@ namespace Orbweaver
         internal void OnStatuses(IReadOnlyList<(string SessionId, SessionStatus Status)> snapshot)
         {
             List<PaperclipPhoneWatcher> gone;
+            List<MusePhoneWatcher> goneMuse;
             lock (_gate)
             {
                 _snapshot = snapshot;
@@ -167,8 +177,10 @@ namespace Orbweaver
                 // A Paperclip agent that left the roster ends its watch, as a local session does: the roster
                 // removal is the phone's signal, so no final window is sent.
                 gone = _paperclipWatches.Keys.Where(k => !Listed(k.Session)).Select(TakePaperclip).ToList();
+                goneMuse = _museWatches.Keys.Where(k => !IsMuse(k.Session)).Select(TakeMuse).ToList();
             }
             foreach (var w in gone) w.Release();
+            foreach (var w in goneMuse) w.Release();
         }
 
         // A local CLI session this desktop's book holds — never an OpenClaw
@@ -189,7 +201,16 @@ namespace Orbweaver
         {
             lock (_gate)
                 foreach (var (sid, status) in _snapshot)
-                    if (sid == sessionId && status.Source == SessionSource.Paperclip) return true;
+                    if (sid == sessionId && status.Source is SessionSource.Paperclip or SessionSource.Muse) return true;
+            return false;
+        }
+
+        // CB-521: the listed row is a Muse chat or task. Paperclip's paths are for the other kind of listed row.
+        internal bool IsMuse(string sessionId)
+        {
+            lock (_gate)
+                foreach (var (sid, status) in _snapshot)
+                    if (sid == sessionId && status.Source == SessionSource.Muse) return true;
             return false;
         }
 
@@ -236,14 +257,24 @@ namespace Orbweaver
         internal void PhoneOffline(string phoneId)
         {
             List<PaperclipPhoneWatcher> gone;
+            List<MusePhoneWatcher> goneMuse;
             lock (_gate)
             {
                 foreach (var key in _watches.Keys.Where(k => k.Phone == phoneId).ToList()) Drop(key);
                 gone = _paperclipWatches.Keys.Where(k => k.Phone == phoneId).Select(TakePaperclip).ToList();
+                goneMuse = _museWatches.Keys.Where(k => k.Phone == phoneId).Select(TakeMuse).ToList();
                 AbandonImages(phoneId);
                 _refreshServed.Remove(phoneId);
             }
             foreach (var w in gone) w.Release();
+            foreach (var w in goneMuse) w.Release();
+        }
+
+        private MusePhoneWatcher TakeMuse((string Phone, string Session) key)
+        {
+            var watcher = _museWatches[key];
+            _museWatches.Remove(key);
+            return watcher;
         }
 
         // Under _gate: the watch leaves the table; the caller releases it after the lock, since releasing the
@@ -281,15 +312,19 @@ namespace Orbweaver
         internal void Disconnected()
         {
             List<PaperclipPhoneWatcher> gone;
+            List<MusePhoneWatcher> goneMuse;
             lock (_gate)
             {
                 _watches.Clear();
                 gone = _paperclipWatches.Values.ToList();
                 _paperclipWatches.Clear();
+                goneMuse = _museWatches.Values.ToList();
+                _museWatches.Clear();
                 _runSent.Clear();
                 foreach (var phone in _imageQueues.Keys.ToList()) AbandonImages(phone);
             }
             foreach (var w in gone) w.Release();
+            foreach (var w in goneMuse) w.Release();
         }
 
         // One tick of every watch: what each owes its phone.
@@ -297,11 +332,16 @@ namespace Orbweaver
         {
             List<TranscriptWatcher> watchers;
             List<PaperclipPhoneWatcher> paperclip;
+            List<MusePhoneWatcher> muse;
             lock (_gate)
             {
                 watchers = _watches.Values.ToList();
                 paperclip = _paperclipWatches.Values.ToList();
+                muse = _museWatches.Values.ToList();
             }
+            // CB-521: a Muse chat is held in memory by its headless session, so a tick is a version compare too.
+            foreach (var w in muse)
+                foreach (var window in w.Poll()) _send.Window(w.PhoneId, w.SessionId, window);
             // CB-447: a Paperclip thread is in memory, so each tick is a version compare and a diff.
             foreach (var w in paperclip)
                 foreach (var window in w.Poll()) _send.Window(w.PhoneId, w.SessionId, window);
@@ -544,6 +584,11 @@ namespace Orbweaver
 
         private void Watch(string phoneId, WatchRequest w)
         {
+            if (IsMuse(w.SessionId))
+            {
+                WatchMuse(phoneId, w);
+                return;
+            }
             if (Listed(w.SessionId))
             {
                 WatchPaperclip(phoneId, w);
@@ -616,6 +661,46 @@ namespace Orbweaver
             foreach (var window in windows) _send.Window(phoneId, w.SessionId, window);
         }
 
+        // CB-521. With a Muse host available the row has a chat: `ok watching` with its turn count, the backfill,
+        // then tails as it changes. Without one (signed out, no gateway) watching succeeds with nothing in it,
+        // so a phone that opens a dim Muse orb shows an empty conversation instead of "That session is gone".
+        // A watch with `before` asks for older turns: the session loads another page, and the rows it prepends
+        // reach the phone as a reset backfill on the next tick.
+        private void WatchMuse(string phoneId, WatchRequest w)
+        {
+            var key = (phoneId, w.SessionId);
+            if (_seams.Muse is not { Available: true } host)
+            {
+                Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, 0);
+                return;
+            }
+            if (w.Before is not null)
+            {
+                MusePhoneWatcher? held;
+                lock (_gate) _museWatches.TryGetValue(key, out held);
+                if (held is not null) _ = held.LoadOlderAsync(CancellationToken.None);
+                Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, held?.Total ?? 0);
+                return;
+            }
+            var thread = host.Acquire(w.SessionId, TitleOf(w.SessionId));
+            if (thread is null)
+            {
+                Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, 0);
+                return;
+            }
+            var watcher = new MusePhoneWatcher(phoneId, w.SessionId, thread);
+            MusePhoneWatcher? replaced;
+            lock (_gate)
+            {
+                _museWatches.TryGetValue(key, out replaced);
+                _museWatches[key] = watcher;
+            }
+            replaced?.Release();
+            var (total, windows) = watcher.Start();
+            Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, total);
+            foreach (var window in windows) _send.Window(phoneId, w.SessionId, window);
+        }
+
         private string TitleOf(string sessionId)
         {
             lock (_gate)
@@ -639,6 +724,15 @@ namespace Orbweaver
 
         private void Unwatch(string phoneId, UnwatchRequest u)
         {
+            if (IsMuse(u.SessionId))
+            {
+                MusePhoneWatcher? endedMuse = null;
+                lock (_gate)
+                    if (_museWatches.ContainsKey((phoneId, u.SessionId))) endedMuse = TakeMuse((phoneId, u.SessionId));
+                endedMuse?.Release();
+                Ok(phoneId, u.Ref, RelayReplies.Unwatched, u.SessionId);
+                return;
+            }
             if (Listed(u.SessionId))
             {
                 PaperclipPhoneWatcher? ended = null;
@@ -659,6 +753,11 @@ namespace Orbweaver
 
         private async Task InputAsync(string phoneId, InputRequest i)
         {
+            if (IsMuse(i.SessionId))
+            {
+                await InputMuseAsync(phoneId, i).ConfigureAwait(false);
+                return;
+            }
             if (Listed(i.SessionId))
             {
                 await InputPaperclipAsync(phoneId, i).ConfigureAwait(false);
@@ -708,6 +807,40 @@ namespace Orbweaver
                 if (watching is null) thread.Release();
             }
         }
+
+        // CB-521. The text goes through the desktop's own Muse send, so the switch that gates it is the desktop's
+        // (Replying from Orbweaver, off by default): off, or no chat, is send_failed with the desktop's sentence.
+        // A message Muse did not confirm is also send_failed, carrying "Muse did not confirm it got that message.
+        // Check the conversation before sending it again.", and is never retried here: the line is in the
+        // conversation the phone is watching, so the person can look before sending it again.
+        private async Task InputMuseAsync(string phoneId, InputRequest i)
+        {
+            if (_seams.Muse is not { Available: true } host)
+            {
+                Err(phoneId, i.Ref, RelayReplies.Untypeable, i.SessionId);
+                return;
+            }
+            MusePhoneWatcher? watching;
+            lock (_gate) _museWatches.TryGetValue((phoneId, i.SessionId), out watching);
+            var thread = watching?.Thread ?? host.Acquire(i.SessionId, TitleOf(i.SessionId));
+            if (thread is null)
+            {
+                Err(phoneId, i.Ref, RelayReplies.SendFailed, i.SessionId, MuseNotConnectedWhy);
+                return;
+            }
+            try
+            {
+                var (result, why) = await thread.SendAsync(i.Text).ConfigureAwait(false);
+                if (result == MuseSendResult.Sent) Ok(phoneId, i.Ref, RelayReplies.Typed, i.SessionId);
+                else Err(phoneId, i.Ref, RelayReplies.SendFailed, i.SessionId, Clip(why ?? MuseNotConnectedWhy));
+            }
+            finally
+            {
+                if (watching is null) thread.Release();
+            }
+        }
+
+        internal const string MuseNotConnectedWhy = "Muse is not connected.";
 
         // send_failed's `why` is at most 140 characters; a long agent name in "Reconnect to Paperclip to message
         // <name>." is what could pass it. Cut on a scalar boundary, with the ellipsis the other cuts use.

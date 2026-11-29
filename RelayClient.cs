@@ -266,6 +266,8 @@ namespace Orbweaver
             Resume = LaunchRunner.DefaultResumeSeams(),
             // CB-447: a phone's watch and input on a Paperclip row, while the desk is connected to Paperclip.
             Paperclip = PaperclipPhoneThreads.Live,
+            // CB-521 round 2: a phone's watch and input on a Muse row, through the desktop's own Muse session.
+            Muse = MusePhoneThreads.Live,
             // CB-505 (frames-v19): Escape through the same press the prompt answers use, and a usage read made
             // due through whichever side owns the pump.
             Interrupt = new RelayRemote.InterruptSeams(
