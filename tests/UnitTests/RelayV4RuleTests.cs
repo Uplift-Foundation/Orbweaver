@@ -624,7 +624,7 @@ public class RelayV4RuleTests
     [Fact]
     public void Launch_line_runs_the_login_shell_with_every_word_quoted()
     {
-        Assert.Equal("'/bin/zsh' -lc 'exec '\\''/opt/claude'\\'' '\\''--model'\\'' '\\''opus'\\'''",
+        Assert.Equal("'/bin/zsh' -lic 'exec '\\''/opt/claude'\\'' '\\''--model'\\'' '\\''opus'\\'''",
             NewChatCommand.LaunchLine("/bin/zsh", "/opt/claude", ["--model", "opus"]));
     }
 
