@@ -66,7 +66,7 @@ namespace Orbweaver
             SetState(RemoteChatState.Connecting);
             try
             {
-                var result = (await gw.RequestAsync(MuseRoutes.TasksRuns(RunLimit, _jobId), ct).ConfigureAwait(false)).Result();
+                var result = (await gw.RequestAsync(MuseRoutes.TasksRuns(RunLimit, _jobId), ct)).Result();
                 _history.Clear();
                 _history.AddRange(Turns(result, _now()));
                 SetState(RemoteChatState.Connected);

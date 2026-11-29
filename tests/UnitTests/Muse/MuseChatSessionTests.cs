@@ -541,4 +541,61 @@ public class MuseChatSessionTests : IDisposable
         Assert.Equal(ChatSendOutcome.Failed, await s.SendAsync("ping"));
         Assert.Contains("Cancelled", s.History.Last().Text);
     }
+
+    [Fact]
+    public async Task A_picture_is_written_atomically_and_leaves_no_temp_file()
+    {
+        var gw = new ScriptedMuseGateway(r => r.Path.StartsWith("/media/raw/")
+            ? Raw([9, 9]) : Ok(History(false, Ev("message.assistant", 2, "a1", "look", extra: Image("workspace/q.png")))));
+        var s = Session(gw);
+        await s.LoadInitialAsync(CancellationToken.None);
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));
+        Assert.Single(Directory.GetFiles(_dir, "*.png"));
+    }
+
+    [Fact]
+    public async Task A_stream_that_ends_with_no_record_confirms_nothing_but_the_wait_still_runs()
+    {
+        var script = new Script { AfterSend = [Ev("message.assistant", 3, "a2", "pong")] };
+        var gw = new ScriptedMuseGateway(script.Answer, (r, ct) => { script.Answer(r); return ScriptedMuseGateway.NoRecords(); });
+        var s = Session(gw);
+        var added = new List<string>();
+        s.TurnAdded += t => added.Add(t.Text);
+        Assert.Equal(ChatSendOutcome.Sent, await s.SendAsync("ping"));
+        Assert.Contains(MuseChatSession.UnconfirmedNote, added);
+        await s.Waiting!;
+        Assert.Contains("pong", added);
+    }
+
+    [Fact]
+    public async Task An_empty_end_after_the_user_cancelled_is_cancelled_not_sent_and_not_unconfirmed()
+    {
+        var script = new Script();
+        MuseChatSession? s = null;
+        var gw = new ScriptedMuseGateway(script.Answer, (r, ct) => { s!.Cancel(); return ScriptedMuseGateway.NoRecords(); });
+        s = Session(gw);
+        Assert.Equal(ChatSendOutcome.Failed, await s.SendAsync("ping"));
+        Assert.Contains("Cancelled", s.History.Last().Text);
+        Assert.DoesNotContain(s.History, t => t.Text == MuseChatSession.UnconfirmedNote);
+        Assert.Null(s.Waiting);
+    }
+
+    [Fact]
+    public async Task A_confirmed_send_carries_no_unconfirmed_note()
+    {
+        var script = new Script { AfterSend = [Ev("message.assistant", 3, "a2", "pong")] };
+        var s = Session(script.Gateway);
+        await s.SendAsync("ping");
+        await s.Waiting!;
+        Assert.DoesNotContain(s.History, t => t.Text == MuseChatSession.UnconfirmedNote);
+    }
+
+    [Fact]
+    public async Task A_gateway_refusal_is_failed_and_starts_no_wait()
+    {
+        var s = Session(new Script { StreamFails = true }.Gateway);
+        Assert.Equal(ChatSendOutcome.Failed, await s.SendAsync("ping"));
+        Assert.Null(s.Waiting);
+        Assert.DoesNotContain(s.History, t => t.Role == ChatRole.User);
+    }
 }

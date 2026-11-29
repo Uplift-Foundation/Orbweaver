@@ -31,8 +31,8 @@ public class MuseChatPanelTests : IDisposable
         public Task<MuseReply> RequestAsync(MuseRequest request, CancellationToken ct)
         { lock (Requests) Requests.Add(request); return Task.FromResult(answer(request)); }
         public IAsyncEnumerable<JsonElement> SubscribeAsync(MuseRequest request, CancellationToken ct)
-        { lock (Requests) Requests.Add(request); answer(request); return Empty(); }
-        private static async IAsyncEnumerable<JsonElement> Empty() { await Task.CompletedTask; yield break; }
+        { lock (Requests) Requests.Add(request); answer(request); return One(); }
+        private static async IAsyncEnumerable<JsonElement> One() { await Task.CompletedTask; yield return JsonDocument.Parse("{\"ok\":true}").RootElement.Clone(); }
         public event Action<Exception?>? Closed { add { } remove { } }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

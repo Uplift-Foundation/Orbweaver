@@ -16,6 +16,9 @@ namespace Orbweaver
     // orb, history loaded when the panel opens, events raised through `post` so
     // the owner can marshal them onto the UI thread.
     //
+    // The awaits here do not use ConfigureAwait(false) on purpose: the panel calls in on the UI
+    // thread, and resuming there is what keeps the history list's mutations on it.
+    //
     // Only what v1 does is implemented, and the rest is absent rather than
     // stubbed: no image attach, no interrupt, no slash commands, no approvals.
     internal sealed class MuseChatSession :
@@ -108,13 +111,19 @@ namespace Orbweaver
 
         // ---- history -----------------------------------------------------------
 
+        // One load at a time: opening the panel starts one in the background, and a second
+        // overlapping read would race the first over the history list and the media files.
+        private readonly SemaphoreSlim _loadGate = new(1, 1);
+
         internal async Task LoadInitialAsync(CancellationToken ct)
         {
             if (_gateway() is not { } gw) { SetState(RemoteChatState.Disconnected); return; }
+            try { await _loadGate.WaitAsync(ct); }
+            catch (OperationCanceledException) { return; }
             SetState(RemoteChatState.Connecting);
             try
             {
-                var turns = await ReadTurnsAsync(gw, _limit, ct).ConfigureAwait(false);
+                var turns = await ReadTurnsAsync(gw, _limit, ct);
                 _history.Clear();
                 _history.AddRange(turns);
                 SetState(RemoteChatState.Connected);
@@ -125,6 +134,7 @@ namespace Orbweaver
             {
                 SetState(RemoteChatState.Error);
             }
+            finally { _loadGate.Release(); }
         }
 
         public async Task<bool> LoadOlderAsync(CancellationToken ct)
@@ -134,7 +144,7 @@ namespace Orbweaver
             try
             {
                 var limit = _limit + PageSize;
-                var turns = await ReadTurnsAsync(gw, limit, ct).ConfigureAwait(false);
+                var turns = await ReadTurnsAsync(gw, limit, ct);
                 _limit = limit;
                 var added = turns.Count - before;
                 if (added <= 0) return false;
@@ -152,7 +162,7 @@ namespace Orbweaver
         // and which message ids are on screen.
         private async Task<List<ChatTurn>> ReadTurnsAsync(IMuseGateway gw, int limit, CancellationToken ct)
         {
-            var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, limit), ct).ConfigureAwait(false)).Result();
+            var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, limit), ct)).Result();
             var messages = MuseHistory.Parse(result, out var more);
             _hasMore = more;
             _newest = Math.Max(_newest, MuseHistory.NewestSeq(messages));
@@ -160,7 +170,7 @@ namespace Orbweaver
             foreach (var m in messages) if (m.MessageId.Length > 0) _shown.Add(m.MessageId);
             var turns = new List<ChatTurn>();
             foreach (var m in messages)
-                if (MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct).ConfigureAwait(false)) is { } t) turns.Add(t);
+                if (MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct)) is { } t) turns.Add(t);
             return turns;
         }
 
@@ -169,7 +179,7 @@ namespace Orbweaver
         private async Task<string?> FirstImageAsync(IMuseGateway gw, MuseMessage m, CancellationToken ct)
         {
             var image = m.Resources.FirstOrDefault(MuseHistory.IsImage);
-            return image == null ? null : await DownloadAsync(gw, image, ct).ConfigureAwait(false);
+            return image == null ? null : await DownloadAsync(gw, image, ct);
         }
 
         // The file name comes from a hash of the reference, never from the
@@ -180,10 +190,18 @@ namespace Orbweaver
             {
                 var file = Path.Combine(_mediaDir, FileNameFor(r));
                 if (File.Exists(file)) return file;
-                var reply = await gw.RequestAsync(MuseRoutes.MediaRaw(r.Uri), ct).ConfigureAwait(false);
+                var reply = await gw.RequestAsync(MuseRoutes.MediaRaw(r.Uri), ct);
                 if (!reply.Ok || reply.Body.LongLength > MediaCapBytes || reply.Body.Length == 0) return null;
                 Directory.CreateDirectory(_mediaDir);
-                await File.WriteAllBytesAsync(file, reply.Body, ct).ConfigureAwait(false);
+                // Written under a temp name and moved into place, so a panel that finds the
+                // file never reads half of one, and two panels fetching it cannot interleave.
+                var temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    await File.WriteAllBytesAsync(temp, reply.Body, ct);
+                    File.Move(temp, file, overwrite: true);
+                }
+                finally { if (File.Exists(temp)) File.Delete(temp); }
                 return file;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -219,7 +237,7 @@ namespace Orbweaver
             long baseline;
             try
             {
-                var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, 20), cts.Token).ConfigureAwait(false)).Result();
+                var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, 20), cts.Token)).Result();
                 baseline = MuseHistory.NewestSeq(MuseHistory.Parse(result, out _));
             }
             catch (Exception)
@@ -240,12 +258,20 @@ namespace Orbweaver
                 {
                     // chat.stream is sent as a subscription and read for its first record,
                     // then cancelled: the reply is read from chat.history, not from here.
-                    // Any record, or a stream that simply ends, means Muse took it.
-                    await foreach (var record in gw.SubscribeAsync(MuseRoutes.ChatStream(_muse, text, node), linked.Token).ConfigureAwait(false))
+                    // The first record means Muse took it. A stream that ends with none (its own
+                    // token, a reset, an empty end) confirms nothing: SubscribeAsync ends
+                    // quietly in each of those, so zero records is counted rather than
+                    // waiting for an exception that never comes.
+                    var records = 0;
+                    await foreach (var record in gw.SubscribeAsync(MuseRoutes.ChatStream(_muse, text, node), linked.Token))
                     {
+                        records++;
                         sentId = MessageIdOf(record);
                         break;
                     }
+                    // The user's own Cancel is never "sent" and never "unconfirmed".
+                    if (records == 0 && cts.IsCancellationRequested) return Note("Cancelled before it was sent.");
+                    if (records == 0) unconfirmed = true;
                 }
                 catch (OperationCanceledException) when (!cts.IsCancellationRequested)
                 {
@@ -315,8 +341,8 @@ namespace Orbweaver
             {
                 while (_now() < deadline)
                 {
-                    await _delay(PollEvery, ct).ConfigureAwait(false);
-                    var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, 20), ct).ConfigureAwait(false)).Result();
+                    await _delay(PollEvery, ct);
+                    var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, 20), ct)).Result();
                     var fresh = MuseHistory.Parse(result, out _).Where(m => m.Seq > seen).ToList();
                     if (fresh.Count == 0) continue;
                     seen = fresh.Max(m => m.Seq);
@@ -330,7 +356,7 @@ namespace Orbweaver
                         // the send never told us the id.
                         if (echoText != null && m.IsUser && !echoed && m.Text == echoText) { echoed = true; continue; }
                         if (m.MessageId.Length > 0 && !_shown.Add(m.MessageId)) continue;
-                        if (MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct).ConfigureAwait(false)) is { } t) Add(t);
+                        if (MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct)) is { } t) Add(t);
                     }
                     if (MuseHistory.FindReply(fresh, baseline) != null) { SetState(RemoteChatState.Connected); return; }
                 }

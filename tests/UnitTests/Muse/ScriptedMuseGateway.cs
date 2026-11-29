@@ -27,17 +27,17 @@ internal sealed class ScriptedMuseGateway : IMuseGateway
 
     // By default a subscription is a request whose answer decides the outcome: a non-2xx
     // reply is the gateway refusing it (MuseGatewayException), a 2xx is a stream that
-    // opens and ends with no record.
+    // yields one record, the confirmation. NoRecords is the quiet empty end.
     public IAsyncEnumerable<JsonElement> SubscribeAsync(MuseRequest request, CancellationToken ct)
     {
         lock (Requests) Requests.Add(request);
         if (_subscribe != null) return _subscribe(request, ct);
         var reply = _answer(request);
         if (!reply.Ok) throw new MuseGatewayException(reply.Status, null, "the request failed");
-        return Empty();
+        return One("{\"ok\":true}");
     }
 
-    private static async IAsyncEnumerable<JsonElement> Empty() { await Task.CompletedTask; yield break; }
+    public static async IAsyncEnumerable<JsonElement> NoRecords() { await Task.CompletedTask; yield break; }
 
     public static async IAsyncEnumerable<JsonElement> One(string json)
     {
