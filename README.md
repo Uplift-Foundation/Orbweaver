@@ -2012,11 +2012,13 @@ Two situations need a different route in, and both have one.
 
 **A machine with no screen** — a Mac mini serving its sessions unattended — has
 no button to press. Write the code into a file instead, and it opens the same
-window for the same five minutes:
+window for the same five minutes. The code is sixteen letters and digits
+(80 bits, from `A-Z` and `2-9` without `I`, `O`), so make it random, for
+example `LC_ALL=C tr -dc 'A-HJ-NP-Z2-9' </dev/urandom | head -c 16`:
 
 ```bash
 ssh your-mini
-echo 123456 > "$HOME/Library/Application Support/Orbweaver/pair-open"
+echo ABCD-EFGH-JKLM-NPQR > "$HOME/Library/Application Support/Orbweaver/pair-open"
 ```
 
 Then pair from the machine that does have a screen, typing that code. The file

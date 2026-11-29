@@ -469,7 +469,7 @@ namespace Orbweaver
         // that launchd started. Same directory, same idea, one file.
         //
         //     ssh mini
-        //     echo 123456 > "~/Library/Application Support/Orbweaver/pair-open"
+        //     echo ABCD-EFGH-JKLM-NPQR > "~/Library/Application Support/Orbweaver/pair-open"
         //
         // Then pair from the machine that does have a screen. The file is read
         // once and deleted, and the window it opens lapses on its own — so a
@@ -481,14 +481,14 @@ namespace Orbweaver
         //
         // Pure, and strict about it: this is the only place in the app where a
         // pairing window opens without a person having clicked anything, so what
-        // it accepts is the security of the headless path. Six digits, trimmed
-        // of the newline `echo` adds, and nothing else — a file holding a stray
+        // it accepts is the security of the headless path. A full code (CB-346),
+        // trimmed of the newline `echo` adds, and nothing else — a file holding a stray
         // shell error or a half-written line opens nothing.
         internal static string? CodeInFile(string? contents) =>
-            contents is not null
-            && contents.Trim() is { Length: 6 } code
-            && code.All(char.IsAsciiDigit)
-                ? code
+            contents?.Trim() is { } code
+            && !code.Any(char.IsWhiteSpace)
+            && PeerIdentity.IsPairingCode(code)
+                ? PeerIdentity.NormalizeCode(code)
                 : null;
 
         [ExcludeFromCodeCoverage]
@@ -529,7 +529,7 @@ namespace Orbweaver
 
             if (code is null)
             {
-                MirrorLog.Say("peer-pair-file-ignored", "not six digits");
+                MirrorLog.Say("peer-pair-file-ignored", "not a pairing code");
                 return;
             }
 

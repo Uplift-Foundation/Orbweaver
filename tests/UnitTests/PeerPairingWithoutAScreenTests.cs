@@ -21,8 +21,8 @@ public class PeerPairingWithoutAScreenTests
     [Fact]
     public void AWindowIsOpenBeforeItsDeadline()
     {
-        Assert.Equal("123456", PeerLink.StillOpen(
-            "123456", Opened.AddMinutes(5), Opened.AddMinutes(4)));
+        Assert.Equal("ABCDEFGHJKLMNPQR", PeerLink.StillOpen(
+            "ABCDEFGHJKLMNPQR", Opened.AddMinutes(5), Opened.AddMinutes(4)));
     }
 
     [Fact]
@@ -31,13 +31,13 @@ public class PeerPairingWithoutAScreenTests
         // Exactly at, not merely past: a boundary written as `<` and one written
         // as `<=` differ by a whole tick of validity, and only one of them was
         // meant.
-        Assert.Null(PeerLink.StillOpen("123456", Opened.AddMinutes(5), Opened.AddMinutes(5)));
+        Assert.Null(PeerLink.StillOpen("ABCDEFGHJKLMNPQR", Opened.AddMinutes(5), Opened.AddMinutes(5)));
     }
 
     [Fact]
     public void AWindowIsShutAfterItsDeadline()
     {
-        Assert.Null(PeerLink.StillOpen("123456", Opened.AddMinutes(5), Opened.AddHours(3)));
+        Assert.Null(PeerLink.StillOpen("ABCDEFGHJKLMNPQR", Opened.AddMinutes(5), Opened.AddHours(3)));
     }
 
     [Fact]
@@ -84,35 +84,40 @@ public class PeerPairingWithoutAScreenTests
         // instead would open a window with a code nobody can read.
         using var link = Link();
 
-        Assert.Equal("246810", link.OpenForPairing("246810"));
+        Assert.Equal("ABCD-EFGH-JKLM-NPQR", link.OpenForPairing("ABCD-EFGH-JKLM-NPQR"));
     }
 
     // --- what the marker file may say ----------------------------------------
 
+    private const string Full = "ABCD-EFGH-JKLM-NPQR";
+    private const string Plain = "ABCDEFGHJKLMNPQR";
+
     [Fact]
-    public void SixDigitsOpenAWindow()
+    public void AFullCodeOpensAWindow()
     {
-        Assert.Equal("123456", PeerSessions.CodeInFile("123456"));
+        Assert.Equal(Plain, PeerSessions.CodeInFile(Full));
+        Assert.Equal(Plain, PeerSessions.CodeInFile(Plain.ToLowerInvariant()));
     }
 
     [Fact]
     public void TheNewlineEchoAddsIsForgiven()
     {
-        // `echo 123456 > pair-open` is how this will actually be written, every
+        // `echo <code> > pair-open` is how this will actually be written, every
         // time. Refusing the newline would make the documented command fail.
-        Assert.Equal("123456", PeerSessions.CodeInFile("123456\n"));
-        Assert.Equal("123456", PeerSessions.CodeInFile("  123456  \r\n"));
+        Assert.Equal(Plain, PeerSessions.CodeInFile(Full + "\n"));
+        Assert.Equal(Plain, PeerSessions.CodeInFile("  " + Full + "  \r\n"));
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
-    [InlineData("12345")]
-    [InlineData("1234567")]
-    [InlineData("12345a")]
+    [InlineData("123456")]
+    [InlineData("ABCD-EFGH-JKLM-NPQ")]
+    [InlineData("ABCD-EFGH-JKLM-NPQRS")]
+    [InlineData("ABCD-EFGH-JKLM-NPQ0")]
     [InlineData("zsh: command not found")]
-    [InlineData("123 456")]
+    [InlineData("ABCD EFGH JKLM NPQR")]
     public void AnythingElseOpensNothing(string? contents)
     {
         // A file holding a stray shell error or half a line must open no window
