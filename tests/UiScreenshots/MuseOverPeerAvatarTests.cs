@@ -161,6 +161,37 @@ public class MuseOverPeerAvatarTests : IDisposable
         Assert.Null(PeerMuseClips.For(muse, "idle"));
     }
 
+    // Reduced motion is each machine's own setting: this one's keeps the picture still but still follows the
+    // state, showing the first frame of the clip that would play.
+    [AvaloniaFact]
+    public void WithReducedMotionHereTheOrbShowsTheFirstFrameOfTheClipThatWouldPlayAndStillFollowsTheState()
+    {
+        var idle = MusePeerArt.BundleOf(Clip(3))!;
+        var working = MusePeerArt.BundleOf(Clip(6))!;
+        var idleId = MirrorProtocol.AvatarIdOf(idle);
+        var workingId = MirrorProtocol.AvatarIdOf(working);
+        PeerMuseClips.Add(idleId, idle);
+        PeerMuseClips.Add(workingId, working);
+        var muse = new MirrorProtocol.PeerMuse("chat", Clips: new Dictionary<string, string> { ["idle"] = idleId, ["working"] = workingId });
+
+        var still = PeerMuseClips.For(muse, "idle", reduceMotion: true)!;
+        var stillWorking = PeerMuseClips.For(muse, "generating", reduceMotion: true)!;
+
+        Assert.False(still.IsAnimated);
+        Assert.False(stillWorking.IsAnimated);
+        Assert.NotSame(still, stillWorking);                                           // the picture still switches with the state
+        Assert.Same(still, PeerMuseClips.For(muse, "idle", reduceMotion: true));       // and is the same object each scan
+        Assert.Equal(Pixel(PeerMuseClips.For(muse, "idle")!.Frames[0]), Pixel(still.Frames[0]));   // the clip's first frame
+        Assert.True(PeerMuseClips.For(muse, "idle")!.IsAnimated);                      // with motion allowed it moves
+
+        // A clip that is itself a single frame is returned as it is.
+        var one = MusePeerArt.BundleOf(Clip(1))!;
+        var oneId = MirrorProtocol.AvatarIdOf(one);
+        PeerMuseClips.Add(oneId, one);
+        var staticMuse = new MirrorProtocol.PeerMuse("chat", Clips: new Dictionary<string, string> { ["idle"] = oneId });
+        Assert.Same(PeerMuseClips.For(staticMuse, "idle"), PeerMuseClips.For(staticMuse, "idle", reduceMotion: true));
+    }
+
     [AvaloniaFact]
     public void ABundleTheBytesOfWhichAreNotTheIdsIsNeverKeptAndTheOldestClipsAreForgotten()
     {

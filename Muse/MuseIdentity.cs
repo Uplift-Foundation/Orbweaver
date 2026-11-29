@@ -270,6 +270,13 @@ namespace Orbweaver
 
         internal static string Key(string file) => "muse:" + file;
 
+        // Whether the app was in dark mode the last time the UI thread looked. IsDark reads an Avalonia
+        // property, which only the UI thread may touch, and the peer link builds its roster on another one
+        // (CB-521): that read threw "the calling thread cannot access this object" and the roster was never
+        // sent. The UI thread keeps this current (every ForState call, and every theme change) and other
+        // threads read it.
+        internal static volatile bool DarkSnapshot;
+
         private static bool _hooked;
 
         // The clip for a state when there is one decoded and motion is allowed, else the still,
@@ -278,6 +285,7 @@ namespace Orbweaver
         internal static OpenClawAvatars.Avatar? ForState(MuseIdentity? identity, string state)
         {
             Hook();
+            DarkSnapshot = IsDark();
             if (identity == null) return null;
             if (identity.Clips is { } clips && !MotionPolicy.ReduceMotion
                 && Clips.Get(clips, state, IsDark()) is { } clip)
@@ -291,7 +299,12 @@ namespace Orbweaver
         {
             if (_hooked || Application.Current is not { } app) return;
             _hooked = true;
-            app.ActualThemeVariantChanged += (_, _) => MuseSessions.NotifyChanged();
+            DarkSnapshot = app.ActualThemeVariant == ThemeVariant.Dark;
+            app.ActualThemeVariantChanged += (_, _) =>
+            {
+                DarkSnapshot = IsDark();
+                MuseSessions.NotifyChanged();
+            };
         }
 
         internal static string? Pick(string? light, string? dark, bool isDark) =>
@@ -300,9 +313,11 @@ namespace Orbweaver
         // A failed decode is forgotten, not kept, for the reason PaperclipAvatars gives:
         // OpenClawAvatars remembers a null for its key for good. The dark picture
         // falling back to the light one is the one deliberate extra.
-        internal static OpenClawAvatars.Avatar? For(string? light, string? dark)
+        internal static OpenClawAvatars.Avatar? For(string? light, string? dark) => For(light, dark, IsDark());
+
+        internal static OpenClawAvatars.Avatar? For(string? light, string? dark, bool isDark)
         {
-            var picked = Pick(light, dark, IsDark());
+            var picked = Pick(light, dark, isDark);
             if (picked == null) return null;
             var avatar = Decode(picked);
             if (avatar == null && picked != light && !string.IsNullOrEmpty(light)) avatar = Decode(light);

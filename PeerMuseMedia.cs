@@ -57,10 +57,15 @@ namespace Orbweaver
 
         // The far desktop's picture for a state: "still" is the agent's picture, the others its clips.
         // Replaced by tests, which have no Muse gateway to download a clip from.
+        //
+        // Runs on the peer link's thread, never the UI thread, so it must not read anything with thread
+        // affinity: the theme comes from MuseAvatars.DarkSnapshot, which the UI thread keeps current. And it
+        // does not consult this desktop's Reduce Motion setting: reduced motion is each machine's own, so the
+        // clips are offered whatever it is here and the near desktop applies its own when it plays one.
         internal static Func<MuseIdentity?, string, OpenClawAvatars.Avatar?> Source { get; set; } = (identity, state) =>
             identity is null ? null
-            : state == Still ? MuseAvatars.For(identity.ImageFile, identity.DarkImageFile)
-            : identity.Clips is { } clips && !MotionPolicy.ReduceMotion ? MuseAvatars.Clips.Get(clips, state, MuseAvatars.IsDark()) : null;
+            : state == Still ? MuseAvatars.For(identity.ImageFile, identity.DarkImageFile, MuseAvatars.DarkSnapshot)
+            : identity.Clips is { } clips ? MuseAvatars.Clips.Get(clips, state, MuseAvatars.DarkSnapshot) : null;
 
         // What one Avatar encodes to, kept for as long as the Avatar is, so a roster built every ten seconds
         // does not re-encode forty-eight frames each time.
@@ -176,6 +181,7 @@ namespace Orbweaver
                     var old = Order.Dequeue();
                     Bytes.Remove(old);
                     Decoded.Remove(old);
+                    Decoded.Remove(old + "#first");
                 }
             }
         }
@@ -188,12 +194,31 @@ namespace Orbweaver
         // or waiting_for_subagents, the second being the working clip), else working while it generates,
         // else idle. A clip not held yet, or one that will not decode, falls back to idle, then to null (the
         // still the persona carries).
-        internal static OpenClawAvatars.Avatar? For(MirrorProtocol.PeerMuse? muse, string state)
+        //
+        // With reduced motion on THIS machine the picture still follows the state but does not move: the
+        // first frame of the clip that would play (reduced motion is each desktop's own setting, so the far
+        // desktop's does not strip the animation and this one's does not need to hide the face).
+        internal static OpenClawAvatars.Avatar? For(MirrorProtocol.PeerMuse? muse, string state, bool reduceMotion = false)
         {
             if (muse?.Clips is not { Count: > 0 } clips) return null;
             foreach (var want in Wanted(muse, state))
-                if (clips.TryGetValue(want, out var id) && Avatar(id) is { } avatar) return avatar;
+                if (clips.TryGetValue(want, out var id) && Avatar(id) is { } avatar)
+                    return reduceMotion ? FirstFrame(id, avatar) : avatar;
             return null;
+        }
+
+        // The still of a clip, made once so the orb is handed the same object every scan and does not
+        // restart its picture.
+        private static OpenClawAvatars.Avatar FirstFrame(string id, OpenClawAvatars.Avatar clip)
+        {
+            if (!clip.IsAnimated) return clip;
+            lock (Gate)
+            {
+                if (Decoded.TryGetValue(id + "#first", out var held) && held is not null) return held;
+                var first = new OpenClawAvatars.Avatar(new[] { clip.Frames[0] }, new[] { clip.DelaysMs[0] });
+                Decoded[id + "#first"] = first;
+                return first;
+            }
         }
 
         internal static IEnumerable<string> Wanted(MirrorProtocol.PeerMuse muse, string state)
