@@ -208,4 +208,74 @@ public class MuseSettingsGroupTests : IDisposable
         _store.Stored = SignIn(DateTime.UtcNow.AddDays(9));     // changed: rebuild
         tick.Invoke(w, null);
     }
+
+    // ---- the other arm of each `SessionManager.Instance?.` and of the key and status text ----
+
+    private static void SetInstance(SessionManager? m) =>
+        typeof(SessionManager).GetProperty("Instance")!.GetSetMethod(nonPublic: true)!.Invoke(null, [m]);
+
+    private static SessionManager NewManager(string scratch) =>
+        (SessionManager)typeof(SessionManager).GetConstructor(
+            BindingFlags.NonPublic | BindingFlags.Instance, new[] { typeof(string) })!.Invoke(new object[] { scratch });
+
+    [AvaloniaFact]
+    public void Every_handler_works_with_no_session_manager_and_with_one()
+    {
+        var scratch = Path.Combine(Path.GetTempPath(), "cb521-grp-" + Guid.NewGuid());
+        Directory.CreateDirectory(scratch);
+        var before = SessionManager.Instance;
+        try
+        {
+            SetInstance(null);
+            var w = NewWindow();
+            w.OnMuseToggled(true); w.OnMuseToggled(false);
+            w.OnMuseReplyToggled(true);
+            w.OnMuseSideChatsToggled(true);
+            w.OnMuseCronModeChanged(ClusterMode.WithChats);
+            w.OnMuseSignOut();
+
+            SetInstance(NewManager(scratch));
+            w.OnMuseToggled(true); w.OnMuseToggled(false);      // off also clears cached panels
+            w.OnMuseReplyToggled(false);
+            w.OnMuseSideChatsToggled(false);
+            w.OnMuseCronModeChanged(ClusterMode.Hidden);
+            w.OnMuseSignOut();
+        }
+        finally
+        {
+            SetInstance(before);
+            try { Directory.Delete(scratch, true); } catch { }
+        }
+    }
+
+    [AvaloniaFact]
+    public void The_status_text_is_empty_until_the_rows_are_built_and_the_tick_waits_for_them()
+    {
+        var w = NewWindow();                    // disabled: no status row was built
+        Assert.Null(w.MuseStatusText);
+        var tick = typeof(SettingsWindow).GetMethod("TickMuse", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        OrbweaverSettings.MuseEnabled = true;
+        w.MuseRows();
+        Assert.NotNull(w.MuseStatusText);
+        tick.Invoke(w, null);                   // key unchanged: no rebuild
+        OrbweaverSettings.MuseReplyEnabled = true;
+        tick.Invoke(w, null);                   // the reply setting is in the key: rebuild
+    }
+
+    [AvaloniaFact]
+    public void The_key_covers_a_sign_in_with_and_without_an_expiry_and_none_at_all()
+    {
+        OrbweaverSettings.MuseEnabled = true;
+        var w = NewWindow();
+        var tick = typeof(SettingsWindow).GetMethod("TickMuse", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        _store.Stored = null;
+        w.MuseRows();
+        _store.Stored = SignIn(null);           // signed in, expiry unknown: key changes
+        tick.Invoke(w, null);
+        w.MuseRows();
+        _store.Stored = SignIn(DateTime.UtcNow.AddDays(5));   // an expiry appears: key changes
+        tick.Invoke(w, null);
+    }
 }
