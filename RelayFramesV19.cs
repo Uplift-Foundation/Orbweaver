@@ -29,7 +29,7 @@ namespace Orbweaver
         string? DialogTitle,
         TimeSpan? SincePress,
         bool RecordChanged,
-        // CB-512 (frames-v19 AMENDED): the session's transcript ends with the interrupted row, at least a second newer than
+        // CB-512 (frames-v19 AMENDED): the session's transcript ends with the interrupted row, newer than
         // the record's last write (TranscriptInterrupt.Ended). Claude Code fires no hook on an interrupt, so the record can
         // still say `generating` for a turn that is over.
         bool TailInterrupted = false);

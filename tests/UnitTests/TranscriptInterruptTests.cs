@@ -54,12 +54,12 @@ public class TranscriptInterruptTests : IDisposable
     }
 
     [Fact]
-    public void Newer_means_at_least_one_second_newer_and_equal_is_not_newer()
+    public void Newer_means_strictly_newer_and_equal_is_not_newer()
     {
         // The interrupted row in the capture is at 01:15:19.919Z (frames-v19 interrupt.tail).
-        Assert.True(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 18, 919, DateTimeKind.Utc)));    // exactly 1 s newer
+        Assert.True(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 18, 919, DateTimeKind.Utc)));    // 1 s newer
         Assert.True(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 18, DateTimeKind.Utc)));
-        Assert.False(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 18, 920, DateTimeKind.Utc)));   // 0.999 s: not enough
+        Assert.True(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 19, 918, DateTimeKind.Utc)));    // 0.001 s newer still counts
         Assert.False(TranscriptInterrupt.Ended(Real, new DateTime(2026, 11, 29, 1, 15, 19, 919, DateTimeKind.Utc)));   // equal
     }
 
