@@ -451,6 +451,31 @@ public class MuseGatewayTests
     }
 
     [Fact]
+    public async Task A_frame_of_a_kind_this_client_does_not_know_is_skipped_in_a_request_and_a_subscription()
+    {
+        var (gw, far, _) = await Open();
+        await using var _gw = gw;
+
+        var call = gw.RequestAsync(Get("/a"), CancellationToken.None);
+        var (frame, _) = await far.ReadRequestAsync();
+        far.Send(new MuseServiceFrame(frame.StreamId));                 // none of the four kinds
+        far.Send(FarEnd.Response(frame.StreamId, 200, "{\"ok\":true,\"result\":1}", end: true));
+        Assert.Equal(200, (await call.WaitAsync(Wait)).Status);
+
+        using var cts = new CancellationTokenSource(Wait);
+        var records = new List<JsonElement>();
+        var sub = Task.Run(async () =>
+        {
+            await foreach (var r in gw.SubscribeAsync(MuseRoutes.ChatSubscribe(null), cts.Token)) records.Add(r);
+        });
+        var (subFrame, _) = await far.ReadRequestAsync();
+        far.Send(new MuseServiceFrame(subFrame.StreamId));
+        far.Send(FarEnd.Response(subFrame.StreamId, 200, "{\"n\":1}\n", end: true));
+        await sub.WaitAsync(Wait);
+        Assert.Single(records);
+    }
+
+    [Fact]
     public async Task A_request_with_its_own_body_cap_fails_as_soon_as_the_bytes_pass_it()
     {
         var (gw, far, _) = await Open();

@@ -656,6 +656,25 @@ public sealed class MuseSessionsTests : IDisposable
     }
 
     [Fact]
+    public async Task Stopping_the_loop_while_a_step_is_still_connecting_ends_it_cleanly()
+    {
+        var inStep = new TaskCompletionSource();
+        MuseSessions.RuntimeFactory = () => Runtime(() => true, async ct =>
+        {
+            inStep.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);   // a connect that never answers
+            return (null, MuseLinkState.Unreachable);
+        });
+
+        var loop = MuseSessions.Restart();
+        await inStep.Task.WaitAsync(Wait);
+        MuseSessions.Stop();
+
+        await loop.WaitAsync(Wait);
+        Assert.Null(MuseSessions.CurrentGateway);
+    }
+
+    [Fact]
     public async Task Restarting_stops_the_previous_loop_first()
     {
         var first = new FakeGateway();
@@ -731,6 +750,52 @@ public sealed class MuseSessionsTests : IDisposable
         Assert.NotEqual(a, MuseSessions.SignInStamp(new FixedStore(new MuseSignIn(value, Now.AddDays(1), "paste", Now))));
         Assert.NotEqual(a, MuseSessions.SignInStamp(new FixedStore(new MuseSignIn(value, null, "file", Now))));
         Assert.Null(MuseSessions.SignInStamp(new FixedStore(null)));
+    }
+
+    private sealed class LoadOnlyStore(MuseSignIn? signIn) : IMuseCookieStore
+    {
+        public MuseSignIn? Load() => signIn;
+        public MuseSaveOutcome Save(MuseSignIn candidate) => MuseSaveOutcome.Saved;
+        public void Clear() { }
+    }
+
+    [Fact]
+    public void A_store_that_only_implements_Load_gets_HasSignIn_and_Peek_from_it()
+    {
+        IMuseCookieStore some = new LoadOnlyStore(new MuseSignIn("v", Now.AddDays(1), "paste", Now));
+        Assert.True(some.HasSignIn());
+        Assert.Equal(new MuseSignInInfo(Now.AddDays(1), Now, "paste"), some.Peek());
+
+        IMuseCookieStore none = new LoadOnlyStore(null);
+        Assert.False(none.HasSignIn());
+        Assert.Null(none.Peek());
+    }
+
+    [Fact]
+    public async Task A_wait_of_zero_returns_at_once_without_waiting_on_the_nudge()
+    {
+        Assert.False(await MuseSessions.WaitAsync(TimeSpan.Zero, CancellationToken.None));
+    }
+
+    [Fact]
+    public void Rows_that_are_not_objects_are_skipped_or_read_as_empty()
+    {
+        var chats = MuseSessions.ParseChats(J("{\"sessions\":[5,\"x\",null,{\"session_id\":\"a\",\"is_primary\":\"yes\",\"unread_count\":\"3\"}]}"), new MuseLiveState(), Now);
+        var chat = Assert.Single(chats);
+        Assert.Equal((false, 0), (chat.IsPrimary, chat.Unread));   // wrong types read as absent
+
+        var tasks = MuseSessions.ParseTasks(J("{\"schedules\":[7,{\"id\":\"t\",\"cadence\":3}]}"), J("{\"runs\":[9,{\"job_id\":\"t\",\"scheduled_for_utc\":\"soon\"}]}"));
+        Assert.Equal("t", Assert.Single(tasks).Id);
+    }
+
+    [Fact]
+    public void The_signature_covers_tasks_with_and_without_times()
+    {
+        var bare = new MuseTask("t", "T", true, false, "daily", null, null, null, null);
+        var full = bare with { NextRunUtc = Now, LastRunUtc = Now };
+        Assert.NotEqual(
+            MuseSessions.Signature(new MuseSnapshot(MuseLinkState.Connected, "", [], [bare])),
+            MuseSessions.Signature(new MuseSnapshot(MuseLinkState.Connected, "", [], [full])));
     }
 
     [Fact]

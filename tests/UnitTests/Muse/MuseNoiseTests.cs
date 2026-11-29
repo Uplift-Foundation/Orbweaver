@@ -177,4 +177,13 @@ public class MuseNoiseTests
         Assert.Equal(65535, cipher.Encrypt(new byte[MuseNoiseCipher.MaxPlaintextLength]).Length);
         Assert.Throws<ArgumentException>(() => cipher.Encrypt(new byte[MuseNoiseCipher.MaxPlaintextLength + 1]));
     }
+
+    [Fact]
+    public void A_handshake_message_over_65535_bytes_is_refused_when_written()
+    {
+        var initiator = new MuseNoiseHandshake(true, RandomNumberGenerator.GetBytes(32));
+
+        var e = Assert.Throws<InvalidOperationException>(() => initiator.WriteMessage(new byte[70_000]));
+        Assert.Contains("65535", e.Message);
+    }
 }
