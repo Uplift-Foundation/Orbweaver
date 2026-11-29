@@ -21,8 +21,8 @@ public class PeerPairingWithoutAScreenTests
     [Fact]
     public void AWindowIsOpenBeforeItsDeadline()
     {
-        Assert.Equal("123456", PeerLink.StillOpen(
-            "123456", Opened.AddMinutes(5), Opened.AddMinutes(4)));
+        Assert.Equal("ABCDEFGHJKLMNPQR", PeerLink.StillOpen(
+            "ABCDEFGHJKLMNPQR", Opened.AddMinutes(5), Opened.AddMinutes(4)));
     }
 
     [Fact]
@@ -31,13 +31,13 @@ public class PeerPairingWithoutAScreenTests
         // Exactly at, not merely past: a boundary written as `<` and one written
         // as `<=` differ by a whole tick of validity, and only one of them was
         // meant.
-        Assert.Null(PeerLink.StillOpen("123456", Opened.AddMinutes(5), Opened.AddMinutes(5)));
+        Assert.Null(PeerLink.StillOpen("ABCDEFGHJKLMNPQR", Opened.AddMinutes(5), Opened.AddMinutes(5)));
     }
 
     [Fact]
     public void AWindowIsShutAfterItsDeadline()
     {
-        Assert.Null(PeerLink.StillOpen("123456", Opened.AddMinutes(5), Opened.AddHours(3)));
+        Assert.Null(PeerLink.StillOpen("ABCDEFGHJKLMNPQR", Opened.AddMinutes(5), Opened.AddHours(3)));
     }
 
     [Fact]
@@ -84,7 +84,7 @@ public class PeerPairingWithoutAScreenTests
         // instead would open a window with a code nobody can read.
         using var link = Link();
 
-        Assert.Equal("246810", link.OpenForPairing("246810"));
+        Assert.Equal("ABCDEFGHJKLMNPQR", link.OpenForPairing("ABCD-EFGH-JKLM-NPQR"));
     }
 
     // --- what the marker file may say ----------------------------------------

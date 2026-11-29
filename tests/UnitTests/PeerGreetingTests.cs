@@ -31,7 +31,7 @@ public class PeerGreetingTests
     {
         Assert.Equal(
             PeerLink.Greeting.Trusted,
-            PeerLink.Judge(Known(OurPin), OurPin, openCode: "123456", offeredNonce: null));
+            PeerLink.Judge(Known(OurPin), OurPin, openCode: "ABCDEFGHJKLMNPQR", offeredNonce: null));
     }
 
     [Fact]
@@ -39,7 +39,7 @@ public class PeerGreetingTests
     {
         Assert.Equal(
             PeerLink.Greeting.Paired,
-            PeerLink.Judge(null, TheirPin, openCode: "123456", offeredNonce: "n1"));
+            PeerLink.Judge(null, TheirPin, openCode: "ABCDEFGHJKLMNPQR", offeredNonce: "n1"));
     }
 
     [Fact]
@@ -50,7 +50,7 @@ public class PeerGreetingTests
         // recovery. The code is the authority, and a person typed it.
         Assert.Equal(
             PeerLink.Greeting.Paired,
-            PeerLink.Judge(Known(OurPin), TheirPin, openCode: "123456", offeredNonce: "n1"));
+            PeerLink.Judge(Known(OurPin), TheirPin, openCode: "ABCDEFGHJKLMNPQR", offeredNonce: "n1"));
     }
 
     [Fact]
@@ -69,7 +69,7 @@ public class PeerGreetingTests
     {
         Assert.Equal(
             PeerLink.Greeting.Refused,
-            PeerLink.Judge(null, TheirPin, openCode: "123456", offeredNonce: null));
+            PeerLink.Judge(null, TheirPin, openCode: "ABCDEFGHJKLMNPQR", offeredNonce: null));
     }
 
     [Fact]
@@ -91,7 +91,7 @@ public class PeerGreetingTests
         // connections and then pin nothing.
         Assert.Equal(
             PeerLink.Greeting.Refused,
-            PeerLink.Judge(null, pin, openCode: "123456", offeredNonce: "n1"));
+            PeerLink.Judge(null, pin, openCode: "ABCDEFGHJKLMNPQR", offeredNonce: "n1"));
     }
 
     // --- the pairing window --------------------------------------------------
@@ -110,15 +110,16 @@ public class PeerGreetingTests
     }
 
     [Fact]
-    public void OpeningAWindowYieldsASixDigitCode()
+    public void OpeningAWindowYieldsASixteenSymbolCode()
     {
         using var link = Link();
 
         var code = link.OpenForPairing();
 
         Assert.True(link.PairingOpen);
-        Assert.Equal(6, code.Length);
-        Assert.All(code, c => Assert.InRange(c, '0', '9'));
+        Assert.Matches("^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$", code);
+        Assert.All(code.Replace("-", ""), c => Assert.Contains(c, PeerIdentity.CodeAlphabet));
+        Assert.Equal(16, code.Replace("-", "").Length);
     }
 
     [Fact]
