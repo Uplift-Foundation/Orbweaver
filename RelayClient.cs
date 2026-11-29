@@ -39,6 +39,9 @@ namespace Orbweaver
             // A WebSocket connect has no timeout of its own, so one that hangs
             // (a SYN into the void) would stall the loop with nothing logged.
             internal TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(20);
+            // CB-336: how long a finished connection waits for its writer and
+            // pinger to wind down before moving on.
+            internal TimeSpan WinddownTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
             // On in every real build. Off only for tools/relay-probe's burst
             // test of the relay's own limiter (--no-pacer).
