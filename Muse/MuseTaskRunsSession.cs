@@ -10,7 +10,7 @@ namespace Orbweaver
     // The panel for a Muse task orb (CB-521): read-only, the last 20 runs of that
     // task from /tasks/runs as one turn each. There is nothing to type into a
     // schedule, so the composer is hidden and the hint says why.
-    internal sealed class MuseTaskRunsSession : IRemoteChatSession, IRemoteChatReadOnly, IRemoteChatPanelLifetime
+    internal sealed class MuseTaskRunsSession : IRemoteChatSession, IRemoteChatReadOnly, IRemoteChatComposer, IRemoteChatPanelLifetime
     {
         internal const int RunLimit = 20;
 
@@ -39,6 +39,7 @@ namespace Orbweaver
         public IReadOnlyList<ChatTurn> History => _history;
         public bool IsReadOnly => true;
         public string? ReplyUrl => null;
+        public string ComposerHint => "A scheduled task has nothing to reply to. This shows its recent runs.";
 
         public event Action<ChatTurn>? TurnAdded { add { } remove { } }
         public event Action<ChatTurn>? TurnUpdated { add { } remove { } }

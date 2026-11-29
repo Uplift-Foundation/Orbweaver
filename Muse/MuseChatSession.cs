@@ -18,7 +18,7 @@ namespace Orbweaver
     // Only what v1 does is implemented, and the rest is absent rather than
     // stubbed: no image attach, no interrupt, no slash commands, no approvals.
     internal sealed class MuseChatSession :
-        IRemoteChatSession, IRemoteChatBacklog, IRemoteChatReadOnly, IRemoteChatPanelLifetime
+        IRemoteChatSession, IRemoteChatBacklog, IRemoteChatReadOnly, IRemoteChatComposer, IRemoteChatPanelLifetime
     {
         internal const long MediaCapBytes = 20L * 1024 * 1024;
         internal const int PageSize = 50;
@@ -78,6 +78,11 @@ namespace Orbweaver
         public bool HasMore => _hasMore;
         public bool IsReadOnly => !_replyEnabled();
         public string? ReplyUrl => null;
+
+        // Said in place of the box when replying is off, so the panel does not look truncated.
+        public string ComposerHint => IsReadOnly
+            ? "Replying from Orbweaver is off. Turn it on in Settings, or reply in the Muse app."
+            : $"Message {DisplayName}.";
 
         // Pushed by the owner when museReplyEnabled flips under an open panel.
         internal void ReplySettingChanged()

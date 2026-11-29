@@ -384,7 +384,11 @@ namespace Orbweaver
                 ? CloudTipDetail(status.StatusDetail, status.RecentAction)
                 : status.Source == SessionSource.Paperclip
                     ? PaperclipOrb.TipBody(WithPaperclipNote(status.HoverLines), status.FoldedCount, status.FoldedNames)
-                    : string.IsNullOrEmpty(status.Cwd) ? null : status.Cwd;
+                    // CB-521: a Muse orb has no folder; what it says is MuseScan's hover lines
+                    // (why it is dimmed, when a task runs next), one per line, or nothing.
+                    : status.Source == SessionSource.Muse
+                        ? (status.HoverLines.Count == 0 ? null : string.Join("\n", status.HoverLines))
+                        : string.IsNullOrEmpty(status.Cwd) ? null : status.Cwd;
 
             // UpdateFrom runs on every session poll, but SetTip always builds
             // a fresh Border. Doing that while the pointer is resting on the
