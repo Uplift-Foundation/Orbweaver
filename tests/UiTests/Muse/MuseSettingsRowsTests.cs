@@ -100,11 +100,11 @@ public class MuseSettingsRowsTests : IDisposable
 
     private static void Enter(TextBox b, string text) => b.Text = text;
 
-    // Visibility lives on the top-level row that holds the control, not on the control.
+    // The paste box is shown when it and every panel around it are.
     private static bool PasteRowVisible(Control[] rows)
     {
         var box = Named<TextBox>(rows, SettingsWindow.MusePasteName);
-        return rows.Single(r => r == box || r.GetLogicalDescendants().Contains(box)).IsVisible;
+        return box.IsVisible && box.GetLogicalAncestors().OfType<Control>().All(c => c.IsVisible);
     }
 
     private static Control[] Rows(SettingsWindow w) => w.MuseSignInRows();

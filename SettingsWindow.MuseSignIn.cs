@@ -130,24 +130,28 @@ namespace Orbweaver
             return rows.ToArray();
         }
 
+        // One row holds the whole disclosure. The rows of a card are shown and hidden by
+        // the settings filter every time the window builds (it sets IsVisible on each),
+        // so hiding rows of our own would be undone at once; an inner panel is not touched.
         private IEnumerable<Control> MuseOtherWaysRows(MuseSignInController c)
         {
+            var title = new TextBlock { FontSize = 12, Opacity = 0.85 };
+            void Label(bool open) => title.Text = (open ? "\u25BE " : "\u25B8 ") + MuseOtherWaysName;
+            Label(_museOtherOpen);
             var header = new Avalonia.Controls.Primitives.ToggleButton
             {
                 Classes = { "settings-disclosure" },
                 Cursor = new Cursor(StandardCursorType.Hand),
                 HorizontalContentAlignment = HorizontalAlignment.Left,
-                Margin = new Thickness(14, 4, 0, 4),
                 IsChecked = _museOtherOpen,
-                Content = new TextBlock { Text = MuseOtherWaysName, FontSize = 12, Opacity = 0.85 },
+                Content = title,
             };
             AutomationProperties.SetName(header, MuseOtherWaysName);
-            yield return header;
 
             var paste = new TextBox
             {
                 Text = _musePaste, Watermark = "hatch_sess value, cookie line, or cookies.txt contents",
-                Width = 240, AcceptsReturn = false, IsEnabled = !c.Busy,
+                HorizontalAlignment = HorizontalAlignment.Stretch, IsEnabled = !c.Busy,
             };
             AutomationProperties.SetName(paste, MusePasteName);
             paste.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) _musePaste = paste.Text ?? ""; };
@@ -158,15 +162,25 @@ namespace Orbweaver
             file.IsEnabled = !c.Busy;
             file.Click += (_, _) => _ = OnMuseImportFileAsync(file);
 
-            var help = NoteRow(Note(MuseCookieSources.PasteHint));
-            var pasteRow = Row("Paste", paste);
-            var importRow = Row("", importPaste);
-            var fileRow = Row("File", file);
-            var hidden = new[] { help, pasteRow, importRow, fileRow };
-            void Sync() { foreach (var r in hidden) r.IsVisible = header.IsChecked == true; }
-            Sync();
-            header.Click += (_, _) => { _museOtherOpen = header.IsChecked == true; Sync(); };
-            foreach (var r in hidden) yield return r;
+            var inner = new StackPanel
+            {
+                Spacing = 8,
+                Margin = new Thickness(0, 8, 0, 0),
+                IsVisible = _museOtherOpen,
+                Children =
+                {
+                    Note(MuseCookieSources.PasteHint),
+                    paste,
+                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { importPaste, file } },
+                },
+            };
+            header.Click += (_, _) =>
+            {
+                _museOtherOpen = header.IsChecked == true;
+                inner.IsVisible = _museOtherOpen;
+                Label(_museOtherOpen);
+            };
+            yield return NoteRow(new StackPanel { Children = { header, inner } });
         }
 
         internal async Task OnMuseSendCodeAsync()
