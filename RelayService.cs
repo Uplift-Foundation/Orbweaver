@@ -370,7 +370,17 @@ namespace Orbweaver
         // desk, asked afresh each time the frame is built (no watcher), so installing or removing the skill flips
         // the name within a scan.
         internal static string CapsFrame() =>
-            BrowseFrames.CapsFor(PaperclipChatAvailable, interrupt: true, usageRefresh: true, profileGen: ProfileGenInstalled);
+            BrowseFrames.CapsFor(PaperclipChatAvailable, interrupt: true, usageRefresh: true, profileGen: ProfileGenInstalled,
+                museChat: MuseChatAvailable, museSend: MuseSendAvailable);
+
+        // CB-521 round 2 (frames-v21): `muse_chat` is this desk answering a watch on a Muse row with real windows right
+        // now (the same condition the relay's host serves under), and `muse_send` is that and the desk's one send
+        // gate. One call each, so the hint and the gate cannot disagree. Replaceable so a test does not depend on the
+        // machine's Muse settings.
+        internal static Func<bool> MuseChatAvailableSource { get; set; } = () => MuseRemoteThreads.Live.Available;
+        internal static Func<bool> MuseSendEnabledSource { get; set; } = () => MuseRemoteThreads.Live.SendEnabled;
+        internal static bool MuseChatAvailable => MuseChatAvailableSource();
+        internal static bool MuseSendAvailable => MuseChatAvailable && MuseSendEnabledSource();
 
         // Whether this desk names `profile_gen`. Replaceable, as PaperclipChatAvailableSource is, so a test does
         // not depend on whether the machine it runs on happens to have the skill.

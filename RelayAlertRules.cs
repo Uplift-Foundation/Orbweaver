@@ -16,7 +16,7 @@ internal enum DoneAlerts { All, Leads, Off }
 // PaperclipPersonas (CB-447, frames-v18 prefs): whether this phone draws a Paperclip row's persona; PaperclipUnreachable:
 // whether it words the paperclip_unreachable answer refusal. Both off until the phone says true, for BrokeAlerts' reason.
 internal readonly record struct AlertPrefs(DoneAlerts DoneAlerts, bool AmberMembers, bool BrokeAlerts = false,
-    bool PaperclipPersonas = false, bool PaperclipUnreachable = false)
+    bool PaperclipPersonas = false, bool PaperclipUnreachable = false, bool MuseRows = false)
 {
     // What a phone gets before it has ever sent prefs: today's behaviour.
     internal static readonly AlertPrefs Default = new(DoneAlerts.All, AmberMembers: true);
@@ -31,7 +31,10 @@ internal readonly record struct AlertPrefs(DoneAlerts DoneAlerts, bool AmberMemb
         var broke = body.TryGetProperty("broke_alerts", out var b) && b.ValueKind == JsonValueKind.True;
         var personas = body.TryGetProperty("paperclip_personas", out var pp) && pp.ValueKind == JsonValueKind.True;
         var unreachable = body.TryGetProperty("paperclip_unreachable", out var pu) && pu.ValueKind == JsonValueKind.True;
-        return new AlertPrefs(known, amber, broke, personas, unreachable);
+        // CB-521 (frames-v21): whether this phone is sent Muse rows at all. Off until the phone says true, so a shipped
+        // build, which never sends the key, never receives a row it cannot decode.
+        var museRows = body.TryGetProperty("muse_rows", out var mr) && mr.ValueKind == JsonValueKind.True;
+        return new AlertPrefs(known, amber, broke, personas, unreachable, museRows);
     }
 
     private static DoneAlerts? Mode(string? name) => name switch
@@ -54,9 +57,9 @@ internal readonly record struct AlertPrefs(DoneAlerts DoneAlerts, bool AmberMemb
     };
 
     internal static AlertPrefs? FromStored(string? doneAlerts, bool? amberMembers, bool? brokeAlerts = null,
-        bool? paperclipPersonas = null, bool? paperclipUnreachable = null) =>
+        bool? paperclipPersonas = null, bool? paperclipUnreachable = null, bool? museRows = null) =>
         Mode(doneAlerts) is { } known
-            ? new AlertPrefs(known, amberMembers ?? true, brokeAlerts ?? false, paperclipPersonas ?? false, paperclipUnreachable ?? false)
+            ? new AlertPrefs(known, amberMembers ?? true, brokeAlerts ?? false, paperclipPersonas ?? false, paperclipUnreachable ?? false, museRows ?? false)
             : null;
 }
 

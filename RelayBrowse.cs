@@ -574,9 +574,17 @@ namespace Orbweaver
         //
         // CB-506 (frames-v20): `profile_gen` while the profile-gen skill is installed here, sorted in after
         // "paperclip_chat" and before SessionFrames.Cap. Without it the frame is frames-v19's bytes exactly.
-        internal static string CapsFor(bool paperclipChat, bool interrupt = false, bool usageRefresh = false, bool profileGen = false)
+        // CB-521 round 2 (frames-v21): `muse_chat` while this desk can serve a Muse chat now, and `muse_send` while it can
+        // and the desk's one send gate is on. Both are a hint for the phone's UI; the desk is still the gate at the
+        // moment of the send. Without either the frame is frames-v20's bytes exactly.
+        internal const string MuseChatCap = "muse_chat", MuseSendCap = "muse_send";
+
+        internal static string CapsFor(bool paperclipChat, bool interrupt = false, bool usageRefresh = false, bool profileGen = false,
+            bool museChat = false, bool museSend = false)
         {
             var names = new List<string> { "list_dir" };
+            if (museChat) names.Add(MuseChatCap);
+            if (museChat && museSend) names.Add(MuseSendCap);
             if (paperclipChat) names.Add(PaperclipChatCap);
             if (interrupt) names.Add(InterruptFrames.Cap);
             if (usageRefresh) names.Add(RefreshFrames.Cap);

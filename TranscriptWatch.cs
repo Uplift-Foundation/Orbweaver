@@ -62,11 +62,14 @@ namespace Orbweaver
         // a scalar boundary of at most 7,997 bytes, plus U+2026 (3 bytes).
         // Bytes, not chars: C# counts UTF-16 units and Swift grapheme
         // clusters, and the two disagree on exactly the text that matters.
-        internal static (string Text, bool Cut) CutText(string text)
+        internal static (string Text, bool Cut) CutText(string text) => CutText(text, MaxLineBytes);
+
+        // The same cut at another limit, which is how a Muse row's `detail` is held to 200 bytes (frames-v21).
+        internal static (string Text, bool Cut) CutText(string text, int maxBytes)
         {
             var bytes = Encoding.UTF8.GetBytes(text);
-            if (bytes.Length <= MaxLineBytes) return (text, false);
-            var keep = MaxLineBytes - Encoding.UTF8.GetByteCount(Ellipsis);
+            if (bytes.Length <= maxBytes) return (text, false);
+            var keep = maxBytes - Encoding.UTF8.GetByteCount(Ellipsis);
             // Back to a scalar boundary. A .NET string encodes to valid UTF-8,
             // so at most three continuation bytes precede a lead byte; no floor
             // is needed below 7,997.
