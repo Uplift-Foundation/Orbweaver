@@ -31,7 +31,7 @@ Their pictures live in `.profiles-assets/`, which is not checked in.
 
 **The pilot carried one ticket through on 2026-11-24.** CB-343: claimed 17:33Z, PR #365 opened by the App, QA's review with a broken-on-purpose control, merged by the App at 18:20Z as `9515045`, ticket moved to Done, warden audit clean. That took 47 minutes, one fix round and five agent runs.
 
-**It runs around the clock, on Warren's word.** Since 18:25Z the routine fires every 30 minutes, every day. The run caps are 120 for the lead and 48 for each of the others, and the warden's `max_runs_per_day` is 300. The other warden brakes are unchanged, including the pause after two releases in a row. A paused org stays paused until a person, or the lead of a session working on it, resumes it.
+**It runs around the clock, on Warren's word.** Since 18:25Z the routine fires every 30 minutes, every day. The run caps are 120 for the lead and 48 for each of the others, and the warden's `max_runs_per_day` is 300. The other warden brakes are unchanged, including the pause after two released tickets in a row. A paused org stays paused until a person, or the lead of a session working on it, resumes it, except a pause made by the release brake alone, which the warden always lifts itself after 60 minutes (CB-484, see `host/README.md`).
 
 **The App's lane, measured with its own installation token:**
 
@@ -110,13 +110,13 @@ lead actually making that PATCH has not been run.
 
 ## The brakes (plan section 6)
 
-Two tickets per run; routine `coalesce_if_active`; `maxConcurrentRuns: 1`,
+Routine `coalesce_if_active`; `maxConcurrentRuns: 1`,
 `timeoutSec: 3600` and `maxDailyRuns` (120 for the lead, 48 for each other
 agent, since the org runs around the clock on Warren's word of 2026-11-24; they
 bound a runaway, they are not a throttle. One ticket, CB-343, took three lead
 runs, one engineer run and one QA run. The lead started at 3, which cannot
-finish one ticket; it defers wakes rather than dropping them, see the table above) per agent; two fix rounds and ninety minutes per ticket,
-then release. The warden (host side, not in this package) pauses the company on
+finish one ticket; it defers wakes rather than dropping them, see the table above) per agent; and the per-run and per-ticket limits in the
+skill's **Limits**, the one place they are stated. The warden (host side, not in this package) pauses the company on
 the conditions in plan section 6. `budgetMonthlyCents` is set but is not a
 brake: on a subscription connection spend reads 0.
 
@@ -157,7 +157,8 @@ Then, none of which a package can carry:
 2. **Sandbox profile.** Re-render `paperclip/triage-org/host/paperclip-service.sb.template`
    (the command is in the triage README) so the profile gains the deny for
    `/private/tmp/ow-install.lock`, then restart the service through its launchd
-   job. The org never installs, so it never takes that lock.
+   job. The org never takes that lock itself: the machines runner (`host/README.md`)
+   does, on the org's request.
 3. **AI connection** bound to each of the four agents, as for the triage org.
    **Bind each agent explicitly.** Starting the sign-in with `allAgents: true`
    did not bind agents that were still `verifying`. Verification then passed
@@ -178,6 +179,91 @@ Then, none of which a package can carry:
    `PATCH /api/agents/<id>` `{"adapterConfig": {"provider": "acpx", "acpxAgent": "claude"}}`
    (a merge; it keeps the env bindings), then `POST /api/agents/<id>/lifecycle/retry`.
    All four reached `ready` within a minute.
+3a. **Pool the Claude subscriptions (CB-468).** Connect every subscription
+   the org may use. Each one is a separate sign-in, and only one sign-in can be
+   pending at a time. Then route agents through pools instead of pinning each
+   to one account:
+   - **Usage comes from the host.** Paperclip's own usage-aware mode can't see
+     these accounts: its Claude sign-in (`claude setup-token`) grants
+     `user:inference` only, and the usage API answers 403 to that (all four
+     accounts measured `permission_denied`). `host/pool_usage.py` asks each
+     account's own Claude Code login instead, the same `get_usage` request
+     Orbweaver's account orbs use, and writes
+     `~/.paperclip/instances/default/pool-usage.json`. Map each connection to
+     its login in `~/.config/orbweaver-bugfix/pool-accounts.json`
+     (`configDir: null` is the default login), then install
+     `host/launchd/org.uplift.orbweaver-bugfix-pool-usage.plist`, which runs
+     every five minutes. Match logins to connections by the account's
+     organization in each `.claude.json`, not by the folder name.
+   - **The router is our plugin.** Paperclip ships no router. Copy
+     `host/pool-router/` to `~/.paperclip/plugins-local/orbweaver-pool-router/`,
+     which is inside the sandbox where the service can read it. Link
+     `node_modules/@paperclipai/plugin-sdk` there to
+     `~/.paperclip/cli/current/node_modules/@paperclipai/plugin-sdk`. Then
+     `PATCH /api/instance/settings/experimental {"enableAiConnectionRouters": true}`
+     and `POST /api/plugins/install {"packageName": "<that folder>", "isLocalPath": true}`.
+     It should report `ready`.
+   - **Two pools, one per model**, because a member's profile carries the
+     model: `POST /api/companies/<id>/ai-connection-pools` with
+     `pluginKey: "orbweaver.pool-router"`, `mode: "usage_aware"`,
+     `thresholdPercent: 90` and one member per account, each with
+     `profile: {provider: "acpx", acpxAgent: "claude", model}`. Bind each agent
+     with `runtimeConfig.aiConnection = {mode: "router", connectionId: <pool id>}`.
+   - **Grant every pooled connection to the whole company**:
+     `PUT /api/tool-connections/<id>/installs {"installs": [{"targetType": "company", "targetId": <company id>}]}`.
+     Paperclip offers the router only the members that this agent may use. The
+     first pooled run (04:30Z, 2026-11-25) offered the lead just two of the four
+     accounts, because the other two had been granted to one agent each back
+     when agents were pinned by hand. The router correctly skipped the one at
+     100% and took the only other one, at 80%, while two accounts under 20%
+     were never offered.
+   - **What it does.** For each new task the router skips any account at or
+     over 90% on its 5-hour or weekly window (or a model-scoped window for its
+     own model). It picks the least loaded of the rest, and accounts within ten
+     points of each other take turns. Paperclip pins the task to that account,
+     so a session never switches accounts mid-task. A pinned task keeps its
+     account until a window is actually reached. When every account is over,
+     the task waits for the earliest reset. **A pinned task never leaves its
+     account** (CB-469): Paperclip offers the router only the pin, and a
+     session reset does not remove it. When the pin's account is full and
+     another has room, the warden closes the task (`close_pinned` in
+     `host/README.md`), and the lead re-creates a child or the next routine
+     fire starts fresh. A reading over 30 minutes old
+     counts as unknown: that account ranks last but stays usable.
+   - **The triage company has the same four accounts, in one pool (CB-469).**
+     On 2026-11-25 all four triage agents were still bound straight to one
+     subscription. When it hit its weekly limit, the 17:00Z triage run failed
+     in 10 s ("ACP agent reported a terminal limit failure") and no ticket was
+     triaged until a person stepped in. The triage company now has its own
+     connection for each of the four subscriptions, and one pool, "Claude
+     Sonnet pool": `usage_aware`, 90%, `orbweaver.pool-router`, four members,
+     each `claude-sonnet-5-5`. Each connection is granted to the whole company,
+     and all four agents (Jennifer Voss, Nadia Okafor, Juno Abernathy, Ines
+     Carvalho) are bound to the pool with `mode: "router"`. It has one pool, not
+     two, because every triage agent runs Sonnet. `pool-accounts.json` lists the
+     four triage connections beside the bug-fix company's, so `pool_usage.py`
+     publishes eight readings, two per account, and the same plugin routes
+     both companies. Read back from the live instance on 2026-11-27. The manual
+     triage run at 17:07Z on 2026-11-25 (35 runs, all succeeded) is the
+     measured fix; the 17:00Z single-account run is the failing control.
+   - **A new company gets the same in four steps.** (1) **A connection per
+     subscription, in that company.** Paperclip cannot share a connection
+     between companies, so each needs its own. The normal way is one browser
+     sign-in per subscription (Connectors, Anthropic, Connect). The triage
+     company's three missing ones were instead created from a node script
+     through Paperclip's own `aiConnectionService.save`, reusing the sign-ins
+     the bug-fix company already stored, with no token printed or written to a
+     file. (2) **Grant each one to the whole company**, as above. (3) **One
+     pool per model the company's agents use**, with the same `POST` as above,
+     and bind every agent to it. (4) **Add each new connection to
+     `~/.config/orbweaver-bugfix/pool-accounts.json`** with the same
+     `configDir` as that subscription's existing entry. Without it the router
+     has no reading for the account, which then ranks last but stays usable.
+     Check the result with the pool listing
+     (`GET /api/companies/<id>/ai-connection-pools`) and the agent listing:
+     every agent should show `aiConnection.mode` `router`, and
+     `pool-usage.json` should gain a fresh `ok` entry per new connection within
+     five minutes.
 4. **Jira, block first.** Add a tool policy of type `block` naming
    `addCommentToJiraIssue` and `transitionJiraIssue` and the three non-lead
    agents, at a priority ahead of the others. Only then finish the connector
@@ -219,18 +305,117 @@ Then, none of which a package can carry:
    A deliberate GH013 like that is a warden pause trigger, so add the run's id to
    `scanned_runs` in the warden's `state.json` before its next tick. A run reads
    the token once, when it starts, which is why the warden mints every ten
-   minutes.
+   minutes, paused or not, and writes each token to a `bugfix-tokens/`
+   folder beside the spool as well (CB-489, below).
+
+   **Make a bare `gh` or `git` work too (CB-478).** A fresh session sometimes
+   skips the prefix and reads "gh auth login" as broken access (QAF-50,
+   QAF-85, QAF-121, 2026-11-25). `host/shims/gh` and `host/shims/git` are stand-ins
+   that do what the prefix does, only when `BUGFIX_GH_TOKEN` is set: `gh` sets
+   `GH_TOKEN` when it is empty, `git` also sets the `gh auth git-credential`
+   helper and the bot author when `GIT_CONFIG_PARAMETERS` is empty. Each runs
+   the next real binary on `PATH`, never prints the token and never touches
+   `BUGFIX_GH_WORKFLOW_TOKEN`. The skill's prefix stays and still wins. A
+   person installs them, after merge, like the `ps` stand-in in the triage
+   README: `cp host/shims/gh host/shims/git ~/.paperclip/tools/bin/` (that folder
+   is already first on the service's `PATH`), then restart the service so runs
+   inherit it. Tested by `tools/test-bugfix-gh-wrapper.py`.
+
+   **A run's token never expires under it (CB-489).** QAF-190 and QAF-209
+   (2026-11-26/27) blocked on 401 at their first `gh` call: the warden did not
+   mint while the org was paused (13 hours and 71 minutes without a mint), and
+   on a resume it restarted the stopped work a second before it minted, so the
+   woken run copied a dead token into `BUGFIX_GH_TOKEN`. A retry read the same
+   copy. Now the warden mints on every interval whether paused or not, mints
+   before a resume restarts anything, and writes the everyday token to
+   `bugfix-tokens/gh-token` beside the spool (never in
+   it: agents write there; 0600, folder 0700, renamed into place) before it
+   rotates the secret. The shims look in `$BUGFIX_TOKEN_DIR`, else that sibling
+   of `$BUGFIX_SPOOL`, so no agent environment changes. The stand-ins, through
+   `host/shims/bugfix-token.bash`, read that file at every call and use it
+   whenever `GH_TOKEN` is empty or is the everyday start-of-run copy, so
+   the skill's prefix gets the current token too; a token a caller chose is
+   left alone. stdout streams as it comes (a `gh run watch` must
+   not look hung). A 401 is retried once, with the newer token, only when the
+   file has moved on since the call began and the attempt wrote nothing to
+   stdout, since output already delivered cannot be taken back; so a `gh api`
+   401, whose body goes to stdout, is left to the skill's "run it once more". The workflow
+   token gets no file: every run is the same user under the same sandbox
+   profile, so a file would hand it to the lead, which CB-486 keeps it from.
+   An engineer's workflow push uses its start-of-run copy, which has at least
+   45 minutes left at start because a resume now mints first; a 401 on one
+   asks for another round. Without `bugfix-token.bash` beside them the two
+   stand-ins behave as CB-478's did.
+
+   Deploy, on the mini, from the merged `develop` (CB-478's install was never
+   run, so check it):
+
+   ```bash
+   # 1. the warden: update its detached develop checkout (it mints and writes the files)
+   # 2. the stand-ins, all three
+   install -m 0755 host/shims/gh host/shims/git ~/.paperclip/tools/bin/
+   install -m 0644 host/shims/bugfix-token.bash ~/.paperclip/tools/bin/
+   # CB-494: how agents ask the remote runner to build and test on the Air
+   install -m 0755 host/shims/ow-remote ~/.paperclip/tools/bin/
+   # 3. restart the service so new runs inherit the PATH (bootout, then bootstrap)
+   # check: each prints "same"; the folder is 0700 and both files 0600 after the next tick
+   for f in gh git bugfix-token.bash ow-remote; do cmp -s host/shims/$f ~/.paperclip/tools/bin/$f && echo "$f same" || echo "$f DIFFERS"; done
+   stat -f '%Sp %N' ~/.paperclip/instances/default/companies/*/bugfix-tokens ~/.paperclip/instances/default/companies/*/bugfix-tokens/*
+   ```
+
+   **One heavy `dotnet` at a time (CB-494).** The mini is the always-on
+   gateway host, and passes building and testing side by side starved it.
+   `host/shims/dotnet` lets one heavy command run at a time for everything the
+   service runs, under `nice -n 10`, with `lockf -k` on
+   `~/.paperclip/instances/default/heavy-dotnet.lock`, found from where the shim
+is installed, never from `$HOME`: every agent run has its own `HOME`, so a
+lock under it serialised nothing (found live, CB-494). A second one **waits**;
+   nothing is refused. Heavy means a verb of `test`, `build`, `run`,
+   `publish`, `pack`, `msbuild`, `restore`, `vstest`, `clean`, `format` or
+   `watch`, or a `.cs`, `.csproj`, `.sln` or `.slnx` argument, found as the
+   first argument that is not an option or an option's value
+   (`dotnet --roll-forward Major test` locks). Everything else (`--version`,
+   `--info`, `nuget locals`, `tool list`) passes straight through. A command
+   holding the lock exports `BUGFIX_HEAVY_LOCK_HELD`, so a nested `dotnet`
+   it starts passes through rather than waiting on itself. **Any process can
+   set that variable and skip the queue**; that is an accepted limit, since
+   this is a cap on load, not a security boundary. Without `/usr/bin/lockf` it
+   prints one line to stderr and runs unlocked. Exit status and output are the
+   real command's, streamed. The remote runner replaces it as the way builds
+   run; this stays as the backstop. Tested by
+   `tools/test-bugfix-dotnet-wrapper.py`, with a fake dotnet.
+
+   ```bash
+   # under the lock: waits for any heavy dotnet, old copy or new, then swaps
+   /usr/bin/lockf -k ~/.paperclip/instances/default/heavy-dotnet.lock install -m 0755 host/shims/dotnet ~/.paperclip/tools/bin/dotnet
+   # check: prints "same", and a light call answers at once
+   cmp -s host/shims/dotnet ~/.paperclip/tools/bin/dotnet && echo "dotnet same" || echo "dotnet DIFFERS"
+   ~/.paperclip/tools/bin/dotnet --version
+   ```
+   Install it under the lock, as above, every time. It waits for whatever heavy
+   command is running, from the old copy or the new, and swaps with none
+   running, so no build started under one copy makes a nested call into the
+   other (the interim copy exported a different held variable, so such a call
+   would wait on itself). That folder is already first on the service's `PATH`, so replacing the file
+   needs no restart; a command already running keeps the copy it started with.
+   `host/check_host.py` prints a `PROBLEM:` line for any of the stand-ins (`gh`, `git`, `bugfix-token.bash`, `dotnet`, `ow-remote`)
+   that is missing from that folder or differs from the repo's copy. `dotnet
+   add package` and `dotnet new` stay light although both can restore; the
+   shim's header says why.
 6. **Build environment.** In each engineer's environment set
    `NUGET_PACKAGES` to a folder inside the org's own Paperclip directory (the
    restore cache was 2.2 GB), `BUGFIX_BUILD_LOCK` to a path in that folder
-   for the one-build-at-a-time lock, and `BUGFIX_SPOOL` to the warden's
+   (no instruction reads it since CB-494 moved builds to the remote runner and
+   `host/shims/dotnet` queues any local one; harmless to leave), and `BUGFIX_SPOOL` to the warden's
    `spool` folder from `warden.json`, which is where the skill tells an engineer
    to write a stress request. Give `BUGFIX_SPOOL` to the lead and QA as well: the
    pilot's lead read its absence in its own environment as "stress runs are
    unavailable" and skipped every flaky-test ticket for that reason
    (2026-11-24). Without `BUGFIX_SPOOL` a flaky-test fix has no
    way to get its 30-run proof, because the warden reads requests only from
-   the spool. Both are absolute paths, so the package
+   the spool. The lead needs it too for every PR that changes a workflow
+   file: its token is told BLOCKED on one, so it asks the warden to merge with
+   a `merge_workflow_pr` request (CB-486, `host/README.md`). Both are absolute paths, so the package
    cannot carry them. The package sets `AVALONIA_TELEMETRY_OPTOUT=1`,
    `DOTNET_CLI_TELEMETRY_OPTOUT=1` and `DOTNET_NOLOGO=1` itself.
 7. **Project workspace.** Import creates the project "Orbweaver develop" with a
@@ -255,10 +440,101 @@ Then, none of which a package can carry:
    all four on 2026-11-24. The MacBook's Orbweaver fetched the new pictures on
    its next roster poll.
 
+## One worktree per pass (CB-482)
+
+The routine's title is `Fix open CB bugs {{timestamp}}`, not a fixed string.
+`{{timestamp}}` is one of Paperclip's two built-in routine variables (`date`
+and `timestamp`; `timestamp` renders like "November 26, 2026 at 5:00 AM UTC").
+The project's `branchTemplate` is `bugfix/pc-{{slug}}`, and the slug is the issue
+title, so a fixed title gave every pass the same branch and the same worktree,
+`bugfix/pc-fix-open-cb-bugs`. Each pass still got its own execution-workspace
+record, all pointing at that one path.
+
+**That shared path was deleted under running passes.** Paperclip's terminal
+workspace reaper runs `git worktree remove --force` on a closed issue's
+workspace once its issue tree is terminal, its branch counts as delivered (a
+pass branch never gets a commit, so it always does) and a cooldown has passed
+(`workspaceReaperCooldownDays`, default 1). It checks only the record it is
+cleaning, never whether another live record uses the same path. The removals
+were read back from each workspace's `workspace-operations` and match the pass
+that closed 24 hours earlier to within 3 s: QAF-56 closed 2026-11-25T05:01:42Z
+and the path went at 2026-11-26T05:01:45Z, under QAF-154's run; the same shape
+broke QAF-110 (21:30Z) and QAF-114 (22:00Z) on 2026-11-25. The run fails at
+finalize, after the agent's work is done, with `workspace_validation_failed`, and
+Paperclip moves the pass to `blocked`. A later run on the same issue re-creates
+the worktree (`git worktree add`) and carries on: QAF-110 and QAF-114 both did.
+Every new pass also ran `git reset --hard` in that shared checkout during
+preparation, under any pass still running there.
+
+A per-fire title gives each pass its own branch and worktree. Built-in
+variables are not routine variables, so they stay out of the dispatch
+fingerprint and coalescing is unchanged. The cost is one fresh worktree per pass
+(source only, the lead does not build), each reaped a day after its pass closes.
+The reaper's missing same-path check is Paperclip's own defect; the engineers'
+deliberate branch reuse across fix rounds is only safe because their branches
+are reaped only after the PR merges.
+
 ## What the org does not do
 
-Install on any of the three machines (so its PR bodies say `Installed on: none`
-and list what an install would have shown under `## Not verified`); touch the
-mobile repository; fix a bug that needs a real captured prompt, a real Windows
-timing or any observation on an installed app; fix a security ticket; edit a
-workflow file; tag or release; push to `develop` or `main`.
+Install on any of the three machines itself (it asks the machines runner, which
+holds the keys and the lock; a PR that needed no machine says `Installed on: none`
+and why); edit a workflow file in Orbweaver-Mobile, or add or remove an
+environment, secret, permission, trigger or runner line in any workflow (such a
+ticket is put back for a person, counted as "Needs a protected workflow line");
+bump the mobile build number, upload to TestFlight or deploy the relay; tag or
+release; push to `develop` or `main` in either repository. Security bugs are fixed like any other, with write-ups
+that describe the class of flaw and the fix, never an exploit. A bug that needs
+a real captured prompt is taken: QA captures it on the real machines.
+
+## Every bug gets an outcome (CB-480)
+
+On 2026-11-26 two passes in a row read 18 open bugs, took none and changed
+nothing, and the next pass would have said the same. Since CB-480 every ticket
+the query returns leaves a pass with one outcome: fixed, closed (already fixed,
+duplicate, or not reproduced after a real attempt, with the evidence in the
+comment, transition `41`, no claim), waiting on triage, waiting on another team's PR (only when an open PR's title names the
+key), or taken. Closes have their own cap (skill, **Limits**) so a pass
+cannot sweep the board on thin evidence. The report ends with the counts and
+names anything left untouched as a defect of the pass. The rules are the
+skill's **Every ticket gets an outcome**.
+
+## Two repositories and workflow files (CB-481)
+
+Since CB-481 the org also fixes bugs in `Uplift-Foundation/Orbweaver-Mobile`
+and bugs whose fix is a change to one of Orbweaver's workflow files. Both were
+"leave alone" before because the App could not reach them; the installation now
+covers Orbweaver-Mobile and carries the workflows permission (approved
+2026-11-26).
+
+- **Layout.** One code base, as people here lay it out: the engineer clones
+  Orbweaver-Mobile at `mobile/` inside the ticket's Orbweaver worktree, on the
+  same `bugfix/pc-<change>` branch name. There is no second Paperclip project.
+  `/mobile/` is in the root `.gitignore` so a worktree commit never picks up
+  the nested clone.
+- **One process, two rows.** The skill's **Two repositories, one code base**
+  table is everything that differs per repository: PR target, merge gate (mobile
+  has no rids; `relay`, `contracts` and `tools` always, `android` and
+  `snapshots` by path), local tests, flaky-test proof (none on mobile), the
+  machines runner (desktop only), and what is always unverifiable on mobile (a
+  real phone, APNs, TestFlight, the relay deploy). A fix in both repositories is
+  one ticket with two PRs, and counts once against the open-PR limit.
+- **Workflow files, Orbweaver only.** Smallest diff, never `release.yml` or
+  `publish-screenshots.yml`, never an environment, secret, permission, trigger
+  or runner line; pushed with a second token, `BUGFIX_GH_WORKFLOW_TOKEN`,
+  bound to the two engineers only. A fix that needs a protected line is put
+  back for a person. QA's comment carries a `Workflow change:` line the lead
+  requires before merging.
+- **Host side (not in this package):** the warden mints the everyday token for
+  both repositories, mints the workflow token, writes `access.json`, audits
+  both repositories and pauses on a protected workflow change; the machines
+  runner refuses an install for a PR that touches a workflow; Orbweaver-Mobile
+  gets rulesets matching Orbweaver's lane. See `host/README.md`.
+- **Before the warden's wider token is live** a mobile ticket cannot be
+  reached. The lead checks the token's own repository list before claiming and counts
+  such tickets as "Mobile access not live yet", with no Jira write.
+
+**Setup step for the workflow token (host, after the warden mints it):** bind
+the new company secret into each engineer's `adapterConfig.env` as
+`BUGFIX_GH_WORKFLOW_TOKEN: {"type": "secret_ref", "secretId": "<its id>", "version": "latest"}`,
+the same way as `BUGFIX_GH_TOKEN` in setup step 5, and to nobody else.
+

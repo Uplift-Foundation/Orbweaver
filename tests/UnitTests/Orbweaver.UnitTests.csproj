@@ -29,6 +29,8 @@
     <Content Include="Fixtures\pages\*.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-308: the real GitHub releases API responses and SHA256SUMS.txt, captured 2026-11-06. -->
     <Content Include="Fixtures\update\*" CopyToOutputDirectory="PreserveNewest" />
+    <!-- CB-512: a real Claude Code transcript tail after an Escape interrupt. -->
+    <Content Include="Fixtures\interrupt\*" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-404: run-controls parser fixtures, captured 2026-11-21. -->
     <Content Include="Fixtures\run\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\paperclip\**\*" Link="PaperclipFixtures\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
@@ -38,6 +40,8 @@
     <!-- CB-397: the CB-327 Claude Code folder-trust captures (tmux capture-pane -p, byte for byte). -->
     <Content Include="Fixtures\trust\*" Link="TrustFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\screens\*" Link="ScreenReadFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\mcp-approval\*" Link="McpApprovalFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\mcp-auth-approval\*" Link="McpAuthApprovalFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

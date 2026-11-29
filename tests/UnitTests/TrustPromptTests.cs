@@ -28,7 +28,48 @@ public class TrustPromptTests
         { "hooks-w80-no", TrustScreens.HooksFolder, "No", true },
         { "hooks-w80-yes", TrustScreens.HooksFolder, "Yes", true },
         { "hooks-w32-no", TrustScreens.HooksFolder, "No", true },
+        { "conhost-home-w120-no", TrustScreens.WindowsHome, "No", true },
+        { "conhost-home-w120-yes", TrustScreens.WindowsHome, "Yes", true },
+        { "conhost-plain-w120-no", TrustScreens.WindowsPlain, "No", false },
+        { "conhost-plain-w120-yes", TrustScreens.WindowsPlain, "Yes", false },
+        { "conhost-unicode-home-w120-no", TrustScreens.WindowsHome, "No", true },
+        { "conhost-unicode-home-w120-yes", TrustScreens.WindowsHome, "Yes", true },
     };
+
+    // CB-476: a Windows folder binds however a launch spells it (case, either
+    // slash, a trailing separator); a different folder never does.
+    [Theory]
+    [InlineData(@"C:\Users\warre")]
+    [InlineData(@"c:\users\WARRE")]
+    [InlineData(@"C:/Users/warre")]
+    [InlineData(@"C:\Users\warre\")]
+    [InlineData(@"c:/users/warre/")]
+    public void A_windows_folder_binds_however_it_is_spelled(string cwd)
+    {
+        Assert.Equal(new TrustPrompt.Reading(TrustPrompt.Kind.Answerable, TrustPrompt.Option.No, true), Read(TrustScreens.ConsoleOnNo, cwd));
+    }
+
+    [Theory]
+    [InlineData(@"C:\Users\warre2")]
+    [InlineData(@"C:\Users\warre\sub")]
+    [InlineData(@"C:\Users")]
+    [InlineData(@"D:\Users\warre")]
+    [InlineData(@"C:")]
+    [InlineData("/Users/warre")]
+    [InlineData(@"\\")]
+    public void A_different_windows_folder_never_binds(string cwd)
+    {
+        Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(TrustScreens.ConsoleOnNo, cwd).Kind);
+    }
+
+    // The macOS comparison is untouched: case and a backslash still matter there.
+    [Fact]
+    public void A_posix_folder_is_still_compared_exactly()
+    {
+        Assert.Equal(TrustPrompt.Kind.Answerable, Read(TrustScreens.OnNo, TrustScreens.Folder + "/").Kind);
+        Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(TrustScreens.OnNo, TrustScreens.Folder.ToUpperInvariant()).Kind);
+        Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(TrustScreens.OnNo, TrustScreens.Folder + "\\").Kind);
+    }
 
     [Theory]
     [MemberData(nameof(Real))]
@@ -90,7 +131,6 @@ public class TrustPromptTests
     }
 
     [Theory]
-    [InlineData("tmux-claude-importdialog")]
     [InlineData("conhost-claude-none")]
     [InlineData("conhost-claude-prompt")]
     [InlineData("conhost-codex-updatedialog")]
@@ -155,5 +195,32 @@ public class TrustPromptTests
         var root = TrustScreens.OnNo.Replace(TrustScreens.Folder, "/");
         Assert.Equal(TrustPrompt.Kind.Answerable, Read(root, "/").Kind);
         Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(root, "/tmp").Kind);
+    }
+
+    // CB-477: real captures (tmux and Windows Terminal) of the imports dialog a
+    // fresh folder shows before hooks run. It is reported, never answered.
+    [Theory]
+    [InlineData("tmux-claude-importdialog")]
+    [InlineData("wt-claude-importdialog")]
+    public void The_imports_dialog_reads_as_unanswerable(string fixture) =>
+        Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(Screens(fixture)).Kind);
+
+    [Theory]
+    [InlineData("tmux-claude-importdialog")]
+    [InlineData("wt-claude-importdialog")]
+    public void The_imports_dialog_is_named_and_its_options_are_never_offered(string fixture)
+    {
+        var reading = Read(Screens(fixture));
+        Assert.Equal("Allow external CLAUDE.md file imports?", reading.Dialog);
+        Assert.Equal(TrustPrompt.Option.None, reading.Marker);
+    }
+
+    [Fact]
+    public void Other_screens_are_unchanged_by_the_imports_wording()
+    {
+        Assert.Equal(TrustPrompt.Reading.Nothing, Read(Screens("conhost-claude-none")));
+        Assert.Equal(TrustPrompt.Kind.Answerable, Read(TrustScreens.OnNo).Kind);
+        Assert.Null(Read(TrustScreens.OnNo).Dialog);
+        Assert.Null(Read(Screens("tmux-grok-trustdialog"), cli: NewChatCli.Grok).Dialog);
     }
 }

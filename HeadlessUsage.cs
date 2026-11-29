@@ -176,7 +176,12 @@ namespace Orbweaver
                 }
 
                 if (deliver is not null) deliver(readings);
-                else _seams.Send(accounts!);
+                else
+                {
+                    _seams.Send(accounts!);
+                    // CB-505: after the relay has them; past the unlock AccountOrbs.Apply raises it instead.
+                    UsageReads.RaiseApplied();
+                }
             }
             catch (Exception e) { Fail(e); }
         }

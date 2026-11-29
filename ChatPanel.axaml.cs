@@ -730,11 +730,29 @@ namespace Orbweaver
         // a green orb are the same green.
         private static readonly IBrush ConnectedFill = new SolidColorBrush(Color.Parse("#E000AF5F"));
 
-        private void Unbind()
+        // Shared by Unbind and HideNow: both keep the composer text as the
+        // conversation's draft. CB-387: a send still in flight whose text is
+        // still what the box holds has put that text into the draft. Mark it, so
+        // the reply can take it back out if the send goes (CB-35: a failed send
+        // keeps it).
+        private void StoreDraftAndMarkSends()
         {
             if (_session is null) return;
 
             Drafts[_session.SessionId] = Input.Text ?? "";
+
+            foreach (var flight in _sendsInFlight)
+            {
+                if (flight.Session == _session && flight.EditsAtSend == _inputEdits)
+                    flight.AbandonedDraft = Input.Text ?? "";
+            }
+        }
+
+        private void Unbind()
+        {
+            if (_session is null) return;
+
+            StoreDraftAndMarkSends();
 
             // Not carried to Drafts with the text: a picture pasted for one
             // conversation attached to whichever session happens to be open
@@ -3086,6 +3104,12 @@ namespace Orbweaver
             var text = (Input.Text ?? "").Trim();
             if ((text.Length == 0 && _pendingImages.Count == 0) || _session is null) return;
 
+            // Talking to an agent is attending to it, so its thread stops tugging
+            // for you. Opening this panel already says so; this is for the panel
+            // that was open before the agent started working, or reopened by a
+            // path that did not.
+            _owner?.AcknowledgeThread();
+
             // CB-35: no longer cleared here. It used to be — unconditionally,
             // before the send was even attempted — which is exactly the bug:
             // a session that cannot send at all (replying switched off, no
@@ -3154,10 +3178,24 @@ namespace Orbweaver
         internal static bool ShouldClearComposerAfterSend(ChatSendOutcome outcome, bool editedSinceSend) =>
             outcome == ChatSendOutcome.Sent && !editedSinceSend;
 
+        private sealed class SendInFlight
+        {
+            public required IRemoteChatSession Session { get; init; }
+            public int EditsAtSend { get; init; }
+
+            // Set by Unbind when the person left the conversation with the sent
+            // text still in the box: the draft that holds it.
+            public string? AbandonedDraft { get; set; }
+        }
+
+        private readonly List<SendInFlight> _sendsInFlight = new();
+
         private async Task SendAndClearOnSuccessAsync(
             IRemoteChatSession session, string text, List<string> images)
         {
             var editsAtSend = _inputEdits;
+            var flight = new SendInFlight { Session = session, EditsAtSend = editsAtSend };
+            _sendsInFlight.Add(flight);
             try
             {
                 // CB-306: a known command typed with a picture attached is refused,
@@ -3181,10 +3219,27 @@ namespace Orbweaver
                         ? await withImages.SendWithImagesAsync(text, images)
                         : await session.SendAsync(text);
 
-                if (ShouldClearComposerAfterSend(outcome, _inputEdits != editsAtSend)) Input.Text = "";
+                if (flight.AbandonedDraft is not null)
+                {
+                    // CB-387: the person switched away before the reply. The box is
+                    // another conversation's now; what is left to clear is the old
+                    // one's draft, and only while it is still the sent text.
+                    if (ShouldClearComposerAfterSend(outcome, false))
+                    {
+                        if (Drafts.GetValueOrDefault(session.SessionId) == flight.AbandonedDraft)
+                            Drafts[session.SessionId] = "";
+                        // Back in this conversation before the reply: the draft
+                        // was restored into the box, so clear it there too, but
+                        // only while it is still exactly the sent text.
+                        if (_session == session && Input.Text == flight.AbandonedDraft)
+                            Input.Text = "";
+                    }
+                }
+                else if (ShouldClearComposerAfterSend(outcome, _inputEdits != editsAtSend)) Input.Text = "";
             }
             finally
             {
+                _sendsInFlight.Remove(flight);
                 CompletedSendsForTests++;
             }
         }
@@ -4212,7 +4267,7 @@ namespace Orbweaver
 
         private void HideNow()
         {
-            if (_session is not null) Drafts[_session.SessionId] = Input.Text ?? "";
+            StoreDraftAndMarkSends();
 
             StopAvatarAnimation();
 

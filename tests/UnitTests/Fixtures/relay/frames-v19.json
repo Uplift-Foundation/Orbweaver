@@ -1,0 +1,197 @@
+{
+  "version": 19,
+  "note": "CB-505: two toolbar actions the phone could not perform. Stop on a session (interrupt the turn in flight, as Esc does at the desk; never end the session) and Refresh on Usage (ask a desk to read usage now). ADDITIVE over frames-v4 (sealed action frames, the canonical form, ok/err by `ref`, the `usage` state frame), frames-v11 (`caps`, `rate_limited`), frames-v12 (the usage account keys) and frames-v13 (`unavailable`, the 200-unit sentence cut): `hello.proto` stays 2, no earlier plaintext changes, no new envelope field and no relay change. Two more `caps` names, two unsigned sealed actions (`interrupt`, `refresh_usage`), two `ok` codes (`interrupted`, `refreshing`) and one `err` code (`not_generating`). Written by the architect (Marisol Vandenberg) from the CB-500 refinement plan; rulings by the lead (Jennifer Voss), 28 Nov 2026: Stop interrupts and never ends a session, needs no confirmation, and is disabled rather than hidden when the session is not generating. AMENDED (CB-512, 28 Nov 2026, after both desks were measured): Claude Code fires no hook when Escape interrupts a turn, so the session's record stays `generating` after a Stop that worked. The desk therefore also reads the transcript's last conversation row before it presses (interrupt.codes.not_generating, interrupt.not_generating_order). No frame, code or sentence changes and the phone is unaffected; the interrupt cases in the vectors gain one fact and six cases.",
+  "layers": {
+    "socket": "Unchanged. The relay still acts on `push`, `ck`, `id`, `from`, `to`, `ts`, `class` and `e` only.",
+    "sealed": "The plaintext frames inside `ct`: `caps` with two more names, `interrupt`, `refresh_usage`, `ok` with two more codes, `err` with one more code, and frames-v4's `usage` frame sent on one more occasion. Sealed per pair with the session key exactly as before. Only the two apps ever read them."
+  },
+  "canonical": "Every v19 plaintext is written in frames-v4.json's canonical form: keys in the order this file lists them, no whitespace, integers bare, strings through the shared escaper, optional keys omitted rather than null. A receiver parses any valid JSON, never depends on key order and ignores a key it does not know.",
+  "limits": {
+    "max_reason_utf16": 200,
+    "reply_timeout_seconds": 10,
+    "repress_seconds": 5,
+    "refresh_interval_seconds": 30,
+    "refresh_wait_seconds": 30
+  },
+  "limits_rules": "max_reason_utf16: a `why` sentence is at most 200 UTF-16 units, cut by frames-v6's Cut rule exactly as frames-v13's is (at most N units, the last being U+2026 when anything was cut, never half a surrogate pair); the desk writes no C0 control and no U+007F in one (each becomes a space before the cut). reply_timeout_seconds: the phone's wait for the `ok` or `err` to either action. repress_seconds: after the desk pressed Escape into a session, how long it refuses another `interrupt` for that session while the session's record has not changed (interrupt.rules). refresh_interval_seconds: a desk accepts one `refresh_usage` per phone per 30 seconds (refresh_usage.rules). refresh_wait_seconds: after `ok refreshing`, how long the phone waits for that desk's `usage` frame before it says the desk did not answer (phone_rules.refresh).",
+  "caps": {
+    "direction": "desktop to phone, class state, push none, ck = Ck(ck_key, 'caps') (frames-v11, unchanged)",
+    "frame": {
+      "t": "caps",
+      "caps": [
+        "interrupt",
+        "list_dir",
+        "paperclip_chat",
+        "resume",
+        "run_options",
+        "usage_refresh"
+      ]
+    },
+    "rules": "frames-v11's frame with two more names. `interrupt` means: this desk answers the `interrupt` action. `usage_refresh` means: this desk answers `refresh_usage`. Each is offered on its own; a desk may name either without the other. The names stay sorted in byte order, so `interrupt` sorts first and `usage_refresh` last among the names defined so far. A desk that names neither sends frames-v18's bytes.",
+    "older_phone": "ignores a name it does not know (frames-v11) and never sends either action. Its Stop and Refresh items are not built.",
+    "older_desk": "names neither, so a phone never enables Stop for its sessions and never sends it `refresh_usage`. If one were sent anyway, an older desk leaves an action with an unknown `t` alone and the phone's reply timeout ends the wait."
+  },
+  "interrupt": {
+    "direction": "phone to desktop, class action, push none, ck empty",
+    "frame": {
+      "t": "interrupt",
+      "session_id": "0f6c4f2a"
+    },
+    "meaning": "Stop the turn the session is running, as pressing Esc at the desk does. The session stays open and returns to its prompt. It is never a way to end a session, to answer a prompt or to dismiss a dialog.",
+    "rules": "Sealed only, no sig and no Face ID, on frames-v13 decision F3's reasoning for `set_run`: an interrupt cannot approve anything or start a process, and the paired session key authenticates it as it does `input`. A missing, non-string or empty `session_id` is `err bad_frame`. The desk then decides in check_order and sends exactly one reply. To act, the desk presses exactly one key, Escape (the single byte 0x1B), into the session by the silent route frames-v4's `input` uses (tmux, kitty, WezTerm, iTerm2, the Windows console), and types nothing else: no text, no Enter, no second key. AMENDED (CB-505, after the desk was built): the desk reads the screen, decides, and then presses. On tmux the press is one command list that captures the pane and sends the key back to back, so the desk also holds the screen the key landed on. No route can make the key conditional on that capture, so a short window remains between the screen that was checked and the screen that was pressed into, the same residual window frames-v3's answers have. If the screen the key landed on reads as a dialog, the desk logs `interrupt <ref> landed-on-dialog` (the ref, never the screen) and still replies `ok interrupted`: the key has gone in and cannot be taken back. An earlier wording of this sentence said the screen checked is the screen pressed into, which no route can promise.",
+    "check_order": [
+      "bad_frame",
+      "unknown_session",
+      "untypeable",
+      "not_generating",
+      "typing_failed"
+    ],
+    "codes": {
+      "bad_frame": "frames-v4's code: the request's shape. An interrupt's `bad_frame` never carries `session_id`, because the only shape there is to break is the `session_id` itself.",
+      "unknown_session": "frames-v4's code: the session is not in this desk's roster.",
+      "untypeable": "frames-v4's code, no `why`: a key cannot be pressed into this session without bringing a window forward, whatever its state. Terminal.app, a session with no route, a desk-hosted session, and a Paperclip row (frames-v15: it has no terminal). AMENDED (CB-505): a session whose target cannot be verified counts as having no route, by the rule frames-v4's `input` already applies: a tmux pane that does not hold the session's process, and a Codex session with no recorded process id. Checked before the state, so the answer for such a session never changes with what it is doing.",
+      "not_generating": "NEW, with `why`: the desk will not press Escape because the key would not be an interrupt. AMENDED (CB-512). The cases, in the order of interrupt.not_generating_order, each with the sentence interrupt.not_generating_sentence names: (1) record_idle: the session's record says idle. (2) record_waiting: the record says waiting, that is, it is showing a prompt. (3) tail_interrupted: the record says generating, but the transcript's last conversation row is the CLI's own interrupted row and that row is newer than the record's last write. A conversation row is a message (the person's, the assistant's or the system's); the rows a CLI appends after an interrupt for its own bookkeeping are not, and are skipped, so they do not hide the interrupted row. Any later message means the conversation moved on and the session is generating. The row's own time is compared, not the file's, because those bookkeeping rows move the file's time without anyone speaking. The turn has ended and no hook said so (measured: after an Escape interrupt Claude Code rewrote nothing and fired none of SessionStart, UserPromptSubmit, PreToolUse, Stop, SessionEnd or Notification for 60 seconds, on a Mac and on Windows). Asked for every interrupt, on every route, whoever pressed the earlier Escape. A row exactly as old as the record is not newer: the session is generating. (4) dialog: the screen, where this route can read one, reads as a dialog. (5) repeat: the desk pressed Escape into this session less than repress_seconds ago and the session's record has not changed since. Cases 2 and 4 are the reason the action is safe unsigned: Escape on an approval dialog cancels it, which would be an unsigned deny, and answering a prompt is frames-v3's signed `answer`. Cases 3 and 5 are there because an Escape that lands after the turn has stopped is not an interrupt: at an idle Claude Code prompt it opens the rewind list. Case 3 is what stops that Escape once the turn has ended; case 5 covers the moments before the interrupted row is written. A repeat is otherwise pressed once repress_seconds have passed, on every route, so a Stop that did not take can always be retried.",
+      "typing_failed": "frames-v4's code, with `why`: every check passed and the typer returned false (kitty remote control off, AttachConsole refused). Nothing may have been pressed."
+    },
+    "why": {
+      "idle": "It isn't running a turn.",
+      "waiting": "It is waiting on a prompt. Answer the prompt instead.",
+      "dialog": "It is showing a dialog: <title>",
+      "repeat": "It was stopped a moment ago."
+    },
+    "why_rules": "The four `not_generating` sentences, the desk's own, sealed. `<title>` is the dialog's title as frames-v4's `not_at_prompt` gives it, and never any other part of the screen. A sentence is cut to max_reason_utf16. `typing_failed` carries the typer's own sentence, as frames-v4's does.",
+    "screen": "DECISION: a screen that cannot be read at all (the route has no reader, or the capture failed) does not refuse an interrupt. This differs from `input`, which refuses an unreadable screen, because `input` needs a positive reading of a prompt and an interrupt needs only the absence of a dialog. AMENDED (CB-512): the session's record is no longer the only authority on `generating`; it is corrected by the transcript's last conversation row (case 3). The screen is still read for a dialog and for nothing else.",
+    "ok": {
+      "direction": "desktop to phone, class action, push none, ck = Ck(ck_key, session_id)",
+      "frame": {
+        "t": "ok",
+        "ref": "01JCE0INTERRUPT00000000001",
+        "code": "interrupted",
+        "session_id": "0f6c4f2a"
+      },
+      "rules": "frames-v4's ok shape with one more code. `interrupted` means the typer returned true: Escape was pressed. It is not confirmation that the turn stopped (a CLI may be in a state Escape does not leave). Confirmation is the roster delta that moves the session out of `generating`, and for Claude Code the interrupted row in the next tail window."
+    },
+    "err": {
+      "direction": "desktop to phone, class action, push none, ck = Ck(ck_key, session_id) when the reply carries a session_id, else empty",
+      "frame": {
+        "t": "err",
+        "ref": "01JCE0INTERRUPT00000000002",
+        "code": "not_generating",
+        "session_id": "0f6c4f2a",
+        "why": "It is waiting on a prompt. Answer the prompt instead."
+      },
+      "rules": "frames-v4's err shape, unchanged: t, ref, code, session_id, why. `why` is present on `not_generating` and `typing_failed` only. One reply per request: `ok interrupted` or exactly one `err`."
+    },
+    "older_phone": "never sends `interrupt`.",
+    "older_desk": "does not name `interrupt` in caps, so the phone's Stop stays disabled for its sessions.",
+    "not_generating_order": [
+      "record_idle",
+      "record_waiting",
+      "tail_interrupted",
+      "dialog",
+      "repeat"
+    ],
+    "not_generating_sentence": {
+      "record_idle": "idle",
+      "record_waiting": "waiting",
+      "tail_interrupted": "idle",
+      "dialog": "dialog",
+      "repeat": "repeat"
+    }
+  },
+  "refresh_usage": {
+    "direction": "phone to desktop, class action, push none, ck empty",
+    "frame": {
+      "t": "refresh_usage"
+    },
+    "meaning": "Read usage now, instead of at the next poll, and send this phone the result.",
+    "rules": "Sealed only, no sig and no Face ID: it reads what the desk reads on a timer anyway and changes nothing. The frame has no field beyond `t`, so there is no shape to refuse and `bad_frame` is never an answer to it. The desk decides in check_order and sends exactly one reply. `rate_limited` (frames-v11's code, no `why`): this phone's last ACCEPTED `refresh_usage` to this desk was less than refresh_interval_seconds ago. A refused request does not move the window, so a phone that keeps asking is accepted again 30 seconds after the last one that was. `unavailable` (frames-v13's code, with `why`): usage is switched off on this desk, so there is nothing to read. Otherwise `ok refreshing`. The limit is per phone because one read starts a process per account and takes seconds; two phones are served by one read (desktop_rules.refresh).",
+    "check_order": [
+      "rate_limited",
+      "unavailable"
+    ],
+    "why": {
+      "off": "Usage is switched off on this desk."
+    },
+    "ok": {
+      "direction": "desktop to phone, class action, push none, ck empty",
+      "frame": {
+        "t": "ok",
+        "ref": "01JCE0REFRESH0000000000001",
+        "code": "refreshing"
+      },
+      "rules": "An ok with no `session_id`: the request names no session. This is the one ok code without it (frames-v4 says every v4 code carries one; that sentence is about v4's codes). `refreshing` means a read is running or has been made due at once. The reading itself arrives as a `usage` frame (usage_resend)."
+    },
+    "err": {
+      "direction": "desktop to phone, class action, push none, ck empty",
+      "frame": {
+        "t": "err",
+        "ref": "01JCE0REFRESH0000000000002",
+        "code": "unavailable",
+        "why": "Usage is switched off on this desk."
+      },
+      "rules": "frames-v4's err shape with no `session_id`, as frames-v11's and frames-v17's refusals are. `why` on `unavailable` only."
+    },
+    "older_phone": "never sends `refresh_usage`.",
+    "older_desk": "does not name `usage_refresh` in caps, so the phone does not ask it; its cards update on the desk's own cadence, as before."
+  },
+  "usage_resend": {
+    "direction": "desktop to phone, class state, push none or limit, ck = Ck(ck_key, 'usage') (frames-v4, unchanged)",
+    "rules": "frames-v4's `usage` frame with frames-v12's keys, byte for byte the frame the desk would send on a change. What v19 adds is one more occasion to send it: when the read an accepted `refresh_usage` asked for completes, the desk sends the frame to every phone whose accepted request that read serves, EVEN WHEN its resend shape (frames-v4, frames-v12: percents, resets_at, availability and the five CB-340 keys) is unchanged. frames-v4's rule that a change to `as_of` alone sends nothing still holds for every other phone: a phone that did not ask gets a frame only when the shape changed. The frame is sent whether the read succeeded or not: it is the desk's usage as it stands when the read ends. `push` follows frames-v4's limit_rule and nothing else: a refresh never raises a `limit` push by itself, and a crossing the read finds fires exactly as it would have at the next poll.",
+    "as_of": "A phone must not use `as_of` to decide whether its refresh was answered: frames-v4 lets `as_of` be the reading's ObservedAt, which a fresh read of an unchanged account may leave where it was. The refresh is answered by the arrival of the frame (phone_rules.refresh)."
+  },
+  "desktop_rules": {
+    "interrupt": "The decision (interrupt.check_order with the five `not_generating` cases in interrupt.not_generating_order) is a pure function of the session's row, its route, its record's state, whether the transcript's last conversation row is the interrupted row and newer than the record, the screen reading where there is one, and the time and record state of the last press. The tail is read on demand when an interrupt arrives, so the answer does not wait on a roster scan. It presses through the same seam frames-v3's answers use for one key. After a press that returned true it remembers the time and the record's state for that session, for the repeat rule; a press that returned false is not remembered. AMENDED (CB-512): the desk also derives the roster's state from the same tail, so a session whose turn was interrupted leaves `generating` in the roster without a hook; that is a desk status rule and changes no frame.",
+    "refresh": "On an accepted request the desk makes the next usage read due at once. If a read is already in flight it starts no other: that read serves the request. A read serves every request accepted before it completes, so two phones asking together cost one read. The handler must work in both regimes of the usage poll (before the UI exists on a Mac that launched locked, and after), since a locked desk is the one a person is most likely to be asking from a phone.",
+    "log": "The desk logs a request as `interrupt from <phone> ref=<id>` or `refresh_usage from <phone> ref=<id>` and its outcome as a code. Never a session title, a dialog title, a sentence or a usage figure."
+  },
+  "phone_rules": {
+    "stop_offer": "The Stop item is always drawn on a session's bar. It is ENABLED only when all of these hold: the session's desk is online, that desk's caps name `interrupt`, the session's state is `generating`, and no `interrupt` for that session is waiting for its reply. Otherwise it is disabled, never hidden (ruling 1). A `waiting` session's Stop is disabled: the prompt card is the way to answer it.",
+    "stop_send": "A tap sends one `interrupt` and disables the item until the reply or reply_timeout_seconds. No confirmation is asked (ruling). After `ok interrupted` the item follows stop_offer again, so it stays enabled only if the roster still says `generating`; a second tap inside repress_seconds is then refused by the desk with the `repeat` sentence, which the phone shows.",
+    "stop_copy": "interrupted: nothing is shown, the session's own state line and transcript say what happened. not_generating: 'Not stopped. <why>'. untypeable: 'That terminal can't be reached from a phone. Nothing was stopped.'. typing_failed: 'The desk could not press Stop (<why>).'. unknown_session and bad_frame keep frames-v4's copy. No reply in time: '<machine> didn't answer. Check the session before trying again.'.",
+    "refresh_offer": "The Refresh item is always drawn on the Usage bar. It is ENABLED when at least one online desk's caps name `usage_refresh` and no refresh is in flight; otherwise disabled.",
+    "refresh": "A tap sends one `refresh_usage` to every online desk whose caps name `usage_refresh`, and the item shows progress. Per desk the refresh ends when the first of these happens: an `err` arrives; a `usage` frame from that desk arrives after its `ok refreshing`; reply_timeout_seconds pass with no reply; refresh_wait_seconds pass after the `ok` with no `usage` frame. The last two are 'did not answer'. The item is enabled again when every desk has ended. A `usage` frame that arrives before the `ok` does not end the wait, and once a desk's wait has ended nothing that arrives later reopens it: a reply after the reply timeout is ignored, and so is a frame after the wait.",
+    "refresh_copy": "Every desk answered with a frame: the summary line reads as it does for fresh cards. rate_limited: 'Just refreshed. Try again in a moment.'. unavailable: '<machine>: <why>'. Did not answer: '<machine> didn't answer.'."
+  },
+  "blindness": {
+    "rules": "Nothing in v19 gives the relay a readable field: session ids, dialog titles, the desk's sentences and every usage figure are inside `ct`; both actions have an empty ck; an `interrupt` reply has frames-v4's session ck (a keyed HMAC) and a `refresh_usage` reply an empty one; the resent usage frame keeps frames-v4's usage ck. No envelope field is added and no push value. Checked in the vectors as frames-v13's are: every string in `blindness.planted` is found in at least one sealed plaintext (the positive control that the strings really are in the traffic) and in none of the fields the relay can read, neither as written nor base64- or base64url-encoded.",
+    "relay_visible": [
+      "id",
+      "from",
+      "to",
+      "class",
+      "push",
+      "ck",
+      "ct"
+    ]
+  },
+  "log_safety": "Unchanged for the relay: id, from, to, class, push, sizes. The desk and the phone log refs and codes only (desktop_rules.log).",
+  "errors_added": {
+    "socket_err_codes": [],
+    "socket_ok_codes": [],
+    "sealed_ok_codes": [
+      "interrupted",
+      "refreshing"
+    ],
+    "sealed_err_codes": [
+      "not_generating"
+    ],
+    "sealed_err_codes_reused": [
+      "bad_frame",
+      "unknown_session",
+      "untypeable",
+      "typing_failed",
+      "rate_limited",
+      "unavailable"
+    ]
+  },
+  "back_compat": {
+    "old_phone_new_desk": "The phone ignores the two caps names and sends neither action. A `usage` frame the desk resends for another phone's refresh never reaches it (usage_resend). Nothing else changes.",
+    "new_phone_old_desk": "The desk names neither cap: Stop is disabled on its sessions and Refresh does not ask it. If every desk is old, Refresh is disabled.",
+    "bytes": "frames-v18's `caps` frame is reproduced byte for byte by a desk that offers neither name, and frames-v4's `usage` plaintext by a resend of the same reading; no frames-v4 to v18 plaintext changes.",
+    "relay": "Any relay that forwards frames-v4 traffic forwards this. No relay deploy is needed.",
+    "amendment": "CB-512 amended the desk's decision in place, as frames-v4 was amended for CB-316: no desk that implements the earlier table was ever released. A phone is unaffected: no frame, reply code, sentence, cap or phone rule changes, and the phone tables and sealed boxes in the vectors keep their bytes."
+  },
+  "deploy_order": "This contract PR; then the desk and the phone in either order. No relay deploy. Android may adopt either cap later; until it does it behaves as older_phone.",
+  "not_verified": "Written from the CB-500 plan and the source of both repositories (Orbweaver 165fcf4aa, Orbweaver-Mobile 028b7fb) and checked by the vectors; nothing here has run on a desk, a phone or the relay. In particular, read or reasoned and not measured: that one Escape interrupts a Grok turn (Claude Code is the known case and the desktop's CliChatFormat records Codex's interrupt key as measured the same); that a bare 0x1B written through the Windows console route arrives as the Escape key; that tmux `send-keys Escape` and the kitty, WezTerm and iTerm2 routes deliver it to a TUI mid-turn; how often a key lands on a dialog that appeared after the check (interrupt.rules, the residual window: the desk logs each one, and none has been counted); that an interrupt during a sub-agent's turn stops the whole turn; that a usage read finishes inside refresh_wait_seconds on a desk with several accounts; and that the desk's headless usage path can be made due at once before the UI exists. AMENDED (CB-512). Measured since: a bare 0x1B through the Windows console route does not arrive as the Escape key, and the desk now sends VK_ESCAPE (CB-511, proven on Windows). Measured: after an Escape interrupt of Claude Code on a Mac (tmux) and on Windows, the status file was not rewritten for 60 seconds and no hook fired, so the record never leaves `generating` by itself. Measured with the desk's fix (CB-512, Orbweaver PR #465, one run on a Mac in tmux, Claude Code): the roster left `generating` 2.5 seconds after the Stop was tapped, inside repress_seconds, and a second tap 6 seconds after the first was answered `not_generating` with the idle sentence, with no press and no rewind list. That run cannot tell the roster's derived idle from the press-side check of case 3, because the second tap came after the roster had already changed; the press-side check with a stale `generating` is pinned by the desk's own handler test, not by a machine run. NOT measured: what one Escape does at an idle Codex prompt or an idle Grok prompt; whether Codex and Grok write an interrupted row the desk can read (if not, case 3 does not cover them, and after repress_seconds a second tap presses Escape into whatever their idle prompt does with it). Considered and left out of this amendment: refusing a repeat when a readable screen shows the CLI's idle prompt. The desk's reader can tell an idle prompt from a working line, but a CLI can stream for a stretch with no working line on screen, and the rule would then refuse a retry of a Stop that did not take."
+}

@@ -141,6 +141,41 @@ namespace Orbweaver
 
         internal static HeadlessUsage? UsageFeed { get { lock (HeadlessGate) return _usage; } }
 
+        // CB-505 (frames-v19): the session manager once Attach has run, so a phone's refresh_usage reaches the
+        // pump through whichever side owns it: HeadlessUsage's before the unlock, the orbs' (the same object,
+        // handed over) after. Null before Attach.
+        private static SessionManager? _sessions;
+
+        // NOT under HeadlessGate: HeadlessTick holds it across a whole session scan, which took tens of seconds on a
+        // loaded Mac mini, and a refresh asked for its answer through here sat behind that scan past the phone's 10 s
+        // (measured: the request at 23:47:49 was answered at 23:48:38). Both fields are single references written
+        // under the gate, so a plain volatile read sees either the old owner or the new one, and they are the same
+        // pump object across the handoff.
+        internal static UsagePump? CurrentUsagePump => Volatile.Read(ref _sessions)?.UsagePump ?? Volatile.Read(ref _usage)?.Pump;
+
+        // Make the next usage read due now, and start it if none is running: the pump's own flag keeps a read
+        // already in flight from being joined by a second, and that read serves the request.
+        internal static void MakeUsageDue()
+        {
+            if (CurrentUsagePump is not { } pump) return;
+            pump.Reset();
+            pump.Tick(DateTimeOffset.UtcNow);
+        }
+
+        // A finished usage read, applied: the phones that asked for it are sent the frame (RelayClient.OnUsageRead).
+        // Subscribed for the life of the process because the headless poll, which needs it, starts before Attach.
+        static RelayService() => UsageReads.Applied += OnUsageReadApplied;
+
+        private static void OnUsageReadApplied() => HookSafely(() => Client?.OnUsageRead());
+
+        // The hook runs on the thread a read finished on, which has no handler of its own for an exception: a
+        // failed resend is one phone's missing frame, not a reason for the poll to die. The type only is logged.
+        internal static bool HookSafely(Action hook)
+        {
+            try { hook(); return true; }
+            catch (Exception e) { MirrorLog.Say("relay", $"usage read hook failed: {e.GetType().Name}"); return false; }
+        }
+
         internal static Func<HeadlessUsage> UsageFactory { get; set; } = RealUsage;
 
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
@@ -249,6 +284,7 @@ namespace Orbweaver
                 HeadlessPersonas.Clear();
                 _usage?.Dispose();
                 _usage = null;
+                _sessions = null;
             }
             Interlocked.Exchange(ref _hooksStarted, 0);
             UsageFactory = RealUsage;
@@ -268,6 +304,7 @@ namespace Orbweaver
                 _headless = null;
                 usage = _usage;
                 _usage = null;
+                _sessions = sessions;
             }
             // CB-391: the pump, readings and Grok schedule the pre-unlock
             // poll was running, handed to the orbs before UsageApplied is
@@ -326,7 +363,32 @@ namespace Orbweaver
 
         // The caps frame this desk advertises right now: paperclip_chat while Paperclip is available. Re-sent every
         // scan; the link drops an unchanged one, so the name flips with the condition.
-        internal static string CapsFrame() => BrowseFrames.CapsFor(PaperclipChatAvailable);
+        // CB-505: this desk answers `interrupt` and `refresh_usage` whenever the relay runs (a refresh with usage
+        // off is answered `unavailable`, a desk that cannot press a key into a session answers `untypeable`), so
+        // both names are offered unconditionally.
+        // CB-506 (frames-v20): and `profile_gen` while the profile-gen skill is installed for Claude Code on this
+        // desk, asked afresh each time the frame is built (no watcher), so installing or removing the skill flips
+        // the name within a scan.
+        internal static string CapsFrame() =>
+            BrowseFrames.CapsFor(PaperclipChatAvailable, interrupt: true, usageRefresh: true, profileGen: ProfileGenInstalled);
+
+        // Whether this desk names `profile_gen`. Replaceable, as PaperclipChatAvailableSource is, so a test does
+        // not depend on whether the machine it runs on happens to have the skill.
+        internal static Func<bool> ProfileGenInstalledSource { get; set; } = () => ProfileGenAnswer(() => ProfileGenSkill.InstalledOnThisDesk());
+
+        internal static bool ProfileGenInstalled => ProfileGenInstalledSource();
+
+        // The caps frame is built on every scan, and a scan must not die of a question about a skill: a check
+        // that throws is "not installed", with the exception's type (never a path) in the log.
+        internal static bool ProfileGenAnswer(Func<bool> ask)
+        {
+            try { return ask(); }
+            catch (Exception e)
+            {
+                MirrorLog.Say("relay", $"profile_gen not checked: {e.GetType().Name}");
+                return false;
+            }
+        }
 
         internal static void OnScanned(IReadOnlyList<(string SessionId, SessionStatus Status)> snapshot)
         {

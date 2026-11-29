@@ -120,4 +120,30 @@ public class RelayHeadlessScanTests
         }
         finally { RelayService.HeadlessScan = was; }
     }
+
+    // CB-512: the roster the phone is served is derived from the same scan, so an interrupted turn the hook never
+    // reported reads `idle` there too, and a new turn since (the hook wrote after the interrupted row) reads `generating`.
+    private static string PhoneState(DateTime hookWrote, DateTime interruptedAt)
+    {
+        var dir = NewDir();
+        try
+        {
+            var transcript = Path.Combine(dir, "t.jsonl");
+            File.WriteAllText(transcript,
+                $$"""{"type":"user","message":{"role":"user","content":"ping"},"timestamp":"{{interruptedAt.AddSeconds(-40):O}}"}""" + "\n" +
+                $$"""{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"timestamp":"{{interruptedAt:O}}"}""" + "\n");
+            File.SetLastWriteTimeUtc(transcript, interruptedAt.AddSeconds(1));
+            Write(dir, "s", new SessionStatus { State = "generating", Cwd = "/tmp/x", SessionPid = 4242, TranscriptPath = transcript }, hookWrote);
+            return Assert.Single(RelayService.RelayScan(dir, NoJobs, _ => true, DateTime.UtcNow.AddDays(3), onWindows: false)).Status.State;
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void AnInterruptedTurnReadsIdleOnThePhoneAndANewTurnSinceReadsGenerating()
+    {
+        var now = DateTime.UtcNow;
+        Assert.Equal("idle", PhoneState(hookWrote: now.AddSeconds(-45), interruptedAt: now.AddSeconds(-1)));
+        Assert.Equal("generating", PhoneState(hookWrote: now, interruptedAt: now.AddSeconds(-30)));
+    }
 }

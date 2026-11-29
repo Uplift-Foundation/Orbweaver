@@ -63,6 +63,7 @@ HAVE_OPENSSL = POSIX and shutil.which("openssl") is not None
 TODAY = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 REPO = warden.REPO
 BOT = warden.BOT_LOGIN
+MOBILE_REPO = warden.MOBILE["repo"]
 
 
 # ---------------------------------------------------------------- loopback Paperclip
@@ -75,8 +76,13 @@ class FakePaperclip:
         self.full = {}            # id -> full issue
         self.costs = []
         self.experimental = {}
+        self.comments = {}        # issue id -> [comment rows], newest first as measured
+        self.resets = []          # (agent id, body) of reset-session posts
         self.requests = []        # (method, path, body, origin)
         self.fail = {}            # path prefix -> status
+        self.plugins = [{"id": "pl1", "pluginKey": "orbweaver.pool-router", "status": "error",
+                         "lastError": "RPC call initialize timed out after 15000ms"}]
+        self.approvals = []       # bodies posted to /approvals
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -145,6 +151,20 @@ class FakePaperclip:
                     if m.group(1) not in outer.logs:
                         return self._reply(404, {"error": "Heartbeat run not found"})
                     return self._reply(200, outer.logs[m.group(1)])
+                if path == c + "/issues?limit=1000":
+                    return self._reply(200, [r for rows in outer.issues.values() for r in rows])
+                m = re.fullmatch(r"/api/issues/(\w+)/comments", path)
+                if m and method == "GET":
+                    return self._reply(200, outer.comments.get(m.group(1), []))
+                if m and method == "POST":
+                    outer.comments.setdefault(m.group(1), []).insert(
+                        0, {"id": "new", "body": body["body"], "authorUserId": "board",
+                            "authorAgentId": None, "createdAt": "2099-01-01T00:00:00Z"})
+                    return self._reply(201, {})
+                m = re.fullmatch(r"/api/agents/(\w+)/runtime-state/reset-session", path)
+                if m and method == "POST":
+                    outer.resets.append((m.group(1), body))
+                    return self._reply(200, {})
                 m = re.fullmatch(re.escape(c) + r"/issues\?status=(\w+)", path)
                 if m:
                     return self._reply(200, outer.issues.get(m.group(1), []))
@@ -159,6 +179,17 @@ class FakePaperclip:
                     return self._reply(200, {})
                 if path.startswith(c + "/costs/by-agent"):
                     return self._reply(200, outer.costs)
+                if path == "/api/plugins" and method == "GET":
+                    return self._reply(200, outer.plugins)
+                m = re.fullmatch(r"/api/plugins/(\w+)/enable", path)
+                if m and method == "POST":
+                    for pl in outer.plugins:
+                        if pl["id"] == m.group(1):
+                            pl["status"] = "ready"
+                    return self._reply(200, {})
+                if path == c + "/approvals" and method == "POST":
+                    outer.approvals.append(body)
+                    return self._reply(201, {})
                 if path == "/api/instance/settings/experimental":
                     return self._reply(200, outer.experimental)
                 return self._reply(404, {"error": "no route " + path})
@@ -192,6 +223,9 @@ class FakePaperclip:
 class FakeGitHubApp:
     def __init__(self, pubkey_path):
         self.pub, self.calls, self.jwts = pubkey_path, [], []
+        # repo -> installation object; a repo missing here answers 404 (CB-481).
+        self.installs = {REPO: {"id": 9, "permissions": dict(warden.EVERYDAY_PERMISSIONS)}}
+        self.broken = set()   # repos whose installation lookup answers 500
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -207,19 +241,30 @@ class FakeGitHubApp:
                     code, obj = 401, {"message": "no jwt"}
                 else:
                     outer.jwts.append(auth[7:])
-                    if self.path == f"/repos/{REPO}/installation":
-                        code, obj = 200, {"id": 9}
+                    m = re.fullmatch(r"/repos/([\w.-]+/[\w.-]+)/installation", self.path)
+                    if m and m.group(1) in outer.broken:
+                        code, obj = 500, {"message": "Server Error"}
+                    elif m and m.group(1) in outer.installs:
+                        code, obj = 200, outer.installs[m.group(1)]
+                    elif re.fullmatch(r"/repos/[\w.-]+/[\w.-]+/pulls/\d+/merge", self.path):
+                        # CB-486, as measured: on a workflow PR GitHub reports
+                        # BLOCKED to a token without workflows, CLEAN with it.
+                        if auth[7:] == "ghs_FAKEWORKFLOW":
+                            code, obj = 200, {"merged": True, "sha": "merge1"}
+                        else:
+                            code, obj = 405, {"message": "Base branch policy prohibits the merge."}
                     elif self.path == "/app/installations/9/access_tokens":
-                        code, obj = 201, {"token": "ghs_FAKETOKEN"}
+                        wf = "workflows" in ((body or {}).get("permissions") or {})
+                        code, obj = 201, {"token": "ghs_FAKEWORKFLOW" if wf else "ghs_FAKETOKEN"}
                     else:
-                        code, obj = 404, {}
+                        code, obj = 404, {"message": "Not Found"}
                 data = json.dumps(obj).encode()
                 self.send_response(code)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
 
-            do_GET = do_POST = _go
+            do_GET = do_POST = do_PUT = _go
 
         self.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
@@ -251,15 +296,28 @@ import json, os, sys
 a = sys.argv[1:]
 open(os.environ["GH_LOG"], "a").write(json.dumps(a) + "\n")
 fx = json.load(open(os.environ["GH_FIXTURE"]))
+if a[:2] == ["run", "view"]:
+    key = "log:" + a[2] + ":" + a[a.index("--attempt") + 1]
+    if "--log-failed" not in a or key not in fx:
+        sys.stderr.write("gh: run log not found\n")
+        sys.exit(1)
+    sys.stdout.write(fx[key])
+    sys.exit(0)
 assert a[0] == "api"
-method, path = a[2], a[3]
+rest = a[1:]
+slurp = "--slurp" in rest
+rest = [x for x in rest if x not in ("--paginate", "--slurp")]
+method, path = (rest[1], rest[2]) if rest[0] == "-X" else ("GET", rest[0])
 if method == "POST":
     sys.exit(0)
 key = path.split("?")[0]
+if slurp and "pages:" + key in fx:  # several pages, as --paginate --slurp returns them
+    print(json.dumps(fx["pages:" + key]))
+    sys.exit(0)
 if key not in fx:
     sys.stderr.write("gh: Not Found (HTTP 404)\n")
     sys.exit(1)
-print(json.dumps(fx[key]))
+print(json.dumps([fx[key]] if slurp else fx[key]))
 '''
 
 DOTNET_STUB = r'''#!/usr/bin/env python3
@@ -339,7 +397,10 @@ class World(unittest.TestCase):
         self.login = os.path.join(self.tmp, "login.txt")
         with open(self.login, "w") as f:
             f.write(f"url: {self.pc.base}\nemail: board@example.test\npassword: pw\n")
+        # Never this machine's real pool-usage.json.
+        self.pool = os.path.join(self.tmp, "pool-usage.json")
         self.cfg = {"dir": self.d, "company_id": "c1", "paperclip_login": self.login, "spool": self.spool,
+                    "pool_usage": self.pool,
                     "github_api": self.app.url if HAVE_OPENSSL else "http://127.0.0.1:1"}
         self.state = {"last_mint": 10 ** 12, "cancelled_seen": [], "audited": [], "scanned_runs": []}
 
@@ -482,12 +543,14 @@ class World(unittest.TestCase):
             self.assert_untouched(self.run_warden())
             self.assertEqual(len(self.pc.secrets), 1, "after ten minutes the token is renewed")
 
-    def test_a_paused_company_is_not_refreshed_and_its_stragglers_are_cancelled(self):
+    def test_a_paused_company_is_still_refreshed_and_its_stragglers_are_cancelled(self):
+        # CB-489: minting goes on through a pause, so a run a resume wakes
+        # never starts on a token that expired while the org was stopped.
         self.pc.company["status"] = "paused"
         self.pc.runs = [{"id": "late", "status": "queued", "createdAt": "2000-01-01"}]
         rc = self.run_warden(mint=True)
         self.assertEqual(rc, 3)
-        self.assertEqual(self.pc.secrets, [])
+        self.assertEqual([s["name"] for s in self.pc.secrets], ["GITHUB_TOKEN"])
         self.assertEqual(self.pc.company_patches(), [])
         self.assertTrue(any(p.endswith("/cancel") for m, p, b, o in self.pc.requests))
 
@@ -615,6 +678,20 @@ class World(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             c.run_log("r1")
 
+    def test_router_plugin_calls_against_the_stub(self):
+        c = self.client()
+        self.assertEqual(c.plugins()[0]["status"], "error")
+        c.enable_plugin("pl1")
+        self.assertEqual(c.plugins()[0]["status"], "ready")
+        c.escalate("router down", "warden")
+        self.assertEqual(self.pc.approvals[0]["payload"]["source"], "warden")
+        writes = [(m, p, b, o) for m, p, b, o in self.pc.writes() if p.startswith("/api/plugins")]
+        self.assertEqual([(m, p, b) for m, p, b, o in writes], [("POST", "/api/plugins/pl1/enable", {})])
+        self.assertEqual(writes[0][3], self.pc.base, "the enable carries Origin")
+        self.pc.fail["/api/plugins"] = 500
+        with self.assertRaises(urllib.error.HTTPError):
+            c.plugins()
+
     def test_http_errors_are_raised_not_swallowed(self):
         c = self.client()
         for prefix, call in (("/api/companies/c1/secrets", lambda: c.put_secret("N", "v")),
@@ -625,6 +702,102 @@ class World(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError, msg=prefix):
                 call()
             del self.pc.fail[prefix]
+
+    # ---- the unstick sweep (CB-479), through run_once and the real client ----
+
+    OLD = "2000-01-01T00:00:00.000Z"
+
+    def released_pass(self):
+        """CB-424's release: pass blocked, engineer child cancelled, the lead's
+        report after it."""
+        self.pc.issues["blocked"] = [{"id": "P", "identifier": "QAF-126", "status": "blocked",
+                                      "parentId": None, "assigneeAgentId": "lead", "activeRun": None,
+                                      "lastActivityAt": self.OLD, "updatedAt": self.OLD}]
+        self.pc.issues["cancelled"] = [{"id": "e1", "identifier": "QAF-127", "status": "cancelled",
+                                        "parentId": "P", "assigneeAgentId": "eng", "activeRun": None,
+                                        "lastActivityAt": self.OLD, "updatedAt": self.OLD,
+                                        "description": "Ticket: CB-424\n"}]
+        self.pc.comments["P"] = [{"id": "c2", "authorAgentId": "lead", "createdAt": "2000-01-01T00:05:00Z"},
+                                 {"id": "c1", "authorAgentId": "lead", "createdAt": "1999-12-31T00:00:00Z"}]
+        self.state["cancelled_seen"] = ["e1"]
+
+    def test_unstick_closes_a_released_pass_with_origin(self):
+        self.released_pass()
+        self.assert_untouched(self.run_warden())
+        done = [(p, b, o) for m, p, b, o in self.pc.requests if m == "PATCH" and p == "/api/issues/P"]
+        self.assertEqual(done, [("/api/issues/P", {"status": "done"}, self.pc.base)])
+        log = open(os.path.join(self.d, "warden.log")).read()
+        self.assertIn("UNSTUCK: close_parent QAF-126", log)
+
+    def test_unstick_control_a_paused_company_is_not_touched(self):
+        self.released_pass()
+        self.pc.company["status"] = "paused"
+        self.run_warden()
+        self.assertEqual([r for r in self.pc.requests if r[1].startswith("/api/issues/P")], [])
+        self.assertNotIn("UNSTUCK", open(os.path.join(self.d, "warden.log")).read())
+
+    def test_unstick_resets_an_exhausted_task_when_the_pool_has_room(self):
+        self.pc.issues["in_progress"] = [{"id": "c", "identifier": "QAF-9", "status": "in_progress",
+                                          "parentId": "P", "assigneeAgentId": "eng", "activeRun": None,
+                                          "lastActivityAt": self.OLD, "updatedAt": self.OLD}]
+        self.pc.runs = [{"id": "r9", "issueId": "c", "agentId": "eng", "status": "cancelled",
+                         "createdAt": TODAY, "errorCode": "ai_connection_pool_exhausted",
+                         "error": "All eligible pool accounts are over their usage limit.",
+                         "contextSnapshot": {"taskKey": "c"}}]
+        with open(self.pool, "w") as f:
+            json.dump({"accounts": {"b": {"status": "ok", "limits": [{"usedPercent": 12}]}}}, f)
+        self.assert_untouched(self.run_warden())
+        self.assertEqual(self.pc.resets, [("eng", {"taskKey": "c"})])
+        self.assertEqual(len(self.pc.comments["c"]), 1, "and the task is woken")
+        self.assertTrue(all(o == self.pc.base for m, p, b, o in self.pc.writes()))
+
+    def qaf244_world(self, answer):
+        """CB-492: pass QAF-234 blocked; its leaf QAF-244 answered and blocked itself."""
+        self.pc.issues["blocked"] = [
+            {"id": "P", "identifier": "QAF-234", "status": "blocked", "parentId": None,
+             "assigneeAgentId": "lead", "activeRun": None, "lastActivityAt": self.OLD, "updatedAt": self.OLD},
+            {"id": "L", "identifier": "QAF-244", "status": "blocked", "parentId": "P",
+             "assigneeAgentId": "qa", "activeRun": None, "lastActivityAt": self.OLD, "updatedAt": self.OLD,
+             "blockedTransitionAt": "2026-11-27T07:08:02.979Z", "description": "Ticket: CB-359\n"}]
+        self.pc.comments["L"] = [{"id": "a1", "authorAgentId": "qa", "createdAt": "2026-11-27T07:08:03.165Z",
+                                  "body": answer}]
+
+    def test_unstick_wakes_the_parent_of_a_could_not_answer_leaf_once(self):
+        self.qaf244_world("ANSWER CB-359: could not answer - this run has no machine tools.")
+        self.assert_untouched(self.run_warden())
+        self.assertEqual(len(self.pc.comments.get("P", [])), 1, "the parent is woken")
+        self.assertIn("QAF-244", json.dumps(self.pc.comments["P"]))
+        self.assertFalse([r for r in self.pc.requests if r[0] == "PATCH" and r[1].startswith("/api/issues/")],
+                         "no task changes status, the engineer's leaf least of all")
+        self.assertIn("UNSTUCK: wake_parent_for_answer QAF-234", open(os.path.join(self.d, "warden.log")).read())
+        with open(os.path.join(self.d, "state.json")) as f:
+            self.state = json.load(f)
+        self.run_warden()
+        self.assertEqual(len(self.pc.comments["P"]), 1, "once per block")
+
+    def test_unstick_control_a_non_answer_leaves_the_parent_alone(self):
+        self.qaf244_world("Still working on the capture.")
+        self.assert_untouched(self.run_warden())
+        self.assertNotIn("P", self.pc.comments)
+
+    def test_unstick_client_methods(self):
+        self.pc.comments["i1"] = [{"authorAgentId": "a", "createdAt": "2026-01-01T00:00:10Z"},
+                                  {"authorAgentId": "a", "createdAt": "2026-01-01T00:00:20Z",
+                                   "deletedAt": "2026-01-01T00:01:00Z"},
+                                  {"authorAgentId": "b", "createdAt": "2026-01-01T00:00:30Z"},
+                                  {"authorAgentId": "a", "createdAt": None}]
+        c = self.client()
+        self.assertEqual(c.newest_comment_at("i1", "a"), warden.ts("2026-01-01T00:00:10Z"),
+                         "deleted comments and other authors do not count")
+        self.assertIsNone(c.newest_comment_at("i1", None))
+        self.assertIsNone(c.newest_comment_at("none", "a"))
+        self.assertFalse(c.is_paused("c1"))
+        c.call = lambda method, path, body=None: {"comments": [], "issues": [{"id": "x"}]}
+        self.assertEqual(c.all_issues("c1"), [{"id": "x"}])
+        self.assertIsNone(c.newest_comment_at("i1", "a"))
+        with open(self.pool, "w") as f:
+            f.write("{}")
+        self.assertEqual(c.pool_usage(self.pool), {})
 
     def test_unauthenticated_requests_are_refused_by_the_stub(self):
         with self.assertRaises(urllib.error.HTTPError) as cm:
@@ -668,6 +841,258 @@ class World(unittest.TestCase):
         self.fx[f"repos/{REPO}/actions/runs"] = {"workflow_runs": []}
         self.write_fx()
         self.assertIsNone(gh.latest_ci_run("m1"))
+        # CB-467: the failed tests of one attempt, read off its failed jobs' log.
+        self.fx["log:6:2"] = ("unit-package (osx-arm64)\tUnit tests (xUnit)\t2026-11-25T03:52:11.9809370Z "
+                              "[xUnit.net 00:01:05.46]     Orbweaver.Tests.TurnSoundsTests.APendingSound [FAIL]\n"
+                              "unit-package (osx-arm64)\tUnit tests (xUnit)\t2026-11-25T03:52:11.9913230Z "
+                              "  Failed Orbweaver.Tests.TurnSoundsTests.APendingSound [3 s]\n")
+        self.write_fx()
+        self.assertEqual(gh.failed_tests(6, 2), ["Orbweaver.Tests.TurnSoundsTests.APendingSound"])
+        args = json.loads([l for l in open(self.gh_log) if "--log-failed" in l][0])
+        self.assertEqual(args, ["run", "view", "6", "--repo", REPO, "--attempt", "2", "--log-failed"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            gh.failed_tests(6, 3)
+
+    # ---- CB-481: two repositories, two tokens, the workflow guard ----
+
+    def two_repos(self):
+        self.cfg["repos"] = [warden.DESKTOP, warden.MOBILE]
+        self.fx[f"repos/{MOBILE_REPO}/pulls"] = []
+
+    def test_both_tokens_minted_scoped_and_access_json_written(self):
+        if not HAVE_OPENSSL:
+            self.skipTest("openssl")
+        self.two_repos()
+        wf = {"id": 9, "permissions": dict(warden.WORKFLOW_PERMISSIONS)}
+        self.app.installs = {REPO: wf, MOBILE_REPO: wf}
+        self.protect_mobile()
+        self.assert_untouched(self.run_warden(mint=True))
+        self.assertEqual([(s["name"], s["value"]) for s in self.pc.secrets],
+                         [("GITHUB_TOKEN", "ghs_FAKETOKEN"), ("GITHUB_TOKEN_WORKFLOWS", "ghs_FAKEWORKFLOW")])
+        bodies = [b for m, p, b in self.app.calls if p.endswith("/access_tokens")]
+        self.assertEqual(bodies, [
+            {"repositories": ["Orbweaver", "Orbweaver-Mobile"], "permissions": warden.EVERYDAY_PERMISSIONS},
+            {"repositories": ["Orbweaver"], "permissions": warden.WORKFLOW_PERMISSIONS}])
+        with open(os.path.join(self.spool, "access.json")) as f:
+            access = json.load(f)
+        self.assertEqual((access["repos"], access["workflows"]), ({"desktop": True, "mobile": True}, True))
+        log = open(os.path.join(self.d, "warden.log")).read()
+        self.assertNotIn("ghs_FAKE", log)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.spool, "bad"))), [], "access.json is not a request")
+
+    def protect_mobile(self):
+        # Shaped like Orbweaver's own reads of 2026-11-26.
+        self.fx[f"repos/{MOBILE_REPO}/rulesets"] = [
+            {"id": 31, "name": "develop: PRs only", "target": "branch", "enforcement": "active"}]
+        for b in ("main", "develop"):
+            self.fx[f"repos/{MOBILE_REPO}/rules/branches/{b}"] = [
+                {"type": "deletion", "ruleset_id": 31, "ruleset_source_type": "Repository"},
+                {"type": "pull_request", "ruleset_id": 31, "ruleset_source_type": "Repository"}]
+
+    def test_covered_but_unprotected_mobile_is_kept_off_the_token(self):
+        if not HAVE_OPENSSL:
+            self.skipTest("openssl")
+        self.two_repos()
+        inst = {"id": 9, "permissions": dict(warden.EVERYDAY_PERMISSIONS)}
+        self.app.installs = {REPO: inst, MOBILE_REPO: inst}
+        # No rulesets fixture: the stub gh answers 404, a failed read.
+        self.assert_untouched(self.run_warden(mint=True))
+        bodies = [b for m, p, b in self.app.calls if p.endswith("/access_tokens")]
+        self.assertEqual([b["repositories"] for b in bodies], [["Orbweaver"]])
+        with open(os.path.join(self.spool, "access.json")) as f:
+            access = json.load(f)
+        self.assertEqual(access["repos"], {"desktop": True, "mobile": False})
+        self.assertIn("rulesets unreadable", access["withheld"]["mobile"])
+        self.assertIn("mobile kept off the token", open(os.path.join(self.d, "warden.log")).read())
+        # Control: the same world once mobile's develop is protected.
+        self.app.calls.clear()
+        self.protect_mobile()
+        self.assert_untouched(self.run_warden(mint=True))
+        bodies = [b for m, p, b in self.app.calls if p.endswith("/access_tokens")]
+        self.assertEqual([b["repositories"] for b in bodies], [["Orbweaver", "Orbweaver-Mobile"]])
+
+    def test_develop_protected_but_main_not_keeps_mobile_off(self):
+        if not HAVE_OPENSSL:
+            self.skipTest("openssl")
+        self.two_repos()
+        inst = {"id": 9, "permissions": dict(warden.EVERYDAY_PERMISSIONS)}
+        self.app.installs = {REPO: inst, MOBILE_REPO: inst}
+        self.protect_mobile()
+        self.fx[f"repos/{MOBILE_REPO}/rules/branches/main"] = []
+        self.assert_untouched(self.run_warden(mint=True))
+        bodies = [b for m, p, b in self.app.calls if p.endswith("/access_tokens")]
+        self.assertEqual([b["repositories"] for b in bodies], [["Orbweaver"]])
+        with open(os.path.join(self.spool, "access.json")) as f:
+            self.assertEqual(json.load(f)["withheld"], {"mobile": "no active pull_request rule on main"})
+
+    def test_a_5xx_on_the_mobile_installation_lookup_still_refreshes_desktop(self):
+        if not HAVE_OPENSSL:
+            self.skipTest("openssl")
+        self.two_repos()
+        self.protect_mobile()
+        self.app.broken = {MOBILE_REPO}
+        self.assert_untouched(self.run_warden(mint=True))
+        self.assertEqual([(s["name"], s["value"]) for s in self.pc.secrets], [("GITHUB_TOKEN", "ghs_FAKETOKEN")])
+        bodies = [b for m, p, b in self.app.calls if p.endswith("/access_tokens")]
+        self.assertEqual([b["repositories"] for b in bodies], [["Orbweaver"]])
+        with open(os.path.join(self.spool, "access.json")) as f:
+            access = json.load(f)
+        self.assertEqual(access["repos"], {"desktop": True, "mobile": False})
+        self.assertEqual(access["withheld"], {"mobile": "installation unreadable (HTTPError 500)"})
+
+    def test_without_the_permission_only_the_everyday_token_and_mobile_404_is_reported(self):
+        if not HAVE_OPENSSL:
+            self.skipTest("openssl")
+        self.two_repos()   # the fake App covers only Orbweaver, without workflows
+        self.assert_untouched(self.run_warden(mint=True))
+        self.assertEqual([s["name"] for s in self.pc.secrets], ["GITHUB_TOKEN"])
+        bodies = [b for m, p, b in self.app.calls if p.endswith("/access_tokens")]
+        self.assertEqual(bodies, [{"repositories": ["Orbweaver"], "permissions": warden.EVERYDAY_PERMISSIONS}])
+        with open(os.path.join(self.spool, "access.json")) as f:
+            self.assertEqual(json.load(f)["repos"], {"desktop": True, "mobile": False})
+
+    def test_a_refused_mint_is_logged_and_the_tick_ends_cleanly(self):
+        if not HAVE_OPENSSL:
+            self.skipTest("openssl")
+        self.app.installs = {}
+        self.assert_untouched(self.run_warden(mint=True))
+        self.assertEqual(self.pc.secrets, [])
+        self.assertIn("token not refreshed", open(os.path.join(self.d, "warden.log")).read())
+        with open(os.path.join(self.d, "state.json")) as f:
+            self.assertNotIn("last_mint", json.load(f))
+
+    def guard_world(self, files):
+        self.fx[f"repos/{REPO}/pulls"] = [pr_obj(8, head={"ref": "bugfix/pc-x", "repo": {"full_name": REPO},
+                                                         "sha": "h8"})]
+        self.fx[f"repos/{REPO}/pulls/8/files"] = files
+
+    def test_workflow_guard_pauses_on_an_open_pr_and_leaves_a_benign_one(self):
+        self.guard_world([{"filename": ".github/workflows/ci.yml", "status": "modified",
+                           "patch": "@@ -1 +1 @@\n-    timeout-minutes: 30\n+    timeout-minutes: 45"}])
+        self.assert_untouched(self.run_warden())
+        self.state["guarded"] = []
+        self.guard_world([{"filename": ".github/workflows/ci.yml", "status": "modified",
+                           "patch": "@@ -1 +1 @@\n+    environment: release"}])
+        self.assert_paused_and_stopped(self.run_warden())
+        self.assertIn("PR 8: workflow guard: .github/workflows/ci.yml: changed line mentions 'environment'",
+                      open(os.path.join(self.d, "warden.log")).read())
+        args = [json.loads(l) for l in open(self.gh_log) if "/files" in l]
+        self.assertTrue(args and all(a[:3] == ["api", "--paginate", "--slurp"] for a in args))
+
+    def test_a_mobile_merge_with_no_qa_comment_pauses_and_one_with_it_does_not(self):
+        self.two_repos()
+        mob = f"repos/{MOBILE_REPO}"
+
+        def world(comment):
+            self.fx[f"{mob}/pulls"] = [pr_obj(5, merged_at="2026-11-26T10:00:00Z", merge_commit_sha="mm1",
+                                              head={"ref": "bugfix/pc-x", "repo": {"full_name": MOBILE_REPO},
+                                                    "sha": "mh1"})]
+            self.fx[f"{mob}/pulls/5/files"] = [{"filename": "relay/Tests/A.cs", "status": "modified", "patch": "+x"}]
+            self.fx[f"{mob}/issues/5/comments"] = [{"body": comment, "created_at": "2026-11-26T09:00:00Z"}]
+            self.fx[f"{mob}/pulls/5/reviews"] = []
+            self.fx[f"{mob}/pulls/5/comments"] = []
+            self.fx[f"{mob}/commits/mh1/check-runs"] = {"check_runs": [
+                {"name": n, "conclusion": "success"} for n in ("relay", "contracts", "tools")]}
+            self.fx[f"{mob}/commits/mm1/check-runs"] = {"check_runs": []}
+
+        world("QA: relay, contracts, tools green at mh1")
+        self.assert_untouched(self.run_warden())
+        with open(os.path.join(self.d, "state.json")) as f:
+            self.assertIn("mm1", json.load(f)["repos"]["mobile"]["audit_pending"])
+        world("looks fine")
+        self.assert_paused_and_stopped(self.run_warden())
+        self.assertIn("mobile PR 5: bot PR merged with no QA comment", open(os.path.join(self.d, "warden.log")).read())
+
+    def test_ghcli_reads_the_repository_it_was_given(self):
+        gh = warden.GhCli(MOBILE_REPO)
+        mob = f"repos/{MOBILE_REPO}"
+        self.fx[f"{mob}/pulls"] = [
+            pr_obj(1), pr_obj(2, user={"login": "wtvamp"}), pr_obj(3, state="closed", merged_at="t"),
+            pr_obj(4, merged_at="t")]
+        self.fx[f"{mob}/pulls/1/files"] = [{"filename": "a"}, {"filename": "b"}]
+        self.fx[f"{mob}/actions/runs"] = {"workflow_runs": [
+            {"id": 1, "path": ".github/workflows/relay-tests.yml", "created_at": "2026-01-01T00:00:00Z"},
+            {"id": 2, "path": ".github/workflows/relay-tests.yml", "created_at": "2026-01-02T00:00:00Z"},
+            {"id": 3, "path": ".github/workflows/ios-snapshots.yml", "created_at": "2026-01-01T00:00:00Z"},
+            {"id": 4, "path": ".github/workflows/relay-image.yml", "created_at": "2026-01-03T00:00:00Z"}]}
+        self.write_fx()
+        self.assertEqual([p["number"] for p in gh.open_bot_prs()], [1], "open, by the bot, never merged")
+        self.assertEqual([f["filename"] for f in gh.pr_files(1)], ["a", "b"])
+        self.assertEqual([r["id"] for r in gh.latest_ci_runs("s", warden.MOBILE["ci_workflows"])], [2, 3])
+        gh.rerun_failed(2)
+        paths = [json.loads(l) for l in open(self.gh_log)]
+        self.assertTrue(paths and all(any(MOBILE_REPO in x for x in a) for a in paths), "never the desktop repo")
+        self.assertFalse(any(f"repos/{REPO}/" in x for a in paths for x in a))
+
+    # ---- CB-486: the lead asks, the warden merges a workflow PR ----
+
+    WF_SHA = "a00bc0cd3bebfff73fd6f157d7188d2ac011eedd"
+
+    def workflow_pr_world(self, verdict="Verdict: merge"):
+        self.app.installs = {REPO: {"id": 9, "permissions": dict(warden.WORKFLOW_PERMISSIONS)}}
+        p = f"repos/{REPO}"
+        self.fx[f"{p}/pulls/429"] = pr_obj(429, head={"ref": "bugfix/pc-hung-step", "repo": {"full_name": REPO},
+                                                      "sha": self.WF_SHA})
+        self.fx[f"{p}/pulls/429/files"] = [{"filename": ".github/workflows/ci.yml", "status": "modified",
+                                            "patch": "@@ -1 +1,2 @@\n+        # watchdog"}]
+        self.fx[f"{p}/issues/429/comments"] = []
+        self.fx[f"{p}/pulls/429/reviews"] = [{
+            "user": {"login": BOT}, "submitted_at": "2026-11-26T23:56:23Z",
+            "body": f"[bugfix-org] QA\n\nReviewed sha: {self.WF_SHA}\nRids read: osx-arm64 and win-x64.\n\n"
+                    f"Workflow change: .github/workflows/ci.yml; no environment, secret, permission, trigger or "
+                    f"runner line\n\n{verdict}\n"}]
+        self.fx[f"{p}/commits/{self.WF_SHA}/check-runs"] = {"check_runs": [
+            {"name": n, "conclusion": "success"} for n in warden.REQUIRED_CHECKS]}
+        self.spool_file("merge-429.json", {"verb": "merge_workflow_pr", "pr": 429, "sha": self.WF_SHA})
+
+    @unittest.skipUnless(HAVE_OPENSSL, "needs openssl")
+    def test_a_workflow_pr_is_merged_by_the_warden_with_its_own_token(self):
+        self.workflow_pr_world()
+        self.assert_untouched(self.run_warden())
+        puts = [(p, b) for m, p, b in self.app.calls if m == "PUT"]
+        self.assertEqual(puts, [(f"/repos/{REPO}/pulls/429/merge", {"merge_method": "squash", "sha": self.WF_SHA})])
+        mint = [b for m, p, b in self.app.calls if p.endswith("/access_tokens")]
+        self.assertEqual(mint, [{"repositories": ["Orbweaver"], "permissions": dict(warden.WORKFLOW_PERMISSIONS)}])
+        self.assertFalse(self.pc.secrets, "the workflow token is never written where the org can read it")
+        log = open(os.path.join(self.d, "warden.log")).read()
+        self.assertIn("merged PR 429 at a00bc0cd3 with the workflow token", log)
+        self.assertNotIn("ghs_", log)
+        self.assertTrue(os.path.exists(os.path.join(self.spool, "done", "merge-429.json")))
+
+    @unittest.skipUnless(HAVE_OPENSSL, "needs openssl")
+    def test_control_a_fix_verdict_mints_and_merges_nothing(self):
+        self.workflow_pr_world(verdict="Verdict: fix\n- the timeout branch")
+        self.assert_untouched(self.run_warden())
+        self.assertFalse([c for c in self.app.calls if c[0] == "PUT" or c[1].endswith("/access_tokens")])
+        self.assertIn("refused workflow merge for PR 429: the latest QA comment does not end `Verdict: merge`",
+                      open(os.path.join(self.d, "warden.log")).read())
+
+    @unittest.skipUnless(HAVE_OPENSSL, "needs openssl")
+    def test_a_fix_verdict_on_a_second_page_of_reviews_refuses(self):
+        # QA: GitHub lists reviews oldest first, 100 to a page. The newest QA
+        # comment decides, so a fix verdict on page two must be read.
+        self.workflow_pr_world()
+        merge = self.fx[f"repos/{REPO}/pulls/429/reviews"][0]
+        filler = [{"user": {"login": "wtvamp"}, "body": "note", "submitted_at": "2026-11-26T23:57:00Z"}] * 99
+        fix = dict(merge, body=merge["body"].replace("Verdict: merge", "Verdict: fix"),
+                   submitted_at="2026-11-27T00:30:00Z")
+        self.fx[f"pages:repos/{REPO}/pulls/429/reviews"] = [[merge] + filler, [fix]]
+        self.assert_untouched(self.run_warden())
+        self.assertFalse([c for c in self.app.calls if c[0] == "PUT"])
+        self.assertIn("refused workflow merge for PR 429: the latest QA comment does not end `Verdict: merge`",
+                      open(os.path.join(self.d, "warden.log")).read())
+        reads = [json.loads(l) for l in open(self.gh_log) if "/reviews" in l]
+        self.assertTrue(reads and all(a[:3] == ["api", "--paginate", "--slurp"] for a in reads))
+
+    @unittest.skipUnless(HAVE_OPENSSL, "needs openssl")
+    def test_ghcli_qa_reviews_carries_the_author(self):
+        self.workflow_pr_world()
+        self.fx[f"repos/{REPO}/issues/429/comments"] = [{"user": {"login": "wtvamp"}, "body": "hi",
+                                                         "created_at": "2026-11-26T22:00:00Z"}]
+        self.write_fx()
+        rows = warden.GhCli().qa_reviews(429)
+        self.assertEqual([(r["login"], r["at"]) for r in rows],
+                         [("wtvamp", "2026-11-26T22:00:00Z"), (BOT, "2026-11-26T23:56:23Z")])
 
     # ---- AppMinter ----
 
@@ -698,18 +1123,32 @@ class World(unittest.TestCase):
 
     @unittest.skipUnless(HAVE_OPENSSL, "needs openssl")
     def test_mint_returns_a_repo_scoped_installation_token_signed_with_the_key(self):
-        token = warden.AppMinter(self.d, api=self.app.url).mint()
+        m = warden.AppMinter(self.d, api=self.app.url)
+        inst = m.installation(REPO)
+        self.assertEqual(inst["id"], 9)
+        token = m.mint(9, ["Orbweaver"], warden.EVERYDAY_PERMISSIONS)
         self.assertEqual(token, "ghs_FAKETOKEN")
-        self.assertEqual([(m, p) for m, p, b in self.app.calls],
+        self.assertEqual([(m_, p) for m_, p, b in self.app.calls],
                          [("GET", f"/repos/{REPO}/installation"), ("POST", "/app/installations/9/access_tokens")])
-        self.assertEqual(self.app.calls[1][2], {"repositories": ["Orbweaver"]})
+        self.assertEqual(self.app.calls[1][2], {"repositories": ["Orbweaver"],
+                                                "permissions": warden.EVERYDAY_PERMISSIONS})
         self.assertTrue(all(verify_rs256(j, self.pub) for j in self.app.jwts))
+
+    @unittest.skipUnless(HAVE_OPENSSL, "needs openssl")
+    def test_an_uncovered_repository_reads_as_none_and_other_errors_raise(self):
+        m = warden.AppMinter(self.d, api=self.app.url)
+        self.assertIsNone(m.installation(warden.MOBILE["repo"]), "404 means not covered")
+        self.assertIsNotNone(m.installation(REPO), "control: a covered repository")
+        self.app.broken = {REPO}
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            m.installation(REPO)
+        self.assertEqual(cm.exception.code, 500, "anything but 404 is raised, not read as uncovered")
 
     @unittest.skipUnless(HAVE_OPENSSL, "needs openssl")
     def test_mint_fails_loudly_when_the_api_refuses(self):
         self.app.close()
         with self.assertRaises(OSError):
-            warden.AppMinter(self.d, api=self.app.url).mint()
+            warden.AppMinter(self.d, api=self.app.url).mint(9, ["Orbweaver"], warden.EVERYDAY_PERMISSIONS)
 
     # ---- check_host.main ----
 
@@ -730,12 +1169,22 @@ class World(unittest.TestCase):
             with open(plist, "w") as f:
                 f.write("<dict/>")
         self.pc.experimental.update(drop.get("flags", {}))
+        # The stand-ins as deployed (CB-494): copies of the repo's, so the
+        # drift check sees a matching install unless a case edits one.
+        tools_bin = os.path.join(self.tmp, "tools-bin")
+        os.makedirs(tools_bin, exist_ok=True)
+        for name in check_host.SHIMS:
+            shutil.copy(os.path.join(check_host.SHIMS_DIR, name), os.path.join(tools_bin, name))
+        if drop.get("shim"):
+            with open(os.path.join(tools_bin, drop["shim"]), "a") as f:
+                f.write("# edited by hand\n")
         path = os.path.join(self.tmp, "warden.json")
         with open(path, "w") as f:
             json.dump(cfg, f)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc = check_host.main(["--config", path, "--plist", plist, "--gitconfig", gitconfig])
+            rc = check_host.main(["--config", path, "--plist", plist, "--gitconfig", gitconfig,
+                                  "--tools-bin", tools_bin])
         return rc, out.getvalue()
 
     def test_check_host_all_present_exits_zero(self):
@@ -750,6 +1199,7 @@ class World(unittest.TestCase):
             ("isolated off", {"flags": {"enableIsolatedWorkspaces": False}}, "enableIsolatedWorkspaces"),
             ("worktree off", {"flags": {"enableWorktreeRunExecution": False}}, "enableWorktreeRunExecution"),
             ("by-default on", {"flags": {"enableIsolatedWorkspacesByDefault": True}}, "enableIsolatedWorkspacesByDefault"),
+            ("dotnet shim drifted", {"shim": "dotnet"}, "tools-bin/dotnet differs"),
         ]
         for label, drop, needle in cases:
             rc, out = self.host_world(**drop)

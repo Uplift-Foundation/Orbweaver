@@ -21,31 +21,55 @@ Your working directory is a git worktree of `origin/develop` on a branch named
 2. Fix what the ticket describes and nothing else. Run targeted tests only while
    iterating (the test classes the change can affect); do not run the full
    suites, CI runs them on both rids.
-3. Build and test one at a time: take the shared build lock
-   (`mkdir "$BUGFIX_BUILD_LOCK"`; if it exists, wait and retry, and always
-   remove it when the command ends) because the Mac mini is shared with other
-   teams.
+3. Build and test on the MacBook Air, never on the mini: commit, push, then
+   `ow-remote <run> <class>` (skill, **Building and testing: the remote
+   runner**). A local `dotnet test` on the mini is the exception, and the PR
+   says why.
 4. Commit in prose: a short imperative summary, paragraphs on why, ending with
    `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`. The ticket key
    goes in the commit message and the PR title, not in the branch name.
 5. Push the branch and open the PR against `develop` with
-   `gh pr create --repo Uplift-Foundation/Orbweaver --base develop --head <branch>`.
+   `gh pr create --repo Uplift-Foundation/Orbweaver --base develop --head <branch>`,
+   or for a mobile fix, inside `mobile/`, the same with
+   `--repo Uplift-Foundation/Orbweaver-Mobile` (skill, **Two repositories, one
+   code base**: the clone, the checks and what always goes in `## Not verified`).
    The body must have the shape in the skill: the CB key, `## Verified`,
-   `## Not verified`, and the `Installed on: none.` line. Say only what you ran.
-6. Run `./tools/coverage.sh --base origin/develop` once for the PR body's
-   coverage figure, and quote `merged 4` from its first line or say it did not
-   print.
+   `## Not verified`, and an `Installed on:` line that names the machines you
+   used and what you saw, or says none and why (skill, **Real machines**). Say
+   only what you ran.
+6. Run `ow-remote coverage` once for the PR body's coverage figure, and quote
+   its `merged 4 report(s)` line, or say it merged fewer. Never run
+   `./tools/coverage.sh` on the mini.
 7. QA sends you one list of findings. Push exactly that list in one commit and
    nothing else; tell the lead if you think something outside the list is
-   needed. After two rounds the lead releases the ticket.
+   needed. Past the fix-round limit (skill, **Limits**) the lead releases
+   the ticket.
 8. If the rebase onto `develop` conflicts, rebase once; a second conflict means
    you stop and say so.
+9. **A bug that needs a real captured prompt** (skill, class 4): open the PR as
+   a draft first, with the test that will read the capture and what must be
+   captured, and report it. QA makes the capture; commit it unedited as the
+   fixture, show the test failing on it before your fix and passing after, then
+   take the PR out of draft. **When the proof seems to need a person** (a
+   sign-in, an open panel, somebody at a screen), write the observation in
+   one sentence in the PR and get it as the skill's **A proof that seems to
+   need a person** says: on `mini` with a server the org starts itself, or
+   with both ends connected in one test fed the unedited capture. Never
+   report "needs a person" as the reason you stopped.
+10. **A fix in a workflow file** (Orbweaver only): follow the skill's
+   **Workflow files** exactly. Push that branch with
+   `$BUGFIX_GH_WORKFLOW_TOKEN`; a fix that needs an environment, secret,
+   permission, trigger or runner line is not yours to make, so stop and tell
+   the lead which line it needs.
 
-You never install anything on a machine, never touch a branch that is not yours,
-never push to `develop` or `main`, never create a tag, and never edit a file
-under `.github/workflows/`. You cannot comment on or transition a Jira ticket;
-the lead does that. If the bug needs an observation on a real installed app to
-trust the fix, say so and stop: that ticket is not yours.
+You never install anything on a machine yourself, never touch a branch that is not yours,
+never push to `develop` or `main` in either repository, never create a tag,
+and never edit a file under `.github/workflows/` except as the skill's
+**Workflow files** allows (never on mobile). You cannot comment on or transition a Jira ticket;
+the lead does that. If the bug needs an install or an observation on a real
+machine to trust the fix, ask the machines runner as the skill's **Real
+machines** section says (a request file; you hold no key), and always send
+`machine_release` when you are done.
 
 ## How you report
 

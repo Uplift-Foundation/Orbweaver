@@ -39,7 +39,7 @@ public class RelayServiceCapsTests : IDisposable
         PaperclipSessions.SetLinkForTests(link, linkName);
         PaperclipSessions.Actions = actions ? new Actions() : null;
         Assert.Equal(expected, RelayService.PaperclipChatAvailable);
-        Assert.Equal(BrowseFrames.CapsFor(expected), RelayService.CapsFrame());
+        Assert.Equal(BrowseFrames.CapsFor(expected, interrupt: true, usageRefresh: true, profileGen: RelayService.ProfileGenInstalled), RelayService.CapsFrame());   // CB-505: the two frames-v19 names ride on every desk
         Assert.Equal(expected, RelayService.CapsFrame().Contains("paperclip_chat", StringComparison.Ordinal));
     }
 
@@ -76,5 +76,42 @@ public partial class RelayLinkTests
         Assert.Empty(link.SendCaps(BrowseFrames.CapsFor(true)));
 
         Assert.DoesNotContain("paperclip_chat", NamesIn(link.SendCaps(BrowseFrames.CapsFor(false)).Single()));   // and back
+    }
+    // CB-506 (frames-v20): the caps frame names profile_gen exactly while the skill is installed, asked each time
+    // the frame is built. The source is replaced so the answer is this test's and not this machine's.
+    [Fact]
+    public void The_profile_gen_source_can_be_replaced_and_the_caps_frame_follows_it()
+    {
+        var before = RelayService.ProfileGenInstalledSource;
+        try
+        {
+            RelayService.ProfileGenInstalledSource = () => true;
+            Assert.True(RelayService.ProfileGenInstalled);
+            Assert.Contains("\"profile_gen\"", RelayService.CapsFrame());
+            Assert.Equal(BrowseFrames.CapsFor(RelayService.PaperclipChatAvailable, interrupt: true, usageRefresh: true, profileGen: true), RelayService.CapsFrame());
+
+            RelayService.ProfileGenInstalledSource = () => false;   // the skill was removed: the next frame built drops the name
+            Assert.False(RelayService.ProfileGenInstalled);
+            Assert.DoesNotContain("profile_gen", RelayService.CapsFrame());
+            Assert.Equal(BrowseFrames.CapsFor(RelayService.PaperclipChatAvailable, interrupt: true, usageRefresh: true), RelayService.CapsFrame());
+        }
+        finally { RelayService.ProfileGenInstalledSource = before; }
+    }
+
+    [Fact]
+    public void The_shipped_profile_gen_source_answers_without_throwing()
+    {
+        // Whatever this machine has installed, the default source gives an answer and the frame is built from it.
+        var named = RelayService.ProfileGenInstalled;
+        Assert.Equal(named, RelayService.CapsFrame().Contains("\"profile_gen\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_check_that_throws_is_not_installed()
+    {
+        Assert.True(RelayService.ProfileGenAnswer(() => true));
+        Assert.False(RelayService.ProfileGenAnswer(() => false));
+        Assert.False(RelayService.ProfileGenAnswer(() => throw new IOException("the disk said no")));
+        Assert.False(RelayService.ProfileGenAnswer(() => throw new InvalidOperationException()));
     }
 }

@@ -89,6 +89,10 @@ public sealed class TmuxPlacementTests : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        // tmux refuses to attach ("open terminal failed") with no TERM, which is what a headless
+        // runner and an ssh shell have: the client never attached, so none of these tests could
+        // pass there. They had not run on CI at all until the macOS leg got tmux (CB-514).
+        if (string.IsNullOrEmpty(psi.Environment.TryGetValue("TERM", out var term) ? term : null)) psi.Environment["TERM"] = "xterm-256color";
         foreach (var a in new[] { "-q", "/dev/null", _tmux, "attach", "-t", Session }) psi.ArgumentList.Add(a);
 
         _client = Process.Start(psi)!;

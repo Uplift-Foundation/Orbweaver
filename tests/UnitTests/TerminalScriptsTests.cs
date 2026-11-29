@@ -1267,7 +1267,7 @@ namespace Orbweaver.Tests
 
             var args = TerminalScripts.TmuxSplitArgs(null, "user:3", "/tmp/x", command);
 
-            Assert.Equal("cd -- '/tmp/x' || exit 1; " + command, args[^1]);
+            Assert.Equal("cd -- '/tmp/x' || exit 1; " + command, AgentEnvironment.Unwrap(args[^1]));
         }
 
         // tmux format-expands -c, so a directory named with `#{…}` or `#(…)`
@@ -1284,8 +1284,8 @@ namespace Orbweaver.Tests
         {
             var guard = "cd -- " + TerminalScripts.ShellQuote(cwd) + " || exit 1; exec 'x'";
 
-            Assert.Equal(guard, TerminalScripts.TmuxSplitArgs(null, "user:3", cwd, "exec 'x'")[^1]);
-            Assert.Equal(guard, TerminalScripts.TmuxNewWindowArgs(null, "user", cwd, "exec 'x'")[^1]);
+            Assert.Equal(guard, AgentEnvironment.Unwrap(TerminalScripts.TmuxSplitArgs(null, "user:3", cwd, "exec 'x'")[^1]));
+            Assert.Equal(guard, AgentEnvironment.Unwrap(TerminalScripts.TmuxNewWindowArgs(null, "user", cwd, "exec 'x'")[^1]));
         }
 
         // No cwd, no guard — `cd -- ''` would fail and take the command with it.
@@ -1294,8 +1294,8 @@ namespace Orbweaver.Tests
         [InlineData("")]
         public void NoCwdMeansTheBareCommand(string? cwd)
         {
-            Assert.Equal("exec 'x'", TerminalScripts.TmuxSplitArgs(null, "user:3", cwd, "exec 'x'")[^1]);
-            Assert.Equal("exec 'x'", TerminalScripts.TmuxNewWindowArgs(null, "user", cwd, "exec 'x'")[^1]);
+            Assert.Equal("exec 'x'", AgentEnvironment.Unwrap(TerminalScripts.TmuxSplitArgs(null, "user:3", cwd, "exec 'x'")[^1]));
+            Assert.Equal("exec 'x'", AgentEnvironment.Unwrap(TerminalScripts.TmuxNewWindowArgs(null, "user", cwd, "exec 'x'")[^1]));
         }
 
         // The new window hands back its pane id, which is what the caller treats
@@ -1393,6 +1393,22 @@ namespace Orbweaver.Tests
 
             Assert.Equal("-S", window[0]);
             Assert.Equal("new-window", window[2]);
+        }
+
+        // CB-514: the desk's launch never depends on the default tmux server.
+        [Fact]
+        public void The_desks_has_session_and_launch_are_aimed_at_its_own_socket_name()
+        {
+            Assert.Equal(["-L", "orbweaver", "has-session", "-t", "=orbweaver"], TerminalScripts.TmuxDetachedHasSessionArgs());
+            Assert.Equal("-L", TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd")[0]);
+            Assert.Equal("orbweaver", TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd")[1]);
+            // The other new-window builders keep the pane-only answer.
+            Assert.Contains("#{pane_id}", TerminalScripts.TmuxNewWindowArgs(null, "s", "/w", "cmd"));
+            Assert.DoesNotContain("-L", TerminalScripts.TmuxNewWindowArgs(null, "s", "/w", "cmd"));
+            // CB-514: only the creating call reads a config, and the desk's server reads none.
+            var create = TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd");
+            Assert.Equal(["-L", "orbweaver", "-f", "/dev/null", "new-session"], create[..5]);
+            Assert.DoesNotContain("-f", TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd"));
         }
     }
 }

@@ -139,6 +139,27 @@ you arranged them in. Dragging a *member* moves only that member, which is how
 you pull one out to look at it; its arrow stretches to follow. The arrows are
 click-through, so they never eat a click meant for the desktop underneath.
 
+**Teams can be drawn as a spiderweb.** Settings → Auto-organize → **Shape → Web**
+(the default for a fresh install; a shape you have already chosen is left alone)
+puts a team's lead at the hub and its members on the points of a web: up to
+eight spokes round the lead, with a new ring out each time the spokes fill. A
+lead against a screen edge gets the part of a web that fits, facing the room
+there is, rather than a line. Roots gather on a ring, as with the Circle shape.
+Settings → Auto-organize → **Threads** chooses how a member is tied to its lead:
+**Silk** (the default) draws fine threads — on the Web shape the spokes plus the
+sagging threads between neighbouring points, and on any other shape a single
+thread per link — and **Arrows** is the original arrowed link. The web is only
+ever drawn, and members only ever placed on it, when the shape is Web; every
+other shape lays teams out exactly as it always did.
+
+**Threads tug.** While a member is working its thread shivers, in that member's
+colour, about every two and a half seconds, and a member that has just started
+waiting on you gets one bigger tug. Clicking an agent's orb, opening its chat,
+using its flyout's mic or read-aloud buttons, or sending it a message stops the
+tugging until its state changes — an agent still working after you have looked
+at it stays quiet, and one that finishes and starts again tugs again. Nothing
+tugs with Threads set to Arrows or with the OS's reduce-motion setting on.
+
 Each agent orb is lettered and labelled with **the agent's own name** —
 `MenuUX`, `Narrative`, `HitReactSpec` — not the team's. Every member inherits
 the team session's title, so a team of four otherwise drew the same letter four
@@ -1985,7 +2006,7 @@ happen once:
 
 **Remote orbs, and the team shape between them, need Orbweaver running on the far machine.** Everything this machine draws for another one comes over the direct link from the Buddy running there. The far Buddy knows its own sessions, which agent team each one belongs to, and which session leads it, and it sends all of that. A machine reached only through Remote Control, with no Buddy on it, draws no orbs here at all: not its sessions, not its team, not its lead. Claude Code's own Remote Control peer list does show each team member as a separate row, but Buddy doesn't read that list. Its relay poller was removed in favour of the direct link.
 
-**Starting a session on another machine is a separate switch, and it is off.** With **"Allow other desktops to start sessions here"** turned on (Settings → Other machines, on the machine that will *run* the session), a paired machine can choose this one in its New Chat window's **Machine** row and start Claude Code, Codex or Grok here, in one of this machine's recent folders and under one of its accounts. Seeing another machine's sessions and letting it start a process on yours are different amounts of trust, so the link alone never allows it. While the switch is off, a machine asking what it could start here is told only that it is off: not this machine's recent folders, not its accounts. Each request is signed by the asking machine's paired certificate for this machine specifically, carries an expiry no more than five minutes out, and is good once, so it cannot be replayed or forwarded to a third machine. On a Mac the session starts in tmux, as a phone's launch does, so a Mac without tmux refuses with a reason; Windows opens its own console. OpenClaw conversations still start only on the machine you are sitting at. The new session's orb appears on the asking machine when this one next reports its sessions, usually within ten seconds.
+**Starting a session on another machine is a separate switch, and it is off.** With **"Allow other desktops to start sessions here"** turned on (Settings → Other machines, on the machine that will *run* the session), a paired machine can choose this one in its New Chat window's **Machine** row and start Claude Code, Codex or Grok here, in one of this machine's recent folders and under one of its accounts. Seeing another machine's sessions and letting it start a process on yours are different amounts of trust, so the link alone never allows it. While the switch is off, a machine asking what it could start here is told only that it is off: not this machine's recent folders, not its accounts. Each request is signed by the asking machine's paired certificate for this machine specifically, carries an expiry no more than five minutes out, and is good once, so it cannot be replayed or forwarded to a third machine. On a Mac the session starts in tmux, as a phone's launch does, so a Mac without tmux refuses with a reason; it opens as a window in the tmux session you are attached to when that tmux server can reach your login keychain (a server an ssh login started cannot, and a Claude Code in it would say "Not logged in"), and otherwise in the app's own tmux server, which you attach to with `tmux -L orbweaver attach -t orbweaver` (that server reads no tmux config, so your own tmux options, key bindings and plugins, such as a session-restore one, do not apply there and its sessions use stock tmux keys); Windows opens its own console. OpenClaw conversations still start only on the machine you are sitting at. The new session's orb appears on the asking machine when this one next reports its sessions, usually within ten seconds.
 
 Two situations need a different route in, and both have one.
 
@@ -2082,6 +2103,48 @@ If you run a [Paperclip](https://github.com/paperclipai/paperclip) company, Orbw
 - The board key is stored in `paperclip-credentials.json` beside the settings file (owner-only: mode 0600 on macOS, and on Windows an explicit ACL with inheritance off and one rule, your own account with full control, so it does not inherit the profile folder's access list), never in `settings.json`.
 
 Two things to know that are not Orbweaver's to fix, measured on a Mac mini: on a Homebrew Mac the Paperclip launchd service's `PATH` excludes Homebrew, so agents that call `node` or `claude` can fail to start; and Paperclip's Claude sign-in could not parse Claude Code 2.1.330's output (2.1.286 worked). What was measured and what is assumed is in [`docs/paperclip-findings.md`](docs/paperclip-findings.md); `tools/paperclip-probe` is a read-only way to see what Orbweaver sees.
+
+## Adding a persona from a paired phone (CB-506)
+
+The phone's Personas screen has an **Add** button. It does not create a persona
+itself: a persona is the markdown and picture the
+[profile-gen](https://github.com/wtvamp/ProfileGenSkill) skill writes into a
+project, which is what *Personas from CLAUDE.md* above reads. So Add starts an
+ordinary Claude Code session in a folder you choose, and its first message runs
+`/profile-gen`. You answer the skill's one question, the name and personality,
+in that session from the phone.
+
+For that to work the skill has to be installed for Claude Code **on this
+machine**:
+
+```bash
+git clone https://github.com/wtvamp/ProfileGenSkill ~/Source/ProfileGenSkill
+mkdir -p ~/.claude/skills
+ln -s ~/Source/ProfileGenSkill ~/.claude/skills/profile-gen
+```
+
+A copy works as well as a link. What the app looks for is
+`skills/profile-gen/SKILL.md` as a real file, links followed, under any Claude
+Code config directory it knows about: `~/.claude`, `CLAUDE_CONFIG_DIR`, and each
+profile directory. It reads nothing from the file. When it finds one it tells
+paired phones so, and Add is enabled for this machine; when it does not, Add is
+drawn disabled, because a session started without the skill only answers
+"Unknown command".
+
+Three things that check does **not** promise:
+
+- **That a picture can be made.** The skill needs an image backend of its own (an
+  API key, a logged-in `grok` CLI, or a ComfyUI server it can reach). With none,
+  the session says so and stops.
+- **That every account has it.** The answer is one per machine. A session
+  launched under a profile whose own config directory lacks the skill answers
+  "Unknown command".
+- **That it runs unasked.** The skill runs scripts; if this machine's Claude Code
+  settings ask before running them, each one arrives on the phone as an approval.
+
+The check is made when the app tells a phone what it can do, with no file
+watcher, so a skill installed while the app is running shows up within a scan or
+two.
 
 ## What a paired phone can browse (CB-339)
 
@@ -2766,7 +2829,10 @@ outside the app (a launchd agent, an installer replacing the bundle) stopped it.
   whatever the Size setting makes it — so stacking, dragging and remembered
   positions are untouched), `SessionManager.DisplayOrder()` gathers each team
   behind its lead, and `TeamLinks.cs` draws the arrows, one click-through window
-  per arrow, parked and reused rather than closed (see `ClaudeDesktopOverlay`
+  per arrow (or, with the Silk thread style, per thread, plus one per web-shaped
+  team for its spokes and rings — `TeamWebGeometry` is the pure frame,
+  `OrbArrangement.WebOffsets`/`FanOut` the pure placement, `ThreadTug` the pure
+  tug timing), parked and reused rather than closed (see `ClaudeDesktopOverlay`
   for why closing them is unsafe). Arrow geometry measures the screen-coordinate
   units per DIP with `PointToScreen` instead of reading `Scaling`: on macOS
   Avalonia hands out points, not pixels, and assuming otherwise put every arrow

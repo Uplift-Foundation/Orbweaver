@@ -96,6 +96,8 @@ namespace Orbweaver
         private CancellationTokenSource? _connection;
         private Task? _loop;
         private bool _unauthorized;
+        // Counts connections that have ended; guarded by _gate (CB-347).
+        private int _connectionEpoch;
 
         // One registration at a time. The relay invalidates a device's old
         // token the moment the same identity key registers again, so two
@@ -132,7 +134,15 @@ namespace Orbweaver
 
             // Raised inside RelayLink, under the lock: anything that reaches
             // outside this class is deferred until the lock is released.
-            _link.WelcomeReceived += () => Defer(() => { SetStatus(Status.Connected); PhonesChanged(); });
+            // The Connected this welcome means belongs to the connection it
+            // arrived on (CB-347): by the time the pump runs it that socket may
+            // have dropped and the run loop moved on, and a stale Connected
+            // would then outlive the connection until the next loop.
+            _link.WelcomeReceived += () =>
+            {
+                var epoch = _connectionEpoch;
+                Defer(() => { SetStatus(Status.Connected, epoch); PhonesChanged(); });
+            };
             // Both arrive only from the read loop, under the lock, while a
             // connection is current — so _connection is set.
             _link.Unauthorized += () => { _unauthorized = true; _connection!.Cancel(); };
@@ -256,6 +266,21 @@ namespace Orbweaver
             Resume = LaunchRunner.DefaultResumeSeams(),
             // CB-447: a phone's watch and input on a Paperclip row, while the desk is connected to Paperclip.
             Paperclip = PaperclipPhoneThreads.Live,
+            // CB-505 (frames-v19): Escape through the same press the prompt answers use, and a usage read made
+            // due through whichever side owns the pump.
+            Interrupt = new RelayRemote.InterruptSeams(
+                TerminalFocuser.RouteFor,
+                async (status, key, approved) =>
+                {
+                    var (pressed, before) = await TerminalFocuser.CaptureAndPress(status, key, approved).ConfigureAwait(false);
+                    return new RelayRemote.InterruptPress(pressed, before);
+                },
+                TerminalFocuser.TmuxPaneHolds,
+                // CB-512: the transcript says the turn ended (an interrupt no hook reported), asked at the moment of the press.
+                TranscriptInterrupt.EndedSinceHook),
+            Refresh = // Usage on, and a pump to make due: with neither, `unavailable` is the truthful answer rather than an
+            // ok the phone then waits 30 s on.
+            new RelayRemote.UsageRefreshSeams(() => AccountOrbs.AnyEnabled() && RelayService.CurrentUsagePump is not null, RelayService.MakeUsageDue),
         };
 
         // CB-339: the real folder picker seam: the real disk, the settings as they are on each
@@ -282,10 +307,35 @@ namespace Orbweaver
             {
                 sends = _usage.Next(accounts);
                 _usageFrames += sends.Count;
+                _lastUsageCallSent = sends.Count > 0;
             }
             foreach (var send in sends)
                 Dispatch(() => _link.SendUsage(send.Plaintext, send.Crossing));
         }
+
+        // CB-505 (frames-v19 usage_resend): a usage read finished and its readings were applied, so OnUsage just ran
+        // for THIS read. The phones whose accepted refresh_usage the read serves are sent the frame as it stands,
+        // EVEN WHEN its shape did not move; a phone that did not ask still gets one only on a change. If the
+        // readings did change, that OnUsage already sent every online phone the frame, the asker included.
+        //
+        // "Did it send" is the last OnUsage call's own answer and nothing older. A counter compared across reads
+        // was wrong: a look change (frames-v12 sends at once, with no read) moves it, and the next unchanged read
+        // then looked as if it had sent, leaving the asker to wait out its 30 s.
+        internal void OnUsageRead()
+        {
+            var phones = Remote.TakeRefreshServed();
+            string? latest;
+            lock (_gate) latest = phones.Count > 0 && !_lastUsageCallSent ? _usage.Latest : null;
+            if (latest is null) return;
+            Interlocked.Increment(ref _usageResends);
+            Dispatch(() => _link.SendUsageTo(phones, latest));
+        }
+
+        private bool _lastUsageCallSent;
+        private int _usageResends;
+
+        // How many resends to asking phones have been queued, as UsageFramesSent counts the tracker's.
+        internal int UsageResends => Volatile.Read(ref _usageResends);
 
         private readonly RelayUsageTracker _usage = new();
         private int _usageFrames;
@@ -352,7 +402,8 @@ namespace Orbweaver
 
         // ---- what the UI sees ------------------------------------------------
 
-        internal Status State { get; private set; } = Status.Off;
+        private Status _state = Status.Off;
+        internal Status State { get { lock (_gate) return _state; } private set { lock (_gate) _state = value; } }
         internal string? LastError { get; private set; }
 
         internal event Action<Status> StateChanged = delegate { };
@@ -509,6 +560,7 @@ namespace Orbweaver
                     _link.Disconnected();
                     _outbox = null;
                     _connection = null;
+                    _connectionEpoch++;
                 }
                 Remote.Disconnected();
                 outbox.Writer.TryComplete();
@@ -689,9 +741,22 @@ namespace Orbweaver
 
         private void SetStatus(Status status)
         {
-            if (State == status) return;
-            State = status;
-            Raise(() => StateChanged(status));
+            lock (_gate)
+            {
+                if (_state == status) return;
+                _state = status;
+                Raise(() => StateChanged(status));
+            }
+        }
+
+        // A status that belongs to one connection: dropped if that connection
+        // has ended since. Checked and written under one hold of the lock.
+        private void SetStatus(Status status, int epoch)
+        {
+            lock (_gate)
+            {
+                if (_connectionEpoch == epoch) SetStatus(status);
+            }
         }
 
         // ---- registration (§2.1) -------------------------------------------------

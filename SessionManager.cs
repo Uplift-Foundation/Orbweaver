@@ -333,6 +333,12 @@ namespace Orbweaver
         [JsonIgnore]
         public DateTime? LastTurnUtc { get; set; }
 
+        // When this session's hook last wrote its status file (CB-512): the file's mtime, set by the scan. It is what a
+        // transcript row has to be newer than to say the turn ended without a hook (TranscriptInterrupt). In memory
+        // only, for the reason Source and Kind are.
+        [JsonIgnore]
+        public DateTime? HookWrittenUtc { get; set; }
+
         // Claude Code's own session record says its TUI is waiting on a dialog
         // (CB-307 addendum): a permission prompt, /permissions, the exit
         // dialog. Read from the record, not the status file, whose hook never
@@ -529,6 +535,10 @@ namespace Orbweaver
         // ORBWEAVER_PROFILE_ROOT.
         private readonly Func<IReadOnlyList<string>> _userConfigDirs;
 
+        // CB-294: maps a WSL session's cwd and transcript path to what this
+        // host can open. A seam so macOS CI can run the Windows-only arm.
+        private readonly Func<string, string?, (string Cwd, string? ConfigDir)> _wslPaths;
+
         public SessionManager()
             : this(StatusDirectory.Path(), null, legacyStatusDir: StatusDirectory.LegacyPath())
         {
@@ -576,8 +586,10 @@ namespace Orbweaver
             string? legacyStatusDir = null,
             Func<string, string?, bool>? stopJob = null,
             Func<SessionStatus, string?>? desktopBridge = null,
-            Func<IEnumerable<(string SessionId, string TranscriptPath)>, IReadOnlyDictionary<string, AgentTeam.Membership>>? fileTeams = null)
+            Func<IEnumerable<(string SessionId, string TranscriptPath)>, IReadOnlyDictionary<string, AgentTeam.Membership>>? fileTeams = null,
+            Func<string, string?, (string Cwd, string? ConfigDir)>? wslPaths = null)
         {
+            _wslPaths = wslPaths ?? ((cwd, transcript) => LocalPersona.MapWslPaths(cwd, transcript));
             _statusDir = statusDir;
             _legacyStatusDir = legacyStatusDir;
 
@@ -681,14 +693,17 @@ namespace Orbweaver
         // CB-217: first it tells the job listing which transcripts the Claude
         // Code sessions here have, so `claude agents --json` is only run for
         // the accounts that own one of them. See BackgroundJobs.AccountsToAsk.
-        private ScanProbes GatherProbes(List<ScanEntry> found)
+        internal ScanProbes GatherProbes(List<ScanEntry> found)
         {
             BackgroundJobs.NoteLiveTranscripts(ClaudeTranscripts(found));
+            var firstScan = !_firstScanGathered;
+            _firstScanGathered = true;
 
             // CB-212: every pid's team first, in one read, because the plan's
             // gates need the leads and the UI half needs the rest.
             var teamPids = ScanProbePlan.TeamPids(found);
             var teams = Timed("agent teams (pids)", teamPids.Count, () => _teams(teamPids));
+            StartupTimeline.Default.Mark("agent teams (pids) done");
 
             // The sessions with no pid to ask about, from their files instead
             // (AgentTeamFiles): a WSL session records none, so its team was
@@ -703,11 +718,23 @@ namespace Orbweaver
                 ScanProbePlan.For(found, pid => teams.TryGetValue(pid, out var m) ? m.Lead : ""),
                 teams,
                 claims => Timed("tmux pane owners", claims.Count, () => _paneOwners(claims)),
-                () => Timed("background-job listing", found.Count, () => _jobListing()),
+                () =>
+                {
+                    StartupTimeline.Default.Mark("background-job listing begins");
+                    var jobs = Timed("background-job listing", found.Count, () => _jobListing());
+                    StartupTimeline.Default.Mark("background-job listing done");
+                    return jobs;
+                },
                 () => Timed("attach clients", found.Count, () => _attachClients()),
                 cwd => Timed("agent viewer", 1, () => _agentViewer(cwd)),
-                fileTeams);
+                fileTeams,
+                jobListingBudget: firstScan ? FirstScanJobListingBudget : null);
         }
+
+        // CB-424: how long the launch's first scan waits for the job listing
+        // before showing orbs without it. See ScanProbes.ListJobs.
+        internal static readonly TimeSpan FirstScanJobListingBudget = TimeSpan.FromMilliseconds(500);
+        private bool _firstScanGathered;
 
         internal static IEnumerable<string?> ClaudeTranscripts(IEnumerable<ScanEntry> found) =>
             found.Where(e => e.Status.Source == SessionSource.ClaudeCode).Select(e => e.Status.TranscriptPath);
@@ -810,6 +837,9 @@ namespace Orbweaver
 
         internal GrokUsageRefreshScheduler GrokRefreshForTests => _grokRefresh;
 
+        // CB-505: the usage pump once the orbs own it (the one HeadlessUsage handed over, or their own).
+        internal UsagePump UsagePump => _accountOrbs.Pump;
+
         // Where the pre-unlock poll points its pump at the unlock (CB-391).
         internal Action<IReadOnlyList<AccountUsage>> UsageDelivery => _accountOrbs.Deliver;
 
@@ -891,6 +921,7 @@ namespace Orbweaver
         [ExcludeFromCodeCoverage]
         public void Start()
         {
+            StartupTimeline.Default.Mark("SessionManager.Start entered");
             Instance = this;
             OrbDragHost.Current = this;
 
@@ -955,6 +986,7 @@ namespace Orbweaver
             // UI thread, where the scan state lives; Paperclip-only.
             PaperclipSessions.Changed += () => Dispatcher.UIThread.Post(OnPaperclipChanged);
 
+            StartupTimeline.Default.Mark("first scan requested");
             _ = ScheduleScan();
         }
 
@@ -1239,6 +1271,22 @@ namespace Orbweaver
                 recordStatus(status.SessionPid, sessionId), "waiting", StringComparison.Ordinal);
             status.State = SessionPresence.EffectiveState(status.State, status.RecordWaiting);
         }
+
+        // CB-512: Claude Code fires no hook when a turn is interrupted, so the status file says `generating` until the next
+        // prompt. When the transcript's newest message row is the interrupted row, newer than the hook's last write, the
+        // turn is over and the session is `idle`. In memory only: the file is the hook's record and its next write wins.
+        // Only a session the hook says is generating is asked, so nothing else has its transcript opened. `endedAfter` is
+        // the seam (TranscriptInterrupt.EndedAfter, which does not read a file the hook has written since).
+        internal static void ApplyInterruptEnded(SessionStatus status, DateTime hookWrittenUtc, Func<string?, DateTime, bool> endedAfter)
+        {
+            if (status.Source != SessionSource.ClaudeCode) return;
+            status.HookWrittenUtc = hookWrittenUtc;
+            if (status.State != "generating") return;
+            if (endedAfter(status.TranscriptPath, hookWrittenUtc)) status.State = "idle";
+        }
+
+        // Replaceable so a scan test does not read a transcript from the machine it runs on.
+        internal static Func<string?, DateTime, bool> InterruptEndedSource { get; set; } = TranscriptInterrupt.EndedAfter;
 
         // Which sessions get their transcript's last turn read: Claude Code,
         // with a transcript to read, and not mid-turn. A generating or waiting
@@ -1895,6 +1943,9 @@ namespace Orbweaver
                     status, read.SessionId,
                     recordStatus ?? ((pid, id) => SessionPark.RecordStatus(pid, id)));
 
+                // CB-512: and an interrupted turn the hook never reported, so a peer is not told it is still generating.
+                ApplyInterruptEnded(status, read.Written, InterruptEndedSource);
+
                 // And here too, so a peer asking this machine what it is running
                 // is told the same thing the screen shows. A summariser
                 // advertised over the mirror would draw its orb on somebody
@@ -1959,7 +2010,7 @@ namespace Orbweaver
                 var status = entry.Status;
                 var daemonCanAnswer = SessionPresence.LocalDaemonCanAnswerFor(status, windows);
                 var phase = status.Source == SessionSource.ClaudeCode && daemonCanAnswer
-                    ? BackgroundJobs.Phase(jobs, entry.SessionId)
+                    ? BackgroundJobs.Phase(jobs, entry.SessionId, status.SessionPid, running)
                     : JobPhase.Unknown;
 
                 Func<bool> handedToBackground = () =>
@@ -2340,7 +2391,7 @@ namespace Orbweaver
         internal void ApplyPersona(
             string sessionId,
             SessionStatus status,
-            Dictionary<(string Cwd, SessionSource Source, string Agent), IReadOnlyList<LocalPersona.Candidate>> candidatesByCwd)
+            Dictionary<(string Cwd, SessionSource Source, string Agent, string ConfigDir), IReadOnlyList<LocalPersona.Candidate>> candidatesByCwd)
         {
             // A gateway session's identity comes from the gateway, and a
             // remote-control relay is not a conversation at all. Neither has a
@@ -2381,11 +2432,15 @@ namespace Orbweaver
             // walk level it was found at, which the fold needs to resolve a
             // picture profile-gen wrote relative to the project directory.
             // The signature below stats the paths alone, exactly as before.
-            var key = (status.Cwd, status.Source, status.Agent);
+            // CB-294: a WSL session's Linux cwd and account config dir are mapped
+            // to what this host can open before anything walks them.
+            var (cwd, wslConfigDir) = _wslPaths(status.Cwd, status.TranscriptPath);
+            var key = (cwd, status.Source, status.Agent, wslConfigDir ?? "");
             if (!candidatesByCwd.TryGetValue(key, out var candidates))
             {
+                var configDirs = _userConfigDirs();
                 candidates = LocalPersona.Candidates(
-                    status.Cwd, _userConfigDirs(), status.Source, status.Agent);
+                    cwd, wslConfigDir is null ? configDirs : configDirs.Prepend(wslConfigDir), status.Source, status.Agent);
                 candidatesByCwd[key] = candidates;
             }
 
@@ -2448,7 +2503,7 @@ namespace Orbweaver
             // guarded non-blank above, and it is what lets a picture written
             // relative to the workspace root — rather than to the directory
             // of the markdown that named it — still resolve.
-            var persona = LocalPersona.ResolveFrom(candidates, status.Cwd);
+            var persona = LocalPersona.ResolveFrom(candidates, cwd);
 
             // Stored over the set the *next* tick will compare, not the one
             // just compared. On the very first pass there is no previous read
@@ -2568,15 +2623,21 @@ namespace Orbweaver
                     // phase below, and a starved pool at launch would hide there.
                     SlowPhase.Report("waiting for a worker thread", -1, ScanClock() - queued,
                         SlowPhaseThreshold, SlowPhaseSink);
+                    StartupTimeline.Default.Mark("scan worker running");
                     SyncAutoColorMarker();
                     var read = ReadStatusFilesTimed(now);
-                    return (read, GatherProbes(read));
+                    StartupTimeline.Default.Mark($"status files read ({read.Count} sessions)");
+                    var gathered = GatherProbes(read);
+                    StartupTimeline.Default.Mark("probes gathered");
+                    return (read, gathered);
                 }).ConfigureAwait(true);
 
                 passCount = found.Count;
 
                 // The apply runs on the UI thread, so a slow one is a frozen UI.
+                StartupTimeline.Default.Mark("apply begins");
                 Timed("apply", found.Count, () => { ScanAndUpdateCore(found, probes, now); return 0; });
+                StartupTimeline.Default.FirstApplyDone();
             }
             finally
             {
@@ -2660,6 +2721,10 @@ namespace Orbweaver
                 // transcript opened, and before anything judges liveness.
                 ApplyRecordWaiting(status, sessionId, RecordStatusOf);
 
+                // CB-512: an interrupted turn fires no hook; the transcript's interrupted row, newer than the hook's last
+                // write, ends it. After the transcript repair above so it reads the path the scan believes.
+                ApplyInterruptEnded(status, written, InterruptEndedSource);
+
                 // CB-307: when anyone last spoke in it, for the parked rule. After
                 // the repair above, so it reads the path the rest of the scan
                 // believes.
@@ -2742,7 +2807,7 @@ namespace Orbweaver
             // nothing measurable. Several sessions in one repo is the common
             // case and is what this actually saves.
             var candidatesByCwd =
-                new Dictionary<(string Cwd, SessionSource Source, string Agent), IReadOnlyList<LocalPersona.Candidate>>();
+                new Dictionary<(string Cwd, SessionSource Source, string Agent, string ConfigDir), IReadOnlyList<LocalPersona.Candidate>>();
 
             // Which Remote Control bridge each Claude Desktop chat is on, before
             // anything below reads it: the cloud block asks whether a cloud row
@@ -3238,7 +3303,7 @@ namespace Orbweaver
                 // SessionPresence.LocalDaemonCanAnswerFor.
                 var phase = worthAsking && status.Source == SessionSource.ClaudeCode
                             && SessionPresence.LocalDaemonCanAnswerFor(status, _onWindows)
-                    ? BackgroundJobs.Phase(jobs, sessionId)
+                    ? BackgroundJobs.Phase(jobs, sessionId, status.SessionPid, ProcessLiveness.IsRunning)
                     : JobPhase.Unknown;
 
                 // Whether this file is the husk a handoff to a background job
@@ -3495,7 +3560,11 @@ namespace Orbweaver
                     _order.Add(sessionId);
                     if (sessionId.StartsWith("rc:", StringComparison.Ordinal))
                         MirrorLog.Say("orb-created", "key=" + MirrorLog.ShortKey(sessionId));
-                    if (OrbsVisible) window.Show();
+                    if (OrbsVisible)
+                    {
+                        window.Show();
+                        StartupTimeline.Default.OrbShown(_windows.Count);
+                    }
                     setChanged = true;
                 }
 
@@ -4281,8 +4350,27 @@ namespace Orbweaver
                 pairs.Add((_windows[id], _windows[leadId]));
             }
 
-            TeamLinks.Update(pairs);
+            // Which leads sit in a group whose shape is the web: only those get the
+            // web drawn round them. A lead's group is its team's root's, the same
+            // answer the arrangement uses to decide how to place its members.
+            var shapeOf = OrbweaverSettings.OrbGroupList()
+                .GroupBy(g => g.Id, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First().Shape, StringComparer.Ordinal);
+            var webLeads = new HashSet<OrbWindow>();
+            foreach (var lead in pairs.Select(p => p.Lead).Distinct())
+            {
+                if (shapeOf.TryGetValue(GroupIdOf(tree, lead.SessionId), out var shape)
+                    && OrbArrangement.IsWeb(shape))
+                {
+                    webLeads.Add(lead);
+                }
+            }
+
+            TeamLinks.Update(pairs, webLeads);
         }
+
+        // The thread style changed in settings: redraw every team's links.
+        public void RefreshThreads() => UpdateTeamLinks();
 
         public void SetOrbsVisible(bool visible)
         {
@@ -4484,6 +4572,90 @@ namespace Orbweaver
             });
         }
 
+        // The stack: one orb per slot down the right edge, except that a team is
+        // drawn as a spiderweb. Its lead takes the slot and its members hang off
+        // the lead on spokes and rings, facing into the screen, so a team is one
+        // object on the board and not a column of unrelated orbs with arrows
+        // running up it.
+        //
+        // The lead's slot is pushed down far enough that the web fits above it,
+        // and the next slot starts below whatever the web actually reached, so
+        // teams stack without drawing over each other. A member takes no slot of
+        // its own. One the user has pinned or is dragging keeps its place, and
+        // anything hanging off it is still drawn around it.
+        private static void StackLoose(
+            List<OrbWindow> loose, TeamTree tree, PixelRect work, double scale, int spacing, int margin)
+        {
+            var onScreen = new HashSet<string>(loose.Select(w => w.SessionId));
+            var membersOf = new Dictionary<string, List<OrbWindow>>();
+            var isMember = new HashSet<string>();
+
+            foreach (var window in loose)
+            {
+                if (tree.LeadOf(window.SessionId) is not { } lead
+                    || lead == window.SessionId || !onScreen.Contains(lead)) continue;
+
+                if (!membersOf.TryGetValue(lead, out var team)) membersOf[lead] = team = new List<OrbWindow>();
+                team.Add(window);
+                isMember.Add(window.SessionId);
+            }
+
+            // Hangs `lead`'s members off wherever it now is, then theirs off
+            // them, and reports the lowest edge anything reached.
+            int Web(OrbWindow lead)
+            {
+                var bottom = lead.Position.Y + OrbPixels(lead, scale);
+                if (!membersOf.TryGetValue(lead.SessionId, out var team)) return bottom;
+
+                var free = team.Where(m => !m.IsPinned && !m.HeldByDrag).ToList();
+
+                if (free.Count > 0)
+                {
+                    var size = OrbPixels(lead, scale);
+                    var circle = OrbArrangement.CircleDip * scale * lead.OrbSize;
+
+                    // Turned away from a point far to the right, so the web
+                    // faces left — into the screen, from a column on its edge.
+                    var at = OrbArrangement.WebAround(
+                        lead.Position,
+                        (lead.Position.X + size / 2.0 + 100000, lead.Position.Y + size / 2.0),
+                        free.Count, circle, work, size);
+
+                    for (var i = 0; i < free.Count; i++) free[i].Position = at[i];
+                }
+
+                foreach (var member in team) bottom = Math.Max(bottom, Web(member));
+                return bottom;
+            }
+
+            var y = work.Y + margin;
+
+            foreach (var window in loose)
+            {
+                if (isMember.Contains(window.SessionId)) continue;
+
+                var size = OrbPixels(window, scale);
+
+                if (window.IsPinned || window.HeldByDrag)
+                {
+                    Web(window);
+                    continue;
+                }
+
+                // Room for the web above the lead, before the lead is placed.
+                var direct = membersOf.TryGetValue(window.SessionId, out var team)
+                    ? team.Count(m => !m.IsPinned && !m.HeldByDrag)
+                    : 0;
+                var circle = OrbArrangement.CircleDip * scale * window.OrbSize;
+                var reach = OrbArrangement.WebReach(
+                    direct, OrbArrangement.ArrowRadius(circle, scale), circle * OrbArrangement.MemberScale);
+                var top = y + Math.Max(0, (int)Math.Ceiling(reach - size / 2.0));
+
+                window.Position = new PixelPoint(work.Right - size - margin, top);
+                y = Math.Max(top + size, Web(window)) + spacing;
+            }
+        }
+
         private void ReflowPositions()
         {
             if (_order.Count == 0 || !OrbsVisible) return;
@@ -4531,14 +4703,24 @@ namespace Orbweaver
             // shared 56, so a 2x orb pushes the next one down by what it
             // actually occupies. Right edges line up, the column keeps the
             // same margin from the screen edge at every size.
-            int y = work.Y + margin;
-            foreach (var window in loose)
+            // Teams hang off their lead as a web only on the web shape. On any
+            // other shape the stack is what it always was: one slot per orb,
+            // members included, with the arrows running up the column.
+            if (OrbArrangement.IsWeb(OrbweaverSettings.ArrangeShape))
             {
-                if (window.IsPinned || window.HeldByDrag) continue;
+                StackLoose(loose, tree, work, scale, spacing, margin);
+            }
+            else
+            {
+                int y = work.Y + margin;
+                foreach (var window in loose)
+                {
+                    if (window.IsPinned || window.HeldByDrag) continue;
 
-                int size = OrbPixels(window, scale);
-                window.Position = new PixelPoint(work.Right - size - margin, y);
-                y += size + spacing;
+                    int size = OrbPixels(window, scale);
+                    window.Position = new PixelPoint(work.Right - size - margin, y);
+                    y += size + spacing;
+                }
             }
 
             // F1/F2: the user groups, laid out where the loose orbs are not —
@@ -6001,6 +6183,7 @@ namespace Orbweaver
             if (!_isArranged)
             {
                 ReflowPositions();
+                UpdateTeamLinks();
                 return;
             }
 
@@ -6018,6 +6201,10 @@ namespace Orbweaver
                 orb.Position = target;
 
             RefreshOverlays();
+
+            // A shape change can switch a team's web on or off, which is not
+            // something a position update knows.
+            UpdateTeamLinks();
         }
 
         // --- CB-268 S7: teams and groups -----------------------------------------

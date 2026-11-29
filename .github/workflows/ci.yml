@@ -156,6 +156,44 @@ jobs:
         if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-bugfix-host.py
 
+      # CB-485: the bug-fix org's medic (host/medic.py): its four checks, every
+      # verb and refusal, the lock and the rate limit, with Paperclip, GitHub
+      # and the model launcher faked. No model is started. macOS only: the
+      # medic runs on the mini alone and its lock is fcntl's, which Windows
+      # does not have.
+      - name: Unit tests (bug-fix org medic)
+        if: ${{ !cancelled() && matrix.checks && runner.os == 'macOS' }}
+        run: python tools/test-bugfix-medic.py
+
+      # CB-481: Orbweaver-Mobile's ruleset JSON, the apply script run against
+      # it, and the read-back and push-refusal checker. Fakes only.
+      - name: Unit tests (bug-fix org mobile rulesets)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-rulesets-mobile.py
+
+      # CB-470: the machine runner (spool rules, hold, cap, restore) and its
+      # Windows seam, against fake machines, a fake gh and a fake clock. No
+      # ssh and no machine; the run_once file-level cases skip on Windows,
+      # where the runner (which lives on the mini) never runs.
+      - name: Unit tests (bug-fix org machine runner)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-machines.py
+
+      # CB-470: the Mac half of the machine runner (signed e2e build, install,
+      # restore), same fakes-only rule.
+      - name: Unit tests (bug-fix org machine runner, Macs)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-machines-mac.py
+
+      # CB-494: the remote test runner (allow-list, pushed-sha gate, queue,
+      # unreachable target, cap) against a fake mirror and fake targets. The
+      # target's own shell scripts run for real in a scratch HOME on the
+      # macOS leg and skip on Windows, where there is no bash-git-perl trio
+      # to trust and the runner never runs.
+      - name: Unit tests (bug-fix org remote test runner)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-remote.py
+
       # CB-455: the same host side against loopback stand-ins for Paperclip and the
       # GitHub App API and stub gh/dotnet scripts, every pause trigger beside its
       # control. POSIX only; the cases skip themselves on the Windows leg.
@@ -203,6 +241,20 @@ jobs:
       - name: Unit tests (paperclip bugfix-org package)
         if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-paperclip-bugfix-org.py
+
+      # CB-494: the bug-fix org's one-heavy-dotnet-at-a-time stand-in, driven
+      # against a fake dotnet (never the SDK). Skips itself where lockf is
+      # absent, i.e. on the Windows leg; the shim only runs on the mini.
+      - name: Unit tests (bugfix-org dotnet shim)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-dotnet-wrapper.py
+
+      # CB-494: ow-remote, how the bug-fix org's agents ask the remote runner
+      # for a build or test. Real git against a local bare origin; the test
+      # plays the runner by writing the result folder.
+      - name: Unit tests (bugfix-org ow-remote)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-ow-remote.py
 
       # CB-291: the team resolver the orbweaver-team skill ships. Real script,
       # real files in a scratch pool; on the Windows leg it runs under Git Bash
@@ -276,6 +328,22 @@ jobs:
         if: ${{ !cancelled() && matrix.unit }}
         timeout-minutes: 15
         run: dotnet test tests/UnitTests -c Release --blame-hang-timeout 5m --blame-hang-dump-type none --logger "trx;LogFileName=unit-tests.trx" --results-directory TestResults
+
+      # CB-514: the real-tmux integration tests (DeskTmuxSocketTests and the placement
+      # tests before them) return early where tmux is missing, which reads as a pass. The
+      # macOS runner image does not carry tmux at any path the app looks in, so on CI they
+      # were not running at all; DeskTmuxSocketTests.Where_these_tests_must_run_tmux_is_installed
+      # fails a macOS CI run without it, and this puts it there.
+      - name: Install tmux (real-tmux integration tests)
+        if: ${{ !cancelled() && matrix.unit && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          command -v tmux >/dev/null 2>&1 || brew install tmux
+          tmux -V
+          ls -l /opt/homebrew/bin/tmux /usr/local/bin/tmux 2>/dev/null || true
 
       - name: Integration tests (xUnit)
         if: ${{ !cancelled() && matrix.unit }}

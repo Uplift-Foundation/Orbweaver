@@ -36,11 +36,17 @@ public class RelayV4RuleTests
             RelayReplies.Err("r", RelayReplies.NoTerminal, null, "tmux is not installed"));
         Assert.Equal("""{"t":"err","ref":"r","code":"not_at_prompt","session_id":"s"}""",
             RelayReplies.Err("r", RelayReplies.NotAtPrompt, "s"));
-        Assert.Equal(6, RelayReplies.OkCodes.Length);
+        // frames-v19 (CB-505) adds two ok codes, interrupted and refreshing.
+        Assert.Equal(8, RelayReplies.OkCodes.Length);
+        Assert.Contains(InterruptFrames.Ok, RelayReplies.OkCodes);
+        Assert.Contains(RefreshFrames.Ok, RelayReplies.OkCodes);
         // 18 from v4, plus v5's unknown_image (CB-321), the launch account's unknown_account and
         // frames-v11's four folder-picker codes (CB-339), frames-v13's three set_run codes (CB-404), frames-v17's
-        // two resume codes and frames-v18's send_failed (CB-447), which carries why.
-        Assert.Equal(30, RelayReplies.ErrCodes.Length);
+        // two resume codes and frames-v18's send_failed (CB-447), which carries why, and frames-v19's
+        // not_generating (CB-505), which does too.
+        Assert.Equal(31, RelayReplies.ErrCodes.Length);
+        Assert.Equal("""{"t":"err","ref":"r","code":"not_generating","session_id":"s","why":"It isn't running a turn."}""",
+            RelayReplies.Err("r", InterruptFrames.NotGenerating, "s", InterruptFrames.IdleWhy));
         Assert.Equal("""{"t":"err","ref":"r","code":"send_failed","session_id":"s","why":"Can't reach Paperclip."}""",
             RelayReplies.Err("r", RelayReplies.SendFailed, "s", "Can't reach Paperclip."));
         Assert.Contains(RelayReplies.ForbiddenPath, RelayReplies.ErrCodes);
@@ -625,10 +631,11 @@ public class RelayV4RuleTests
     [Fact]
     public void Detached_tmux_creates_the_orbweaver_session_once_then_adds_windows()
     {
-        Assert.Equal(["new-session", "-d", "-s", "orbweaver", "-c", "/w", "-P", "-F", "#{pane_id}", "cd -- '/w' || exit 1; cmd"],
-            TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd"));
-        Assert.Equal(["new-window", "-t", "orbweaver:", "-c", "/w", "-P", "-F", "#{pane_id}", "cd -- '/w' || exit 1; cmd"],
-            TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd"));
+        string[] Unwrapped(string[] a) => [.. a[..^1], AgentEnvironment.Unwrap(a[^1])];
+        Assert.Equal(["-L", "orbweaver", "-f", "/dev/null", "new-session", "-d", "-s", "orbweaver", "-c", "/w", "-P", "-F", "#{socket_path}|#{pane_id}", "cd -- '/w' || exit 1; cmd"],
+            Unwrapped(TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd")));
+        Assert.Equal(["-L", "orbweaver", "new-window", "-t", "orbweaver:", "-c", "/w", "-P", "-F", "#{socket_path}|#{pane_id}", "cd -- '/w' || exit 1; cmd"],
+            Unwrapped(TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd")));
     }
 
     // conhost.exe named outright: a bare cmd.exe is handed to Windows Terminal
