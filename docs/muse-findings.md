@@ -2,7 +2,7 @@
 
 What was measured about Muse's gateway for CB-521, and what was not. Everything under **Confirmed** was run on a real machine against a real account and names the instrument; everything under **Assumed** is taken from [muse-cli](https://github.com/nikships/muse-cli)'s notes (MIT, read at commit `2ff43b48`) or reasoned, and has not been run here. Where a measurement disagrees with muse-cli's notes, this file says so and the measurement wins.
 
-Measured 2026-11-28 on one MacBook (osx-arm64, .NET 10.0.11), one account, one network, inside about ninety minutes. That is a single regime: the internal APIs are unversioned, and nothing here says how they behave next month, from another network, or for another account.
+Measured 2026-11-28 on three machines (a MacBook and a Mac mini, both osx-arm64, and a Windows 11 PC, win-x64; .NET 10.0.11 on each), one account, inside about three hours. All three machines sit behind the same home network, so this is one egress address, and it is a single regime: the internal APIs are unversioned, and nothing here says how they behave next month, from another network, or for another account.
 
 The instrument is `tools/muse-probe`, which compiles in the shipped `Muse/MuseNoise.cs`, `Muse/MuseProto.cs` and `Muse/MuseFraming.cs`. It prints lengths, status codes, key names and enum words only. No cookie, token, VM id or message text is in this file, in the probe's output, or in any commit.
 
@@ -32,7 +32,7 @@ wss://hatch.metaaivm.com/v1/noise?vm_id=…&auth_token=…
 
 ### The transport: nothing special is needed
 
-All six hops complete on every transport tried.
+All six hops complete on every transport tried, on every machine tried. The first table is the MacBook.
 
 | Transport | TLS | HTTP | auth/check | session | hatch/token | WSS upgrade | Noise XX | chat.history |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -40,6 +40,15 @@ All six hops complete on every transport tried.
 | `plain-h2` | platform (macOS) | 2 for HTTPS | 200 | 200 | 200 | 101 | pass | 200 |
 | `bc` | BouncyCastle 2.7.0, default hello, 1.3 and 1.2 offered | 1.1 | 200 | 200 | 200 | 101 | pass | 200 |
 | `bc12` | BouncyCastle 2.7.0, **TLS 1.2 only** | 1.1 | 200 | 200 | 200 | 101 | pass | 200 |
+
+On the other two machines, with a self-contained build of the same probe:
+
+| Machine | Platform TLS | `plain` | `plain-h2` | `bc` | `controls` |
+| --- | --- | --- | --- | --- | --- |
+| Windows 11 PC (win-x64) | SChannel | all six pass | all six pass | all six pass | all refused |
+| Mac mini (osx-arm64), over ssh | macOS | all six pass | not run | all six pass | all refused |
+
+To run those, the cookie jar was copied over ssh into a new folder in the user's profile on each machine (on Windows with inheritance removed and access granted to the user alone; on the mini mode 0700 with the file 0600), and **the folder was deleted from both machines afterwards and its absence confirmed.**
 
 `plain` is `HttpClient` and `ClientWebSocket` with no TLS customisation at all, so it is the cheapest transport and the one to build on. Stock `curl` 8.7.1 (SecureTransport/LibreSSL) also got 200 from `/api/session` over both HTTP/1.1 and HTTP/2.
 
@@ -63,6 +72,14 @@ Each hop took about 50 to 700 ms; a cold chain is about 1.5 s end to end.
 
 So the chain is gated on the cookies and on the token being the one issued for that VM, not on anything about the client.
 
+### On Windows a refused upgrade has no status code
+
+On the Windows PC the three WSS refusals were refused, but `ClientWebSocket` did not report 401 or 403. Each surfaced as `WebSocketException` wrapping `Win32Exception: The message received was unexpected or badly formatted`, which is SChannel failing below HTTP. It was the same on two runs. Run over BouncyCastle on that same machine, minutes apart, the same three requests read `HTTP/1.1 403 Forbidden`, `401 Unauthorized` and `403 Forbidden`, exactly as on both Macs. So the server answers with a status on Windows too, and it is the platform TLS that loses it.
+
+- **Confirmed:** with the platform TLS on Windows, a refused upgrade cannot be classified by status. On macOS it can.
+- **Not measured:** what a 502 from a sleeping VM looks like through SChannel. The VM was awake for the whole Windows run. Why SChannel fails on these responses was not investigated.
+- **Consequence:** the connect logic must not branch on the upgrade's status. It asks muse.ai instead: after any failed upgrade, `auth/check` says whether the sign-in is still good, and if it is, the failure is treated as a VM that needs waking.
+
 ### What is not required
 
 Measured the same way, and accepted:
@@ -75,18 +92,29 @@ Measured the same way, and accepted:
 
 The first three runs failed at the WSS upgrade with `502 Bad Gateway` on `plain`, `plain-h2` and `bc` alike, with all three HTTPS hops passing. `uvx --from muse-cli muse-cli status`, run at the same moment, failed identically (`Refused WebSocket upgrade: 502`), so it was the VM and not the client. About an hour earlier the same command had worked.
 
-One `POST https://muse.ai/api/hatch/vm/wake` with `{vm_id, retry_count: 0}` (cookies, bearer and the `Sec-Fetch-*` headers) returned 200 with a 27-byte `{status}` body, and the next chain, ten seconds later, passed.
+It happened twice, about an hour apart, which is also the only evidence of how long an idle VM stays up: somewhere under an hour.
 
-- **Confirmed:** 502 on the upgrade is what a client sees when the VM is not running, and it is not an auth failure. 401 and 403 are the auth failures.
-- **Likely, from one observation:** the wake is what brought it back. It was one wake and one success, with no control run that waited without waking.
-- **Confirmed:** `vm_state` in `/api/session` is not a sleep signal. It read `UNKNOWN` (with `status=assigned`, `vm_state_source=live`) both while the upgrade was returning 502 and after it was returning 101.
-- **Not measured:** how long a VM stays up when idle, how long a wake takes at worst, and what `wake` returns for a VM that is already awake.
+`POST https://muse.ai/api/hatch/vm/wake` with `{vm_id, retry_count: 0}` (cookies, bearer and the `Sec-Fetch-*` headers) returns 200 with a 27-byte `{status}` body.
+
+- **First time:** one wake, and the chain passed on the next attempt ten seconds later. No control.
+- **Second time, with a control:** four upgrades over about 100 seconds all returned 502 with no wake sent. Then one wake, and the chain passed on the first attempt, 5 seconds later.
+
+So:
+
+- **Confirmed:** 502 on the upgrade is what a client sees when the VM is not running, and it is not an auth failure.
+- **Confirmed, on two occasions and one control:** a sleeping VM does not come back by being connected to, and does come back within 5 to 10 seconds of a wake.
+- **Confirmed:** waking a VM that is already awake returns the same 200 and changes nothing a client can read. The newest history `seq`, `transcript_revision`, the session count, the newest `updated_at_ms` and the unread total were identical before the wake and eight seconds after.
+- **Confirmed:** `vm_state` in `/api/session` is not a sleep signal. It read `UNKNOWN` (with `status=assigned`, `vm_state_source=live`) both while the upgrade was returning 502 and after it was returning 101, on all three machines.
+- **Not observed:** whether a wake shows anything in the Muse app itself, on the phone or the desktop. Nobody was looking at one. What can be said is the line above: it adds no chat event and no unread count.
+- **Not measured:** the worst-case wake time, and whether wakes are rate-limited.
 
 ### Noise
 
 - The protocol name is `Noise_XX_25519_AESGCM_SHA256` with no prologue. `Muse/MuseNoise.cs` completes the handshake against the live gateway, and matches the published cacophony vector for that name from both roles (`MuseNoiseTests`).
 - Message 1 is 32 bytes, message 2 is 132 bytes, message 3 is 64 bytes.
-- **Message 2 carries a 36-byte payload.** muse-cli's notes say "empty payloads both ways"; its Noise library returns the payload and the client discards it. 132 = 32 (e) + 48 (encrypted s) + 36 + 16 (tag). The payload is not a GUID in ASCII. What it is has not been determined, and nothing downstream needed it.
+- **Message 2 carries a 36-byte payload.** muse-cli's notes say "empty payloads both ways"; its Noise library returns the payload and the client discards it. 132 = 32 (e) + 48 (encrypted s) + 36 + 16 (tag).
+- **The payload is the server's static public key, sent a second time.** It parses as protobuf: field 2, a nested message of 34 bytes, whose field 1 is 32 bytes, and those 32 bytes equal the responder's static key `rs` that the handshake itself delivers. It was byte-identical on every connection it was compared on: several from the MacBook and three from the Windows PC, over about half an hour. It was not compared across a VM sleep, or on the mini. It is not a mode flag or an attestation: there is no varint in it at all. The schema's name for it is unknown, and muse-cli's notes mention an attested mode "for other configurations" that this account does not negotiate and that was not seen.
+- **So the server's static key was stable** over that half hour. A client could pin it on first use. This plan does not, because nothing says the key survives a VM migration; the handshake accepts any payload, empty or not, and ignores it.
 - Message 3's payload is empty and is accepted empty.
 - A fresh random static key per connection is accepted; the server does not pin the client's key.
 
@@ -199,9 +227,9 @@ Over the newest 40 events: `event_name` was `message.assistant` (23) or `message
 ## Open questions
 
 - **Why the logged-in Edge profile has no `hatch_sess` on disk.** Unknown. It is recorded as a fact about one profile, and no cause is assumed. It is the reason reading a browser's cookie database is best-effort and importing a cookies file or a pasted cookie line is the path that has to work.
-- **What the 36-byte payload in Noise message 2 is.**
 - **What a working, failed or waiting session, task and run look like.** Every status word observed was an idle or successful one.
 - **Whether the gateway keeps an idle socket open, and for how long.** The longest connection held was 15 s.
+- **Whether an open subscription keeps the VM awake.** If it does, Orbweaver running would hold a VM up all day; if it does not, a long-lived socket will be dropped when the VM sleeps. Both sleeps happened with no connection open.
 
 ## Assumed
 
@@ -218,6 +246,6 @@ From muse-cli's notes, not run here:
 
 Not run at all:
 
-- **Windows and the Mac mini.** Every measurement above is one MacBook. Windows' platform TLS (SChannel) sends a different hello from macOS'; `bc12` passing makes a refusal there unlikely, and BouncyCastle sends the same bytes on every OS, so `bc` is a transport already shown to work if SChannel ever is refused. That is an argument, not a measurement.
+- **Another network.** All three machines share one egress address. A fingerprint or reputation check keyed on the address would not have shown here.
 - **A second account**, or an account without a VM assigned (`/api/session` is documented as able to return `{"status":"unavailable","vm_resolution_issue":{"kind":"retryable"}}` with no `vm_id`; this account always returned one).
 - **An expired or revoked cookie.** The 401 above is from sending none.

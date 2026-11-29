@@ -5,11 +5,13 @@ The implementation plan for CB-521, written after the Step 0 spike. Read `docs/m
 ## What the spike changed
 
 1. **The transport is plain `HttpClient` and `ClientWebSocket`.** No Chrome-shaped TLS, no BouncyCastle TLS, no libcurl-impersonate, no native library. A BouncyCastle hello offering only TLS 1.2 was accepted on every hop, so there is no fingerprint to match. Section D of the approved plan therefore stands as written: no installer, notarization or packaging change.
-2. **Protobuf is hand-written, not generated.** `Muse/MuseProto.cs` is nine messages pinned to golden bytes from the reference library. No `Google.Protobuf`, no `Grpc.Tools`, no `protoc` in the build on either runner. This is a deviation from the approved plan's letter and is the lead's to overrule.
+2. **Protobuf is hand-written, not generated.** `Muse/MuseProto.cs` is nine messages pinned to golden bytes from the reference library. No `Google.Protobuf`, no `Grpc.Tools`, no `protoc` in the build on either runner. The lead approved this in place of the generated route.
 3. **A sleeping VM is a normal state, and it looks like `502` on the WebSocket upgrade.** The app needs a wake-and-retry path. The approved plan only had "VM restarting" from `/api/session`.
 4. **`hatch_sess` alone is enough.** One cookie value completes the chain. Paste import can be "paste the `hatch_sess` value", and only that value needs storing.
 5. **A unary reply is several frames**, and a subscription record can be larger than a frame. Both are handled in one place, the gateway's receive pump.
-6. **`chat.subscribe` carries `agent.status` and `task.status` records** that muse-cli's notes do not mention. They are the likely source of an orb's working state, but only their idle values have been seen.
+6. **On Windows a refused upgrade has no status code.** SChannel reports it as a TLS error, where macOS reports 401, 403 or 502. The connect logic therefore never branches on the upgrade's status.
+7. **Windows and the mini both complete the chain on plain .NET.** BouncyCastle stays a documented fallback and is not built.
+8. **`chat.subscribe` carries `agent.status` and `task.status` records** that muse-cli's notes do not mention. They are the likely source of an orb's working state, but only their idle values have been seen.
 
 Already on the branch: `Muse/MuseNoise.cs`, `Muse/MuseProto.cs`, `Muse/MuseFraming.cs`, 30 unit tests under `tests/UnitTests/Muse/`, `tools/muse-probe`, and `Muse/THIRD-PARTY.md`.
 
@@ -42,7 +44,8 @@ internal interface IMuseSocket : IAsyncDisposable
     Task<byte[]> ReceiveAsync(CancellationToken ct);      // throws MuseSocketClosedException
 }
 
-// Throws MuseUpgradeRefusedException(int status) for 401 / 403 / 502.
+// Throws MuseUpgradeRefusedException(int? status). The status is for the
+// log only: Windows does not supply one, so nothing may branch on it.
 internal delegate Task<IMuseSocket> MuseSocketConnector(Uri uri, CancellationToken ct);
 
 internal sealed record MuseRequest(
@@ -134,24 +137,24 @@ internal sealed class MuseLink
 }
 ```
 
-Its decision table, each row a unit test with a scripted connector:
+Its decision table, each row a unit test with a scripted connector and a scripted `IMuseAuth`. **No row reads the upgrade's status code.** A refused upgrade is classified by asking muse.ai, which answers the same way on every platform:
 
-| Upgrade answers | `MuseLink` does | Ends as |
+| What happened | `MuseLink` does | Ends as |
 | --- | --- | --- |
-| 101, handshake completes | returns the gateway | `Connected` |
-| 401 or 403 with a cached ticket | one retry with `TicketAsync(fresh: true)` | `Connected`, or the row below |
-| 401 or 403 with a fresh ticket | nothing more | `SignInExpired` |
-| 502 | `WakeAsync`, then retry at 5 s, 10 s, 20 s, 40 s | `Connected`, else `Waking` (the poll loop tries again next round) |
-| socket error, timeout, DNS | nothing more | `Unreachable` |
-| `TicketAsync` fails | maps `MuseAuthFailure` | `SignInExpired` / `Waking` (unassigned) / `Unreachable` |
+| `TicketAsync` fails | maps `MuseAuthFailure` | `SignInExpired`, `Waking` (no VM assigned) or `Unreachable` |
+| Upgrade succeeds, handshake completes | returns the gateway | `Connected` |
+| Upgrade refused, ticket was cached | `TicketAsync(fresh: true)`; if that fails, as the first row; else retry once | `Connected`, or the next row |
+| Upgrade refused, ticket is fresh | the sign-in is good (a fresh ticket was just issued), so the VM is taken to be asleep: one `WakeAsync`, then retry after 5 s, 10 s, 20 s and 40 s | `Connected`, else `Waking` |
+| DNS failure, connect timeout, no route | nothing more | `Unreachable` |
+| Handshake does not authenticate | logged as a protocol error | `Unreachable` |
 
-A handshake that fails to authenticate (`CryptographicException`) is `Unreachable` and is logged as a protocol error. It is never retried in a tight loop.
+One wake per connect attempt, four retries, 75 seconds at most; a measured wake took 5 to 10 seconds. If all four fail the state stays `Waking` and the poll loop tries a whole new connect on its next 30-second round, with a new wake. A failure that persists for ten minutes of rounds is shown as `Unreachable` ("Muse is not answering"), so a VM that will not wake does not say "waking" forever. `Waking` is never drawn as an error: the orb keeps its place and says "Muse waking".
 
 ## Engineer A: transport
 
 Files: `Muse/MuseContracts.cs` (first), `Muse/MuseGateway.cs`, `Muse/MuseRoutes.cs`, `Muse/MuseLink.cs`, `Muse/MuseWebSocket.cs`.
 
-**`MuseGateway`** takes a connected `IMuseSocket` and runs the handshake in a static `OpenAsync(IMuseSocket, CancellationToken)`: write message 1 with an empty payload, read message 2 and discard its payload (36 bytes today; do not assert a length), write message 3 empty, `Split()`.
+**`MuseGateway`** takes a connected `IMuseSocket` and runs the handshake in a static `OpenAsync(IMuseSocket, CancellationToken)`: write message 1 with an empty payload, read message 2 and discard its payload (today a 36-byte protobuf repeating the server's static key; accept any length, empty included), write message 3 empty, `Split()`.
 
 - **Exactly one receive pump.** A single task loops `ReceiveAsync → Receive.Decrypt → MuseTransportFrame.Decode → MuseChunkAssembler.Offer → MuseEnvelope.DecodeResponse → MuseServiceFrame.Decode` and routes the frame by `stream_id` to that stream's `Channel<MuseServiceFrame>`. Nothing else ever calls `ReceiveAsync` or `Decrypt`. This is the structural form of muse-cli's "one frame consumer" rule, and it is what lets a subscription and a unary call share a connection.
 - **Sends are serialised** by one `SemaphoreSlim` held across encrypt and socket write together, because the Noise nonce is a counter and the ciphertexts must reach the wire in nonce order.
@@ -163,14 +166,14 @@ Files: `Muse/MuseContracts.cs` (first), `Muse/MuseGateway.cs`, `Muse/MuseRoutes.
 
 **`MuseRoutes`** is pure. GET params go in the query, with repeated keys for lists and `Uri.EscapeDataString` on values. Non-GET sends the params object as the JSON body. `MediaRaw` accepts a `sandbox://workspace/…` path, an `https://…/media/raw/…` URL or a bare path, percent-decodes, refuses an empty path or any `..` segment, and returns `/media/raw/<escaped>`.
 
-**`MuseWebSocket`** is the only file that touches `ClientWebSocket`: a connector taking the gateway base URI (`wss://hatch.metaaivm.com`, overridable for tests), building `/v1/noise?vm_id=…&auth_token=…`, sending `Origin: https://muse.ai` and the Chrome `User-Agent` (neither is required today; they cost nothing and match the web client), and mapping a refused upgrade to `MuseUpgradeRefusedException(status)`. `ReceiveAsync` joins fragments until `EndOfMessage` and refuses a message over 1 MiB. **The URI carries the token, so no exception message, log line or `ToString` may include it**; a test asserts that on every failure path.
+**`MuseWebSocket`** is the only file that touches `ClientWebSocket`: a connector taking the gateway base URI (`wss://hatch.metaaivm.com`, overridable for tests), building `/v1/noise?vm_id=…&auth_token=…`, sending `Origin: https://muse.ai` and the Chrome `User-Agent` (neither is required today; they cost nothing and match the web client), and mapping a refused upgrade to `MuseUpgradeRefusedException`, with the status when the platform supplies one. A `WebSocketException` at connect whose inner exception is not a `SocketException` counts as refused (that is the Windows shape); one whose inner exception is a `SocketException` is a network failure. `ReceiveAsync` joins fragments until `EndOfMessage` and refuses a message over 1 MiB. **The URI carries the token, so no exception message, log line or `ToString` may include it**; a test asserts that on every failure path.
 
 **First live measurement, before building on it:** whether one connection carries a subscription and unary requests at once. `MuseGateway` is designed for it, and muse-cli never does it. Add a `concurrent` mode to `tools/muse-probe` (open `chat.subscribe`, then issue `GET /api/session/list` three times on the same connection) and record the answer in `docs/muse-findings.md`. If the server refuses or misroutes, C uses two connections, one for the subscription and one for requests, and nothing in the contracts changes.
 
 **Tests (A).**
 
-- *Unit* (`tests/UnitTests/Muse/`): `MuseGatewayTests` over `FakeMuseSocket`, an in-memory pair whose far end runs `MuseNoiseHandshake` as responder, so every test crosses a real handshake and real encryption. Cases: unary 200 in one frame; unary as response + two body chunks; a 404 with a body; a reset; a timeout; two interleaved streams; a reply split across three transport chunks with another reply interleaved; an unknown stream id dropped; subscription records split mid-line across chunks, a 56 KB record, a blank line, an unparseable line, `end_body`, cancellation; socket closed mid-request completes every waiter; `Closed` fires once; an over-long outbound request; a tampered message 2. `MuseRoutesTests` for every builder, including repeated keys, escaping and each refused media path. `MuseLinkTests` for every row of the table above with a fake delay, asserting the wake backoff sequence exactly.
-- *Integration* (`tests/IntegrationTests/Muse/`): `MuseLoopbackGateway`, a `TcpListener` on 127.0.0.1 that does the RFC 6455 upgrade by hand and hands the stream to `WebSocket.CreateFromStream(isServer: true)`, then runs the Noise responder and a scripted set of routes. It can also answer the upgrade with a chosen status. `MuseWebSocketTests` drives the real `MuseWebSocket` and `MuseGateway` against it: a full request, a subscription, a fragmented WebSocket message, 401, 403, 502, a server that closes during the handshake, and the no-token-in-messages assertion.
+- *Unit* (`tests/UnitTests/Muse/`): `MuseGatewayTests` over `FakeMuseSocket`, an in-memory pair whose far end runs `MuseNoiseHandshake` as responder, so every test crosses a real handshake and real encryption. Cases: unary 200 in one frame; unary as response + two body chunks; a 404 with a body; a reset; a timeout; two interleaved streams; a reply split across three transport chunks with another reply interleaved; an unknown stream id dropped; subscription records split mid-line across chunks, a 56 KB record, a blank line, an unparseable line, `end_body`, cancellation; socket closed mid-request completes every waiter; `Closed` fires once; an over-long outbound request; a tampered message 2. `MuseRoutesTests` for every builder, including repeated keys, escaping and each refused media path. `MuseLinkTests` for every row of the table above with a fake delay, asserting the wake backoff sequence exactly, that exactly one wake is sent per attempt, and that a refusal with a status and one without take the same path.
+- *Integration* (`tests/IntegrationTests/Muse/`): `MuseLoopbackGateway`, a `TcpListener` on 127.0.0.1 that does the RFC 6455 upgrade by hand and hands the stream to `WebSocket.CreateFromStream(isServer: true)`, then runs the Noise responder and a scripted set of routes. It can also answer the upgrade with a chosen status. `MuseWebSocketTests` drives the real `MuseWebSocket` and `MuseGateway` against it: a full request, a subscription, a fragmented WebSocket message, 401, 403, 502, a server that drops the TCP connection in place of answering the upgrade (the nearest a loopback gets to the Windows shape), a server that closes during the handshake, and the no-token-in-messages assertion.
 
 ## Engineer B: auth and sign-in import
 
@@ -287,13 +290,25 @@ All carry `Source = SessionSource.Muse`. When the link is `SignInExpired`, the m
 - *UI* (`tests/UiTests/Muse/`, in `[Collection("Settings")]`): `MuseSettingsRowsTests` (each status line; each import outcome through a fake importer; the Chromium entries absent on Windows via an injected platform flag; Sign out). `MuseOrbTests` (`OrbWindow.UpdateFrom` with a Muse status: badge, dimmed when expired, cron badge for a task). `MuseChatPanelTests` (`ChatPanel` over a Muse-flavoured `FakeChatSession`: turns, an image turn, the read-only composer, a send).
 - *Screenshots* (`tests/UiScreenshots/`): `MuseOrbScreenshots` (main, side chat, task, expired), `MuseChatScreenshots` (a conversation with an image and a fallback-text card; read-only), `MuseSettingsScreenshots` (not signed in; signed in with expiry; expired).
 
+## Staffing: two engineers, with a third only for browser import
+
+The split in the approved plan assumed a transport engineer with TLS work to do. There is none now. What is left of "transport" is three files (`MuseGateway`, `MuseRoutes`, `MuseLink`) on top of code that already exists and is tested, and the HTTP half of auth is four requests. Neither is a person's worth of work on its own, and both are the same kind of work.
+
+| Engineer | Owns | Size |
+| --- | --- | --- |
+| **1: connection and sign-in** (A, plus B's core) | `MuseContracts`, `MuseGateway`, `MuseRoutes`, `MuseLink`, `MuseWebSocket`, `MuseHttp`, `MuseAuth`, `MuseCookies`, `MuseCookieStore`, `MuseImport` for paste and file | the smaller half |
+| **2: orbs, chat and settings** (C) | everything under "Engineer C" | the larger half: it touches `SessionManager`, the settings model, the Settings window, the chat panel and all the UI and screenshot suites |
+| **3, optional: browser import** (the rest of B) | `MuseSqliteReader`, the Chromium and Firefox sources, `IMuseKeychain` | self-contained; about as much code as Engineer 1's whole share, most of it the SQLite reader |
+
+Engineer 3's work depends only on `MuseSignIn` and plugs into `MuseImport` as two more sources. It can start on day one, start late, or ship in a follow-up commit on the same ticket without holding anything up, because paste and file import already make the feature complete on both operating systems, and the one browser profile measured so far did not have the cookie on disk anyway. If the lead staffs two engineers, Engineer 1 picks it up after `MuseLink` is live. The sections above keep their A, B and C headings because that is how the contracts are owned.
+
 ## Order of work
 
-1. **A**: `MuseContracts.cs`, pushed within the first hour. **QA**: `FakeMuseSocket` and `MuseLoopbackGateway` in parallel, since A, C and QA all need them.
-2. In parallel: **A** gateway, routes, link; **B** cookies, store, HTTP, auth, then paste and file import end to end; **C** settings keys, scan, history and the Settings rows against fakes.
-3. **A** runs the `concurrent` measurement. **B** starts the SQLite reader and browser sources. **C** wires `MuseSessions` to the real `MuseLink` and gets a first orb from the real account, read-only.
-4. The lead clears one real send. **C** captures the live sequence, finalises `MuseLiveState`, and enables send behind `museReplyEnabled`.
-5. README section, both rids' screenshots, coverage on added lines, installs.
+1. **Engineer 1**: `MuseContracts.cs`, pushed within the first hour. **QA**: `FakeMuseSocket` and `MuseLoopbackGateway` in parallel, since both engineers and QA need them.
+2. In parallel: **Engineer 1** gateway, routes, then cookies, store, HTTP, auth and link, then paste and file import end to end; **Engineer 2** settings keys, scan, history and the Settings rows against fakes.
+3. **Engineer 1** runs the `concurrent` measurement and, with the lead's go, leaves a connection open across a VM sleep to see what a long-lived socket does. **Engineer 2** wires `MuseSessions` to the real `MuseLink` and gets a first orb from the real account, read-only.
+4. The lead clears one real send. **Engineer 2** captures the live sequence, finalises `MuseLiveState`, and enables send behind `museReplyEnabled`.
+5. Browser import (Engineer 3, or Engineer 1), README section, both rids' screenshots, coverage on added lines, installs.
 
 Paste and file import land before browser import on purpose: with paste alone the feature works on both operating systems, so the browser sources can slip without blocking anything.
 
@@ -341,7 +356,8 @@ QA runs from the first slice, owns the two fakes, and is the only role that runs
 ## Risks and things deliberately not done
 
 - **These are unversioned internal APIs behind a browser sign-in.** They can change or be closed without notice, and the measurements are one account on one day. The failure mode is designed to be quiet: unknown fields and events are ignored, a shape that does not parse is "Could not read Muse's reply" in the status line, and nothing loops. The README section says plainly that this uses the web app's own sign-in and may stop working.
-- **Windows and the mini are unmeasured for transport.** The first thing B's paste import makes possible is running the real chain on both, and that happens in step 3, not at the end. If SChannel is ever refused, the fallback is a BouncyCastle connector behind `MuseSocketConnector` and `IMuseHttp`: a transport that passed here, sends the same bytes on every OS, and needs no change to any contract.
+- **One network.** The chain passes on the MacBook, the mini and the Windows PC on plain .NET, but all three share an egress address. If the platform TLS is ever refused somewhere, the fallback is a BouncyCastle connector behind `MuseSocketConnector` and `IMuseHttp`: it passed on all three machines, sends the same bytes on every OS, reads the upgrade's status itself, and needs no change to any contract. It is documented here and not built.
+- **Whether an open subscription holds the VM awake is unknown**, and it decides whether Orbweaver should keep a socket open at all or connect per poll. Step 3 measures it. If a subscription does hold the VM up, the default becomes: subscribe only while a Muse chat panel is open, and poll on a slower timer otherwise.
 - **Thirty-day expiry is a fact of the product.** The status line counts down and the orb says when it has lapsed. No automatic refresh is attempted: it would mean reading a browser store unprompted.
 - **Chromium import on Windows is out.** App-bound encryption has no supported way in. Windows has paste, file and Firefox.
 - **The WAL is not replayed.** A browser that is running may have the newest cookie only in its log; the reader says to close the browser.

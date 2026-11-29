@@ -263,7 +263,7 @@ static async Task<bool> Chain(ITransport transport, string cookies, (string Verb
         await socket.SendAsync(third, WebSocketMessageType.Binary, true, ct);
 
         (MuseNoiseCipher Send, MuseNoiseCipher Receive)? pair = noise.Split();
-        var detail = $"msg2={second.Length} bytes payload={payload.Length} (a GUID in ASCII: {Guid.TryParse(Encoding.ASCII.GetString(payload), out _)}) msg3={third.Length} bytes rs={noise.RemoteStatic?.Length} bytes";
+        var detail = $"msg2={second.Length} bytes payload={payload.Length} ({DescribePayload(payload)}) msg3={third.Length} bytes rs={noise.RemoteStatic?.Length} bytes (sha256 prefix {Convert.ToHexStringLower(SHA256.HashData(noise.RemoteStatic!))[..6]}; payload's last 32 bytes are rs: {payload.Length >= 32 && payload.AsSpan(payload.Length - 32).SequenceEqual(noise.RemoteStatic)})";
         return (pair, detail);
     });
     if (tunnel is null) return false;
@@ -385,6 +385,54 @@ static string Shape(byte[] json)
     };
 }
 
+// The structure of the handshake payload without its bytes: whether it is
+// text, and if it parses as protobuf, each field's number, wire type and
+// length. Varints at or under 1000 are printed, since a mode flag is the
+// thing being looked for; anything longer is reported by size alone.
+static string DescribePayload(byte[] payload)
+{
+    if (payload.Length == 0) return "empty";
+
+    var printable = payload.All(b => b is >= 0x20 and < 0x7f);
+    var fields = new List<string>();
+
+    try
+    {
+        var r = new MuseProtoReader(payload);
+        while (r.Next(out var field, out var wire))
+        {
+            if (field == 0 || fields.Count > 16) throw new InvalidDataException();
+
+            if (wire == 0)
+            {
+                var v = r.Varint();
+                fields.Add($"{field}:varint={(v <= 1000 ? v.ToString() : "(large)")}");
+            }
+            else if (wire == 2)
+            {
+                var inner = r.Bytes();
+                var bytes = inner.ToArray();
+                var nested = bytes.Length is > 2 and < 64 && !ReferenceEquals(bytes, payload) && payload.Length != bytes.Length
+                    ? DescribePayload(bytes) : "";
+                var distinct = bytes.Distinct().Count();
+                fields.Add($"{field}:bytes[{bytes.Length}] distinct={distinct}{(bytes.All(b => b is >= 0x20 and < 0x7f) ? " ascii" : "")}{(nested.Contains("does not parse") || nested.Length == 0 ? "" : " {" + nested + "}")}");
+            }
+            else
+            {
+                r.Skip(wire);
+                fields.Add($"{field}:wire{wire}");
+            }
+        }
+    }
+    catch (InvalidDataException)
+    {
+        fields.Clear();
+    }
+
+    var tag = Convert.ToHexStringLower(SHA256.HashData(payload))[..6];
+    return $"sha256 prefix {tag}; printable ascii: {printable}; as protobuf: {(fields.Count > 0 ? string.Join(" ", fields) : "does not parse")}";
+}
+
 // The enum-like words of a subscription record: which event it is and what
 // state it reports. Never the text fields.
 static string Words(byte[] json)
@@ -431,7 +479,13 @@ static async Task<bool> Controls(string cookies)
 {
     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
     var ct = cts.Token;
-    var plain = new PlainTransport(HttpVersion.Version11);
+    // MUSE_PROBE_CONTROLS=bc runs the same refusals over BouncyCastle, which
+    // reads the status line itself: on Windows the platform TLS reports a
+    // refused upgrade as an SChannel error with no status at all.
+    ITransport plain = Environment.GetEnvironmentVariable("MUSE_PROBE_CONTROLS") == "bc"
+        ? new BcTransport(tls12Only: false)
+        : new PlainTransport(HttpVersion.Version11);
+    Console.WriteLine($"== controls over: {plain.Name}");
     var good = true;
 
     // `control: false` is a question rather than a control: it is printed
