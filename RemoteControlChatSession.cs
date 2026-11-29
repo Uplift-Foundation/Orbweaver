@@ -604,6 +604,7 @@ namespace Orbweaver
             // much to relay as the turns they produce. So there is nothing to
             // parse here, only turns to adopt.
             var mapped = MirrorProtocol.AdoptTurns(rows.Turns);
+            ShowPictures(mapped);
 
             OnUi(() =>
             {
@@ -663,6 +664,22 @@ namespace Orbweaver
                     Add(row.Turn);
                 }
             });
+        }
+
+        // CB-521: a far Muse turn names its picture by id; the bytes are fetched once, off the UI thread, and
+        // put on the turn when they arrive. A picture that does not arrive leaves the turn's text as it is.
+        private void ShowPictures(IEnumerable<MirrorProtocol.MirroredRow> rows)
+        {
+            if (!_isMuse) return;
+            foreach (var row in rows)
+                if (row.Picture is { Length: > 0 } id) Observe(FetchPictureAsync(row.Turn, id));
+        }
+
+        private async Task FetchPictureAsync(ChatTurn turn, string id)
+        {
+            if (RemoteControlSessions.MirrorClientFor(_account) is not { } client) return;
+            if (await client.FetchMuseMediaAsync(_remoteName, id).ConfigureAwait(false) is not { } bytes) return;
+            OnUi(() => { if (!_disposed) turn.ImageBytes = bytes; });
         }
 
         private void OnMirrorFailed(string name, string why)
@@ -737,6 +754,7 @@ namespace Orbweaver
             }
 
             _history.InsertRange(at, older);
+            ShowPictures(mapped);
 
             HistoryPrepended?.Invoke(older.Count);
             return true;

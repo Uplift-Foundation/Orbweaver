@@ -1017,7 +1017,7 @@ namespace Orbweaver
         private async Task AvatarAsync(string fromPeer, MirrorProtocol.MirrorFrame frame)
         {
             var id = frame.Get(MirrorProtocol.AvatarIdField);
-            var bytes = PeerAvatarStore.Shared.ById(id) ?? PeerMuseMedia.Shared.ById(id);
+            var bytes = PeerAvatarStore.Shared.ById(id) ?? PeerMuseMedia.Shared.ById(id) ?? PeerMuseMedia.Pictures.ById(id);
 
             if (bytes is null)
             {

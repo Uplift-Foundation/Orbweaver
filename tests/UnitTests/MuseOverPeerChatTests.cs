@@ -297,4 +297,16 @@ public class MuseOverPeerChatTests
         Assert.False(RemoteMirrorServer.IsMuseRoute("sid:abc"));
         Assert.False(RemoteMirrorServer.IsMuseRoute(null));
     }
+
+    [Fact]
+    public void ARowIsTheSameRowWhateverItsTimeButNotWhateverItsPicture()
+    {
+        var a = TranscriptWatch.Line("assistant", "a cat", 100);
+        Assert.True(RemoteMirrorServer.SameRow(a, a with { At = 999 }));
+        Assert.False(RemoteMirrorServer.SameRow(a, a with { Img = new string('c', 64) }));   // a picture landing changes the row
+        Assert.False(RemoteMirrorServer.SameRow(a, a with { Text = "a dog" }));
+        Assert.False(RemoteMirrorServer.SameRow(a, a with { Role = "user" }));
+        Assert.False(RemoteMirrorServer.SameRow(a, a with { Error = true }));
+        Assert.False(RemoteMirrorServer.SameRow(a, a with { Cut = true }));
+    }
 }

@@ -20,6 +20,10 @@ namespace Orbweaver
         internal const int Capacity = 32;
         internal static PeerMuseMedia Shared { get; } = new();
 
+        // Chat pictures, offered on a turn, kept apart from avatars and clip bundles so a busy chat cannot push
+        // a clip out of the store (and the other way round).
+        internal static PeerMuseMedia Pictures { get; } = new();
+
         private readonly object _gate = new();
         private readonly Dictionary<string, byte[]> _byId = new(StringComparer.Ordinal);
         private readonly Queue<string> _order = new();

@@ -539,6 +539,34 @@ namespace Orbweaver
             return (filled, all);
         }
 
+        // CB-521: the picture a far Muse turn carries, by its id, asked of the machine serving that chat. Kept
+        // in the same bounded cache as persona pictures, and only when the bytes are the ones the id names.
+        public async Task<byte[]?> FetchMuseMediaAsync(string name, string id)
+        {
+            lock (_gate)
+            {
+                if (_pictures.Get(id) is { } held) return held;
+            }
+
+            var relay = RelayFor(name);
+            if (relay is null) return null;
+
+            var reply = await RequestAsync(
+                relay, MirrorProtocol.Media,
+                new Dictionary<string, string> { [MirrorProtocol.AvatarIdField] = id },
+                payload: null, TimeSpan.FromSeconds(60))
+                .ConfigureAwait(false);
+
+            if (!reply.Ok || !MirrorProtocol.AvatarMatches(id, reply.Payload))
+            {
+                MirrorLog.Say("media-missed", $"n={name} id={id} ok={reply.Ok}");
+                return null;
+            }
+
+            lock (_gate) _pictures.Add(id, reply.Payload!);
+            return reply.Payload;
+        }
+
         // One clip bundle, by the id the roster named it with. Kept only when the bytes are the ones the id
         // names, so a corrupt or substituted bundle is never shown.
         private async Task<bool> FetchMediaAsync(string peer, string id)

@@ -23,13 +23,25 @@ public class MuseOverPeerLinkTests
         public bool DropReplies;
         public DateTime Now = new(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
 
-        public Link(int events = 3, string key = Chat, bool sendOn = true)
+        // The picture the far desk serves for the hash its rows name (null: the desk has none, or forgot it).
+        public byte[]? PictureBytes;
+        public string PictureHash = new('a', 64);
+
+        public Link(int events = 3, string key = Chat, bool sendOn = true, bool withPicture = false)
         {
             Muse = new MuseWorld(events, key) { Reply = sendOn };
+            if (withPicture)
+            {
+                // Every message the chat has carries a picture. The events made before this point had none.
+                Muse.Convo.Events.Clear();
+                Muse.Convo.Extra = ",\"resources\":[{\"kind\":\"image\",\"label\":\"cat\",\"mime_type\":\"image/png\",\"uri\":\"sandbox://workspace/a.png\"}]";
+                for (var i = 0; i < events; i++) Muse.Convo.Say(i % 2 == 0 ? "message.user" : "message.assistant", "m" + i);
+            }
             var host = new MuseRemoteThreads(() => true, () => Muse.Reply, _ => new MuseRemoteThread.Seams(
                 () => Muse.Gw, () => Muse.Reply, () => "0123456789abcdef", () => Muse.Signal,
                 on => { Muse.Changed = on; return new Off(Muse); }, () => Muse.Clock.Now, Muse.Clock.Delay,
-                (_, _) => Task.FromResult<string?>(null), TimeSpan.FromSeconds(30)));
+                (_, _) => Task.FromResult<string?>(withPicture ? PictureHash : null), TimeSpan.FromSeconds(30)),
+                hash => hash == PictureHash && PictureBytes is { } bytes ? new MusePictureOffer.Offered(hash, "image/jpeg", bytes) : null);
             var status = new SessionStatus { Source = SessionSource.Muse, Title = key == Chat ? "Aria" : "Digest", State = "idle",
                 Kind = key.StartsWith("muse:task:") ? SessionKind.Cron : SessionKind.Unknown };
             Server = new RemoteMirrorServer("acct", new RemoteMirrorServer.Seams(
@@ -198,4 +210,42 @@ public class MuseOverPeerLinkTests
     [InlineData(MirrorProtocol.ErrMuseRefused, " ", MuseSend.RefusedNote)]
     public void TheMuseCodesAreWordedFromTheDesksOwnSentences(string code, string? detail, string expected) =>
         Assert.Equal(expected, RemoteControlChatSession.TypingRefusal(code, "Aria", detail));
+
+    [Fact]
+    public async Task ATurnWithAPictureNamesItsIdAndTheNearSideFetchesTheBytesByMedia()
+    {
+        var link = new Link(2, withPicture: true) { PictureBytes = Encoding.UTF8.GetBytes("pretend jpeg bytes") };
+        await link.OpenAsync();
+
+        var turn = link.Windows.Last().Turns[0];
+        Assert.Equal(MirrorProtocol.AvatarIdOf(link.PictureBytes!), turn.Picture);
+
+        var bytes = await link.Client.FetchMuseMediaAsync(Chat, turn.Picture!);
+
+        Assert.Equal(link.PictureBytes, bytes);
+        Assert.Equal(link.PictureBytes, await link.Client.FetchMuseMediaAsync(Chat, turn.Picture!));   // from the cache
+        Assert.Equal(1, link.ToServer.Count(f => f.Type == MirrorProtocol.Media));                       // asked for once
+    }
+
+    [Fact]
+    public async Task APictureTheDeskNoLongerHoldsLeavesTheTurnWithItsTextAndNoId()
+    {
+        var link = new Link(2, withPicture: true) { PictureBytes = null };
+        await link.OpenAsync();
+        await Task.Delay(200);
+        await link.Server.TickAsync();
+
+        Assert.All(link.Windows.Last().Turns, t => Assert.Null(t.Picture));
+        Assert.Equal(2, link.Windows.Last().Turns.Count);
+    }
+
+    [Fact]
+    public async Task OnlyAnIdThatWasOfferedOnATurnIsAnswered()
+    {
+        var link = new Link(2, withPicture: true) { PictureBytes = Encoding.UTF8.GetBytes("pretend jpeg bytes") };
+        await link.OpenAsync();
+
+        Assert.Null(await link.Client.FetchMuseMediaAsync(Chat, MirrorProtocol.AvatarIdOf(Encoding.UTF8.GetBytes("something else"))));
+        Assert.Null(await link.Client.FetchMuseMediaAsync("muse:nobody", "x:1"));   // no machine serves that chat
+    }
 }

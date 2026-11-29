@@ -110,8 +110,16 @@ namespace Orbweaver
         internal static bool SameRow(TranscriptWatch.WireLine a, TranscriptWatch.WireLine b) =>
             a.Role == b.Role && a.Text == b.Text && a.Error == b.Error && a.Cut == b.Cut && a.Img == b.Img;
 
-        private static List<MirrorProtocol.MirrorTurn> TurnsOf(IEnumerable<TranscriptWatch.WireLine> lines) =>
-            lines.Select(l => new MirrorProtocol.MirrorTurn(l.Role, l.Text, null, l.At)).ToList();
+        // A turn with a picture carries its id (hash:length). The bytes are the host's one served form of the
+        // picture, offered here so MEDIA answers for the id and for nothing else; a picture the host no
+        // longer holds goes without, and its text still shows.
+        private List<MirrorProtocol.MirrorTurn> TurnsOf(IEnumerable<TranscriptWatch.WireLine> lines) =>
+            lines.Select(l => new MirrorProtocol.MirrorTurn(l.Role, l.Text, null, l.At, null, null, PictureIdOf(l))).ToList();
+
+        private string? PictureIdOf(TranscriptWatch.WireLine line) =>
+            line.Img is { Length: > 0 } hash && _seams.MuseHost?.Picture(hash) is { Length: > 0 } bytes
+                ? PeerMuseMedia.Pictures.Offer(bytes)
+                : null;
 
         private async Task MuseFetchAsync(string fromPeer, MirrorProtocol.MirrorFrame frame)
         {

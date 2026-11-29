@@ -925,7 +925,10 @@ namespace Orbweaver
             [property: JsonPropertyName("u")] string? Uuid = null,
             [property: JsonPropertyName("a")] long At = 0,
             [property: JsonPropertyName("k")] MirrorRelay? Relay = null,
-            [property: JsonPropertyName("c")] MirrorCompaction? Compaction = null);
+            [property: JsonPropertyName("c")] MirrorCompaction? Compaction = null,
+            // CB-521: the id (hash:length, the AvatarIdOf form) of the picture a Muse turn carries, which the
+            // near side fetches with MEDIA. Omitted when null, so every other turn is byte for byte as before.
+            [property: JsonPropertyName("i")] string? Picture = null);
 
         // CB-356: a CompactionNote, with short names like the rest of the frame.
         // A new key rather than a new relay kind on purpose: MirrorRelay.ToRelayed
@@ -983,14 +986,14 @@ namespace Orbweaver
         // of the same row in the same frame: one transcript row can map to
         // several turns (a row with several tags does), and keying by uuid alone
         // would keep the first and drop the rest.
-        public sealed record MirroredRow(string? Key, ChatTurn Turn);
+        public sealed record MirroredRow(string? Key, ChatTurn Turn, string? Picture = null);
 
         public static List<MirroredRow> AdoptTurns(IEnumerable<MirrorTurn> turns)
         {
             var result = new List<MirroredRow>();
             var perUuid = new Dictionary<string, int>(StringComparer.Ordinal);
 
-            void Add(string? uuid, ChatTurn turn)
+            void Add(string? uuid, ChatTurn turn, string? picture = null)
             {
                 var key = uuid;
                 if (uuid is not null)
@@ -1000,7 +1003,7 @@ namespace Orbweaver
                     if (n > 0) key = uuid + "#" + n;
                 }
 
-                result.Add(new MirroredRow(key, turn));
+                result.Add(new MirroredRow(key, turn, picture));
             }
 
             foreach (var t in turns)
@@ -1048,7 +1051,7 @@ namespace Orbweaver
                     continue;
                 }
 
-                Add(t.Uuid, new ChatTurn { Role = role, Text = t.Text, IsComplete = true, At = at });
+                Add(t.Uuid, new ChatTurn { Role = role, Text = t.Text, IsComplete = true, At = at }, t.Picture);
             }
 
             return result;

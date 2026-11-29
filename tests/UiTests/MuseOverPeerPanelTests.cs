@@ -1,0 +1,219 @@
+using System.Text;
+using Avalonia.Headless.XUnit;
+using Avalonia.Threading;
+using Xunit;
+using static Orbweaver.Tests.ScriptedMuseGateway;
+
+namespace Orbweaver.Tests;
+
+// CB-521 round 2: the near chat panel on another desktop's Muse chat. The far side is the real
+// RemoteMirrorServer over the real MuseRemoteThreads and a scripted Muse gateway; the near side is the real
+// client and the real RemoteControlChatSession. Only the courier between them is a method call.
+[Collection("Settings")]
+public class MuseOverPeerPanelTests : IDisposable
+{
+    private const string Account = ".claude";
+    private const string Far = "claude-buddy-rc--claude-mini";
+    private const string Near = "claude-buddy-rc--claude-laptop";
+    private const string Chat = "muse:main";
+
+    private readonly bool _peerWas = OrbweaverSettings.PeerLinkEnabled;
+    private readonly List<string> _events = new();
+    private readonly List<string> _toServer = new();
+    private RemoteMirrorClient _client = null!;
+    private RemoteMirrorServer _server = null!;
+    private ScriptedMuseGateway _gateway = null!;
+    private bool _sendOn = true;
+    private bool _dropInputReplies;
+    private byte[]? _pictureBytes;
+    private readonly string _pictureHash = new('b', 64);
+    private int _streams;
+
+    public MuseOverPeerPanelTests() => OrbweaverSettings.PeerLinkEnabled = true;
+
+    public void Dispose()
+    {
+        OrbweaverSettings.PeerLinkEnabled = _peerWas;
+        RemoteControlSessions.ResetForTests();
+        MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty);
+    }
+
+    private void Say(string name, string text, bool picture = false)
+    {
+        var seq = _events.Count + 1;
+        _events.Add(Ev(name, seq, "id" + seq, text, "",
+            picture ? ",\"resources\":[{\"kind\":\"image\",\"label\":\"cat\",\"mime_type\":\"image/png\",\"uri\":\"sandbox://workspace/a.png\"}]" : ""));
+    }
+
+    private void Build(string route = Chat, bool task = false)
+    {
+        _gateway = new ScriptedMuseGateway(
+            r => r.Path.StartsWith("/chat/history") ? Ok(History(false, _events.ToArray())) : Ok("{}"),
+            (_, _) => { Interlocked.Increment(ref _streams); return One("{\"ok\":true}"); });
+
+        var host = new MuseRemoteThreads(() => true, () => _sendOn, _ => new MuseRemoteThread.Seams(
+            () => _gateway, () => _sendOn, () => "0123456789abcdef", () => "s0",
+            on => new Nothing(), () => DateTime.UtcNow, (t, ct) => Task.Delay(t, ct),
+            (_, _) => Task.FromResult<string?>(_pictureBytes is null ? null : _pictureHash), TimeSpan.FromMilliseconds(300)),
+            hash => hash == _pictureHash && _pictureBytes is { } b ? new MusePictureOffer.Offered(hash, "image/jpeg", b) : null);
+
+        var status = new SessionStatus
+        {
+            Source = SessionSource.Muse, Title = task ? "Digest" : "Aria", State = "idle",
+            Kind = task ? SessionKind.Cron : SessionKind.Unknown,
+        };
+        _server = new RemoteMirrorServer(Account, new RemoteMirrorServer.Seams(
+            async (peer, line) => { await _client.OnFrameAsync(Far, MirrorProtocol.TryParseFrame(line)!); return true; },
+            () => new List<(string, SessionStatus)>(), () => new List<AgentRoster.Entry>(),
+            _ => true, _ => true, (_, _) => Task.FromResult(true),
+            PeerAllowed: _ => true, UserConfigDirs: () => Array.Empty<string>(),
+            MuseSessions: () => new List<(string, SessionStatus)> { (route, status) }, MuseHost: host));
+        _client = new RemoteMirrorClient(Account, new RemoteMirrorClient.Seams(async (peer, line) =>
+        {
+            var frame = MirrorProtocol.TryParseFrame(line)!;
+            lock (_toServer) _toServer.Add(frame.Type);
+            if (_dropInputReplies && frame.Type == MirrorProtocol.Input) return true;   // sent, never answered
+            await _server.HandleAsync(Near, frame);
+            return true;
+        }));
+        _client.TimeoutOverrideForTests = TimeSpan.FromSeconds(10);
+        RemoteControlSessions.UseMirrorClientForTests(Account, _client);
+        PeerSessions.UseClientForTests(_client);
+    }
+
+    private sealed class Nothing : IDisposable { public void Dispose() { } }
+
+    private static async Task PumpUntilAsync(Func<bool> done)
+    {
+        for (var i = 0; i < 300 && !done(); i++) { Dispatcher.UIThread.RunJobs(); await Task.Delay(10); }
+    }
+
+    private async Task<RemoteControlChatSession> OpenAsync(string route = Chat)
+    {
+        var session = new RemoteControlChatSession($"rc:{Account}:{route}", Account, route);
+        session.PanelOpened();
+        await _client.AskWhatTheyHaveAsync(new[] { Far });
+        await PumpUntilAsync(() => session.History.Count > 1);
+        return session;
+    }
+
+    private static List<ChatTurn> Said(RemoteControlChatSession session) =>
+        session.History.Where(t => t.Role != ChatRole.System).ToList();
+
+    [AvaloniaFact]
+    public async Task ThePanelShowsAnotherDesktopsMuseChatAndSaysSendingIsOnThere()
+    {
+        Say("message.user", "hello"); Say("message.assistant", "hi back");
+        Build();
+
+        var session = await OpenAsync();
+
+        Assert.Equal(["hello", "hi back"], Said(session).Select(t => t.Text));
+        Assert.True(session.IsMirroring);
+        Assert.Equal("Message Aria…", session.ComposerHint);
+        Assert.Contains("go to it through that machine", session.History[0].Text);
+    }
+
+    [AvaloniaFact]
+    public async Task WithTheFarSwitchOffThePanelIsReadOnlyAndSaysWhoseSwitchItIs()
+    {
+        Say("message.user", "hello");
+        _sendOn = false;
+        Build();
+
+        var session = await OpenAsync();
+        var outcome = await session.SendAsync("anything");
+
+        Assert.Equal("Replying is off on Aria's machine. Reply in the Muse app, or turn it on there.", session.ComposerHint);
+        Assert.Contains("read-only", session.History[0].Text);
+        Assert.Equal(ChatSendOutcome.Failed, outcome);
+        Assert.Contains(session.History, t => t.Text == RemoteControlChatSession.MuseSendOffNote("Aria"));
+        Assert.DoesNotContain(MirrorProtocol.Input, _toServer);   // nothing was sent
+        Assert.Equal(0, _streams);
+    }
+
+    [AvaloniaFact]
+    public async Task ASendGoesThroughTheFarDesktopOnceAndIsReportedSent()
+    {
+        Say("message.user", "hello");
+        Build();
+        var session = await OpenAsync();
+
+        var outcome = await session.SendAsync("how are you");
+
+        Assert.Equal(ChatSendOutcome.Sent, outcome);
+        Assert.Equal(1, _streams);
+        Assert.Equal(1, _toServer.Count(t => t == MirrorProtocol.Input));
+    }
+
+    [AvaloniaFact]
+    public async Task ASendWhoseReplyNeverComesBackSaysItMayNotHaveGoneAndIsNotRepeated()
+    {
+        Say("message.user", "hello");
+        Build();
+        var session = await OpenAsync();
+        _client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(300);
+        _dropInputReplies = true;
+
+        var outcome = await session.SendAsync("how are you");
+
+        Assert.Equal(ChatSendOutcome.Sent, outcome);
+        Assert.Contains(session.History, t => t.Text == MuseSend.UnconfirmedNote);
+        Assert.Equal(1, _toServer.Count(t => t == MirrorProtocol.Input));
+    }
+
+    [AvaloniaFact]
+    public async Task AFarRefusalCarriesTheDesksOwnSentence()
+    {
+        Say("message.user", "hello");
+        Build();
+        var session = await OpenAsync();
+        _gateway = null!;   // the far desk loses its Muse connection
+
+        var outcome = await session.SendAsync("how are you");
+
+        Assert.Equal(ChatSendOutcome.Failed, outcome);
+        Assert.Contains(session.History, t => t.Text == MuseSend.NotConnectedNote);
+    }
+
+    [AvaloniaFact]
+    public async Task APanelOnATaskTakesNoMessagesAndSaysSo()
+    {
+        Build("muse:task:J1", task: true);
+        var session = await OpenAsync("muse:task:J1");
+
+        Assert.Equal(RemoteMirrorServer.MuseTaskNote, session.ComposerHint);
+        Assert.Contains("scheduled task", session.History[0].Text);
+        Assert.Equal(ChatSendOutcome.Failed, await session.SendAsync("hi"));
+        Assert.Contains(session.History, t => t.Text == RemoteMirrorServer.MuseTaskNote);
+        Assert.DoesNotContain(MirrorProtocol.Input, _toServer);
+    }
+
+    [AvaloniaFact]
+    public async Task ATurnWithAPictureGetsItsBytesOnceTheyHaveBeenFetched()
+    {
+        Say("message.assistant", "a cat", picture: true);
+        _pictureBytes = Encoding.UTF8.GetBytes("pretend jpeg");
+        Build();
+
+        var session = await OpenAsync();
+        var turn = Said(session).Single();
+        await PumpUntilAsync(() => turn.ImageBytes is not null);
+
+        Assert.Equal(_pictureBytes, turn.ImageBytes);
+    }
+
+    [AvaloniaFact]
+    public async Task ATurnWhosePictureTheDeskForgotKeepsItsTextAndNoPicture()
+    {
+        Say("message.assistant", "a cat", picture: true);
+        _pictureBytes = null;
+        Build();
+
+        var session = await OpenAsync();
+        await Task.Delay(100);
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Null(Said(session).Single().ImageBytes);
+    }
+}
