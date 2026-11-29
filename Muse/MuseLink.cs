@@ -69,6 +69,9 @@ namespace Orbweaver
 
             // Refused. A ticket from the cache may simply be stale: ask for a new
             // one, which also re-proves the sign-in, and try once more.
+            // Cached or fresh is read off the ticket's issue time against this attempt's
+            // start, which assumes the clock did not step back in between; if it did, a
+            // cached ticket reads as fresh and costs one 75-second Waking round.
             if (ticket.IssuedUtc < started)
             {
                 (ticket, failure) = await _auth.TicketAsync(true, ct).ConfigureAwait(false);

@@ -316,10 +316,11 @@ public sealed class MuseSessionsTests : IDisposable
         var gw = new FakeGateway();
         var rig = new Rig().Will(gw).Will(new FakeGateway());
         var good = (await rig.Step()).Snapshot;
+        var log = new List<string>();
 
         if (how == "socket") gw.FailWith = new MuseSocketClosedException("gone");
         else gw.Reply = _ => new MuseReply(500, [], Encoding.UTF8.GetBytes("{\"ok\":false}"));
-        var step = await rig.Step();
+        var step = await MuseSessions.StepAsync(true, rig.Connect, () => rig.Stamp, rig.St, rig.Live, Now, default, log.Add);
 
         Assert.Equal(MuseLinkState.Unreachable, step.Snapshot.Link);
         Assert.Equal("Could not reach muse.ai", step.Snapshot.StatusText);
@@ -327,6 +328,7 @@ public sealed class MuseSessionsTests : IDisposable
         Assert.Equal(1, gw.Disposals);
         Assert.Null(rig.St.Gateway);
         Assert.Equal(MuseSessions.IdleEvery, step.Wait);
+        Assert.Contains(log, l => l.StartsWith("muse: a poll step failed: ") && !l.Contains("gone"));
 
         // And the step after that reconnects.
         Assert.Equal(MuseLinkState.Connected, (await rig.Step()).Snapshot.Link);

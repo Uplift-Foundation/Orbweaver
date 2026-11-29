@@ -97,7 +97,8 @@ namespace Orbweaver
             bool enabled,
             Func<CancellationToken, Task<(IMuseGateway? Gateway, MuseLinkState State)>> connect,
             Func<string?> signInStamp,
-            MuseStepState st, MuseLiveState live, DateTime now, CancellationToken ct)
+            MuseStepState st, MuseLiveState live, DateTime now, CancellationToken ct,
+            Action<string>? log = null)
         {
             var before = _snapshot;
             st.GatewayChanged = false;
@@ -157,10 +158,12 @@ namespace Orbweaver
                 return new MuseStepResult(snapshot, ConnectedEvery);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception)
+            catch (Exception e)
             {
                 // A reply that does not parse, a reset, a timeout, a closed socket:
-                // all the same to the user, and all retried by reconnecting.
+                // all the same to the user, and all retried by reconnecting. The type
+                // is logged and nothing else, since a message can quote chat text.
+                (log ?? DiagnosticsLog.Write)($"muse: a poll step failed: {e.GetType().Name}");
                 await Drop(st);
                 var lost = before with { Link = MuseLinkState.Unreachable, StatusText = StatusFor(MuseLinkState.Unreachable) };
                 Publish(lost);

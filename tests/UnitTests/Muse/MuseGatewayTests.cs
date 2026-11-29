@@ -471,6 +471,28 @@ public class MuseGatewayTests
     }
 
     [Fact]
+    public async Task A_Closed_handler_that_issues_a_request_does_not_deadlock_on_a_failed_send()
+    {
+        var (gw, far, _) = await Open();
+        await using var _gw = gw;
+        far.Socket.FailSends = new IOException("wire gone");
+
+        // Run on the pump or the sender, the handler waits on a new request: that
+        // takes the send lock, which the failed send must already have released.
+        var handlerRan = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        gw.Closed += _ =>
+        {
+            try { gw.RequestAsync(Get("/again"), CancellationToken.None).GetAwaiter().GetResult(); handlerRan.TrySetResult(null); }
+            catch (Exception e) { handlerRan.TrySetResult(e); }
+        };
+
+        await Assert.ThrowsAsync<MuseSocketClosedException>(() => gw.RequestAsync(Get("/a"), CancellationToken.None).WaitAsync(Wait));
+
+        // The nested request was refused as closed rather than hanging.
+        Assert.IsType<MuseSocketClosedException>(await handlerRan.Task.WaitAsync(Wait));
+    }
+
+    [Fact]
     public async Task A_removed_Closed_handler_is_not_called()
     {
         var (gw, far, _) = await Open();

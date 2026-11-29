@@ -416,6 +416,11 @@ namespace Orbweaver
             }
             catch (Exception e)
             {
+                // Deliberately fatal for the whole connection: a message that does not
+                // decrypt desynchronises the cipher, and a service frame that does not
+                // decode means the two ends no longer agree on the protocol, so
+                // carrying on would only misroute later frames. The type is logged, so
+                // "connection ended: InvalidDataException" says which it was.
                 reason = e;
                 _log($"muse: connection ended: {e.GetType().Name}");
             }
