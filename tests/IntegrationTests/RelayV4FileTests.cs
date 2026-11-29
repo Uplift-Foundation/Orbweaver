@@ -200,7 +200,7 @@ public class RelayV4FileTests : IDisposable
         {
             var (first, pane1) = Run(tmux, TerminalScripts.TmuxArgs(socket, TerminalScripts.TmuxDetachedArgs(false, _dir, "sleep 30")));
             Assert.Equal(0, first);
-            Assert.StartsWith("%", pane1.Trim());
+            Assert.NotNull(DeskTmuxPane.FromTmuxOutput(pane1));   // CB-514: "<socket path>|%N"
 
             Assert.Equal(0, Run(tmux, TerminalScripts.TmuxArgs(socket, "has-session", "-t", "=" + TerminalScripts.DetachedSession)).Code);
             var (second, pane2) = Run(tmux, TerminalScripts.TmuxArgs(socket, TerminalScripts.TmuxDetachedArgs(true, _dir, "sleep 30")));

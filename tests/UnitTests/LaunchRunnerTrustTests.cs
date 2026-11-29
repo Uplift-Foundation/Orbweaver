@@ -289,6 +289,29 @@ public class LaunchRunnerTrustTests
         Assert.Equal(["kill-pane", "-t", "%12"], TerminalScripts.TmuxKillPaneArgs("%12"));
     }
 
+    // CB-514: a pane on the desk's own server is closed on THAT server. Pane ids are per
+    // server, so a bare "kill-pane -t %0" would close whatever %0 is on the default one.
+    [Fact]
+    public void Kill_pane_args_for_a_desk_pane_are_aimed_at_its_socket()
+    {
+        Assert.Equal(["-S", "/private/tmp/tmux-501/orbweaver", "kill-pane", "-t", "%0"],
+            TerminalScripts.TmuxKillPaneArgs("%0", "/private/tmp/tmux-501/orbweaver"));
+    }
+
+    [Fact]
+    public void A_desk_pane_status_carries_its_socket_and_a_default_pane_does_not()
+    {
+        var desk = LaunchRunner.PaneStatus(DeskTmuxPane.For("/private/tmp/tmux-501/orbweaver", "%0"));
+        Assert.Equal("%0", desk.TmuxPane);
+        Assert.Equal("/private/tmp/tmux-501/orbweaver", desk.TmuxSocket);
+        // The reads, keys and closes all address through TerminalFocuser.TmuxArgs(status, ...).
+        Assert.Equal(["-S", "/private/tmp/tmux-501/orbweaver", "capture-pane", "-p", "-t", "%0"],
+            TerminalFocuser.TmuxArgs(desk, "capture-pane", "-p", "-t", desk.TmuxPane));
+        var plain = LaunchRunner.PaneStatus("%0");
+        Assert.Equal("", plain.TmuxSocket);
+        Assert.Equal(["capture-pane", "-p", "-t", "%0"], TerminalFocuser.TmuxArgs(plain, "capture-pane", "-p", "-t", plain.TmuxPane));
+    }
+
     // ---- the narrower guard, hooks, and the symlinked folder ---------------------------
 
     // The same pane id now shows somebody else's trust prompt: not ours to kill.

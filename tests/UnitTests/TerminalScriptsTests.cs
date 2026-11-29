@@ -1394,5 +1394,17 @@ namespace Orbweaver.Tests
             Assert.Equal("-S", window[0]);
             Assert.Equal("new-window", window[2]);
         }
+
+        // CB-514: the desk's launch never depends on the default tmux server.
+        [Fact]
+        public void The_desks_has_session_and_launch_are_aimed_at_its_own_socket_name()
+        {
+            Assert.Equal(["-L", "orbweaver", "has-session", "-t", "=orbweaver"], TerminalScripts.TmuxDetachedHasSessionArgs());
+            Assert.Equal("-L", TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd")[0]);
+            Assert.Equal("orbweaver", TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd")[1]);
+            // The other new-window builders keep the pane-only answer.
+            Assert.Contains("#{pane_id}", TerminalScripts.TmuxNewWindowArgs(null, "s", "/w", "cmd"));
+            Assert.DoesNotContain("-L", TerminalScripts.TmuxNewWindowArgs(null, "s", "/w", "cmd"));
+        }
     }
 }
