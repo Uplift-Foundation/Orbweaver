@@ -692,4 +692,27 @@ public class MuseChatSessionTests : IDisposable
         Assert.All(both, b => Assert.False(b));   // same content: nothing to prepend
         gate.SetResult();
     }
+
+    [Fact]
+    public async Task A_real_shaped_generated_picture_is_fetched_from_the_media_route_and_shown_with_the_turn()
+    {
+        const string path = "sandbox://workspace/imagine_media/media-generation-a-small-glowing-orb-0-a9d6.webp";
+        var ev = "{\"event_name\":\"delta.presentation\",\"seq\":9,\"message_id\":\"img-1\",\"display_text\":\"!glowing orb\",\"occurred_at_ms\":1795930213903," +
+                 "\"resources\":[],\"payload\":{\"image_path\":\"" + path + "\",\"fallback_text\":\"![glowing orb](" + path + ")\"," +
+                 "\"data\":{\"images\":[{\"path\":\"" + path + "\",\"mime\":\"image/webp\",\"label\":\"glowing orb\",\"missing\":false}]}}}";
+        string? asked = null;
+        var gw = new ScriptedMuseGateway(r =>
+        {
+            if (!r.Path.StartsWith("/media/raw/")) return Ok(History(false, ev));
+            asked = r.Path;
+            return Raw([9, 8, 7]);
+        });
+        var s = Session(gw);
+        await s.LoadInitialAsync(CancellationToken.None);
+
+        Assert.Equal("/media/raw/workspace/imagine_media/media-generation-a-small-glowing-orb-0-a9d6.webp", asked);
+        var turn = Assert.Single(s.History);
+        Assert.Equal([9, 8, 7], turn.ImageBytes);
+        Assert.Equal("glowing orb", turn.Text);
+    }
 }

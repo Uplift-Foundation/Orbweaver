@@ -79,6 +79,12 @@ namespace Orbweaver
                 text = FallbackOf(e, payload);
             }
             Collect(e, resources, skipHtml: true);
+            // Measured on a real generated picture (2026-11-29): the image is not in
+            // `resources` at all (it was empty) but in payload.data.images[], each with a
+            // sandbox:// path, mime and label, and payload.image_path; the fallback text is
+            // the markdown "![label](sandbox://...)", which reads as "!label" on screen.
+            if (isPresentation && CollectImages(payload, resources) is { Length: > 0 } label)
+                text = label;
 
             // TryGetInt64 throws on a value that is not a number at all, so the kind is checked first:
             // a seq or time that is a string or null falls back to its default and the event still
@@ -115,6 +121,35 @@ namespace Orbweaver
                 if (uri.Length == 0 || (skipHtml && kind == "html")) continue;
                 into.Add(new MuseResource(kind, Str(r, "label"), Str(r, "mime_type"), uri));
             }
+        }
+
+        // Adds the pictures a presentation event carries in payload.data.images[] (and, if
+        // there were none, payload.image_path). Returns the first label, which is what the
+        // turn says beside the picture, or "" when none was found.
+        private static string CollectImages(JsonElement payload, List<MuseResource> into)
+        {
+            if (payload.ValueKind != JsonValueKind.Object) return "";
+            var label = "";
+            var before = into.Count;
+            if (payload.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
+                && data.TryGetProperty("images", out var images) && images.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var img in images.EnumerateArray())
+                {
+                    var path = Str(img, "path");
+                    if (path.Length == 0 || (img.TryGetProperty("missing", out var miss) && miss.ValueKind == JsonValueKind.True)) continue;
+                    if (into.Any(r => r.Uri == path)) continue;
+                    var mime = Str(img, "mime");
+                    var l = Str(img, "label");
+                    into.Add(new MuseResource("image", l, mime.Length > 0 ? mime : "image/*", path));
+                    if (label.Length == 0) label = l;
+                }
+            }
+            if (into.Count == before && Str(payload, "image_path") is { Length: > 0 } single && !into.Any(r => r.Uri == single))
+            {
+                into.Add(new MuseResource("image", "", "image/*", single));
+            }
+            return label;
         }
 
         // Whether a resource is a picture the panel can draw.
