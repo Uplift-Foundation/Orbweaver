@@ -2104,6 +2104,23 @@ If you run a [Paperclip](https://github.com/paperclipai/paperclip) company, Orbw
 
 Two things to know that are not Orbweaver's to fix, measured on a Mac mini: on a Homebrew Mac the Paperclip launchd service's `PATH` excludes Homebrew, so agents that call `node` or `claude` can fail to start; and Paperclip's Claude sign-in could not parse Claude Code 2.1.330's output (2.1.286 worked). What was measured and what is assumed is in [`docs/paperclip-findings.md`](docs/paperclip-findings.md); `tools/paperclip-probe` is a read-only way to see what Orbweaver sees.
 
+## Muse agent (off by default)
+
+If you use [Muse](https://muse.ai), Orbweaver can draw your Muse agent as orbs next to your terminal sessions: **Settings, Muse agent**, then **Show my Muse agent**. Your main Muse chat is one orb, each side chat can be its own orb (**Show side chats as orbs**), and its scheduled tasks sit beside them or are hidden (**Scheduled tasks**). A click opens the chat panel. **Allow replying from Orbweaver** is a second, separate switch and is off by default: with it off the panel only shows your conversation, and with it on a message you type is sent to your Muse and answered on your account like any other message you send. With the main switch down the app opens no connection and makes no request.
+
+**Signing in.** Muse has no API key, so Orbweaver uses the same sign-in the muse.ai web app uses, and Settings offers three ways to get one:
+
+- **An emailed code (the usual way).** Type your email or phone number, press **Send code**, then type the code Muse sends you and press **Sign in**. **Resend** asks for a new code. No password is asked for or kept.
+- **Paste.** Under **Other ways to sign in**, paste the value of the `hatch_sess` cookie from muse.ai (open developer tools on muse.ai, Application, Cookies), a cookie line that contains it, or the contents of a cookies file, and press **Import**.
+- **A cookies file.** Under the same heading, **Choose cookies file...** reads a Netscape `cookies.txt` or a JSON cookie export and takes only the `hatch_sess` cookie for muse.ai from it.
+
+Paste and file are what to use when the code flow answers **Muse needs you to finish signing in in a browser** (two-factor, a security checkpoint, a new device check): sign in at muse.ai in a browser, then paste. Orbweaver never opens a checkpoint page itself and never asks for a password. Whichever way you use, the result is proved with one request to muse.ai before it is kept, so a wrong paste never replaces a sign-in that works.
+
+- **The sign-in lasts about 30 days.** Settings shows the days left, turns amber in the last three, and says when it has expired; sign in again the same way. A new sign-in replaces the old one.
+- **It is stored on this machine only**, in `muse-signin.json` beside the settings file: owner-only (mode 0600) on macOS, and wrapped with the Windows data-protection API for your account on Windows. Only the one cookie is kept. Tokens made from it live in memory and are not written anywhere.
+- **Sign out removes that file and stops Muse's orbs. It does not end the session on muse.ai's side**: the cookie stays valid there until it expires, so sign out of muse.ai itself if you need it dead sooner.
+- **This is the web app's own sign-in, not an official integration, and it may stop working** whenever muse.ai changes it. When it does, the orbs go and Settings says why; nothing else in Orbweaver is affected. What was measured, and what is only assumed, is in [`docs/muse-findings.md`](docs/muse-findings.md); the email-code flow was run end to end once, on one account, and a second account, two-factor and a wrong code were not.
+
 ## Adding a persona from a paired phone (CB-506)
 
 The phone's Personas screen has an **Add** button. It does not create a persona
