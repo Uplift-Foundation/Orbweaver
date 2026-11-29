@@ -130,26 +130,39 @@ public class PeerPairingListTests
 
     // --- whether a typed code is worth a dial --------------------------------
 
+    private const string Full = "ABCD-EFGH-JKLM-NPQR";
+
     [Fact]
-    public void ASixDigitCodeIsWorthTrying()
+    public void AFullCodeIsWorthTrying()
     {
-        Assert.True(SettingsWindow.PairingWorthTrying("123456"));
+        Assert.True(SettingsWindow.PairingWorthTrying(Full));
+        Assert.True(SettingsWindow.PairingWorthTrying(PeerIdentity.NewPairingCode()));
+    }
+
+    [Theory]
+    [InlineData("abcdefghjklmnpqr")]
+    [InlineData("ABCD EFGH JKLM NPQR")]
+    public void GroupingAndCaseAreForgiven(string typed)
+    {
+        // Codes get read aloud and typed in groups.
+        Assert.True(SettingsWindow.PairingWorthTrying(typed));
     }
 
     [Fact]
     public void SurroundingSpaceIsForgiven()
     {
         // Codes get read aloud and pasted. A trailing space is not a wrong code.
-        Assert.True(SettingsWindow.PairingWorthTrying("  123456 "));
+        Assert.True(SettingsWindow.PairingWorthTrying("  " + Full + " "));
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    [InlineData("12345")]
-    [InlineData("1234567")]
-    [InlineData("12345a")]
-    [InlineData("12 456")]
+    [InlineData("123456")]
+    [InlineData("ABCD-EFGH-JKLM-NPQ")]
+    [InlineData("ABCD-EFGH-JKLM-NPQRS")]
+    [InlineData("ABCD-EFGH-JKLM-NPQ0")]
+    [InlineData("ABCD-EFGH-JKLM-NPQ!")]
     public void AnythingElseIsNotWorthSpendingAConnectionOn(string? code)
     {
         // A half-typed code that dials comes back refused, which reads as the

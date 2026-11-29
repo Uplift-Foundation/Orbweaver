@@ -89,30 +89,35 @@ public class PeerPairingWithoutAScreenTests
 
     // --- what the marker file may say ----------------------------------------
 
+    private const string Full = "ABCD-EFGH-JKLM-NPQR";
+    private const string Plain = "ABCDEFGHJKLMNPQR";
+
     [Fact]
-    public void SixDigitsOpenAWindow()
+    public void AFullCodeOpensAWindow()
     {
-        Assert.Equal("123456", PeerSessions.CodeInFile("123456"));
+        Assert.Equal(Plain, PeerSessions.CodeInFile(Full));
+        Assert.Equal(Plain, PeerSessions.CodeInFile(Plain.ToLowerInvariant()));
     }
 
     [Fact]
     public void TheNewlineEchoAddsIsForgiven()
     {
-        // `echo 123456 > pair-open` is how this will actually be written, every
+        // `echo <code> > pair-open` is how this will actually be written, every
         // time. Refusing the newline would make the documented command fail.
-        Assert.Equal("123456", PeerSessions.CodeInFile("123456\n"));
-        Assert.Equal("123456", PeerSessions.CodeInFile("  123456  \r\n"));
+        Assert.Equal(Plain, PeerSessions.CodeInFile(Full + "\n"));
+        Assert.Equal(Plain, PeerSessions.CodeInFile("  " + Full + "  \r\n"));
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
-    [InlineData("12345")]
-    [InlineData("1234567")]
-    [InlineData("12345a")]
+    [InlineData("123456")]
+    [InlineData("ABCD-EFGH-JKLM-NPQ")]
+    [InlineData("ABCD-EFGH-JKLM-NPQRS")]
+    [InlineData("ABCD-EFGH-JKLM-NPQ0")]
     [InlineData("zsh: command not found")]
-    [InlineData("123 456")]
+    [InlineData("ABCD EFGH JKLM NPQR")]
     public void AnythingElseOpensNothing(string? contents)
     {
         // A file holding a stray shell error or half a line must open no window

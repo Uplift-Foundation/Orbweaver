@@ -3124,8 +3124,8 @@ namespace Orbweaver
             {
                 var code = new TextBox
                 {
-                    Width = 88,
-                    MaxLength = 6,
+                    Width = 200,
+                    MaxLength = 24,
                     Watermark = "code",
                     VerticalAlignment = VerticalAlignment.Center
                 };
@@ -3156,8 +3156,8 @@ namespace Orbweaver
 
             var code = new TextBox
             {
-                Width = 88,
-                MaxLength = 6,
+                Width = 200,
+                MaxLength = 24,
                 Watermark = "code",
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -3196,7 +3196,7 @@ namespace Orbweaver
         // The button that opens this machine to one pairing.
         //
         // It becomes the code rather than opening a dialog for it: the code is
-        // six digits read aloud or copied once, and a dialog would be a second
+        // sixteen characters read aloud or copied once, and a dialog would be a second
         // thing to dismiss for something that fits on the button.
         internal Control PairingCodeButton()
         {
@@ -3251,14 +3251,13 @@ namespace Orbweaver
 
         // Whether a typed code is even worth a dial.
         //
-        // Six digits, because that is what NewPairingCode makes. Checked here so
+        // A full code, because that is what NewPairingCode makes (spaces and
+        // dashes are ignored, case is not significant). Checked here so
         // a half-typed code does not spend a connection and come back refused —
         // which reads as the pairing having failed rather than as not having
         // been attempted.
         internal static bool PairingWorthTrying(string? code) =>
-            code is not null
-            && code.Trim().Length == 6
-            && code.Trim().All(char.IsAsciiDigit);
+            PeerIdentity.IsPairingCode(code);
 
         // Every config directory a relay could sign into, each with a tick.
         //

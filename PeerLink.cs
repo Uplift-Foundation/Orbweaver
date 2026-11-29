@@ -738,7 +738,7 @@ namespace Orbweaver
                 }
 
                 var pairingNonce = pairing ? PeerIdentity.NewNonce() : null;
-                if (pairing) BeginPairing(machine, pairingCode!, PeerIdentity.PinOf(own), pairingNonce!);
+                if (pairing) BeginPairing(machine, PeerIdentity.NormalizeCode(pairingCode)!, PeerIdentity.PinOf(own), pairingNonce!);
 
                 Adopt(machine, tls, offered, ct, endpoint: host + ":" + port);
                 adopted = true;
@@ -1481,7 +1481,7 @@ namespace Orbweaver
 
             lock (_gate)
             {
-                _openCode = code;
+                _openCode = PeerIdentity.NormalizeCode(code);
                 _openUntil = until;
             }
 
