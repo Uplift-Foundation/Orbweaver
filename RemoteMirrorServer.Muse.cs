@@ -105,6 +105,11 @@ namespace Orbweaver
                 await Task.Delay(20).ConfigureAwait(false);
         }
 
+        // Two rows are the same row when a reader would see the same thing. Not the time: a row Muse gave
+        // no time for is stamped when it is read, so comparing it would see every read as a change.
+        internal static bool SameRow(TranscriptWatch.WireLine a, TranscriptWatch.WireLine b) =>
+            a.Role == b.Role && a.Text == b.Text && a.Error == b.Error && a.Cut == b.Cut && a.Img == b.Img;
+
         private static List<MirrorProtocol.MirrorTurn> TurnsOf(IEnumerable<TranscriptWatch.WireLine> lines) =>
             lines.Select(l => new MirrorProtocol.MirrorTurn(l.Role, l.Text, null, l.At)).ToList();
 
@@ -154,6 +159,19 @@ namespace Orbweaver
                 from = Math.Max(snap.Base, asked);
                 to = Math.Min(snap.Base + snap.Lines.Count, upTo <= 0 ? to : upTo);
                 if (to < from) to = from;
+                var held = to > from ? snap.Lines.Skip((int)(from - snap.Base)).Take((int)(to - from)).ToList() : new List<TranscriptWatch.WireLine>();
+
+                // A page directly below what this peer holds joins it, so a later tick does not mistake
+                // the page for a change.
+                lock (_gate)
+                {
+                    if (held.Count > 0 && to == hold.SentBase)
+                    {
+                        hold.Sent = held.Concat(hold.Sent).ToList();
+                        hold.SentBase = (int)from;
+                    }
+                }
+
                 lines = to > from ? snap.Lines.Skip((int)(from - snap.Base)).Take((int)(to - from)) : Array.Empty<TranscriptWatch.WireLine>();
             }
 
@@ -209,26 +227,31 @@ namespace Orbweaver
                 long from, to, gen;
                 lock (_gate)
                 {
-                    restate = snap.Epoch != hold.Epoch || snap.Base != hold.SentBase
-                        || snap.Lines.Count < hold.Sent.Count
-                        || !hold.Sent.SequenceEqual(snap.Lines.Take(hold.Sent.Count));
+                    // What this peer holds is compared with what the thread holds at the same rows.
+                    // Rows another holder loaded below do not matter (the offset skips them), and the
+                    // clock does not either (SameRow ignores the time a row says it was made).
+                    var offset = (int)(hold.SentBase - snap.Base);
+                    restate = snap.Epoch != hold.Epoch || offset < 0
+                        || snap.Lines.Count < offset + hold.Sent.Count
+                        || !hold.Sent.Select((row, i) => SameRow(row, snap.Lines[offset + i])).All(same => same);
 
                     if (restate)
                     {
                         hold.Gen++;
                         fresh = snap.Lines.Count == 0 ? new() : new() { snap.Lines[^1] };
                         from = snap.Base + snap.Lines.Count - fresh.Count;
+                        hold.Sent = snap.Lines.ToList();
+                        hold.SentBase = snap.Base;
                     }
                     else
                     {
-                        fresh = snap.Lines.Skip(hold.Sent.Count).ToList();
-                        from = snap.Base + hold.Sent.Count;
+                        fresh = snap.Lines.Skip(offset + hold.Sent.Count).ToList();
+                        from = hold.SentBase + hold.Sent.Count;
+                        hold.Sent = hold.Sent.Concat(fresh).ToList();
                     }
 
                     to = from + fresh.Count;
                     gen = hold.Gen;
-                    hold.Sent = snap.Lines.ToList();
-                    hold.SentBase = snap.Base;
                     hold.Epoch = snap.Epoch;
                     hold.Version = snap.Version;
                 }
@@ -285,8 +308,11 @@ namespace Orbweaver
             await InputErrAsync(fromPeer, frame, route, code, detail ?? route).ConfigureAwait(false);
         }
 
+        internal const string MuseTaskNote = "A scheduled task takes no messages.";
+
         private async Task<(string? Code, string? Detail)> SendMuseAsync(string route, string text)
         {
+            if (route.StartsWith(MuseScan.TaskKeyPrefix, StringComparison.Ordinal)) return (MirrorProtocol.ErrMuseRefused, MuseTaskNote);
             if (_seams.MuseHost is not { Available: true } host) return (MirrorProtocol.ErrNoSession, route);
             if (!host.SendEnabled) return (MirrorProtocol.ErrMuseSendOff, MuseSend.OffNote);
 

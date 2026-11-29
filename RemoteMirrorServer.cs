@@ -658,6 +658,7 @@ namespace Orbweaver
                     break;
 
                 case MirrorProtocol.Avatar:
+                case MirrorProtocol.Media:
                     await AvatarAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
 
@@ -1016,7 +1017,7 @@ namespace Orbweaver
         private async Task AvatarAsync(string fromPeer, MirrorProtocol.MirrorFrame frame)
         {
             var id = frame.Get(MirrorProtocol.AvatarIdField);
-            var bytes = PeerAvatarStore.Shared.ById(id);
+            var bytes = PeerAvatarStore.Shared.ById(id) ?? PeerMuseMedia.Shared.ById(id);
 
             if (bytes is null)
             {
@@ -1442,16 +1443,28 @@ namespace Orbweaver
             // A scheduled task is never sent to, so it never says it can be.
             var send = !isTask && (_seams.MuseHost?.SendEnabled ?? false);
             var parked = status.Presence == OrbPresence.Parked;
+            var snapshot = MuseSessions.Snapshot();
+            var task = isTask ? MuseOverPeer.TaskFor(sessionId, snapshot) : null;
+
+            // The agent's picture and animated clips. A chat wears them (a side chat is the same agent);
+            // a task carries none, as on the desktop.
+            var art = isTask ? (Persona: null, Clips: null)
+                : MusePeerArt.Offer(snapshot.Identity, snapshot.Identity?.Name ?? status.Title, PeerMuseMedia.Shared);
             var muse = new MirrorProtocol.PeerMuse(
                 isTask ? (status.Heartbeat ? MirrorProtocol.MuseKindHeartbeat : MirrorProtocol.MuseKindCron)
                        : MirrorProtocol.MuseKindChat,
-                // Only a dimmed orb says why. A live chat's first line is its last message and a
-                // task's carries a countdown, so either would change the roster's bytes (and its
-                // hash) on every message and every minute.
-                parked ? MuseDetail(status.StatusDetail) : null,
+                // The live snippet for a chat, the cadence words for a task, the fixed sentence for a
+                // dimmed orb: nothing here moves with the clock, so the roster's hash only changes when
+                // something real did.
+                MuseOverPeer.DetailFor(status, task),
                 send ? true : null,
                 ClipOverride(status),
-                isTask ? null : MuseTint());
+                isTask ? null : MuseTint(),
+                task?.NextRunUtc is { } next ? new DateTimeOffset(DateTime.SpecifyKind(next, DateTimeKind.Utc)).ToUnixTimeSeconds() : null,
+                task?.LastRunUtc is { } last ? new DateTimeOffset(DateTime.SpecifyKind(last, DateTimeKind.Utc)).ToUnixTimeSeconds() : null,
+                MuseOverPeer.CutUtf8(task?.LastRunStatus, 40),
+                MuseOverPeer.CutUtf8(task?.LastRunSummary, 200),
+                art.Clips);
 
             return new(
                 string.IsNullOrWhiteSpace(status.Title) ? "Muse" : status.Title,
@@ -1463,19 +1476,9 @@ namespace Orbweaver
                 CanDeliver: send,
                 Route: sessionId,
                 Lead: !isTask && sessionId != MuseScan.MainKey && mainOffered ? MuseScan.MainKey : null,
+                Persona: art.Persona,
                 Parked: parked ? true : null,
                 Muse: muse);
-        }
-
-        // The orb's first hover line, at most 200 UTF-8 bytes, cut on a character boundary.
-        internal static string? MuseDetail(string? line)
-        {
-            if (string.IsNullOrWhiteSpace(line)) return null;
-            if (Encoding.UTF8.GetByteCount(line) <= 200) return line;
-            var cut = line;
-            while (Encoding.UTF8.GetByteCount(cut) > 200) cut = cut[..^1];
-            // Never end on the first half of a surrogate pair.
-            return cut.Length > 0 && char.IsHighSurrogate(cut[^1]) ? cut[..^1] : cut;
         }
 
         // Written only when the clip being played is not the one the row's state implies

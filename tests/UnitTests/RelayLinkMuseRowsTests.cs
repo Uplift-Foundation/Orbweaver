@@ -82,3 +82,35 @@ public partial class RelayLinkTests
         Assert.Empty(link.SendChatImageWindow(phone.Id, hash, "{}"));      // not welcomed
     }
 }
+
+public partial class RelayLinkTests
+{
+    private static RelaySession MuseDetailRow(string detail, string state = "idle") =>
+        new("muse:main", "muse", "Muse", "", state, null, null, MuseDetail: detail);
+
+    [Fact]
+    public void A_snippet_change_on_a_live_row_is_no_roster_and_one_delta_per_window_to_a_phone_that_asked()
+    {
+        var (link, _, phone, _, _) = Paired();
+        link.OnFrame(phone.Sealed("pair", """{"t":"prefs","done_alerts":"all","amber_members":true,"muse_rows":true}"""));
+        RosterIn(phone, link.OnScan([Row("c1"), MuseDetailRow("one")]));
+
+        // The snippet changes straight away: held, so no frame at all this scan.
+        Assert.Empty(StateFrames(phone, link.OnScan([Row("c1"), MuseDetailRow("two")])));
+        // Past the window (a later scan, with the clock moved) it is one delta carrying the detail alone.
+        _now += RelaySessionBook.DetailEvery;
+        var frames = StateFrames(phone, link.OnScan([Row("c1"), MuseDetailRow("two")])).ToList();
+        var delta = Assert.Single(frames);
+        Assert.Equal(("delta", "muse:main", "two"), (delta.GetProperty("t").GetString(), delta.GetProperty("session_id").GetString(), delta.GetProperty("detail").GetString()));
+        Assert.False(delta.TryGetProperty("state", out _));
+    }
+
+    [Fact]
+    public void A_snippet_change_is_never_sent_to_a_phone_that_did_not_ask()
+    {
+        var (link, _, phone, _, _) = Paired();
+        RosterIn(phone, link.OnScan([Row("c1"), MuseDetailRow("one")]));
+        _now += RelaySessionBook.DetailEvery;
+        Assert.Empty(StateFrames(phone, link.OnScan([Row("c1"), MuseDetailRow("two")])));
+    }
+}

@@ -345,12 +345,37 @@ namespace Orbweaver
         {
             var dirs = UserConfigDirs();
             var rows = RelayRoster.Project(snapshot, (sessionId, status) =>
-                status.Source == SessionSource.Paperclip
+                status.Source == SessionSource.Muse
+                    // CB-521 (frames-v21): the agent's own face on a chat row; a task row wears none, and no Muse
+                    // persona is ever a row in the personas frame.
+                    ? (RelayRoster.IsMuseKey(sessionId) && !sessionId.StartsWith(MuseScan.TaskKeyPrefix, StringComparison.Ordinal)
+                        ? MusePersona(status.Title) : null)
+                    : status.Source == SessionSource.Paperclip
                     ? RelayPersonaRows.ForPaperclip(sessionId,
                         TrayController.DisplayName(new TrayController.SessionEntry(sessionId, status)), status.PaperclipAvatarFile, OfferImage)
                     : RelayPersonaRows.For(PersonaName(status, dirs), status, LocalPersonaFor(sessionId), OfferImage));
             var personaRows = RelayPersonaRows.Rows(rows, DefaultPersona(dirs), OfferImage);
             return (rows, PersonaFrames.Personas(personaRows), PushPersona.Of(personaRows.FirstOrDefault(r => r.Default)));
+        }
+
+        // CB-521 round 2: the Muse agent's persona for a chat row, from the live identity and clips. Replaceable so a test
+        // does not depend on this machine's Muse state.
+        internal static Func<string, RelayPersona?> MusePersona { get; set; } = LiveMusePersona;
+
+        private static MuseAvatarOffer? _museAvatars;
+
+        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage] // one line into each static the offer's seams stand for
+        private static RelayPersona? LiveMusePersona(string title)
+        {
+            if (_museAvatars is null)
+            {
+                PersonaImageStore.Muse.Built += MuseSessions.NotifyChanged;
+                _museAvatars = new MuseAvatarOffer(PersonaImageStore.Muse, new MuseAvatarOffer.Seams(
+                    () => MuseSessions.Snapshot().Identity, MuseAvatars.IsDark, () => MotionPolicy.ReduceMotion,
+                    (clips, state, dark) => MuseAvatars.Clips.Get(clips, state, dark), path => OfferImage(path),
+                    MuseClipFrames.BundleOf));
+            }
+            return _museAvatars.For(title);
         }
 
         // CB-447: whether this desk can show and message a Paperclip agent right now: connected, and an actions

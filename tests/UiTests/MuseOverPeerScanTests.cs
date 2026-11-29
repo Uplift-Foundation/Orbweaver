@@ -76,6 +76,28 @@ public class MuseOverPeerScanTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void AFarTasksTipCountsDownAgainstThisClock()
+    {
+        var now = DateTimeOffset.UtcNow;
+        RemoteControlSessions.SetSnapshotForTests(new[]
+        {
+            Far("muse:task:t1", "Digest", new MirrorProtocol.PeerMuse("cron", "on a schedule",
+                NextRun: now.AddHours(3).ToUnixTimeSeconds(), LastRun: now.AddMinutes(-20).ToUnixTimeSeconds(),
+                LastStatus: "completed", LastSummary: "did it")),
+        });
+        var m = NewManager();
+        m.ScanAndUpdate();
+
+        var tip = (string?)typeof(OrbWindow).GetField("_lastTipPath", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(Windows(m)["rc:.claude:muse:task:t1"]);
+        var lines = tip!.Split('\n');
+        Assert.Equal("on a schedule", lines[0]);
+        Assert.StartsWith("next run in ", lines[1]);
+        Assert.StartsWith("last run completed ", lines[2]);
+        Assert.Equal("did it", lines[3]);
+    }
+
+    [AvaloniaFact]
     public void ThisDesktopsOwnMuseLinkHidesThePeersOrbsSoNothingIsDrawnTwice()
     {
         Publish();
@@ -88,6 +110,23 @@ public class MuseOverPeerScanTests : IDisposable
         MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty);
         m.ScanAndUpdate();
         Assert.Equal(3, Windows(m).Count);
+    }
+
+    [AvaloniaFact]
+    public void AFarHeartbeatDrawsAsAHeartbeatAndAFarCronDoesNot()
+    {
+        RemoteControlSessions.SetSnapshotForTests(new[]
+        {
+            Far("muse:task:beat", "Beat", new MirrorProtocol.PeerMuse("heartbeat")),
+            Far("muse:task:cron", "Digest", new MirrorProtocol.PeerMuse("cron")),
+        });
+        var m = NewManager();
+        m.ScanAndUpdate();
+
+        var orbs = Windows(m);
+        Assert.True(orbs["rc:.claude:muse:task:beat"].IsHeartbeat);
+        Assert.False(orbs["rc:.claude:muse:task:cron"].IsHeartbeat);
+        Assert.Equal("cron", orbs["rc:.claude:muse:task:beat"].KindLabel);
     }
 
     [AvaloniaFact]

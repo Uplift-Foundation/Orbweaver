@@ -40,7 +40,7 @@ namespace Orbweaver
 
         // A held row. Local rows are the desk's own additions (the line just sent, an unconfirmed note) until
         // history carries the message itself.
-        private sealed record Held(long Seq, string MessageId, TranscriptWatch.WireLine Line, bool Local, string? Text, DateTime? Until = null);
+        private sealed record Held(long Seq, string MessageId, TranscriptWatch.WireLine Line, bool Local, string? Text, DateTime? Until = null, string? Uri = null);
 
         // What the thread needs from the rest of the app, as constructor arguments so a test builds it with fakes.
         internal sealed record Seams(
@@ -55,7 +55,11 @@ namespace Orbweaver
             Func<TimeSpan, CancellationToken, Task> Delay,
             // The hash of the picture the desk will serve for a message, or null when none can be offered.
             Func<MuseMessage, CancellationToken, Task<string?>> Picture,
-            TimeSpan SendConfirmWithin);
+            TimeSpan SendConfirmWithin,
+            // A picture the thread's rows name is held in the picture store for as long as the thread is held, so a
+            // line a phone has been sent can still be answered however many other pictures have been offered since.
+            Action<string>? Pin = null,
+            Action<string>? Unpin = null);
 
         private readonly string _key;
         private readonly string? _muse;       // the session id Muse knows; null is the main chat
@@ -66,7 +70,13 @@ namespace Orbweaver
         private readonly object _life = new();
         private readonly SemaphoreSlim _read = new(1, 1);
         private List<Held> _rows = new();
-        private readonly Dictionary<string, string?> _pictures = new(StringComparer.Ordinal);
+        // By resource: the hash it was offered under, or how it failed. A failure is tried again, a few times and
+        // not sooner than PictureRetryAfter, so one hiccup does not leave a line without its picture for good and a
+        // picture that can never be offered does not loop.
+        private sealed record PictureState(string? Hash, DateTime FailedAt, int Failures);
+        private readonly Dictionary<string, PictureState> _pictures = new(StringComparer.Ordinal);
+        internal static readonly TimeSpan PictureRetryAfter = TimeSpan.FromSeconds(60);
+        internal const int PictureAttempts = 3;
         private long _version;
         private int _epoch;
         private int _base;
@@ -79,6 +89,8 @@ namespace Orbweaver
         private CancellationTokenSource? _life_cts;
         private int _sending;
         private long _newest;
+        private readonly HashSet<string> _pinned = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
         private int _historyLimit = PageSize;
 
         internal MuseRemoteThread(string key, Seams seams, Action<MuseRemoteThread> onEmpty)
@@ -134,6 +146,9 @@ namespace Orbweaver
                 _subscription = null;
                 _life_cts?.Cancel();
                 _life_cts = null;
+                List<string> pinned;
+                lock (_gate) { pinned = _pinned.ToList(); _pinned.Clear(); }
+                foreach (var hash in pinned) _s.Unpin?.Invoke(hash);
             }
             _onEmpty(this);
         }
@@ -205,7 +220,8 @@ namespace Orbweaver
                     }
                     limit = Math.Min(limit * 2, GapReadLimit);
                 }
-                var fresh = await RowsAsync(messages, ct).ConfigureAwait(false);
+                var pending = new List<(MuseMessage, string)>();
+                var fresh = Rows(messages, pending);
                 lock (_gate)
                 {
                     _newest = Math.Max(_newest, MuseHistory.NewestSeq(messages));
@@ -214,6 +230,7 @@ namespace Orbweaver
                     _rows = Merge(_rows, fresh, messages);
                     _version++;
                 }
+                if (pending.Count > 0) _ = ResolvePicturesAsync(pending, ct);
             }
             catch (OperationCanceledException) { }
             catch (Exception) { /* a failed read keeps what is held; the next trigger tries again */ }
@@ -233,29 +250,66 @@ namespace Orbweaver
             }
         }
 
-        private async Task<List<Held>> RowsAsync(IReadOnlyList<MuseMessage> messages, CancellationToken ct)
+        // The rows for some messages, at once: a picture that has been offered is on its line, and one that has not
+        // is asked for after the rows are out (ResolvePicturesAsync), so a slow or failing picture never holds text
+        // back. A message that is only a picture is a row from the start, saying what the picture is, so its index
+        // never has to be made later.
+        private List<Held> Rows(IReadOnlyList<MuseMessage> messages, List<(MuseMessage Message, string Uri)> pending)
         {
             var rows = new List<Held>();
+            var now = _s.Now();
             foreach (var m in messages)
             {
                 string? img = null;
-                if (m.Resources.FirstOrDefault(MuseHistory.IsImage) is { } image)
+                var image = m.Resources.FirstOrDefault(MuseHistory.IsImage);
+                if (image is not null)
                 {
-                    bool known;
-                    lock (_gate) known = _pictures.TryGetValue(image.Uri, out img);
-                    if (!known)
+                    lock (_gate)
                     {
-                        img = await _s.Picture(m, ct).ConfigureAwait(false);
-                        lock (_gate) _pictures[image.Uri] = img;
+                        if (_pictures.TryGetValue(image.Uri, out var state))
+                        {
+                            img = state.Hash;
+                            if (img is null && state.Failures < PictureAttempts && now - state.FailedAt >= PictureRetryAfter)
+                                pending.Add((m, image.Uri));
+                        }
+                        else pending.Add((m, image.Uri));
+                        // One fetch per picture at a time, however many reads name it.
+                        if (pending.Count > 0 && pending[^1].Uri == image.Uri && !_inFlight.Add(image.Uri)) pending.RemoveAt(pending.Count - 1);
                     }
                 }
-                if (m.Text.Length == 0 && img is null) continue;
-                var line = TranscriptWatch.Line(m.IsUser ? "user" : "assistant", m.Text,
-                    m.AtUtc == DateTime.MinValue ? _s.Now().Ticks / TimeSpan.TicksPerSecond - DateTime.UnixEpoch.Ticks / TimeSpan.TicksPerSecond
+                var text = m.Text.Length > 0 ? m.Text : image is not null ? (image.Label.Length > 0 ? image.Label : "Picture") : "";
+                if (text.Length == 0) continue;
+                var line = TranscriptWatch.Line(m.IsUser ? "user" : "assistant", text,
+                    m.AtUtc == DateTime.MinValue ? new DateTimeOffset(DateTime.SpecifyKind(now, DateTimeKind.Utc)).ToUnixTimeSeconds()
                         : new DateTimeOffset(m.AtUtc, TimeSpan.Zero).ToUnixTimeSeconds()) with { Img = img };
-                rows.Add(new Held(m.Seq, m.MessageId, line, false, null));
+                rows.Add(new Held(m.Seq, m.MessageId, line, false, null, null, image?.Uri));
             }
             return rows;
+        }
+
+        // Fetches and offers each pending picture, one at a time, and puts its hash on the row that names it (a new
+        // version, so a watch restates that row). Off the read, so text is already out. A failure is noted for a
+        // retry on a later read.
+        private async Task ResolvePicturesAsync(List<(MuseMessage Message, string Uri)> pending, CancellationToken ct)
+        {
+            foreach (var (message, uri) in pending)
+            {
+                string? hash = null;
+                try { hash = await _s.Picture(message, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
+                catch (Exception) { /* a failed offer is a failure like any other */ }
+                lock (_gate)
+                {
+                    _inFlight.Remove(uri);
+                    var failures = _pictures.TryGetValue(uri, out var old) ? old.Failures : 0;
+                    _pictures[uri] = hash is null ? new PictureState(null, _s.Now(), failures + 1) : new PictureState(hash, default, 0);
+                    if (hash is null) continue;
+                    if (_pinned.Add(hash)) _s.Pin?.Invoke(hash);
+                    // Every row that names this picture, since two messages can point at one file.
+                    _rows = _rows.Select(r => !r.Local && r.Uri == uri ? r with { Line = r.Line with { Img = hash } } : r).ToList();
+                    _version++;
+                }
+            }
         }
 
         // Under _gate. History rows at or after the read's oldest seq are replaced by the read (an edited or
@@ -298,7 +352,8 @@ namespace Orbweaver
                 var messages = MuseHistory.Parse(result, out var more);
                 long firstHeld;
                 lock (_gate) firstHeld = _rows.Where(r => !r.Local).Select(r => r.Seq).DefaultIfEmpty(long.MaxValue).Min();
-                var older = await RowsAsync(messages.Where(m => m.Seq < firstHeld).ToList(), ct).ConfigureAwait(false);
+                var pendingOlder = new List<(MuseMessage, string)>();
+                var older = Rows(messages.Where(m => m.Seq < firstHeld).ToList(), pendingOlder);
                 lock (_gate)
                 {
                     _hasMore = more;
@@ -307,6 +362,7 @@ namespace Orbweaver
                     if (more) _base -= older.Count;
                     else if (_base != 0) { _base = 0; _epoch++; }     // the start: renumber from 0, once
                     _version++;
+                    if (pendingOlder.Count > 0) _ = ResolvePicturesAsync(pendingOlder, ct);
                     return older.Count;
                 }
             }

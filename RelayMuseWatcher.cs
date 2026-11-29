@@ -74,13 +74,9 @@ namespace Orbweaver
                     Hold(snap);
                     return Backfill(snap, reset: true);
                 }
-                var first = -1;
-                for (var i = 0; i < _held.Count; i++)
-                    if (!Same(_held[i], snap.Lines[offset + i])) { first = i; break; }
-                var from = first >= 0 ? first : offset + _held.Count < snap.Lines.Count ? _held.Count : -1;
+                var windows = TailWindows(SessionId, _base, _held, snap.Lines.Skip(offset).ToList(), snap.Base + snap.Lines.Count);
                 _held = snap.Lines.Skip(offset).ToList();
-                return from < 0 ? Array.Empty<string>()
-                    : TranscriptWatch.Chunk(SessionId, _base + from, snap.Base + snap.Lines.Count, live: true, Slice(snap.Lines, offset + from, snap.Lines.Count));
+                return windows;
             }
         }
 
@@ -93,8 +89,11 @@ namespace Orbweaver
             try
             {
                 var was = _thread.Current();
-                await _thread.LoadOlderAsync(ct).ConfigureAwait(false);
-                var snap = _thread.Current();
+                // Rows the thread already holds below `before` are served as they are; a load is made only when there
+                // are none, so a phone paging through a long chat is not made to wait on Muse for rows already here.
+                var held = (int)Math.Clamp(before - was.Base, 0, was.Lines.Count);
+                if (held == 0) await _thread.LoadOlderAsync(ct).ConfigureAwait(false);
+                var snap = held == 0 ? _thread.Current() : was;
                 lock (_lock)
                 {
                     if (snap.Epoch != was.Epoch)
@@ -106,8 +105,6 @@ namespace Orbweaver
                     var end = (int)Math.Clamp(before - snap.Base, 0, snap.Lines.Count);
                     if (end <= 0) return Array.Empty<string>();
                     var from = Math.Max(0, end - MuseRemoteThread.PageSize);
-                    // Nothing more than this watch already holds.
-                    if (snap.Base + from >= _base && _backfilled) return Array.Empty<string>();
                     var windows = TranscriptWatch.Chunk(SessionId, snap.Base + from, snap.Base + snap.Lines.Count, live: false, Slice(snap.Lines, from, end));
                     if (!_backfilled || snap.Base + from < _base)
                     {
@@ -116,6 +113,7 @@ namespace Orbweaver
                         _epoch = snap.Epoch;
                         _backfilled = true;
                     }
+                    if (held == 0) _version = snap.Version;
                     return windows;
                 }
             }
@@ -132,10 +130,13 @@ namespace Orbweaver
             _thread.Release();
         }
 
+        // What the phone has been sent is the backfill's range, the last 200 rows at most, not every row the thread
+        // holds: the rows below it are the phone's to ask for, and must still be there to send.
         private void Hold(MuseRemoteThread.Snapshot snap)
         {
-            _held = snap.Lines;
-            _base = snap.Base;
+            var from = Math.Max(0, snap.Lines.Count - TranscriptWatch.BackfillLines);
+            _held = from == 0 ? snap.Lines : snap.Lines.Skip(from).ToList();
+            _base = snap.Base + from;
             _epoch = snap.Epoch;
             _backfilled = true;
         }
@@ -149,6 +150,27 @@ namespace Orbweaver
 
         private static List<TranscriptWatch.WireLine> Slice(IReadOnlyList<TranscriptWatch.WireLine> all, int from, int to) =>
             all.Skip(from).Take(to - from).ToList();
+
+        // The live tail the rule gives, pure: `held` is what was sent, starting at index `firstIndex`; `now` is the same
+        // range as it reads now (it may have grown). Rows are compared by role, text, error and img (never `at`) and the
+        // tail runs from the first that differs, or from the first new row, to the end; nothing differs and nothing is new:
+        // no windows. `total` is the index one past the last row.
+        internal static IReadOnlyList<string> TailWindows(string sessionId, int firstIndex,
+            IReadOnlyList<TranscriptWatch.WireLine> held, IReadOnlyList<TranscriptWatch.WireLine> now, long total)
+        {
+            // Rows that went missing: the phone replaces everything by index, from the start of what it is sent.
+            if (now.Count < held.Count)
+            {
+                var start = Math.Max(0, now.Count - TranscriptWatch.BackfillLines);
+                return TranscriptWatch.Chunk(sessionId, firstIndex + start, total, live: false, Slice(now, start, now.Count), reset: true);
+            }
+            var first = -1;
+            for (var i = 0; i < held.Count; i++)
+                if (!Same(held[i], now[i])) { first = i; break; }
+            var from = first >= 0 ? first : held.Count < now.Count ? held.Count : -1;
+            return from < 0 ? Array.Empty<string>()
+                : TranscriptWatch.Chunk(sessionId, firstIndex + from, total, live: true, Slice(now, from, now.Count));
+        }
 
         internal static bool Same(TranscriptWatch.WireLine a, TranscriptWatch.WireLine b) =>
             a.Role == b.Role && a.Text == b.Text && a.Error == b.Error && a.Img == b.Img;

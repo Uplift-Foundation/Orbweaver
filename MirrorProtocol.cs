@@ -62,6 +62,7 @@ namespace Orbweaver
         public const string Input = "INPUT";       // client → server: type this into that session
         public const string Resend = "RESEND";     // client → server: that piece failed its hash
         public const string Avatar = "AVATAR";     // client → server: a persona picture, by its id (CB-216)
+        public const string Media = "MEDIA";       // client → server: a Muse picture or clip bundle, by its id (CB-521)
         public const string Prompt = "PROMPT";     // client → server: what is that session waiting on? (CB-307 item 3)
         public const string Answer = "ANSWER";     // client → server: take this option of it (CB-307 item 3)
         public const string ReadFile = "FILE";       // client → server: the bytes of one file a chat linked to (CB-363)
@@ -702,7 +703,19 @@ namespace Orbweaver
             [property: JsonPropertyName("detail")] string? Detail = null,
             [property: JsonPropertyName("send")] bool? Send = null,
             [property: JsonPropertyName("clip")] string? Clip = null,
-            [property: JsonPropertyName("tint")] string? Tint = null);
+            [property: JsonPropertyName("tint")] string? Tint = null,
+            // A task's schedule as numbers, worded against the near clock (2.14): Unix seconds of the next
+            // and last run, Muse's word for the last run's status (40 bytes) and its summary (200 bytes).
+            // Omitted when null, so a chat entry's bytes do not change, and changing only when a run
+            // happens or the schedule is edited, so the roster hash does not move with the clock.
+            [property: JsonPropertyName("nextRun")] long? NextRun = null,
+            [property: JsonPropertyName("lastRun")] long? LastRun = null,
+            [property: JsonPropertyName("lastStatus")] string? LastStatus = null,
+            [property: JsonPropertyName("lastSummary")] string? LastSummary = null,
+            // The animated clips this agent has, by state (idle, working, waking), each an id MEDIA serves a
+            // bundle of still frames for. Sorted by key so the roster bytes are canonical. Absent when the
+            // clips are not ready or do not fit, and the persona's still stands.
+            [property: JsonPropertyName("clips")] IReadOnlyDictionary<string, string>? Clips = null);
 
         public const string MuseKindChat = "chat";
         public const string MuseKindCron = "cron";

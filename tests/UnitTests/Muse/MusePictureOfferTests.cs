@@ -117,6 +117,28 @@ public class MusePictureOfferTests
     }
 
     [Fact]
+    public void A_pinned_picture_is_not_let_go_however_many_are_offered_after_it_until_it_is_unpinned()
+    {
+        var store = new MusePictureOffer(capacity: 2);
+        var a = store.Add(Png(40, 40, new SKColor(10, 20, 30)))!;
+        store.Pin(a.Hash);
+        store.Pin(a.Hash);
+        var others = Enumerable.Range(0, 6).Select(i => store.Add(Png(41 + i, 41 + i, new SKColor((byte)(60 + i), 9, 9)))!).ToList();
+        Assert.NotNull(store.ByHash(a.Hash));                          // pinned: still answered
+        Assert.Null(store.ByHash(others[0].Hash));                     // unpinned ones went in order
+        store.Unpin(a.Hash);
+        store.Add(Png(90, 90, new SKColor(1, 2, 3)));
+        Assert.NotNull(store.ByHash(a.Hash));                          // one pin left
+        store.Unpin(a.Hash);
+        store.Unpin(a.Hash);                                           // an unpin with nothing pinned is nothing
+        store.Unpin("never pinned");
+        store.Add(Png(91, 91, new SKColor(3, 2, 1)));
+        store.Add(Png(92, 92, new SKColor(5, 5, 5)));
+        Assert.Null(store.ByHash(a.Hash));                             // now it ages out like any other
+        Assert.True(store.Count <= 3);
+    }
+
+    [Fact]
     public void Windows_are_in_order_within_budget_and_reassemble_to_bytes_that_hash_to_the_hash()
     {
         var bytes = new byte[600_000];
@@ -140,6 +162,8 @@ public class MusePictureOfferTests
             assembled.AddRange(raw);
             expectedFrom += raw.Length;
         }
+        // Maximal, as v5's chunker is: every window but the last is within one base64 group of the budget.
+        Assert.All(windows.Take(windows.Count - 1), j => Assert.True(System.Text.Encoding.UTF8.GetByteCount(j) > TranscriptWatch.MaxWindowBytes - 4));
         Assert.Equal(bytes, assembled.ToArray());
         Assert.Equal(hash, MusePictureOffer.HashOf(assembled.ToArray()));
         Assert.Equal("cimg:" + hash, MusePictureFrames.CkFor(hash));

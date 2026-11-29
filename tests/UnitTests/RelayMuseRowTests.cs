@@ -81,24 +81,144 @@ public class RelayMuseRowTests
         Assert.True(a.SameShape(a with { }));
         Assert.False(a.SameShape(a with { MuseKind = "cron" }));
         Assert.False(a.SameShape(a with { MuseDim = true }));
-        Assert.False(a.SameShape(a with { MuseDetail = "x" }));
+        Assert.True(a.SameShape(a with { MuseDetail = "x" }));   // detail travels as a delta, not a roster (contract 2.13)
         Assert.False(a.SameShape(a with { MuseClip = "working" }));
     }
 
     [Fact]
-    public void Kind_is_heartbeat_for_a_heartbeat_task_and_detail_is_cut_to_two_hundred_bytes()
+    public void Kind_is_heartbeat_for_a_heartbeat_task_and_detail_is_cut_to_two_hundred_bytes_for_any_row()
     {
-        var hb = ("muse:task:2", new SessionStatus { Source = SessionSource.Muse, Kind = SessionKind.Cron, Heartbeat = true, StatusDetail = new string('é', 150), Cwd = "", Presence = OrbPresence.Parked });
+        var hb = ("muse:task:2", new SessionStatus { Source = SessionSource.Muse, Kind = SessionKind.Cron, Heartbeat = true, MuseDetail = new string('é', 150), Cwd = "" });
         var row = RelayMuseRowTests_Project(hb)[0];
         Assert.Equal("heartbeat", row.MuseKind);
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(row.MuseDetail!) <= 200);
         Assert.EndsWith("\u2026", row.MuseDetail);
-        Assert.Equal("short", RelayRoster.MuseDetailOf("short"));
-        Assert.Null(RelayRoster.MuseDetailOf(""));
-        Assert.Null(RelayRoster.MuseDetailOf(null));
-        // A live orb carries no detail: its hover line is a snippet that changes with every message.
-        var live = RelayMuseRowTests_Project(("muse:main", new SessionStatus { Source = SessionSource.Muse, StatusDetail = "a snippet", Cwd = "" }))[0];
-        Assert.Null(live.MuseDetail);
+        Assert.Equal("short", MuseScan.DetailOf(new SessionStatus { MuseDetail = "short" }));
+        Assert.Null(MuseScan.DetailOf(new SessionStatus { MuseDetail = "" }));
+        Assert.Null(MuseScan.DetailOf(new SessionStatus()));
+        // A live chat carries its snippet and a parked one its sentence: detail is not only for a dimmed orb any more.
+        var live = RelayMuseRowTests_Project(("muse:main", new SessionStatus { Source = SessionSource.Muse, MuseDetail = "a snippet", Cwd = "" }))[0];
+        Assert.Equal("a snippet", live.MuseDetail);
+    }
+
+    [Fact]
+    public void A_tasks_schedule_travels_as_numbers_on_a_task_row_and_never_on_a_chat_row()
+    {
+        var next = new DateTime(2026, 11, 30, 9, 0, 0, DateTimeKind.Utc);
+        var last = new DateTime(2026, 11, 29, 9, 0, 0, DateTimeKind.Utc);
+        var task = ("muse:task:1", new SessionStatus
+        {
+            Source = SessionSource.Muse, Kind = SessionKind.Cron, Cwd = "", MuseNextRun = next, MuseLastRun = last,
+            MuseLastStatus = new string('s', 60), MuseLastSummary = new string('é', 150),
+        });
+        var chat = ("muse:main", new SessionStatus { Source = SessionSource.Muse, Cwd = "", MuseNextRun = next, MuseLastRun = last, MuseLastStatus = "ok", MuseLastSummary = "x" });
+        var rows = RelayMuseRowTests_Project(task, chat).ToDictionary(r => r.SessionId);
+        var t = rows["muse:task:1"];
+        Assert.Equal((new DateTimeOffset(next).ToUnixTimeSeconds(), new DateTimeOffset(last).ToUnixTimeSeconds()), (t.MuseNextRun, t.MuseLastRun));
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(t.MuseLastStatus!) <= 40);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(t.MuseLastSummary!) <= 200);
+        var c = rows["muse:main"];
+        Assert.Equal((null, null, null, null), (c.MuseNextRun, c.MuseLastRun, c.MuseLastStatus, c.MuseLastSummary));
+        // A task that has never run has no last_run, whatever a default date says.
+        var fresh = RelayMuseRowTests_Project(("muse:task:2", new SessionStatus { Source = SessionSource.Muse, Kind = SessionKind.Cron, Cwd = "", MuseNextRun = next, MuseLastRun = DateTime.MinValue }))[0];
+        Assert.Null(fresh.MuseLastRun);
+        Assert.Null(MuseScan.Seconds(null));
+        Assert.Null(MuseScan.LastStatusOf(new SessionStatus()));
+        Assert.Null(MuseScan.LastSummaryOf(new SessionStatus()));
+    }
+
+    [Fact]
+    public void The_four_schedule_keys_follow_clip_in_contract_order_and_are_part_of_the_shape_while_detail_is_not()
+    {
+        var row = new RelaySession("muse:task:1", "muse", "Daily", "", "idle", null, null, MuseKind: "cron", MuseDim: true,
+            MuseDetail: "d", MuseClip: "working", MuseNextRun: 5, MuseLastRun: 4, MuseLastStatus: "ok", MuseLastSummary: "did it") { Since = T0 };
+        var json = JsonDocument.Parse(RelayRoster.RosterJson(1, [row])).RootElement.GetProperty("sessions")[0];
+        Assert.Equal(["session_id", "cli", "title", "cwd", "state", "since", "kind", "dim", "detail", "clip", "next_run", "last_run", "last_status", "last_summary"],
+            json.EnumerateObject().Select(p => p.Name));
+        Assert.Equal((5L, 4L), (json.GetProperty("next_run").GetInt64(), json.GetProperty("last_run").GetInt64()));
+        var a = new RelaySession("m", "muse", "M", "", "idle", null, null);
+        Assert.True(a.SameShape(a with { MuseDetail = "a new snippet" }));     // not in the shape: no roster for a snippet
+        Assert.False(a.SameShape(a with { MuseNextRun = 1 }));
+        Assert.False(a.SameShape(a with { MuseLastRun = 1 }));
+        Assert.False(a.SameShape(a with { MuseLastStatus = "x" }));
+        Assert.False(a.SameShape(a with { MuseLastSummary = "x" }));
+    }
+
+    // ---- detail by delta (contract 2.13) --------------------------------------------------
+
+    private static RelaySession MuseR(string detail, string state = "idle", string title = "Muse") =>
+        new("muse:main", "muse", title, "", state, null, null, MuseDetail: detail.Length == 0 ? null : detail);
+
+    [Fact]
+    public void A_snippet_change_is_one_detail_delta_per_ten_seconds_with_the_latest_value_and_never_a_roster()
+    {
+        var book = new RelaySessionBook();
+        var t = T0;
+        book.Update([MuseR("one")], t);
+        // Inside the window: held, nothing sent.
+        var early = book.Update([MuseR("two")], t.AddSeconds(3));
+        Assert.True(early.IsEmpty);
+        Assert.True(book.Update([MuseR("three")], t.AddSeconds(9)).IsEmpty);
+        // The window ends: the latest value, alone, as the only delta.
+        var late = book.Update([MuseR("three")], t.AddSeconds(10));
+        var d = Assert.Single(late.Deltas);
+        Assert.Equal(("muse:main", "three", null, null, false), (d.SessionId, d.Detail, d.State, d.Title, late.NeedsRoster));
+        Assert.False(d.Finished);
+        Assert.False(d.Broke);
+        // Nothing changed after that: nothing sent, and a change straight after waits for its own window.
+        Assert.True(book.Update([MuseR("three")], t.AddSeconds(11)).IsEmpty);
+        Assert.True(book.Update([MuseR("four")], t.AddSeconds(12)).IsEmpty);
+        Assert.Equal("four", Assert.Single(book.Update([MuseR("four")], t.AddSeconds(21)).Deltas).Detail);
+    }
+
+    [Fact]
+    public void A_detail_that_coincides_with_a_state_or_title_change_rides_that_delta_and_does_not_wait()
+    {
+        var book = new RelaySessionBook();
+        book.Update([MuseR("one")], T0);
+        var withState = Assert.Single(book.Update([MuseR("two", "generating")], T0.AddSeconds(1)).Deltas);
+        Assert.Equal(("generating", "two"), (withState.State, withState.Detail));
+        var withTitle = Assert.Single(book.Update([MuseR("three", "generating", "Renamed")], T0.AddSeconds(2)).Deltas);
+        Assert.Equal(("Renamed", "three", null), (withTitle.Title, withTitle.Detail, withTitle.State));
+        // A state change with no detail change carries no detail key at all.
+        Assert.Null(Assert.Single(book.Update([MuseR("three", "idle", "Renamed")], T0.AddSeconds(3)).Deltas).Detail);
+    }
+
+    [Fact]
+    public void A_detail_that_goes_away_is_the_empty_string_and_a_detail_that_appears_is_sent()
+    {
+        var book = new RelaySessionBook();
+        book.Update([MuseR("one")], T0);
+        Assert.Equal("", Assert.Single(book.Update([MuseR("")], T0.AddSeconds(10)).Deltas).Detail);
+        Assert.Equal("back", Assert.Single(book.Update([MuseR("back")], T0.AddSeconds(20)).Deltas).Detail);
+    }
+
+    [Fact]
+    public void A_non_muse_row_never_carries_detail_and_a_removed_row_forgets_it()
+    {
+        var book = new RelaySessionBook();
+        var claude = new RelaySession("c", "claude", "p", "/c", "idle", null, null, MuseDetail: "ignored");
+        book.Update([claude, MuseR("one")], T0);
+        Assert.True(book.Update([claude with { MuseDetail = "changed" }, MuseR("one")], T0.AddSeconds(30)).IsEmpty);
+        var gone = book.Update([claude], T0.AddSeconds(31));
+        Assert.True(Assert.Single(gone.Deltas).Removed);
+        // The row comes back as a new one: a roster, and its detail starts over rather than comparing with the old.
+        Assert.True(book.Update([claude, MuseR("two")], T0.AddSeconds(32)).NeedsRoster);
+        Assert.True(book.Update([claude, MuseR("two")], T0.AddSeconds(50)).IsEmpty);
+    }
+
+    [Fact]
+    public void A_delta_writes_detail_after_removed_and_may_carry_it_alone()
+    {
+        var d = new RelayDelta("muse:main", null, null, null, false, Detail: "snippet");
+        var json = JsonDocument.Parse(RelayRoster.DeltaJson(7, d)).RootElement;
+        Assert.Equal(["t", "seq", "session_id", "detail"], json.EnumerateObject().Select(p => p.Name));
+        var full = new RelayDelta("muse:main", "idle", "T", T0, true, Detail: "");
+        Assert.Equal(["t", "seq", "session_id", "state", "title", "since", "removed", "detail"],
+            JsonDocument.Parse(RelayRoster.DeltaJson(8, full)).RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("", JsonDocument.Parse(RelayRoster.DeltaJson(8, full)).RootElement.GetProperty("detail").GetString());
+        // Every other delta is byte for byte what it was.
+        Assert.DoesNotContain("detail", System.Text.Encoding.UTF8.GetString(RelayRoster.DeltaJson(9, new RelayDelta("c", "idle", null, null, false))));
     }
 
     [Theory]

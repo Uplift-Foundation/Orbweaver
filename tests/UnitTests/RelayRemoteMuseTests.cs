@@ -150,9 +150,42 @@ public class RelayRemoteMuseTests
         await w.Remote.HandleAsync("b", [], new WatchRequest("r3", Chat, 0));   // a before at the first row: nothing below it
         await WaitFor(() => w.Sent.Replies.Count(x => x.Phone == "b") == 3);
         Assert.Equal(2, w.Sent.Windows.Count(x => x.Phone == "b"));
-        await w.Remote.HandleAsync("b", [], new WatchRequest("r4", Chat, long.MinValue + 1));
+        await w.Remote.HandleAsync("b", [], new WatchRequest("r4", Chat, -5));
         await WaitFor(() => w.Sent.Replies.Count(x => x.Phone == "b") == 4);
         Assert.Equal(2, w.Sent.Windows.Count(x => x.Phone == "b"));
+    }
+
+    // A chat of more than 200 rows: the backfill is the last 200, and the rows below it are the phone's to ask for.
+    [Fact]
+    public async Task The_oldest_rows_of_a_long_chat_reach_the_phone_in_pages_served_from_rows_already_held()
+    {
+        var w = new World(0);
+        for (var i = 0; i < 300; i++) w.Muse.Convo.Say(i % 2 == 0 ? "message.user" : "message.assistant", "r" + i);
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r0", Chat, null));
+        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count == 1; });
+        // Walk back to the start with `before` as the first index the phone holds, as the phones do.
+        var first = w.Sent.Windows[0].Body.GetProperty("from_line").GetInt64();
+        var seen = new SortedSet<string>(w.Sent.Windows[0].Body.GetProperty("lines").EnumerateArray().Select(l => l.GetProperty("text").GetString()!));
+        for (var guard = 0; guard < 20 && seen.Count < 300; guard++)
+        {
+            var before = first;
+            var windowsBefore = w.Sent.Windows.Count;
+            await w.Remote.HandleAsync("ph", [], new WatchRequest("p" + guard, Chat, before));
+            await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count > windowsBefore; });
+            var window = w.Sent.Windows[^1].Body;
+            if (window.TryGetProperty("reset", out _))
+            {
+                // The load reached the start: everything renumbered from 0 and the phone replaces by index.
+                first = window.GetProperty("from_line").GetInt64();
+                foreach (var l in window.GetProperty("lines").EnumerateArray()) seen.Add(l.GetProperty("text").GetString()!);
+                continue;
+            }
+            Assert.True(window.GetProperty("from_line").GetInt64() < first, "each page is older than the last");
+            first = window.GetProperty("from_line").GetInt64();
+            foreach (var l in window.GetProperty("lines").EnumerateArray()) seen.Add(l.GetProperty("text").GetString()!);
+        }
+        Assert.Equal(300, seen.Count);   // r0 .. r299, none missing
+        Assert.Contains("r0", seen);
     }
 
     [Fact]

@@ -1,0 +1,201 @@
+using System.Text;
+using Xunit;
+using static Orbweaver.Tests.ScriptedMuseGateway;
+using MuseWorld = Orbweaver.Tests.MuseRemoteThreadTests.World;
+
+namespace Orbweaver.Tests;
+
+// CB-521 round 2: a near client talking to a far server over frames passed straight between them, with the
+// real MuseRemoteThreads behind the server and a scripted Muse gateway behind that.
+public class MuseOverPeerLinkTests
+{
+    private const string Far = "mini";
+    private const string Chat = "muse:main";
+
+    private sealed class Link
+    {
+        public readonly MuseWorld Muse;
+        public readonly RemoteMirrorServer Server;
+        public readonly RemoteMirrorClient Client;
+        public readonly List<MirrorProtocol.MirrorFrame> ToServer = new();
+        public readonly List<RemoteMirrorClient.MirrorRows> Windows = new();
+        public readonly List<RemoteMirrorClient.MirrorRows> Deltas = new();
+        public bool DropReplies;
+        public DateTime Now = new(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+
+        public Link(int events = 3, string key = Chat, bool sendOn = true)
+        {
+            Muse = new MuseWorld(events, key) { Reply = sendOn };
+            var host = new MuseRemoteThreads(() => true, () => Muse.Reply, _ => new MuseRemoteThread.Seams(
+                () => Muse.Gw, () => Muse.Reply, () => "0123456789abcdef", () => Muse.Signal,
+                on => { Muse.Changed = on; return new Off(Muse); }, () => Muse.Clock.Now, Muse.Clock.Delay,
+                (_, _) => Task.FromResult<string?>(null), TimeSpan.FromSeconds(30)));
+            var status = new SessionStatus { Source = SessionSource.Muse, Title = key == Chat ? "Aria" : "Digest", State = "idle",
+                Kind = key.StartsWith("muse:task:") ? SessionKind.Cron : SessionKind.Unknown };
+            Server = new RemoteMirrorServer("acct", new RemoteMirrorServer.Seams(
+                (_, line) =>
+                {
+                    if (DropReplies) return Task.FromResult(true);
+                    return Client!.OnFrameAsync(Far, MirrorProtocol.TryParseFrame(line)!).ContinueWith(_ => true);
+                },
+                () => new List<(string, SessionStatus)>(), () => new List<AgentRoster.Entry>(),
+                _ => true, _ => true, (_, _) => Task.FromResult(true),
+                PeerAllowed: _ => true, UserConfigDirs: () => Array.Empty<string>(),
+                MuseSessions: () => new List<(string, SessionStatus)> { (key, status) }, MuseHost: host))
+            { Now = () => Now };
+            Client = new RemoteMirrorClient("acct", new RemoteMirrorClient.Seams((peer, line) =>
+            {
+                var frame = MirrorProtocol.TryParseFrame(line)!;
+                lock (ToServer) ToServer.Add(frame);
+                _ = Server.HandleAsync("near", frame);
+                return Task.FromResult(true);
+            }));
+            Client.Delivered += rows => { if (rows.Mode == RemoteMirrorClient.MirrorDelivery.Window) Windows.Add(rows); else Deltas.Add(rows); };
+        }
+
+        private sealed class Off(MuseWorld w) : IDisposable { public void Dispose() { w.Unsubscribed++; w.Changed = null; } }
+
+        public async Task OpenAsync(string route = Chat)
+        {
+            await Client.AskWhatTheyHaveAsync(new[] { Far });
+            Assert.True(await Client.OpenAsync(route));
+        }
+
+        public int Inputs() { lock (ToServer) return ToServer.Count(f => f.Type == MirrorProtocol.Input); }
+    }
+
+    [Fact]
+    public async Task TheNearSideOpensAMuseChatAndGetsItsRows()
+    {
+        var link = new Link(3);
+        await link.OpenAsync();
+
+        var entry = link.Client.Known().Single().Entry;
+        Assert.Equal(MirrorProtocol.CliMuse, entry.Cli);
+        Assert.Equal(["m0", "m1", "m2"], link.Windows.Single().Turns.Select(t => t.Text));
+        Assert.False(link.Client.HasMore(Chat));   // a short chat has nothing older
+    }
+
+    [Fact]
+    public async Task LoadingOlderPagesBackAndReachingTheStartReanchorsWithoutShowingAnythingTwice()
+    {
+        var link = new Link(120);
+        await link.OpenAsync();
+        Assert.Equal(50, link.Windows.Single().Turns.Count);
+        Assert.True(link.Client.HasMore(Chat));
+
+        var page = await link.Client.LoadOlderAsync(Chat);
+        Assert.Equal(50, page!.Count);
+        Assert.Equal("m20", page[0].Text);
+        Assert.Single(link.Windows);   // a page that did not reach the start re-anchors nothing
+
+        // The last page reaches the start: the far side renumbers, the near side drops what it prepends
+        // and refetches the tail, which now holds the whole chat once.
+        Assert.Null(await link.Client.LoadOlderAsync(Chat));
+        await MuseWorld.WaitAsync(() => link.Windows.Count == 2);
+        Assert.Equal(120, link.Windows[1].Turns.Count);
+        Assert.Equal("m0", link.Windows[1].Turns[0].Text);
+        Assert.Equal(120, link.Windows[1].Turns.Select(t => t.Text).Distinct().Count());
+        Assert.False(link.Client.HasMore(Chat));
+    }
+
+    [Fact]
+    public async Task LoadingOlderNeverBumpsTheGenerationSoTheNextDeltaIsAnOrdinaryOne()
+    {
+        var link = new Link(120);
+        await link.OpenAsync();
+        await link.Client.LoadOlderAsync(Chat);
+
+        link.Muse.Convo.Say("message.assistant", "fresh");
+        await link.Muse.ChangeAsync("s1", () => link.Muse.Convo.Reads > 2);
+        await MuseWorld.WaitAsync(() => { link.Server.TickAsync().GetAwaiter().GetResult(); return link.Deltas.Count > 0; });
+
+        Assert.Equal(["fresh"], link.Deltas.Last().Turns.Select(t => t.Text));
+        Assert.Single(link.Windows);   // no refetch: the held older page was not undone
+    }
+
+    [Fact]
+    public async Task ARowWhoseTimeIsStampedAtReadTimeDoesNotLookChanged()
+    {
+        var link = new Link(3);
+        // Muse gave these rows no time, so each read stamps them with the clock.
+        for (var i = 0; i < link.Muse.Convo.Events.Count; i++)
+            link.Muse.Convo.Events[i] = link.Muse.Convo.Events[i].Replace(",\"occurred_at_ms\":1795930213903", "");
+        await link.OpenAsync();
+
+        link.Muse.Clock.Tick(TimeSpan.FromMinutes(5));   // every read now stamps rows five minutes later
+        link.Muse.Convo.Say("message.assistant", "fresh");
+        link.Muse.Convo.Events[^1] = link.Muse.Convo.Events[^1].Replace(",\"occurred_at_ms\":1795930213903", "");
+        await link.Muse.ChangeAsync("s1", () => link.Muse.Convo.Reads > 1);
+        await MuseWorld.WaitAsync(() => { link.Server.TickAsync().GetAwaiter().GetResult(); return link.Deltas.Count > 0; });
+
+        Assert.Equal(["fresh"], link.Deltas.Last().Turns.Select(t => t.Text));
+        Assert.Single(link.Windows);
+    }
+
+    [Fact]
+    public async Task ASendIsMadeOnceEvenWhenTheReplyNeverComesBack()
+    {
+        var link = new Link(2);
+        await link.OpenAsync();
+        var streams = 0;
+        link.Muse.Gw = new ScriptedMuseGateway(r => r.Path.StartsWith("/chat/history") ? link.Muse.Convo.History(r) : Ok("{}"),
+            (_, _) => { Interlocked.Increment(ref streams); return One("{\"ok\":true}"); });
+        link.Client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(300);
+        link.DropReplies = true;
+
+        var outcome = await link.Client.SendInputDetailedAsync(Chat, "hello");
+
+        Assert.Equal(MirrorProtocol.ErrNoReply, outcome.Error);   // the near panel says "may have been delivered"
+        await Task.Delay(100);
+        Assert.Equal(1, link.Inputs());   // no resend path re-issued it
+        Assert.Equal(1, streams);
+    }
+
+    [Fact]
+    public async Task ASendWithTheFarSwitchOffComesBackAsTheMuseCodeNotATerminalOne()
+    {
+        var link = new Link(2, sendOn: false);
+        await link.OpenAsync();
+
+        var outcome = await link.Client.SendInputDetailedAsync(Chat, "hello");
+
+        Assert.Equal(MirrorProtocol.ErrMuseSendOff, outcome.Error);
+        Assert.Contains("off on Aria's machine", RemoteControlChatSession.TypingRefusal(outcome.Error, "Aria", outcome.Why));
+    }
+
+    [Fact]
+    public async Task ASendToATaskIsRefusedWithTheTaskSentence()
+    {
+        var link = new Link(0, "muse:task:J1");
+        await link.Client.AskWhatTheyHaveAsync(new[] { Far });
+
+        var outcome = await link.Client.SendInputDetailedAsync("muse:task:J1", "hello");
+
+        Assert.Equal(MirrorProtocol.ErrMuseRefused, outcome.Error);
+        Assert.Equal(RemoteMirrorServer.MuseTaskNote, outcome.Why);
+    }
+
+    [Theory]
+    [InlineData(true, false, "Message Aria…")]
+    [InlineData(false, false, "Replying is off on Aria's machine. Reply in the Muse app, or turn it on there.")]
+    [InlineData(true, true, "A scheduled task takes no messages.")]
+    public void TheComposerHintFollowsTheFarSwitchAndTheKind(bool send, bool task, string expected) =>
+        Assert.Equal(expected, RemoteControlChatSession.MuseComposerHintFor(send, "Aria", task));
+
+    [Fact]
+    public void TheBannerSaysWhatYouCanDo()
+    {
+        Assert.Contains("go to it through that machine", RemoteControlChatSession.MuseBannerFor(true, "Aria"));
+        Assert.Contains("read-only", RemoteControlChatSession.MuseBannerFor(false, "Aria"));
+        Assert.StartsWith("No messages yet in Aria.", RemoteControlChatSession.MuseBannerFor(true, "Aria", empty: true));
+        Assert.Contains("scheduled task", RemoteControlChatSession.MuseBannerFor(false, "Digest", task: true));
+    }
+
+    [Theory]
+    [InlineData(MirrorProtocol.ErrMuseUnconfirmed, null, MuseSend.UnconfirmedNote)]
+    [InlineData(MirrorProtocol.ErrMuseRefused, "Muse did not accept it.", "Muse did not accept it.")]
+    [InlineData(MirrorProtocol.ErrMuseRefused, " ", MuseSend.RefusedNote)]
+    public void TheMuseCodesAreWordedFromTheDesksOwnSentences(string code, string? detail, string expected) =>
+        Assert.Equal(expected, RemoteControlChatSession.TypingRefusal(code, "Aria", detail));
+}

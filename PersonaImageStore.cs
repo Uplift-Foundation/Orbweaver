@@ -88,6 +88,15 @@ namespace Orbweaver
         internal static PersonaImageBundle? Find(string hash, PersonaImageStore first, PersonaImageStore second) =>
             first.ById(hash) ?? second.ById(hash);
 
+        // CB-521 round 2: the Muse agent's clips, in a store of their own so a few of them cannot push persona
+        // pictures out of the roster's offers, and the other way round.
+        internal static PersonaImageStore Muse { get; } = new(
+            PeerAvatarStore.StatFile, PersonaFiles.ReadAvatarFile, b => PersonaImageBundle.Build(b),
+            OffThread.OnOwnThread, line => MirrorLog.Say("relay", line));
+
+        internal static PersonaImageBundle? Find(string hash, PersonaImageStore first, PersonaImageStore second, PersonaImageStore third) =>
+            Find(hash, first, second) ?? third.ById(hash);
+
         // Raised (on the worker that built it) when a bundle becomes offerable,
         // so a caller that was told "not yet" can offer again. An account icon
         // is set a moment before its hash exists, and nothing else would tell
@@ -122,6 +131,55 @@ namespace Orbweaver
                 _byPath[path] = new Entry(stat.Length, stat.Written, State.Building, null);
             }
             _startWorker(() => BuildFor(path, stat));
+            return null;
+        }
+
+        // Under _gate: the bundle becomes offerable, and the oldest go past the capacity or the byte budget.
+        private void Insert(PersonaImageBundle bundle)
+        {
+            if (_byHash.ContainsKey(bundle.Hash)) _age.Remove(bundle.Hash);
+            _byHash[bundle.Hash] = bundle;
+            _age.AddLast(bundle.Hash);
+            while (_byHash.Count > 1 && (_byHash.Count > _capacity || _byHash.Values.Sum(b => b.Bytes) > MaxBytes))
+            {
+                _byHash.Remove(_age.First!.Value);
+                _age.RemoveFirst();
+            }
+        }
+
+        // CB-521 round 2: the hash for a bundle that is computed rather than read from a file (a Muse clip's decoded
+        // frames), under a key that changes whenever the clip does. Null while it is building, when it could not be
+        // built, or when it has been let go (it is then built again). Built off the caller's thread, as Offer is.
+        internal string? OfferComputed(string key, Func<PersonaImageBundle?> build)
+        {
+            lock (_gate)
+            {
+                if (_byPath.TryGetValue(key, out var e))
+                {
+                    if (e.State is State.Building or State.Failed) return null;
+                    if (e.State == State.Ready && _byHash.ContainsKey(e.Hash!)) return e.Hash;
+                }
+                _byPath[key] = new Entry(0, default, State.Building, null);
+            }
+            _startWorker(() =>
+            {
+                PersonaImageBundle? bundle = null;
+                try { bundle = build(); }
+                catch (Exception ex) { _log($"persona_image build threw {ex.GetType().Name}"); }
+                lock (_gate)
+                {
+                    if (bundle is null)
+                    {
+                        _byPath[key] = _byPath[key] with { State = State.Failed };
+                        _log("persona_image not offered: no frames fit");
+                        return;
+                    }
+                    _byPath[key] = _byPath[key] with { State = State.Ready, Hash = bundle.Hash };
+                    Insert(bundle);
+                }
+                _log($"persona_image {PersonaFrames.Short(bundle.Hash)} ready frames {bundle.Frames.Count} {bundle.W}x{bundle.H} {bundle.Bytes}B");
+                Built?.Invoke();
+            });
             return null;
         }
 
@@ -160,14 +218,7 @@ namespace Orbweaver
                     return;
                 }
                 _byPath[path] = e with { State = State.Ready, Hash = bundle.Hash };
-                if (_byHash.ContainsKey(bundle.Hash)) _age.Remove(bundle.Hash);
-                _byHash[bundle.Hash] = bundle;
-                _age.AddLast(bundle.Hash);
-                while (_byHash.Count > 1 && (_byHash.Count > _capacity || _byHash.Values.Sum(b => b.Bytes) > MaxBytes))
-                {
-                    _byHash.Remove(_age.First!.Value);
-                    _age.RemoveFirst();
-                }
+                Insert(bundle);
             }
             _log($"persona_image {PersonaFrames.Short(bundle.Hash)} ready frames {bundle.Frames.Count} {bundle.W}x{bundle.H} {bundle.Bytes}B");
             Built?.Invoke();

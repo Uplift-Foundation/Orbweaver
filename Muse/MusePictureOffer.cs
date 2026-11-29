@@ -98,6 +98,7 @@ namespace Orbweaver
         private readonly object _gate = new();
         private readonly Dictionary<string, Offered> _byHash = new(StringComparer.Ordinal);
         private readonly LinkedList<string> _age = new();
+        private readonly Dictionary<string, int> _pins = new(StringComparer.Ordinal);
         private readonly int _capacity;
 
         internal MusePictureOffer(int capacity = Capacity) { _capacity = capacity; }
@@ -123,12 +124,29 @@ namespace Orbweaver
                 if (_byHash.ContainsKey(offered.Hash)) { Touch(offered.Hash); return; }
                 _byHash[offered.Hash] = offered;
                 _age.AddLast(offered.Hash);
-                while (_byHash.Count > _capacity)
+                // The oldest unpinned goes first. A picture a held chat's line still names is pinned, so a long chat
+                // full of pictures is not answered unknown_image for its own lines; what bounds that is the chat itself.
+                while (_byHash.Count > _capacity && _age.FirstOrDefault(h => !_pins.ContainsKey(h)) is { } oldest)
                 {
-                    var oldest = _age.First!.Value;
-                    _age.RemoveFirst();
+                    _age.Remove(oldest);
                     _byHash.Remove(oldest);
                 }
+            }
+        }
+
+        // Held against eviction until as many Unpin calls as Pin calls. A thread pins what its rows name and unpins on
+        // its last release.
+        internal void Pin(string hash)
+        {
+            lock (_gate) _pins[hash] = _pins.GetValueOrDefault(hash) + 1;
+        }
+
+        internal void Unpin(string hash)
+        {
+            lock (_gate)
+            {
+                if (!_pins.TryGetValue(hash, out var n)) return;
+                if (n <= 1) _pins.Remove(hash); else _pins[hash] = n - 1;
             }
         }
 
@@ -158,21 +176,25 @@ namespace Orbweaver
         internal const string Ck = "cimg:";
         internal static string CkFor(string hash) => Ck + hash;
 
+        // Greedy and maximal, as v5's window chunker is: each window takes as many bytes as keep its whole JSON, with its
+        // own from_byte and bytes_total at their real widths, within the budget, so every window but the last is full.
         internal static IReadOnlyList<string> Windows(string hash, string mime, byte[] bytes)
         {
-            var header = new CanonicalJson().Str("t", "chat_image").Str("hash", hash).Str("mime", mime)
-                .Num("bytes_total", long.MaxValue).Num("from_byte", long.MaxValue).Str("data", "").ToString();
-            // base64url of n bytes is ceil(4n/3) characters; leave the header's own bytes out of the budget.
-            var room = TranscriptWatch.MaxWindowBytes - System.Text.Encoding.UTF8.GetByteCount(header);
-            var chunk = Math.Max(1, room / 4 * 3);
             var windows = new List<string>();
-            for (var from = 0; from < bytes.Length || windows.Count == 0; from += chunk)
+            var from = 0;
+            do
             {
-                var take = Math.Min(chunk, bytes.Length - from);
+                var empty = new CanonicalJson().Str("t", "chat_image").Str("hash", hash).Str("mime", mime)
+                    .Num("bytes_total", bytes.Length).Num("from_byte", from).Str("data", "").ToString();
+                // Characters of data that fit; n bytes encode to 4 * (n / 3) + (0, 2 or 3) characters unpadded.
+                var room = TranscriptWatch.MaxWindowBytes - System.Text.Encoding.UTF8.GetByteCount(empty);
+                var fit = room / 4 * 3 + (room % 4) switch { 2 => 1, 3 => 2, _ => 0 };
+                var take = Math.Min(Math.Max(1, fit), bytes.Length - from);
                 windows.Add(new CanonicalJson().Str("t", "chat_image").Str("hash", hash).Str("mime", mime)
                     .Num("bytes_total", bytes.Length).Num("from_byte", from)
                     .Str("data", Base64Url(bytes.AsSpan(from, take))).ToString());
-            }
+                from += take;
+            } while (from < bytes.Length);
             return windows;
         }
 

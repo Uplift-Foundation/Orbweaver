@@ -532,7 +532,31 @@ namespace Orbweaver
                 filled.Add(entry with { Persona = persona with { Avatar = bytes } });
             }
 
+            // CB-521: a Muse agent's animated clips, each a bundle of still frames fetched once by id.
+            foreach (var clipId in filled.SelectMany(e => e.Muse?.Clips?.Values ?? Enumerable.Empty<string>()).Distinct())
+                if (!PeerMuseClips.Has(clipId) && !await FetchMediaAsync(peer, clipId).ConfigureAwait(false)) all = false;
+
             return (filled, all);
+        }
+
+        // One clip bundle, by the id the roster named it with. Kept only when the bytes are the ones the id
+        // names, so a corrupt or substituted bundle is never shown.
+        private async Task<bool> FetchMediaAsync(string peer, string id)
+        {
+            var reply = await RequestAsync(
+                peer, MirrorProtocol.Media,
+                new Dictionary<string, string> { [MirrorProtocol.AvatarIdField] = id },
+                payload: null, TimeSpan.FromSeconds(60))
+                .ConfigureAwait(false);
+
+            if (!reply.Ok || !MirrorProtocol.AvatarMatches(id, reply.Payload))
+            {
+                MirrorLog.Say("media-missed", $"from={peer} id={id} ok={reply.Ok}");
+                return false;
+            }
+
+            PeerMuseClips.Add(id, reply.Payload!);
+            return true;
         }
 
         private async Task<byte[]?> FetchPictureAsync(string peer, string id)
@@ -671,6 +695,8 @@ namespace Orbweaver
         internal static bool Shows(MirrorProtocol.MirrorRosterEntry entry) =>
             entry.HasTranscript || entry.HasPane
             || string.Equals(entry.Cli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase);
+
+        internal static bool IsMuseRoute(string? name) => RemoteMirrorServer.IsMuseRoute(name);
 
         // Narrow on purpose: only when the roster itself said there was no
         // transcript. If it said there was one and the server cannot read it,
@@ -830,6 +856,21 @@ namespace Orbweaver
 
             var turns = MirrorProtocol.DecodeTurns(reply.Payload);
             if (turns is null) return null;
+
+            // CB-521: a Muse load that reached the start renumbers every row, so the far side answers
+            // with the whole chat under a new generation. Prepending that would show everything twice;
+            // the held rows are thrown away and the tail refetched, as for a replaced transcript.
+            if (IsMuseRoute(name))
+            {
+                var farGen = Num(reply.Fields, "gen");
+                bool renumbered;
+                lock (_gate) renumbered = _feeds.TryGetValue(name, out var held) && held.Gen != farGen;
+                if (renumbered)
+                {
+                    _ = OpenAsync(name);
+                    return null;
+                }
+            }
 
             lock (_gate)
             {

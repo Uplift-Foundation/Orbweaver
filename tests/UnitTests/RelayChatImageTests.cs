@@ -135,6 +135,7 @@ public class RelayChatImageTests
             return Task.CompletedTask;
         };
         await d.Remote.HandleAsync("ph", [], new ChatImageRequest("r1", a.Hash));
+        await second!;   // the second request runs on its own task; wait for it before judging what it sent
         Assert.DoesNotContain(d.Sent.Images, i => i.Hash == b.Hash);
         Assert.Equal("unknown_image", Assert.Single(d.Sent.Replies).Body.GetProperty("code").GetString());
     }
