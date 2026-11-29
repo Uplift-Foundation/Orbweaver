@@ -111,7 +111,9 @@ namespace Orbweaver
         internal void OnMuseToggled(bool enabled)
         {
             OrbweaverSettings.MuseEnabled = enabled;
-            MuseSessions.PollNow();
+            // Off means no loop at all, so switching on has to start one; Restart also
+            // stops a running loop when this is the switch going off.
+            _ = MuseSessions.Restart();
             SessionManager.Instance?.RequestScan();
             Rebuild();
         }
