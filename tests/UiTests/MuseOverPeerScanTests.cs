@@ -76,6 +76,28 @@ public class MuseOverPeerScanTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void AFarTasksTipCountsDownAgainstThisClock()
+    {
+        var now = DateTimeOffset.UtcNow;
+        RemoteControlSessions.SetSnapshotForTests(new[]
+        {
+            Far("muse:task:t1", "Digest", new MirrorProtocol.PeerMuse("cron", "on a schedule",
+                NextRun: now.AddHours(3).ToUnixTimeSeconds(), LastRun: now.AddMinutes(-20).ToUnixTimeSeconds(),
+                LastStatus: "completed", LastSummary: "did it")),
+        });
+        var m = NewManager();
+        m.ScanAndUpdate();
+
+        var tip = (string?)typeof(OrbWindow).GetField("_lastTipPath", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(Windows(m)["rc:.claude:muse:task:t1"]);
+        var lines = tip!.Split('\n');
+        Assert.Equal("on a schedule", lines[0]);
+        Assert.StartsWith("next run in ", lines[1]);
+        Assert.StartsWith("last run completed ", lines[2]);
+        Assert.Equal("did it", lines[3]);
+    }
+
+    [AvaloniaFact]
     public void ThisDesktopsOwnMuseLinkHidesThePeersOrbsSoNothingIsDrawnTwice()
     {
         Publish();

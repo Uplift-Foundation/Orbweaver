@@ -702,7 +702,15 @@ namespace Orbweaver
             [property: JsonPropertyName("detail")] string? Detail = null,
             [property: JsonPropertyName("send")] bool? Send = null,
             [property: JsonPropertyName("clip")] string? Clip = null,
-            [property: JsonPropertyName("tint")] string? Tint = null);
+            [property: JsonPropertyName("tint")] string? Tint = null,
+            // A task's schedule as numbers, worded against the near clock (2.14): Unix seconds of the next
+            // and last run, Muse's word for the last run's status (40 bytes) and its summary (200 bytes).
+            // Omitted when null, so a chat entry's bytes do not change, and changing only when a run
+            // happens or the schedule is edited, so the roster hash does not move with the clock.
+            [property: JsonPropertyName("nextRun")] long? NextRun = null,
+            [property: JsonPropertyName("lastRun")] long? LastRun = null,
+            [property: JsonPropertyName("lastStatus")] string? LastStatus = null,
+            [property: JsonPropertyName("lastSummary")] string? LastSummary = null);
 
         public const string MuseKindChat = "chat";
         public const string MuseKindCron = "cron";

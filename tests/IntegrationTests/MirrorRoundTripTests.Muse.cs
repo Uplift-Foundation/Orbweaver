@@ -130,7 +130,7 @@ public partial class MirrorRoundTripTests
         Assert.Equal("waiting_for_subagents", by["Aria"].Muse!.Clip);
         Assert.Equal("waking", by["Waker"].Muse!.Clip);
         Assert.Null(by["Side"].Muse!.Clip);
-        Assert.Null(by["Aria"].Muse!.Detail);  // a live orb carries no detail: it would churn the roster
+        Assert.Equal("Waking your Muse…", by["Aria"].Muse!.Detail);   // a live chat says its first line (2.13)
         Assert.True(by["Side"].Muse!.Send ?? false);
         Assert.Null(by["Digest"].Muse!.Send);   // a task is never sent to
         Assert.False(by["Digest"].CanDeliver);
@@ -202,5 +202,58 @@ public partial class MirrorRoundTripTests
         var muse = known.Single(e => e.Cli == MirrorProtocol.CliMuse);
         Assert.Equal("Muse sign-in expired. Sign in again in Settings", muse.Muse!.Detail);
         Assert.True(muse.Parked);
+    }
+
+    [Fact]
+    public async Task ATasksScheduleTravelsAsNumbersAndAChatsSnippetAsItsDetail()
+    {
+        var next = new DateTime(2026, 12, 1, 9, 0, 0, DateTimeKind.Utc);
+        var last = new DateTime(2026, 11, 30, 9, 0, 0, DateTimeKind.Utc);
+        var longSummary = new string('s', 300);
+        try
+        {
+            MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty with
+            {
+                Tasks = new[] { new MuseTask("t1", "Digest", true, false, "cron", next, "completed and then some more words to pass forty bytes", longSummary, last) },
+            });
+            var harness = new Harness(_dir);
+            harness.MuseRows.Add((MuseScan.TaskKeyFor("t1"),
+                new SessionStatus { Source = SessionSource.Muse, Kind = SessionKind.Cron, Title = "Digest", StatusDetail = "next run in 3 min" }));
+            var chat = MuseStatus("Aria");
+            chat.StatusDetail = "hello there";
+            harness.MuseRows.Add((MuseScan.MainKey, chat));
+
+            await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+
+            var by = harness.Client.Known().Select(k => k.Entry).ToDictionary(e => e.Name);
+            var task = by["Digest"].Muse!;
+            Assert.Equal(new DateTimeOffset(next).ToUnixTimeSeconds(), task.NextRun);
+            Assert.Equal(new DateTimeOffset(last).ToUnixTimeSeconds(), task.LastRun);
+            Assert.Equal(40, System.Text.Encoding.UTF8.GetByteCount(task.LastStatus!));
+            Assert.Equal(200, System.Text.Encoding.UTF8.GetByteCount(task.LastSummary!));
+            Assert.Equal("on a schedule", task.Detail);   // the cadence words, never the countdown line
+            Assert.Equal("hello there", by["Aria"].Muse!.Detail);
+            Assert.Null(by["Aria"].Muse!.NextRun);
+        }
+        finally { MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty); }
+    }
+
+    [Fact]
+    public async Task AMinutePassingChangesNoRosterByteButANewSnippetDoes()
+    {
+        var harness = new Harness(_dir);
+        var chat = MuseStatus("Aria");
+        chat.StatusDetail = "one";
+        harness.MuseRows.Add((MuseScan.MainKey, chat));
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+        var first = RosterHashesOf(harness)[0];
+
+        harness.Server.Now = () => DateTime.UtcNow.AddMinutes(5);
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+        Assert.All(RosterHashesOf(harness), h => Assert.Equal(first, h));
+
+        chat.StatusDetail = "two";
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+        Assert.Contains(RosterHashesOf(harness), h => h != first);
     }
 }

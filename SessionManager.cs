@@ -3040,7 +3040,7 @@ namespace Orbweaver
 
                         Kind = MuseOverPeer.KindFor(remote.Muse),
                         Heartbeat = remote.Muse?.Kind == MirrorProtocol.MuseKindHeartbeat,
-                        HoverLines = MuseOverPeer.HoverLines(remote.Muse),
+                        HoverLines = MuseOverPeer.HoverLines(remote.Muse, DateTime.UtcNow),
 
                         // CB-307: the host's own verdict that nobody has spoken
                         // to this session for a while, carried on the roster.
