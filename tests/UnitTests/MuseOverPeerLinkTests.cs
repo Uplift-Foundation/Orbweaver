@@ -291,4 +291,68 @@ public class MuseOverPeerLinkTests
 
         Assert.DoesNotContain(link.Deltas, d => d.Mode == RemoteMirrorClient.MirrorDelivery.Replace);
     }
+
+    // The QA probe's own loop, against a real far server: counts only, and no word of the chat.
+    [Fact]
+    public async Task TheProbeWalksAChatBackToRowZeroAndPrintsOnlyNumbers()
+    {
+        var link = new Link(120, withPicture: true) { PictureBytes = Encoding.UTF8.GetBytes("pretend jpeg bytes") };
+        await link.Client.AskWhatTheyHaveAsync(new[] { Far });
+        var printed = new List<string>();
+        var failed = new List<string>();
+
+        var code = await PeerProbeMuse.RunAsync(link.Client, new PeerProbeMuse.Request(Chat, null), printed.Add, failed.Add);
+
+        Assert.Equal(0, code);
+        Assert.Empty(failed);
+        Assert.Contains("entry kind=chat send=on parked=no", printed);
+        Assert.Contains("window turns=50 first_index=100000 last_index=100049", printed);
+        Assert.Contains("window pictures=50", printed);
+        Assert.Contains(printed, l => l.StartsWith("picture fetched=yes bytes=18 sha256="));
+        Assert.Contains("older pages=1 rows=120 renumbers=1 reached_start=yes oldest_index=0", printed);
+        Assert.DoesNotContain(printed, l => l.Contains("m1") && !l.StartsWith("older") && !l.StartsWith("window"));   // no chat text
+    }
+
+    [Fact]
+    public async Task TheProbeSendsOnlyWhenAskedAndPrintsOnlyTheOutcome()
+    {
+        var link = new Link(2);
+        await link.Client.AskWhatTheyHaveAsync(new[] { Far });
+        var printed = new List<string>();
+
+        var code = await PeerProbeMuse.RunAsync(link.Client, new PeerProbeMuse.Request(Chat, "hi"), printed.Add, _ => { });
+
+        Assert.Equal(0, code);
+        Assert.Contains("send outcome=sent", printed);
+        Assert.Equal(1, link.Inputs());
+
+        var quiet = await PeerProbeMuse.RunAsync(link.Client, new PeerProbeMuse.Request(Chat, null), _ => { }, _ => { });
+        Assert.Equal(0, quiet);
+        Assert.Equal(1, link.Inputs());   // no send without the text
+    }
+
+    [Fact]
+    public async Task TheProbeSaysWhenARouteIsNotAMuseEntry()
+    {
+        var link = new Link(2);
+        await link.Client.AskWhatTheyHaveAsync(new[] { Far });
+        var failed = new List<string>();
+
+        Assert.Equal(1, await PeerProbeMuse.RunAsync(link.Client, new PeerProbeMuse.Request("muse:nobody", null), _ => { }, failed.Add));
+        Assert.Contains("not a Muse entry", failed[0]);
+    }
+
+    [Fact]
+    public async Task TheProbeReportsARefusedSend()
+    {
+        var link = new Link(2, sendOn: false);
+        await link.Client.AskWhatTheyHaveAsync(new[] { Far });
+        var printed = new List<string>();
+
+        var code = await PeerProbeMuse.RunAsync(link.Client, new PeerProbeMuse.Request(Chat, "hi"), printed.Add, _ => { });
+
+        Assert.Equal(1, code);
+        Assert.Contains("send outcome=muse-send-off", printed);
+        Assert.Contains("entry kind=chat send=off parked=no", printed);
+    }
 }
