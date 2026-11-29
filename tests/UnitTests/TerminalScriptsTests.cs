@@ -42,13 +42,23 @@ namespace Orbweaver.Tests
 
         // The same RunScriptFor every terminal launch goes through (CB-80's iTerm Automation
         // reasoning) carries the attach, cd guard first, for both scriptable terminals.
-        [Theory]
-        [InlineData("/Applications/iTerm.app")]
-        [InlineData("/System/Applications/Utilities/Terminal.app")]
-        public void TheDeskAttachRunsThroughTheUsualTerminalScript(string app)
+        [Fact]
+        public void TheDeskAttachRunsInITermAsTheCdGuardedLine()
         {
             var attach = TerminalScripts.DeskAttachCommand("/opt/homebrew/bin/tmux", "%2");
-            var script = TerminalScripts.RunScriptFor(app, "/Users/u/proj", attach, "/bin/zsh");
+            var script = TerminalScripts.RunScriptFor("/Applications/iTerm.app", "/Users/u/proj", attach, "/bin/zsh");
+
+            Assert.Equal(
+                TerminalScripts.ITermRunScript(TerminalScripts.ITermCommand("/bin/zsh",
+                    TerminalScripts.ShellCommandLine("/Users/u/proj", attach))),
+                script);
+        }
+
+        [Fact]
+        public void TheDeskAttachRunsInTerminalAppWithTheUnsetAndTheDesksSocket()
+        {
+            var attach = TerminalScripts.DeskAttachCommand("/opt/homebrew/bin/tmux", "%2");
+            var script = TerminalScripts.RunScriptFor("/System/Applications/Utilities/Terminal.app", "/Users/u/proj", attach, "/bin/zsh");
 
             Assert.NotNull(script);
             Assert.Contains("/Users/u/proj", script);
