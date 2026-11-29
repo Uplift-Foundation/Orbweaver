@@ -458,6 +458,29 @@ internal static class AnswerPhone
                 long N(string n) => msg.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : -1;
                 var fr = msg.TryGetProperty("frames", out var fa) && fa.ValueKind == JsonValueKind.Array ? fa.GetArrayLength() : 0;
                 var fb = msg.TryGetProperty("frames", out var fa2) && fa2.ValueKind == JsonValueKind.Array ? fa2.EnumerateArray().Sum(x => (long)FromBase64Url(x.GetProperty("data").GetString())!.Length) : 0;
+                // Every frame's magic bytes, and, with PROBE_DUMP_DIR set, the frames written out as <hash>-<index>.<ext>
+                // so an image decoder can open them (sips on a Mac): a frame that is not a real image shows here.
+                var kinds = new SortedDictionary<string, int>();
+                if (msg.TryGetProperty("frames", out var fz) && fz.ValueKind == JsonValueKind.Array)
+                {
+                    var idx = N("from_frame");
+                    foreach (var f1 in fz.EnumerateArray())
+                    {
+                        var bytes = FromBase64Url(f1.GetProperty("data").GetString())!;
+                        var kind = bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 ? "png"
+                            : bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 ? "jpeg"
+                            : bytes.Length >= 12 && bytes[0] == 0x52 && bytes[8] == 0x57 ? "webp"
+                            : bytes.Length >= 4 && bytes[0] == 0x47 && bytes[1] == 0x49 ? "gif" : "UNKNOWN";
+                        kinds[kind] = kinds.GetValueOrDefault(kind) + 1;
+                        if (Environment.GetEnvironmentVariable("PROBE_DUMP_DIR") is { Length: > 0 } dd)
+                        {
+                            Directory.CreateDirectory(dd);
+                            File.WriteAllBytes(Path.Combine(dd, $"{ph[..12]}-{idx:D3}.{(kind == "UNKNOWN" ? "bin" : kind)}"), bytes);
+                        }
+                        idx++;
+                    }
+                }
+                Console.WriteLine($"{Now()}   frame formats: {string.Join(", ", kinds.Select(k => k.Key + "=" + k.Value))}");
                 Console.WriteLine($"{Now()} chat persona_image {ph[..12]}… {N("w")}x{N("h")} frames_total={N("frames_total")} from_frame={N("from_frame")} in_window={fr} ({fb} decoded bytes) wire={plain.Length}");
                 break;
             }
