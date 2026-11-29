@@ -380,19 +380,24 @@ namespace Orbweaver
 
         internal sealed record StartOverride(
             Func<string, string, (string? Pane, string? Why)> PlaceMac,
-            Func<System.Diagnostics.ProcessStartInfo, int?> StartWindows);
+            Func<System.Diagnostics.ProcessStartInfo, int?> StartWindows)
+        {
+            // CB-525: what a fake start says went wrong, handed to the note exactly as a real
+            // start's exception would be. Null: a fake that fails silently, as before.
+            internal string? StartError { get; init; }
+        }
 
         // The real desk's launch seams, shared by the phone path and the peer
         // path so the two can never start a CLI differently. Excluded: each is
         // one line into something that runs real processes.
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
-        internal static RelayRemote.LaunchSeams DefaultLaunchSeams() => new(
+        internal static RelayRemote.LaunchSeams DefaultLaunchSeams(Action<string>? log = null) => new(
             OperatingSystem.IsWindows(),
             cli => NewChatLauncher.LocateFresh(LaunchGate.CliFor(cli)),
             Directory.Exists,
             () => System.Environment.GetEnvironmentVariable("SHELL") is { Length: > 0 } sh ? sh : "/bin/zsh",
             PlaceMac,
-            StartWindows,
+            start => StartWindows(start, log),
             UserHome,
             DefaultTrustSeams(),
             FolderResolver.ResolveReal);
@@ -462,7 +467,15 @@ namespace Orbweaver
         private static (string? Pane, string? Why) PlaceMac(string command, string cwd) =>
             StartForTests is { } fake ? fake.PlaceMac(command, cwd) : TerminalLauncher.PlaceForPhone(command, cwd);
 
-        private static int? StartWindows(System.Diagnostics.ProcessStartInfo start) =>
-            StartForTests is { } fake ? fake.StartWindows(start) : TerminalLauncher.StartConsole(start);
+        // CB-525: a start that fails says why in the log it was given (the relay's or the
+        // peer's mirror log), so launch_failed is no longer a code with no reason behind it.
+        internal static int? StartWindows(System.Diagnostics.ProcessStartInfo start, Action<string>? log)
+        {
+            Action<string>? note = log is null ? null : text => log("launch start failed: " + text);
+            if (StartForTests is not { } fake) return TerminalLauncher.StartConsole(start, note);
+            var started = fake.StartWindows(start);
+            if (started is null && fake.StartError is { } error) note?.Invoke(error);
+            return started;
+        }
     }
 }

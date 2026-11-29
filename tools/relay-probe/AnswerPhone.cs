@@ -52,6 +52,11 @@ using static Orbweaver.RelayCrypto;
 //   sendtext <session_id> <text>             a frames-v4 input frame. NEVER aimed at a real Muse account without
 //                                            the lead's go: it is what the desktop's send switch gates, and the
 //                                            printed ok/err is the thing to read
+//   launch <cwd> [account=NAME] [cli=claude] [msg=TEXT]
+//                                            CB-525: a correctly signed `launch` (LaunchGate, orbweaver-launch-v1).
+//                                            No account= is the phone's default (the field is absent and unsigned);
+//                                            quote a cwd with spaces. The desktop's reply prints as any action frame,
+//                                            with the milliseconds since the request.
 //   unlink                                   unlink from the phone side and exit
 //   quit                                     exit without unlinking
 //
@@ -175,7 +180,7 @@ internal static class AnswerPhone
                 if (cls != "action") continue;
                 var push = f.TryGetProperty("push", out var p) ? p.GetString() : "?";
                 var took = msg.TryGetProperty("ref", out var refEl) && refEl.ValueKind == JsonValueKind.String && listDirSentAt.TryGetValue(refEl.GetString()!, out var at0)
-                    ? $" (+{(DateTimeOffset.UtcNow - at0).TotalMilliseconds:F0} ms since list_dir)" : "";
+                    ? $" (+{(DateTimeOffset.UtcNow - at0).TotalMilliseconds:F0} ms since the request)" : "";
                 Console.WriteLine($"{Now()} {cls} push={push} id={f.GetProperty("id").GetString()} {Encoding.UTF8.GetString(plain)}{took}");
                 if (f.TryGetProperty("e", out var ee))
                 {
@@ -265,6 +270,17 @@ internal static class AnswerPhone
                     var frame = $"{{\"t\":\"input\",\"session_id\":{JsonSerializer.Serialize(words[1], Relaxed)},\"text\":{JsonSerializer.Serialize(string.Join(' ', words.Skip(2)), Relaxed)}}}";
                     var id = await SendSealed(frame);
                     Console.WriteLine($"{Now()} sent {frame} id={id}");
+                    break;
+                }
+                case "launch":
+                {
+                    var lCwd = words.Count > 1 ? words[1] : "";
+                    string Opt(string key, string dflt) => words.Skip(2).FirstOrDefault(w => w.StartsWith(key + "=")) is { } w ? w[(key.Length + 1)..] : dflt;
+                    var lText = LaunchFrame(phId, lCwd, Opt("cli", "claude"), Opt("msg", ""), Opt("account", ""));
+                    var lAt = DateTimeOffset.UtcNow;
+                    var lId = await SendSealed(lText);
+                    listDirSentAt[lId] = lAt;
+                    Console.WriteLine($"{Now()} sent launch id={lId} {lText}");
                     break;
                 }
                 case "replay":
@@ -368,6 +384,22 @@ internal static class AnswerPhone
                 break;
             }
         }
+    }
+
+    // The signed `launch` plaintext, built the way the phone builds it. Its own function so a harness can feed
+    // exactly these bytes to LaunchGate without a desk (CB-525).
+    internal static string LaunchFrame(KeyPair phoneId, string cwd, string cli, string message, string account)
+    {
+        var lf = new LaunchFields(cwd, cli, "", "", "", message,
+            Base64Url(RandomNumberGenerator.GetBytes(16)), DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 120, account);
+        var body = new Dictionary<string, object>
+        {
+            ["t"] = "launch", ["cwd"] = lf.Cwd, ["cli"] = lf.Cli, ["persona"] = "", ["model"] = "",
+            ["first_message"] = lf.FirstMessage, ["nonce"] = lf.Nonce, ["expires_at"] = lf.ExpiresAt,
+        };
+        if (lf.Account.Length > 0) body["account"] = lf.Account;
+        body["sig"] = Base64Url(Sign(phoneId, LaunchGate.Message(LaunchGate.Body(lf))));
+        return JsonSerializer.Serialize(body, Relaxed);
     }
 
     private static readonly JsonSerializerOptions Relaxed = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };

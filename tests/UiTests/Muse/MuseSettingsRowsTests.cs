@@ -19,7 +19,11 @@ namespace Orbweaver.Tests.Muse;
 [Collection("Settings")]
 public class MuseSettingsRowsTests : IDisposable
 {
-    private static readonly DateTime Now = new(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
+    // The real clock, not a pinned date: SettingsWindow reads DateTime.UtcNow itself (the
+    // status line and the sign-in service's clock) and has no seam to set, so a sign-in
+    // that expires "Now + 1 day" of a pinned past date is expired by the time the suite
+    // runs, and the "sign in again" header it relies on is never drawn.
+    private static readonly DateTime Now = DateTime.UtcNow;
     private static readonly string Value = new string('a', 60) + new string('B', 60);
 
     private sealed class FakeHttp : IMuseHttp
@@ -226,8 +230,8 @@ public class MuseSettingsRowsTests : IDisposable
     [AvaloniaFact]
     public void AlreadySignedIn_SaysSoAndWhenItExpires()
     {
-        _store.Value = new MuseSignIn(Value, new DateTime(2027, 1, 15, 12, 0, 0, DateTimeKind.Utc), "email code", Now);
-        Assert.Contains("Signed in to Muse until 15 Jan 2027.", Text(Rows(NewWindow())));
+        _store.Value = new MuseSignIn(Value, new DateTime(2099, 1, 15, 12, 0, 0, DateTimeKind.Utc), "email code", Now);
+        Assert.Contains("Signed in to Muse until 15 Jan 2099.", Text(Rows(NewWindow())));
     }
 
     [Fact]

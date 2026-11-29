@@ -242,6 +242,8 @@ namespace Orbweaver
         // fresh CLI locate New Chat uses, tmux on the Mac and conhost on
         // Windows. Excluded: each is one line into something that runs real
         // processes; RelayRemote, RelayInput and LaunchGate are tested.
+        private static void RelayLog(string line) => MirrorLog.Say("relay", line);
+
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
         internal static RelayRemote.Seams DefaultRemoteSeams(Func<DateTimeOffset> now) => new(
             now,
@@ -253,8 +255,8 @@ namespace Orbweaver
                 TerminalFocuser.SendTextAndSubmit,
                 Task.Delay,
                 TerminalFocuser.TmuxPaneHolds)),
-            LaunchRunner.DefaultLaunchSeams(),
-            line => MirrorLog.Say("relay", line))
+            LaunchRunner.DefaultLaunchSeams(RelayLog),
+            RelayLog)
         {
             // CB-321: pictures are answered only from a finished bundle.
             Images = hash => PersonaImageStore.Find(hash, PersonaImageStore.Shared, PersonaImageStore.Accounts, PersonaImageStore.Muse),

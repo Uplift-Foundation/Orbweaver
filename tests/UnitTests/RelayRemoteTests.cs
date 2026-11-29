@@ -1310,4 +1310,55 @@ public class RelayRemoteTests
         Assert.Equal(sent, w.Sent.Runs.Count);
         Assert.Equal(reads + 1, run.Reads);
     }
+
+    // ---- CB-525: what a launch leaves in the log --------------------------------------------------
+
+    [Theory]
+    [InlineData("", "default")]
+    [InlineData("default", "default")]
+    [InlineData(".claude-uplift", "named")]
+    public async Task A_windows_console_that_will_not_start_logs_the_request_shape_the_code_and_the_why(string account, string kind)
+    {
+        var w = new World(windows: true, pid: null);
+        await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cwd: "C:\\secret-folder-cb525", message: "secret message cb525", account: account));
+
+        Assert.Contains($"launch L cli=claude account={kind} resume=no", w.Log);
+        Assert.Contains("err L launch_failed why=\"Couldn't open a console for Claude Code.\"", w.Log);
+        Assert.DoesNotContain(w.Log, l => l.Contains("secret-folder-cb525") || l.Contains("secret message cb525"));
+    }
+
+    [Fact]
+    public async Task A_why_is_logged_on_one_line_and_cut()
+    {
+        var w = new World(place: (null, "tmux said:\r\n  no   \"server\"\n" + new string('y', 400)));
+        await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w));
+
+        var line = w.Log.Single(l => l.StartsWith("err L launch_failed"));
+        Assert.DoesNotContain('\n', line);
+        Assert.StartsWith("err L launch_failed why=\"tmux said: no 'server' yyyy", line);
+        Assert.EndsWith("…\"", line);
+        Assert.True(line.Length < 260);
+    }
+
+    [Fact]
+    public async Task A_successful_launch_logs_the_shape_and_no_folder_or_message()
+    {
+        var w = new World();
+        ChecksIn(w, "new", Status(cwd: "/secret-folder-cb525"));
+        await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cwd: "/secret-folder-cb525", message: "secret message cb525"));
+
+        Assert.Contains("launch L cli=claude account=default resume=no", w.Log);
+        Assert.Contains("ok L launched", w.Log);
+        Assert.DoesNotContain(w.Log, l => l.Contains("secret-folder-cb525") || l.Contains("secret message cb525"));
+    }
+
+    [Fact]
+    public async Task A_refused_run_setting_logs_its_why_too()
+    {
+        // RunErr is the other err writer, and takes the same why.
+        var w = new World();
+        w.Sessions(("s1", Status()));
+        await w.Remote.HandleAsync("ph", [], new SetRunRequest("r", "s1", "model", "opus"));
+        Assert.Contains($"err r unavailable why=\"{RelayRemote.NoRunControlsWhy}\"", w.Log);
+    }
 }

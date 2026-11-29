@@ -575,15 +575,17 @@ namespace Orbweaver
         // unknown_session one included, since the request named it.
         private void RunErr(string phoneId, SetRunRequest r, string code, string? why = null)
         {
-            _seams.Log($"err {RelayLink.Safe(r.Ref)} {code}");
+            _seams.Log($"err {RelayLink.Safe(r.Ref)} {code}{LogText.Why(why)}");
             _send.Reply(phoneId, r.SessionId, RelayReplies.Err(r.Ref, code, r.SessionId, why));
         }
 
         internal const string NoRunControlsWhy = "This desk can't change that session's model or effort.";
 
-        private void Err(string phoneId, string reference, string code, string? sessionId = null, string? why = null)
+        // logWhy is the launch path's alone (CB-525). Other replies carry a sentence the log has
+        // never held, and RelayInterruptRefreshTests pins that the usage sentence stays out of it.
+        private void Err(string phoneId, string reference, string code, string? sessionId = null, string? why = null, bool logWhy = false)
         {
-            _seams.Log($"err {RelayLink.Safe(reference)} {code}");
+            _seams.Log($"err {RelayLink.Safe(reference)} {code}{(logWhy ? LogText.Why(why) : "")}");
             _send.Reply(phoneId, sessionId is not null && (Local(sessionId) is not null || Listed(sessionId)) ? sessionId : null,
                 RelayReplies.Err(reference, code, sessionId, why));
         }
@@ -1009,6 +1011,10 @@ namespace Orbweaver
         {
             var f = r.Fields;
             var runner = Runner();
+            // CB-525: the shape of the request, never its folder or message: which CLI, the
+            // default account or a named one, a resume or not. "default vs named" is what the
+            // missing launch_failed reason needed.
+            _seams.Log($"launch {RelayLink.Safe(r.Ref)} {LogText.Shape(f)}");
             if (LaunchGate.Decide(r, phoneId, phoneIdPublic, _seams.Now(), _nonces, runner.Environment()) is { } refused)
             {
                 Err(phoneId, r.Ref, refused);
@@ -1027,7 +1033,7 @@ namespace Orbweaver
             var outcome = await runner.RunAsync(f, LaunchRunner.TrustPolicy.Report).ConfigureAwait(false);
             if (outcome.SessionId is not { } sessionId)
             {
-                Err(phoneId, r.Ref, outcome.Code, why: outcome.Why);
+                Err(phoneId, r.Ref, outcome.Code, why: outcome.Why, logWhy: true);
                 return;
             }
             // launched, or CB-434's already_running and resume_started, each with the id.
@@ -1048,7 +1054,7 @@ namespace Orbweaver
 
             var (typed, why) = await TypeFirstMessageAsync(sessionId, f.FirstMessage).ConfigureAwait(false);
             if (typed) Ok(phoneId, r.Ref, RelayReplies.Typed, sessionId);
-            else Err(phoneId, r.Ref, RelayReplies.NotAtPrompt, sessionId, why);
+            else Err(phoneId, r.Ref, RelayReplies.NotAtPrompt, sessionId, why, logWhy: true);
         }
 
         private LaunchRunner Runner() =>

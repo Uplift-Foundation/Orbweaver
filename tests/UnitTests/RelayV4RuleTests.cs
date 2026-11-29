@@ -649,7 +649,7 @@ public class RelayV4RuleTests
         Assert.Equal("conhost.exe", start.FileName);
         Assert.Equal(["cmd.exe", "/k", "C:\\bin\\claude.exe", "--model", "opus"], start.ArgumentList);
         Assert.Equal("C:\\w", start.WorkingDirectory);
-        Assert.True(start.UseShellExecute);
+        Assert.False(start.UseShellExecute); // CB-525: scrubbed, so never shell-execute
     }
 }
 

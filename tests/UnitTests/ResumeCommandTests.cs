@@ -47,7 +47,7 @@ public class ResumeCommandTests
 
         var cmd = NewChatCommand.WindowsProcessStartInfo(NewChatCli.Codex, @"C:\bin\codex.cmd", @"C:\w", false, null, new[] { "resume", Id })!;
         Assert.Equal(new[] { "/k", @"C:\bin\codex.cmd", "resume", Id }, cmd.ArgumentList.ToArray());
-        Assert.True(cmd.UseShellExecute);
+        Assert.False(cmd.UseShellExecute); // CB-525
     }
 
     // ---- the --help gate ----
