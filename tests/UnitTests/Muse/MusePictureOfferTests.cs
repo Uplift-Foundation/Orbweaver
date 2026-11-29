@@ -178,4 +178,50 @@ public class MusePictureOfferTests
         Assert.Equal("AAAA", MusePictureFrames.Base64Url(new byte[3]));
         Assert.Equal("-_8", MusePictureFrames.Base64Url([0xfb, 0xff]));
     }
+
+    [Fact]
+    public void A_picture_whose_header_reads_but_whose_pixels_do_not_is_not_offered()
+    {
+        var png = Png(300, 200);
+        for (var i = 80; i < png.Length - 20; i++) png[i] ^= 0xFF;   // the header and size are intact, the pixel data is not
+
+        // Skia reads the size and then fails on the pixels (checked: the codec exists and GetPixels says ErrorInInput).
+        using (var data = SKData.CreateCopy(png))
+        using (var codec = SKCodec.Create(data))
+        {
+            Assert.NotNull(codec);
+            var info = new SKImageInfo(codec!.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using var bitmap = new SKBitmap(info);
+            Assert.Equal(SKCodecResult.ErrorInInput, codec.GetPixels(info, bitmap.GetPixels()));
+        }
+
+        Assert.Null(MusePictureOffer.Encode(png));
+    }
+
+    [Fact]
+    public void A_picture_too_big_to_hold_in_memory_is_not_offered_and_does_not_throw()
+    {
+        // A valid header for a 100000 x 100000 picture: Skia reads the size and the bitmap for it cannot be made.
+        var huge = HugePng(100000, 100000);
+        using (var data = SKData.CreateCopy(huge))
+        using (var codec = SKCodec.Create(data))
+            Assert.NotNull(codec);
+
+        Assert.Null(MusePictureOffer.Encode(huge));
+    }
+
+    private static byte[] HugePng(int w, int h)
+    {
+        static uint Crc(byte[] b) { var c = 0xFFFFFFFFu; foreach (var x in b) { c ^= x; for (var k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1; } return ~c; }
+        static byte[] Chunk(string type, byte[] body)
+        {
+            var t = System.Text.Encoding.ASCII.GetBytes(type).Concat(body).ToArray();
+            var o = new List<byte>(); o.AddRange(new[] { (byte)(body.Length >> 24), (byte)(body.Length >> 16), (byte)(body.Length >> 8), (byte)body.Length });
+            o.AddRange(t); var crc = Crc(t); o.AddRange(new[] { (byte)(crc >> 24), (byte)(crc >> 16), (byte)(crc >> 8), (byte)crc });
+            return o.ToArray();
+        }
+        var ihdr = new byte[] { (byte)(w >> 24), (byte)(w >> 16), (byte)(w >> 8), (byte)w, (byte)(h >> 24), (byte)(h >> 16), (byte)(h >> 8), (byte)h, 8, 6, 0, 0, 0 };
+        return new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }
+            .Concat(Chunk("IHDR", ihdr)).Concat(Chunk("IDAT", new byte[] { 0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01 })).Concat(Chunk("IEND", [])).ToArray();
+    }
 }

@@ -32,7 +32,6 @@ namespace Orbweaver
 
         internal string PhoneId { get; }
         internal string SessionId { get; }
-        internal MuseRemoteThread Thread => _thread;
 
         // `total` for `ok watching`: the number one past the last held line.
         internal long Total { get { lock (_lock) return _held.Count == 0 ? 0 : _base + _held.Count; } }

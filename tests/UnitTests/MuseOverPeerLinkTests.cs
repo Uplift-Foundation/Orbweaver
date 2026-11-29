@@ -22,6 +22,7 @@ public class MuseOverPeerLinkTests
         public readonly List<RemoteMirrorClient.MirrorRows> Windows = new();
         public readonly List<RemoteMirrorClient.MirrorRows> Deltas = new();
         public bool DropReplies;
+        public Func<MirrorProtocol.MirrorFrame, MirrorProtocol.MirrorFrame>? Rewrite;   // what the far side's frames become on the way back
         public Action? OnClock;   // called each time the far server reads its clock
         public DateTime Now = new(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
 
@@ -55,7 +56,8 @@ public class MuseOverPeerLinkTests
                 (_, line) =>
                 {
                     if (DropReplies) return Task.FromResult(true);
-                    return Client!.OnFrameAsync(Far, MirrorProtocol.TryParseFrame(line)!).ContinueWith(_ => true);
+                    var frame = MirrorProtocol.TryParseFrame(line)!;
+                    return Client!.OnFrameAsync(Far, Rewrite?.Invoke(frame) ?? frame).ContinueWith(_ => true);
                 },
                 () => new List<(string, SessionStatus)>(), () => new List<AgentRoster.Entry>(),
                 _ => true, _ => true, (_, _) => Task.FromResult(true),
@@ -525,6 +527,26 @@ public class MuseOverPeerLinkTests
         Assert.True(await link.Client.OpenAsync(Chat));
 
         Assert.Equal(["m0", "m1", "m2"], link.Windows.Single().Turns.Select(t => t.Text));
+    }
+
+    [Fact]
+    public async Task AnOlderPageThatDoesNotDecodeIsLoggedAsSuchAndAddsNothing()
+    {
+        var link = new Link(120);
+        await link.OpenAsync();
+        var log = new List<string>();
+        link.Client.Log = (what, detail) => log.Add(what + " " + detail);
+        // The bytes are replaced and the transfer's own digest recomputed, so the page arrives intact and verified and is
+        // only the wrong shape: the failure under test is the decode, not the transfer.
+        byte[] garbage = [1, 2, 3];
+        link.Rewrite = f => f.Payload is { Length: > 0 }
+            ? f with { Payload = garbage, PayloadVerified = true, Fields = new Dictionary<string, string>(f.Fields) { ["H"] = MirrorProtocol.Hash(garbage) } }
+            : f;
+
+        Assert.Null(await link.Client.LoadOlderAsync(Chat));
+
+        Assert.Contains(log, l => l.StartsWith("older-failed ") && l.Contains("undecodable payload bytes=3"));
+        Assert.True(link.Client.HasMore(Chat));   // nothing was consumed: a later try can still page
     }
 
     [Fact]

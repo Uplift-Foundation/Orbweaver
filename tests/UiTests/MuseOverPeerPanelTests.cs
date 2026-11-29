@@ -213,6 +213,46 @@ public class MuseOverPeerPanelTests : IDisposable
         Assert.Contains(session.History, t => t.Text == MuseSend.NotConnectedNote);
     }
 
+    // Rows that arrive numbered past what the panel holds mean it missed some. It does not guess: it adds none of
+    // them and asks the far side for the tail again. The delivery is handed to the client's own private Deliver, as
+    // its receive path does, because no courier here drops a frame on request.
+    [AvaloniaFact]
+    public async Task ADeltaThatSkipsRowsThePanelNeverSawIsNotAddedAndTheTailIsFetchedAgain()
+    {
+        Say("message.user", "hello"); Say("message.assistant", "hi back");
+        Build();
+        var session = await OpenAsync();
+        int Fetches() { lock (_toServer) return _toServer.Count(t => t == MirrorProtocol.Fetch); }
+        var before = Fetches();
+
+        var turns = new List<MirrorProtocol.MirrorTurn> { new("assistant", "from after a gap") };
+        var gen = 0L;
+        typeof(RemoteMirrorClient).GetMethod("Deliver", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .Invoke(_client, [new RemoteMirrorClient.MirrorRows(Chat, RemoteMirrorClient.MirrorDelivery.Delta, turns, MirrorProtocol.CliMuse, gen, 99)]);
+
+        await PumpUntilAsync(() => Fetches() > before);
+
+        Assert.Equal(before + 1, Fetches());
+        Assert.DoesNotContain(Said(session), t => t.Text == "from after a gap");
+        Assert.Equal(["hello", "hi back"], Said(session).Select(t => t.Text));
+    }
+
+    // The mirror client can go away between the panel opening and a send (the peer link switched off).
+    [AvaloniaFact]
+    public async Task ASendWithNoMirrorClientLeftIsRefusedWithTheNotConnectedNote()
+    {
+        Say("message.user", "hello");
+        Build();
+        var session = await OpenAsync();
+        RemoteControlSessions.UseMirrorClientForTests(Account, null);
+
+        var outcome = await session.SendAsync("anyone there");
+
+        Assert.Equal(ChatSendOutcome.Failed, outcome);
+        Assert.Contains(session.History, t => t.Text == RemoteControlChatSession.NotConnectedNote);
+        Assert.Equal(0, _streams);
+    }
+
     [AvaloniaFact]
     public async Task APanelOnATaskTakesNoMessagesAndSaysSo()
     {

@@ -88,4 +88,36 @@ public class MuseOverPeerAvatarTests
         }
         finally { MusePeerArt.Source = before; }
     }
+
+    // The phone's clip store is a store of its own, and also offers an ordinary picture file the way the
+    // persona store does (its build step is the same bundle builder).
+    [Fact]
+    public async Task TheMuseClipStoreBuildsAPictureFileIntoABundleByItsHash()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "cb521-muse-store-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "a.png");
+            using (var bitmap = new SkiaSharp.SKBitmap(48, 48))
+            {
+                bitmap.Erase(new SkiaSharp.SKColor(30, 120, 200));
+                using var png = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+                File.WriteAllBytes(path, png.ToArray());
+            }
+
+            string? hash = null;
+            await Orbweaver.Tests.MuseRemoteThreadTests.World.WaitAsync(() => (hash = PersonaImageStore.Muse.Offer(path)) is not null);   // built off this thread
+
+            Assert.NotNull(PersonaImageStore.Muse.ById(hash!));
+            Assert.Null(PersonaImageStore.Shared.ById(hash!));   // and only in its own store
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void AClipThatCannotBeBuiltIsNotOfferedAndDoesNotThrow()
+    {
+        Assert.Null(MusePeerArt.BundleOf(null!));
+    }
 }

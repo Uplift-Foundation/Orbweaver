@@ -726,6 +726,81 @@ public class MuseRemoteThreadTests
         () => w.Gw, () => true, () => "0123456789abcdef", () => "s", on => new Dummy(), () => w.Clock.Now, w.Clock.Delay,
         (_, _) => Task.FromResult<string?>(null), TimeSpan.FromSeconds(30));
 
+    // ---- cancellation and failure paths (CB-521 coverage) -----------------------------------
+
+    private static CancellationToken Cancelled() => new(true);
+
+    [Fact]
+    public async Task Releasing_the_last_hold_ends_the_safety_loop_while_it_waits()
+    {
+        var w = new World(2);
+        await w.HoldAndLoadAsync();
+        await World.WaitAsync(() => { lock (w.Clock.Waits) return w.Clock.Waits.Count > 0; });   // the loop is waiting out its second
+        TaskCompletionSource[] waits;
+        lock (w.Clock.Waits) waits = w.Clock.Waits.ToArray();
+
+        w.Thread.Release();
+
+        Assert.All(waits, t => Assert.True(t.Task.IsCanceled));   // the wait was cancelled, and the loop took it quietly
+        Assert.Equal(0, w.Thread.Holders);
+    }
+
+    [Fact]
+    public async Task A_read_asked_with_a_token_already_cancelled_returns_without_asking_the_gateway()
+    {
+        var w = new World(2);
+        await w.HoldAndLoadAsync();
+        var before = w.Gw!.Count("/chat/history");
+
+        await w.Thread.ReadAsync(Cancelled());
+
+        Assert.Equal(before, w.Gw.Count("/chat/history"));
+        w.Thread.Release();
+    }
+
+    [Fact]
+    public async Task An_older_page_asked_with_a_cancelled_token_adds_nothing_and_so_does_one_cancelled_in_flight()
+    {
+        var w = new World(120);
+        await w.HoldAndLoadAsync();
+
+        Assert.Equal(0, await w.Thread.LoadOlderAsync(Cancelled()));   // cancelled while waiting for the read slot
+
+        w.Gw = new ScriptedMuseGateway(_ => throw new OperationCanceledException());
+        Assert.Equal(0, await w.Thread.LoadOlderAsync(CancellationToken.None));   // cancelled under the gateway's read
+        w.Thread.Release();
+    }
+
+    [Fact]
+    public async Task A_picture_offer_that_throws_is_a_failed_offer_and_the_rows_stand()
+    {
+        var w = new World(0);
+        w.Convo.Extra = Image;
+        w.Convo.Say("message.assistant", "a cat");
+        var asked = 0;
+        w.PictureAsync = (_, _) => { Interlocked.Increment(ref asked); throw new InvalidOperationException("no picture today"); };
+
+        w.Thread.Hold();
+        await World.WaitAsync(() => Volatile.Read(ref asked) > 0 && w.Thread.Current().Lines.Count == 1);
+
+        Assert.Null(w.Thread.Current().Lines[0].Img);
+        Assert.Equal("a cat", w.Thread.Current().Lines[0].Text);
+        w.Thread.Release();
+    }
+
+    [Fact]
+    public async Task Releasing_the_thread_ends_the_wait_for_a_reply()
+    {
+        var w = new World(2);
+        await w.HoldAndLoadAsync();
+        await w.Thread.SendAsync("hello");
+        await World.WaitAsync(() => { lock (w.Clock.Waits) return w.Clock.Waits.Count > 0; });   // waiting out its 2 s
+
+        w.Thread.Release();
+
+        await w.Thread.Waiting!.WaitAsync(TimeSpan.FromSeconds(5));   // ends through the cancel, not by timing out
+    }
+
     private sealed class Dummy : IDisposable { public void Dispose() { } }
 }
 

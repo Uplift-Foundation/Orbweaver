@@ -272,4 +272,46 @@ public class MuseOverPeerAvatarTests : IDisposable
         }
         finally { orb.Close(); }
     }
+    // A clip the far side offered and then forgot before the near side asked for it: the miss is logged by id
+    // (never by anything the chat says) and the near side does not keep or play a clip it does not have.
+    [AvaloniaFact]
+    public async Task AClipTheFarSideForgotBeforeItWasAskedForIsAMissAndIsNotKept()
+    {
+        MusePeerArt.Source = (_, state) => state switch { MusePeerArt.Still => Clip(1), "idle" => Clip(3), _ => null };
+        MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty with { Identity = new MuseIdentity("Aria", null, null, null) });
+        RemoteMirrorClient? client = null;
+        var forgot = false;
+        var server = new RemoteMirrorServer("acct", new RemoteMirrorServer.Seams(
+            (peer, line) => { _ = client!.OnFrameAsync("far", MirrorProtocol.TryParseFrame(line)!); return Task.FromResult(true); },
+            () => new List<(string, SessionStatus)>(), () => new List<AgentRoster.Entry>(),
+            _ => true, _ => true, (_, _) => Task.FromResult(true),
+            PeerAllowed: _ => true, UserConfigDirs: () => Array.Empty<string>(),
+            MuseSessions: () => new List<(string, SessionStatus)>
+                { (MuseScan.MainKey, new SessionStatus { Source = SessionSource.Muse, Title = "Aria", State = "idle" }) }));
+        client = new RemoteMirrorClient("acct", new RemoteMirrorClient.Seams((peer, line) =>
+        {
+            var frame = MirrorProtocol.TryParseFrame(line)!;
+            if (frame.Type == MirrorProtocol.Media && frame.Get(MirrorProtocol.AvatarIdField)?.Contains(':') == true && !forgot)
+            {
+                // The far store is bounded: offering a full capacity of other pictures pushes the clip out.
+                forgot = true;
+                for (var i = 0; i < PeerMuseMedia.Capacity + 1; i++) PeerMuseMedia.Shared.Offer(System.Text.Encoding.UTF8.GetBytes("filler " + i));
+            }
+            _ = server.HandleAsync("near", frame);
+            return Task.FromResult(true);
+        }));
+        var heard = new List<string>();
+        Action<string, string> listen = (what, detail) => { lock (heard) heard.Add(what + " " + detail); };
+        MirrorLog.Heard += listen;
+        try { await client.AskWhatTheyHaveAsync(new[] { "far" }); }
+        finally { MirrorLog.Heard -= listen; }
+
+        Assert.True(forgot);
+        string[] lines;
+        lock (heard) lines = heard.ToArray();
+        Assert.Contains(lines, l => l.StartsWith("media-missed from=far id="));
+        var entry = client.Known().Single().Entry;
+        Assert.All(entry.Muse!.Clips!.Values, id => Assert.False(PeerMuseClips.Has(id)));
+    }
+
 }

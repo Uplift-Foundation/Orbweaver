@@ -636,7 +636,7 @@ namespace Orbweaver
                     return;
                 }
 
-                TrackMuseRows(rows, mapped);
+                if (!TrackMuseRows(rows, mapped)) return;   // a gap: none of these rows are added
                 ShowPictures(mapped);
 
                 if (rows.Mode == RemoteMirrorClient.MirrorDelivery.Window)
@@ -701,9 +701,11 @@ namespace Orbweaver
         private long _museFrom;
         private readonly List<ChatTurn> _museTurns = new();
 
-        private void TrackMuseRows(RemoteMirrorClient.MirrorRows rows, List<MirrorProtocol.MirroredRow> mapped)
+        // False when the rows do not follow on from what the panel holds: the caller adds none of them, and the
+        // tail has been asked for again, so the next window replaces the panel's rows.
+        private bool TrackMuseRows(RemoteMirrorClient.MirrorRows rows, List<MirrorProtocol.MirroredRow> mapped)
         {
-            if (!_isMuse) return;
+            if (!_isMuse) return true;
 
             if (rows.Mode == RemoteMirrorClient.MirrorDelivery.Window)
             {
@@ -714,10 +716,11 @@ namespace Orbweaver
             {
                 // A gap: rows this panel never saw. Start again from the tail rather than guess.
                 if (RemoteControlSessions.MirrorClientFor(_account) is { } client) Observe(client.OpenAsync(_remoteName));
-                return;
+                return false;
             }
 
             _museTurns.AddRange(mapped.Select(m => m.Turn));
+            return true;
         }
 
         private void ReplaceMuseRows(long from, List<MirrorProtocol.MirroredRow> mapped)

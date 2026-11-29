@@ -475,6 +475,35 @@ public class RelayRemoteMuseTests
         Assert.Equal(("typed", 1), (w.Code(1), w.Host.Count));
     }
 
+    // Another phone walks the chat back to its first row, which renumbers the whole thread. A phone that was only
+    // watching is told to start over (a reset window), since the numbers it holds no longer mean what they did.
+    [Fact]
+    public async Task A_watching_phone_is_reset_when_another_phones_load_renumbers_the_chat()
+    {
+        var w = new World(0);
+        for (var i = 0; i < 300; i++) w.Muse.Convo.Say(i % 2 == 0 ? "message.user" : "message.assistant", "r" + i);
+        await w.Remote.HandleAsync("watcher", [], new WatchRequest("w0", Chat, null));
+        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count == 1; });
+        await w.Remote.HandleAsync("walker", [], new WatchRequest("w1", Chat, null));
+        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count == 2; });
+        var first = w.Sent.Windows[1].Body.GetProperty("from_line").GetInt64();
+
+        for (var guard = 0; guard < 20; guard++)
+        {
+            var seen = w.Sent.Windows.Count;
+            await w.Remote.HandleAsync("walker", [], new WatchRequest("p" + guard, Chat, first));
+            await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count > seen; });
+            var window = w.Sent.Windows.Last(x => x.Phone == "walker").Body;
+            first = window.GetProperty("from_line").GetInt64();
+            if (window.TryGetProperty("reset", out _)) break;
+        }
+
+        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Any(x => x.Phone == "watcher" && x.Body.TryGetProperty("reset", out _)); });
+        var reset = w.Sent.Windows.Last(x => x.Phone == "watcher").Body;
+        // Told to start over from the newest 200 of a chat that is now numbered from its first row.
+        Assert.Equal((100L, 300L), (reset.GetProperty("from_line").GetInt64(), reset.GetProperty("total").GetInt64()));
+    }
+
     // ---- nothing the chat says reaches a log ---------------------------------------------------
 
     // Markers no real log line would hold. A title, a snippet, a message and a picture label go through the whole
