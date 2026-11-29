@@ -30,12 +30,17 @@ namespace Orbweaver
         internal static readonly TimeSpan SendWaitFor = TimeSpan.FromSeconds(120);
         internal static readonly TimeSpan CheckEvery = TimeSpan.FromSeconds(1);
         internal const string StillSendingNote = "Still sending the last message.";
+        // How long the desk's own "did not confirm" note stays in a thread: until the reply arrives, or this long,
+        // whichever is first. After that the person has had every chance to look, and it must not float forever.
+        internal static readonly TimeSpan NoteLives = TimeSpan.FromMinutes(10);
+        // A re-read that does not reach back to what is held is widened until it does, up to this many events.
+        internal const int GapReadLimit = 800;
 
         internal sealed record Snapshot(IReadOnlyList<TranscriptWatch.WireLine> Lines, long Version, int Base, int Epoch, bool HasMore);
 
         // A held row. Local rows are the desk's own additions (the line just sent, an unconfirmed note) until
         // history carries the message itself.
-        private sealed record Held(long Seq, string MessageId, TranscriptWatch.WireLine Line, bool Local, string? Text);
+        private sealed record Held(long Seq, string MessageId, TranscriptWatch.WireLine Line, bool Local, string? Text, DateTime? Until = null);
 
         // What the thread needs from the rest of the app, as constructor arguments so a test builds it with fakes.
         internal sealed record Seams(
@@ -177,15 +182,36 @@ namespace Orbweaver
             {
                 lock (_gate) _lastRead = _s.Now();
                 if (_job is not null) { await ReadTaskAsync(gw, ct).ConfigureAwait(false); return; }
-                var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, PageSize), ct).ConfigureAwait(false)).Result();
-                var messages = MuseHistory.Parse(result, out var more);
+                var limit = PageSize;
+                IReadOnlyList<MuseMessage> messages;
+                bool more;
+                while (true)
+                {
+                    var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, limit), ct).ConfigureAwait(false)).Result();
+                    messages = MuseHistory.Parse(result, out more);
+                    // A read that stops short of what is held (more than a page of events since the last one) would
+                    // leave a silent hole between them: widen it until it reaches back, or give up and start over.
+                    long heldNewest;
+                    lock (_gate) heldNewest = _rows.Where(r => !r.Local).Select(r => r.Seq).DefaultIfEmpty(-1).Max();
+                    var reaches = heldNewest < 0 || messages.Count == 0 || !more || messages.Min(m => m.Seq) <= heldNewest;
+                    if (reaches) break;
+                    if (limit >= GapReadLimit)
+                    {
+                        // Start over from the newest page, as a first read would, and say so with a new epoch.
+                        lock (_gate) { _loaded = false; _rows = _rows.Where(r => r.Local).ToList(); _epoch++; }
+                        messages = messages.Skip(Math.Max(0, messages.Count - PageSize)).ToList();
+                        more = true;
+                        break;
+                    }
+                    limit = Math.Min(limit * 2, GapReadLimit);
+                }
                 var fresh = await RowsAsync(messages, ct).ConfigureAwait(false);
                 lock (_gate)
                 {
                     _newest = Math.Max(_newest, MuseHistory.NewestSeq(messages));
                     if (_awaitBaseline > 0 && MuseHistory.FindReply(messages, _awaitBaseline) != null) _replied = true;
-                    if (!_loaded) { _hasMore = more; _base = more ? BaseWhileMore : 0; _loaded = true; _rows = Merge(_rows, fresh, messages); }
-                    else _rows = Merge(_rows, fresh, messages);
+                    if (!_loaded) { _hasMore = more; _base = more ? BaseWhileMore : 0; _loaded = true; }
+                    _rows = Merge(_rows, fresh, messages);
                     _version++;
                 }
             }
@@ -243,6 +269,8 @@ namespace Orbweaver
             var local = new List<Held>();
             foreach (var h in held.Where(h => h.Local))
             {
+                // The desk's own note ends when the reply came or its time ran out.
+                if (h.Until is { } until && (_replied || _s.Now() >= until)) continue;
                 if (h.MessageId.Length > 0 && ids.Contains(h.MessageId)) continue;           // history has it now
                 if (h.MessageId.Length == 0 && h.Text is not null && userTexts.Remove(h.Text)) continue;
                 local.Add(h);
@@ -309,7 +337,7 @@ namespace Orbweaver
                     _sendBaseline = r.Baseline;
                     _rows = _rows.Append(new Held(long.MaxValue, r.SentId ?? "", TranscriptWatch.Line("user", text, at), true, text)).ToList();
                     if (r.Outcome == MuseSend.Kind.Unconfirmed)
-                        _rows = _rows.Append(new Held(long.MaxValue, "", TranscriptWatch.Line("system", MuseSend.UnconfirmedNote, at), true, null)).ToList();
+                        _rows = _rows.Append(new Held(long.MaxValue, "", TranscriptWatch.Line("system", MuseSend.UnconfirmedNote, at), true, null, now + NoteLives)).ToList();
                     _version++;
                 }
                 Waiting = WaitForReplyAsync(r.Baseline, _life_cts?.Token ?? CancellationToken.None);

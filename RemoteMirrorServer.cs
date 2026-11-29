@@ -1419,7 +1419,7 @@ namespace Orbweaver
 
         // The live host, set once Muse's remote thread exists on this desktop. Read when the seams
         // are built, so a host installed later is picked up by the next one.
-        internal static Func<IMuseRemoteHost?> MuseHostProvider { get; set; } = () => null;
+        internal static Func<IMuseRemoteHost?> MuseHostProvider { get; set; } = () => MuseRemoteThreads.Live;
 
         // This desktop's Muse orbs for a peer: the scan's own rows, nothing when Muse is off.
         internal static IReadOnlyList<(string SessionId, SessionStatus Status)> LiveMuseSessions() =>

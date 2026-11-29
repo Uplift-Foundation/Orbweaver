@@ -686,7 +686,7 @@ namespace Orbweaver
                 // The load is awaited off the relay's tick, and the answer goes out when it lands.
                 _ = Task.Run(async () =>
                 {
-                    var windows = await held.OlderAsync(CancellationToken.None).ConfigureAwait(false);
+                    var windows = await held.OlderAsync(w.Before!.Value, CancellationToken.None).ConfigureAwait(false);
                     Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, held.Total);
                     foreach (var window in windows) _send.Window(phoneId, w.SessionId, window);
                 });

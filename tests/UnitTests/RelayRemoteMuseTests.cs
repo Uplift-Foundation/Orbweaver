@@ -130,17 +130,53 @@ public class RelayRemoteMuseTests
     }
 
     [Fact]
-    public async Task A_load_made_by_another_phone_reaches_this_watch_as_a_reset()
+    public async Task A_load_made_by_another_phone_does_not_reset_this_watch_and_its_own_load_honours_its_before()
     {
-        var w = new World(120);
+        var w = new World(400);
         await w.Remote.HandleAsync("a", [], new WatchRequest("r1", Chat, null));
         await w.Remote.HandleAsync("b", [], new WatchRequest("r1", Chat, null));
         await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count == 2; });
         await w.Remote.HandleAsync("a", [], new WatchRequest("r2", Chat, 100000));
-        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count >= 4; });
-        var forB = w.Sent.Windows.Last(x => x.Phone == "b").Body;
-        Assert.True(forB.GetProperty("reset").GetBoolean());
-        Assert.Equal(99950, forB.GetProperty("from_line").GetInt32());
+        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count >= 3; });
+        for (var i = 0; i < 3; i++) w.Tick();
+        // b was sent nothing: its indices are still the same rows, so there is nothing to renumber or restate.
+        Assert.Single(w.Sent.Windows, x => x.Phone == "b");
+        // b then asks for older with its own before, and is sent the page ending exactly there.
+        await w.Remote.HandleAsync("b", [], new WatchRequest("r2", Chat, 100000));
+        await WaitFor(() => w.Sent.Windows.Count(x => x.Phone == "b") == 2);
+        var older = w.Sent.Windows.Last(x => x.Phone == "b").Body;
+        Assert.Equal((99950, false), (older.GetProperty("from_line").GetInt32(), older.GetProperty("live").GetBoolean()));
+        Assert.Equal(50, older.GetProperty("lines").GetArrayLength());
+        await w.Remote.HandleAsync("b", [], new WatchRequest("r3", Chat, 0));   // a before at the first row: nothing below it
+        await WaitFor(() => w.Sent.Replies.Count(x => x.Phone == "b") == 3);
+        Assert.Equal(2, w.Sent.Windows.Count(x => x.Phone == "b"));
+        await w.Remote.HandleAsync("b", [], new WatchRequest("r4", Chat, long.MinValue + 1));
+        await WaitFor(() => w.Sent.Replies.Count(x => x.Phone == "b") == 4);
+        Assert.Equal(2, w.Sent.Windows.Count(x => x.Phone == "b"));
+    }
+
+    [Fact]
+    public async Task A_tick_while_this_watch_is_loading_older_sends_nothing_of_its_own()
+    {
+        var w = new World(120);
+        await w.Remote.HandleAsync("a", [], new WatchRequest("r1", Chat, null));
+        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count == 1; });
+        var hold = new TaskCompletionSource();
+        var inner = w.Muse.Gw!;
+        w.Muse.Gw = new ScriptedMuseGateway(r =>
+        {
+            if (r.Path.Contains("limit=100")) hold.Task.Wait();
+            return w.Muse.Convo.History(r);
+        });
+        await w.Remote.HandleAsync("a", [], new WatchRequest("r2", Chat, 100000));
+        await WaitFor(() => w.Muse.Gw is ScriptedMuseGateway g && g.Requests.Count > 0);
+        for (var i = 0; i < 3; i++) w.Tick();
+        Assert.Single(w.Sent.Windows);   // the load has not landed; a tick adds nothing
+        hold.SetResult();
+        await WaitFor(() => w.Sent.Windows.Count == 2);
+        Assert.Equal(99950, w.Sent.Windows[1].Body.GetProperty("from_line").GetInt32());
+        Assert.False(w.Sent.Windows[1].Body.TryGetProperty("reset", out _));
+        GC.KeepAlive(inner);
     }
 
     [Fact]

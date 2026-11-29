@@ -338,6 +338,64 @@ public class MuseRemoteThreadTests
         yield return JsonDocument.Parse("{\"ok\":true}").RootElement.Clone();
     }
 
+    [Fact]
+    public async Task The_unconfirmed_note_ends_when_the_reply_arrives_or_after_ten_minutes()
+    {
+        var w = new World(2);
+        w.Gw = new ScriptedMuseGateway(r => r.Path.StartsWith("/chat/history") ? w.Convo.History(r) : Ok("{}"), (_, _) => NoRecords());
+        await w.HoldAndLoadAsync();
+        await w.Thread.SendAsync("hello");
+        Assert.Contains(w.Thread.Current().Lines, l => l.Text == MuseSend.UnconfirmedNote);
+
+        // Time passes with nothing from Muse: still there, then gone once its time is up.
+        w.Clock.Now += TimeSpan.FromMinutes(9);
+        await w.Thread.ReadAsync(default);
+        Assert.Contains(w.Thread.Current().Lines, l => l.Text == MuseSend.UnconfirmedNote);
+        w.Clock.Now += TimeSpan.FromMinutes(2);
+        await w.Thread.ReadAsync(default);
+        Assert.DoesNotContain(w.Thread.Current().Lines, l => l.Text == MuseSend.UnconfirmedNote);
+
+        // And a note ends at once when the reply shows up.
+        var r = new World(2);
+        r.Gw = new ScriptedMuseGateway(q => q.Path.StartsWith("/chat/history") ? r.Convo.History(q) : Ok("{}"), (_, _) => NoRecords());
+        await r.HoldAndLoadAsync();
+        await r.Thread.SendAsync("hello");
+        r.Convo.Say("message.user", "hello");
+        r.Convo.Say("message.assistant", "hi");
+        await World.WaitAsync(() => { lock (r.Clock.Waits) return r.Clock.Waits.Count > 0; });
+        r.Clock.Tick(TimeSpan.FromSeconds(2));
+        await r.Thread.Waiting!.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.DoesNotContain(r.Thread.Current().Lines, l => l.Text == MuseSend.UnconfirmedNote);
+    }
+
+    [Fact]
+    public async Task More_than_a_page_of_new_events_widens_the_read_instead_of_leaving_a_hole()
+    {
+        var w = new World(10);
+        await w.HoldAndLoadAsync();
+        for (var i = 0; i < 70; i++) w.Convo.Say(i % 2 == 0 ? "message.user" : "message.assistant", "n" + i);
+        await w.ChangeAsync("s1", () => w.Thread.Current().Lines.Count == 80);
+        var lines = w.Thread.Current().Lines.Select(l => l.Text).ToList();
+        Assert.Equal("m0", lines[0]);
+        Assert.Equal("n69", lines[^1]);
+        Assert.Equal(80, lines.Distinct().Count());   // contiguous, nothing doubled
+        w.Thread.Release();
+    }
+
+    [Fact]
+    public async Task A_gap_that_cannot_be_closed_starts_the_thread_over_with_a_new_epoch()
+    {
+        var w = new World(10);
+        await w.HoldAndLoadAsync();
+        for (var i = 0; i < MuseRemoteThread.GapReadLimit + 50; i++) w.Convo.Say("message.assistant", "g" + i);
+        // The fake only ever shows its newest `limit`, so the widest read still stops short of what is held.
+        await w.ChangeAsync("s1", () => w.Thread.Current().Epoch == 1);
+        var snap = w.Thread.Current();
+        Assert.Equal(50, snap.Lines.Count);
+        Assert.Equal(("g" + (MuseRemoteThread.GapReadLimit + 49), true), (snap.Lines[^1].Text, snap.HasMore));
+        w.Thread.Release();
+    }
+
     // ---- lifetime ----------------------------------------------------------
 
     [Fact]

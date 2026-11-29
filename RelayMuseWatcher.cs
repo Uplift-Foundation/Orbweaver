@@ -19,6 +19,8 @@ namespace Orbweaver
         private int _base, _epoch;
         private bool _backfilled;
         private bool _released;
+        private bool _loading;
+        private readonly object _lock = new();
 
         internal MuseRelayWatcher(string phoneId, string sessionId, MuseRemoteThread thread)
         {
@@ -32,58 +34,95 @@ namespace Orbweaver
         internal MuseRemoteThread Thread => _thread;
 
         // `total` for `ok watching`: the number one past the last held line.
-        internal long Total => _held.Count == 0 ? 0 : _base + _held.Count;
+        internal long Total { get { lock (_lock) return _held.Count == 0 ? 0 : _base + _held.Count; } }
 
         internal (long Total, IReadOnlyList<string> Windows) Start()
         {
-            var snap = _thread.Current();
-            _version = snap.Version;
-            if (snap.Lines.Count == 0) return (0, Array.Empty<string>());
-            Hold(snap);
-            return (Total, Backfill(snap, reset: false));
+            lock (_lock)
+            {
+                var snap = _thread.Current();
+                _version = snap.Version;
+                if (snap.Lines.Count == 0) return (0, Array.Empty<string>());
+                Hold(snap);
+                return (Total, Backfill(snap, reset: false));
+            }
         }
 
+        // Rows are numbered absolutely, so what this watch holds is a range of the thread's: its first held row is
+        // thread index _base, wherever the thread's own base has since moved. A load that prepended older rows (made
+        // by this phone or another) therefore changes nothing here, and only a renumber of the whole chat, or rows
+        // that went missing, is a reset.
         internal IReadOnlyList<string> Poll()
         {
-            var snap = _thread.Current();
-            if (snap.Version == _version) return Array.Empty<string>();
-            _version = snap.Version;
-            if (snap.Lines.Count == 0) return Array.Empty<string>();
-            if (!_backfilled)
+            lock (_lock)
             {
-                Hold(snap);
-                return Backfill(snap, reset: false);
+                // Another call of this watch is loading older rows: it will say what it sent. Leave the version
+                // unread so the next tick judges the thread afresh.
+                if (_loading) return Array.Empty<string>();
+                var snap = _thread.Current();
+                if (snap.Version == _version) return Array.Empty<string>();
+                _version = snap.Version;
+                if (snap.Lines.Count == 0) return Array.Empty<string>();
+                if (!_backfilled)
+                {
+                    Hold(snap);
+                    return Backfill(snap, reset: false);
+                }
+                var offset = _base - snap.Base;
+                if (snap.Epoch != _epoch || offset < 0 || offset + _held.Count > snap.Lines.Count)
+                {
+                    Hold(snap);
+                    return Backfill(snap, reset: true);
+                }
+                var first = -1;
+                for (var i = 0; i < _held.Count; i++)
+                    if (!Same(_held[i], snap.Lines[offset + i])) { first = i; break; }
+                var from = first >= 0 ? first : offset + _held.Count < snap.Lines.Count ? _held.Count : -1;
+                _held = snap.Lines.Skip(offset).ToList();
+                return from < 0 ? Array.Empty<string>()
+                    : TranscriptWatch.Chunk(SessionId, _base + from, snap.Base + snap.Lines.Count, live: true, Slice(snap.Lines, offset + from, snap.Lines.Count));
             }
-            // The chat was renumbered, or lost rows, or its numbering moved under a load this watch did not ask
-            // for: the phone replaces everything by index.
-            if (snap.Epoch != _epoch || snap.Base != _base || snap.Lines.Count < _held.Count)
-            {
-                Hold(snap);
-                return Backfill(snap, reset: true);
-            }
-            var first = -1;
-            for (var i = 0; i < _held.Count; i++)
-                if (!Same(_held[i], snap.Lines[i])) { first = i; break; }
-            var from = first >= 0 ? first : _held.Count < snap.Lines.Count ? _held.Count : -1;
-            Hold(snap);
-            return from < 0 ? Array.Empty<string>()
-                : TranscriptWatch.Chunk(SessionId, snap.Base + from, snap.Base + snap.Lines.Count, live: true, Slice(snap.Lines, from, snap.Lines.Count));
         }
 
-        // `watch` with `before`: load another page and send the rows older than `before` as one window run ending
-        // there, live false. When the load reached the start, every held row was renumbered, so it is a reset run
-        // from 0 instead. Nothing older: no window, and the total unchanged.
-        internal async Task<IReadOnlyList<string>> OlderAsync(CancellationToken ct)
+        // `watch` with `before`: load another page and send the rows older than `before` (at most a page of them) as
+        // one window run ending there, live false. When the load reached the start every row was renumbered, so it is
+        // a reset run from 0 instead. Nothing older, or a `before` at or below the first row: no window.
+        internal async Task<IReadOnlyList<string>> OlderAsync(long before, CancellationToken ct)
         {
-            var before = _thread.Current();
-            var added = await _thread.LoadOlderAsync(ct).ConfigureAwait(false);
-            var snap = _thread.Current();
-            _version = snap.Version;
-            if (added <= 0 && snap.Epoch == before.Epoch) return Array.Empty<string>();
-            var renumbered = snap.Epoch != before.Epoch;
-            Hold(snap);
-            if (renumbered) return Backfill(snap, reset: true);
-            return TranscriptWatch.Chunk(SessionId, snap.Base, snap.Base + snap.Lines.Count, live: false, Slice(snap.Lines, 0, added));
+            lock (_lock) _loading = true;
+            try
+            {
+                var was = _thread.Current();
+                await _thread.LoadOlderAsync(ct).ConfigureAwait(false);
+                var snap = _thread.Current();
+                lock (_lock)
+                {
+                    if (snap.Epoch != was.Epoch)
+                    {
+                        _version = snap.Version;
+                        Hold(snap);
+                        return Backfill(snap, reset: true);
+                    }
+                    var end = (int)Math.Clamp(before - snap.Base, 0, snap.Lines.Count);
+                    if (end <= 0) return Array.Empty<string>();
+                    var from = Math.Max(0, end - MuseRemoteThread.PageSize);
+                    // Nothing more than this watch already holds.
+                    if (snap.Base + from >= _base && _backfilled) return Array.Empty<string>();
+                    var windows = TranscriptWatch.Chunk(SessionId, snap.Base + from, snap.Base + snap.Lines.Count, live: false, Slice(snap.Lines, from, end));
+                    if (!_backfilled || snap.Base + from < _base)
+                    {
+                        _held = snap.Lines.Skip(from).ToList();
+                        _base = snap.Base + from;
+                        _epoch = snap.Epoch;
+                        _backfilled = true;
+                    }
+                    return windows;
+                }
+            }
+            finally
+            {
+                lock (_lock) _loading = false;
+            }
         }
 
         internal void Release()
