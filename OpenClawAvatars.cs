@@ -424,6 +424,22 @@ namespace Orbweaver
             }
         }
 
+        // A decoded video clip (CB-521) as the same frame list a GIF becomes, so the orb's
+        // timer and the panel header step through it with no code of their own.
+        internal static Avatar? FromVideo(VideoFrames clip)
+        {
+            if (clip.Bgra.Count == 0) return null;
+            var frames = new List<Bitmap>(clip.Bgra.Count);
+            var info = new SKImageInfo(clip.Width, clip.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+            foreach (var pixels in clip.Bgra)
+            {
+                using var bitmap = new SKBitmap(info);
+                System.Runtime.InteropServices.Marshal.Copy(pixels, 0, bitmap.GetPixels(), Math.Min(pixels.Length, info.BytesSize));
+                frames.Add(ToBitmap(bitmap));
+            }
+            return new Avatar(frames, Enumerable.Repeat(Math.Max(20, clip.DelayMs), frames.Count).ToList());
+        }
+
         // Scaled down on the way in, so what is retained is 72x72 rather than
         // the megabyte it arrived as.
         private static Bitmap ToBitmap(SKBitmap source)

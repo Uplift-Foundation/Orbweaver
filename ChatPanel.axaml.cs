@@ -548,7 +548,8 @@ namespace Orbweaver
             // stale entry is not a visible bug — it is Transient or PanelFor
             // handing out a panel whose window is gone, which shows up later
             // and somewhere else.
-            Closed += (_, _) => { Panels.Remove(this); AudioMute.Changed -= ApplyMuted; };
+            MuseSessions.Changed += OnMuseChanged;
+            Closed += (_, _) => { Panels.Remove(this); AudioMute.Changed -= ApplyMuted; MuseSessions.Changed -= OnMuseChanged; };
 
             // Every open panel mirrors the one global flag, so the tray, the
             // hotkey and a click on any panel's button all leave every header
@@ -980,7 +981,8 @@ namespace Orbweaver
 
             ApplyHeartbeat(orb.IsHeartbeat);
 
-            _defaultBubble = orb.AccentColor;
+            // CB-521: a Muse agent's agent bubbles take its own chat theme colour.
+            _defaultBubble = MuseTint.For(session.SessionId) ?? orb.AccentColor;
 
             ApplyAvatar(session.SessionId);
             OnStateChanged(session.State);
@@ -1887,6 +1889,16 @@ namespace Orbweaver
 
             return luminance > 0.55 ? DarkInk : LightInk;
         }
+
+        // CB-521: a Muse clip finished decoding, the avatar changed or the theme flipped. Redraws
+        // the header only when the face it would draw is not the one on screen, so a poll that
+        // changed nothing visible does not restart the animation.
+        private void OnMuseChanged() => Dispatcher.UIThread.Post(() =>
+        {
+            var id = _session?.SessionId;
+            if (id is null || !MuseTint.IsMuseChat(id)) return;
+            if (!ReferenceEquals(SessionIdentity.For(id).Avatar, _avatar)) ApplyAvatar(id);
+        });
 
         private void ApplyAvatar(string sessionId)
         {

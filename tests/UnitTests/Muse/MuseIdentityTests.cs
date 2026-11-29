@@ -284,7 +284,7 @@ public sealed class MuseIdentityTests : IDisposable
     }
 
     [Fact]
-    public async Task It_is_not_read_again_inside_five_minutes_and_is_after()
+    public async Task It_is_not_read_again_inside_a_minute_and_is_after()
     {
         var gw = new Gw(r => Reply(r, Identity()));
         var st = new MuseStepState();
@@ -292,10 +292,10 @@ public sealed class MuseIdentityTests : IDisposable
         await MuseSessions.ReadIdentityAsync(gw, st, cache, Now, default, null);
         var asked = gw.Requests.Count;
 
-        await MuseSessions.ReadIdentityAsync(gw, st, cache, Now.AddMinutes(4), default, null);
+        await MuseSessions.ReadIdentityAsync(gw, st, cache, Now.AddSeconds(59), default, null);
         Assert.Equal(asked, gw.Requests.Count);
 
-        await MuseSessions.ReadIdentityAsync(gw, st, cache, Now.AddMinutes(5), default, null);
+        await MuseSessions.ReadIdentityAsync(gw, st, cache, Now.AddMinutes(1), default, null);
         // /identity again, and the unchanged pictures cost no download.
         Assert.Equal(asked + 1, gw.Requests.Count);
         Assert.Equal("/identity", gw.Requests[^1].Path);
@@ -319,7 +319,7 @@ public sealed class MuseIdentityTests : IDisposable
     }
 
     [Fact]
-    public async Task A_failed_read_keeps_the_last_identity_and_tries_again_in_a_minute()
+    public async Task A_failed_read_keeps_the_last_identity_and_tries_again_in_half_a_minute()
     {
         var fail = false;
         var logged = new List<string>();
@@ -334,20 +334,20 @@ public sealed class MuseIdentityTests : IDisposable
         Assert.Contains("MuseGatewayException", Assert.Single(logged));
 
         var asked = gw.Requests.Count;
-        await MuseSessions.ReadIdentityAsync(gw, st, cache, Now.AddMinutes(5).AddSeconds(30), default, logged.Add);
+        await MuseSessions.ReadIdentityAsync(gw, st, cache, Now.AddMinutes(5).AddSeconds(10), default, logged.Add);
         Assert.Equal(asked, gw.Requests.Count);
-        await MuseSessions.ReadIdentityAsync(gw, st, cache, Now.AddMinutes(6), default, logged.Add);
+        await MuseSessions.ReadIdentityAsync(gw, st, cache, Now.AddMinutes(5).AddSeconds(30), default, logged.Add);
         Assert.Equal(asked + 1, gw.Requests.Count);
     }
 
     [Fact]
-    public async Task A_reply_that_is_not_an_object_keeps_what_was_known_and_retries_in_a_minute()
+    public async Task A_reply_that_is_not_an_object_keeps_what_was_known_and_retries_in_half_a_minute()
     {
         var gw = new Gw(r => Reply(r, "[]"));
         var st = new MuseStepState();
         Assert.Null(await MuseSessions.ReadIdentityAsync(gw, st, new MuseAvatarCache(_dir), Now, default, null));
         var asked = gw.Requests.Count;
-        await MuseSessions.ReadIdentityAsync(gw, st, new MuseAvatarCache(_dir), Now.AddMinutes(1), default, null);
+        await MuseSessions.ReadIdentityAsync(gw, st, new MuseAvatarCache(_dir), Now.AddSeconds(30), default, null);
         Assert.Equal(asked + 1, gw.Requests.Count);
     }
 
@@ -493,41 +493,60 @@ public sealed class MuseIdentityTests : IDisposable
         MuseScan.Entries(s, true, ClusterMode.Hidden, Now).First(e => e.SessionId == MuseScan.MainKey).Status;
 
     [Fact]
-    public void The_main_orb_takes_the_agents_name_and_picture()
+    public void The_main_orb_takes_the_agents_name_and_plays_its_idle_clip()
     {
         var main = Main(Snap(new MuseIdentity("Juno", "#DBC6F1", "/l.webp", "/d.webp")));
-        Assert.Equal(("Juno", "/l.webp", "/d.webp"), (main.Title, main.MuseAvatarFile, main.MuseAvatarDarkFile));
+        Assert.Equal(("Juno", "idle"), (main.Title, main.MuseClipState));
     }
 
     [Fact]
-    public void With_no_name_the_title_is_what_it_was_and_with_no_picture_there_is_none()
+    public void With_no_name_the_title_is_what_it_was()
     {
-        var named = Main(Snap(new MuseIdentity("", null, null, null), "Home"));
-        Assert.Equal(("Home", null, null), (named.Title, named.MuseAvatarFile, named.MuseAvatarDarkFile));
+        Assert.Equal("Home", Main(Snap(new MuseIdentity("", null, null, null), "Home")).Title);
         Assert.Equal("Muse", Main(Snap(new MuseIdentity("", null, null, null), " ")).Title);
         Assert.Equal("Home", Main(Snap(null, "Home")).Title);
     }
 
     [Fact]
-    public void A_side_chat_carries_no_picture_and_the_stand_in_main_and_the_expired_one_do()
+    public void A_side_chat_wears_the_same_face_so_it_has_a_clip_state_and_a_task_has_none()
     {
-        var snap = Snap(new MuseIdentity("Juno", null, "/l.webp", null));
-        var side = MuseScan.Entries(snap, true, ClusterMode.Hidden, Now).First(e => e.SessionId == MuseScan.KeyFor("s1")).Status;
-        Assert.Null(side.MuseAvatarFile);
+        var snap = Snap(new MuseIdentity("Juno", null, "/l.webp", null)) with
+        {
+            Tasks = [new MuseTask("t", "Digest", true, false, "daily", null, null, null, null)],
+        };
+        var rows = MuseScan.Entries(snap, true, ClusterMode.WithChats, Now);
+        Assert.Equal("idle", rows.First(e => e.SessionId == MuseScan.KeyFor("s1")).Status.MuseClipState);
+        Assert.Null(rows.First(e => e.SessionId == MuseScan.TaskKeyFor("t")).Status.MuseClipState);
 
         var standIn = new MuseSnapshot(MuseLinkState.Unreachable, "", [], [], snap.Identity);
-        Assert.Equal("/l.webp", Main(standIn).MuseAvatarFile);
-        Assert.Equal("Juno", Main(standIn).Title);
+        Assert.Equal(("Juno", "idle"), (Main(standIn).Title, Main(standIn).MuseClipState));
+    }
 
-        var expired = Snap(snap.Identity, link: MuseLinkState.SignInExpired);
-        Assert.Equal("/l.webp", Assert.Single(MuseScan.Entries(expired, true, ClusterMode.Hidden, Now)).Status.MuseAvatarFile);
+    private static MuseChat C(string id, bool primary, string state = "idle", bool archived = false) =>
+        new(id, id, primary, false, archived, state, "", 0, Now);
+
+    [Fact]
+    public void The_clip_state_follows_waking_working_and_helpers_and_falls_back_to_idle()
+    {
+        var main = C("p", true);
+        MuseSnapshot Snapshot(MuseLinkState link, params MuseChat[] chats) => new(link, "", chats, []);
+
+        Assert.Equal("waking", MuseScan.ClipState(Snapshot(MuseLinkState.Waking, main), main));
+        var working = C("p", true, "generating");
+        Assert.Equal("working", MuseScan.ClipState(Snapshot(MuseLinkState.Connected, working), working));
+        var helper = C("s", false, "generating");
+        Assert.Equal("waiting_for_subagents", MuseScan.ClipState(Snapshot(MuseLinkState.Connected, main, helper), main));
+        Assert.Equal("idle", MuseScan.ClipState(Snapshot(MuseLinkState.Connected, main, C("s", false, "generating", archived: true)), main));
+        Assert.Equal("idle", MuseScan.ClipState(Snapshot(MuseLinkState.Connected, main, C("s", false)), main));
+        Assert.Equal("working", MuseScan.ClipState(Snapshot(MuseLinkState.Connected, main, helper), helper));
+        Assert.Equal("idle", MuseScan.ClipState(Snapshot(MuseLinkState.Connected, main, C("s", false)), C("s", false)));
     }
 
     [Fact]
-    public void The_picture_paths_are_not_serialised_for_a_phone()
+    public void The_clip_state_is_not_serialised_for_a_phone()
     {
-        var json = System.Text.Json.JsonSerializer.Serialize(new SessionStatus { MuseAvatarFile = "/private/l.webp", MuseAvatarDarkFile = "/private/d.webp" });
-        Assert.DoesNotContain("private", json);
+        var json = System.Text.Json.JsonSerializer.Serialize(new SessionStatus { MuseClipState = "working-private-marker" });
+        Assert.DoesNotContain("private-marker", json);
     }
 
     // ── which picture, and the face ──────────────────────────────────────────
@@ -543,4 +562,160 @@ public sealed class MuseIdentityTests : IDisposable
     [InlineData(null, null, true, null)]
     public void Pick_prefers_the_dark_picture_only_in_dark_mode(string? light, string? dark, bool isDark, string? expected) =>
         Assert.Equal(expected, MuseAvatars.Pick(light, dark, isDark));
+
+    // ── the video clips: parse, which path, the frame arithmetic ─────────────
+
+    private const string WithVideos =
+        "{\"name\":\"J\",\"name_set\":true,\"avatar\":{\"image_exists\":true,\"video_exists\":true,\"image_path\":\"workspace/a.webp\",\"assets_revision\":\"r1\"," +
+        "\"video_variants\":{\"idle\":\"workspace/i.mp4\",\"working\":\"workspace/w.mp4\",\"waking\":\"workspace/k.mp4\",\"waiting_for_subagents\":\"workspace/s.mp4\",\"milestone_level_up\":\"workspace/m.mp4\",\"connecting\":\"workspace/c.mp4\"}," +
+        "\"darkmode_video_variants\":{\"idle\":\"workspace/di.mp4\",\"working\":7}}}";
+
+    [Fact]
+    public void The_four_orb_states_are_read_from_the_video_variants_and_the_other_clips_are_ignored()
+    {
+        var i = MuseIdentityParse.Parse(J(WithVideos))!;
+        Assert.Equal(["idle", "waiting_for_subagents", "waking", "working"], i.Videos!.Keys.Order().ToArray());
+        Assert.Equal("workspace/w.mp4", i.Videos["working"]);
+        Assert.Equal(["idle"], i.DarkVideos!.Keys.ToArray());   // the mistyped dark working clip is dropped
+    }
+
+    [Theory]
+    [InlineData("{\"avatar\":{\"video_exists\":false,\"video_variants\":{\"idle\":\"workspace/i.mp4\"}}}")]
+    [InlineData("{\"avatar\":{\"video_exists\":true}}")]
+    [InlineData("{\"avatar\":{\"video_exists\":true,\"video_variants\":[]}}")]
+    [InlineData("{\"avatar\":{\"video_exists\":true,\"video_variants\":{\"idle\":\"\",\"connecting\":\"workspace/c.mp4\"}}}")]
+    public void No_video_flag_no_map_or_no_usable_state_is_no_clips(string json)
+    {
+        var i = MuseIdentityParse.Parse(J(json))!;
+        Assert.Null(i.Videos);
+        Assert.Null(i.DarkVideos);
+    }
+
+    [Fact]
+    public async Task The_clips_reach_the_published_identity_with_their_revision()
+    {
+        var gw = new Gw(r => Reply(r, WithVideos));
+        var id = await MuseSessions.ReadIdentityAsync(gw, new MuseStepState(), new MuseAvatarCache(_dir), Now, default, null);
+        Assert.Equal("r1", id!.Clips!.Revision);
+        Assert.Equal("workspace/i.mp4", id.Clips.Light["idle"]);
+        Assert.Equal("workspace/di.mp4", id.Clips.Dark["idle"]);
+        // No clip is fetched until something asks for one: /identity and the light still only.
+        Assert.DoesNotContain(gw.Requests, r => r.Path.EndsWith(".mp4"));
+    }
+
+    [Fact]
+    public async Task An_identity_with_only_dark_or_only_light_clips_gets_an_empty_map_for_the_other()
+    {
+        var onlyLight = "{\"avatar\":{\"video_exists\":true,\"video_variants\":{\"idle\":\"workspace/i.mp4\"}}}";
+        var id = await MuseSessions.ReadIdentityAsync(new Gw(r => Reply(r, onlyLight)), new MuseStepState(), null, Now, default, null);
+        Assert.Empty(id!.Clips!.Dark);
+        var onlyDark = "{\"avatar\":{\"video_exists\":true,\"darkmode_video_variants\":{\"idle\":\"workspace/d.mp4\"}}}";
+        var id2 = await MuseSessions.ReadIdentityAsync(new Gw(r => Reply(r, onlyDark)), new MuseStepState(), null, Now, default, null);
+        Assert.Empty(id2!.Clips!.Light);
+    }
+
+    private static MuseClips Clips(IReadOnlyDictionary<string, string> light, IReadOnlyDictionary<string, string> dark) => new("r", 1, light, dark);
+
+    [Fact]
+    public void The_dark_clip_is_used_in_dark_mode_where_there_is_one_else_the_light_one_else_idle()
+    {
+        var c = Clips(new Dictionary<string, string> { ["idle"] = "li", ["working"] = "lw" }, new Dictionary<string, string> { ["idle"] = "di" });
+        Assert.Equal("lw", MuseClipCache.PathFor(c, "working", dark: false));
+        Assert.Equal("lw", MuseClipCache.PathFor(c, "working", dark: true));    // no dark working clip: the light one
+        Assert.Equal("di", MuseClipCache.PathFor(c, "idle", dark: true));
+        Assert.Equal("li", MuseClipCache.PathFor(c, "waking", dark: false));    // no waking clip: idle
+        Assert.Equal("di", MuseClipCache.PathFor(c, "waking", dark: true));
+        Assert.Null(MuseClipCache.PathFor(Clips(new Dictionary<string, string>(), new Dictionary<string, string>()), "idle", true));
+    }
+
+    [Theory]
+    [InlineData(5.0, 40, 12, 40)]   // 60 wanted, the cap holds it to 40
+    [InlineData(1.0, 40, 12, 12)]
+    [InlineData(0.01, 40, 12, 1)]   // never fewer than one
+    [InlineData(2.0, 0, 12, 1)]     // a nonsense cap still gives one
+    public void The_frame_count_is_fps_times_seconds_within_the_cap(double seconds, int cap, int fps, int expected) =>
+        Assert.Equal(expected, VideoFrameDecoders.FrameCountFor(seconds, cap, fps));
+
+    [Fact]
+    public void Frames_are_taken_from_the_middle_of_their_slice_and_the_delay_spreads_the_clip()
+    {
+        Assert.Equal(0.125, VideoFrameDecoders.TimeOfFrame(0, 4, 1.0), 6);
+        Assert.Equal(0.875, VideoFrameDecoders.TimeOfFrame(3, 4, 1.0), 6);
+        Assert.Equal(125, VideoFrameDecoders.DelayFor(5.0, 40));
+        Assert.Equal(20, VideoFrameDecoders.DelayFor(0.01, 40));   // never faster than 50 per second
+    }
+
+    [Fact]
+    public void A_failure_is_logged_with_its_type_and_step_and_never_a_path()
+    {
+        var lines = new List<string>();
+        var before = VideoFrameDecoders.Log;
+        VideoFrameDecoders.Log = lines.Add;
+        try
+        {
+            VideoFrameDecoders.Failed(new InvalidOperationException("secret /Users/x/clip.mp4"), "read frames");
+            VideoFrameDecoders.Failed(new InvalidOperationException("secret"));
+        }
+        finally { VideoFrameDecoders.Log = before; }
+        Assert.Contains("failed at read frames: InvalidOperationException", lines[0]);
+        Assert.DoesNotContain("secret", lines[0] + lines[1]);
+        Assert.DoesNotContain(" at ", lines[1]);
+    }
+
+    // ── the Windows frame arithmetic, which is plain code ────────────────────
+
+    [Theory]
+    [InlineData(720, 720, 144, 144, 144)]
+    [InlineData(64, 64, 144, 64, 64)]
+    [InlineData(1280, 720, 144, 144, 81)]
+    [InlineData(720, 1280, 144, 81, 144)]
+    [InlineData(10000, 1, 144, 144, 1)]
+    public void A_clip_is_shrunk_to_fit_and_never_enlarged(int w, int h, int max, int ew, int eh) =>
+        Assert.Equal((ew, eh), WindowsVideoFrames.Fit(w, h, max));
+
+    [Fact]
+    public void Scaling_averages_the_pixels_under_each_output_pixel_makes_them_opaque_and_can_flip()
+    {
+        // 2x2 source, stride 8, BGRA: top row black and white, bottom row red and blue.
+        byte[] src =
+        [
+            0, 0, 0, 0,        255, 255, 255, 0,
+            0, 0, 255, 0,      255, 0, 0, 0,
+        ];
+        var one = WindowsVideoFrames.Scale(src, 2, 2, 8, false, 1, 1);
+        Assert.Equal([(byte)127, (byte)63, (byte)127, (byte)255], one);
+
+        var same = WindowsVideoFrames.Scale(src, 2, 2, 8, false, 2, 2);
+        Assert.Equal([(byte)0, (byte)0, (byte)255, (byte)255], same[8..12]);   // bottom-left stays red
+
+        var flipped = WindowsVideoFrames.Scale(src, 2, 2, 8, true, 2, 2);
+        Assert.Equal([(byte)0, (byte)0, (byte)255, (byte)255], flipped[0..4]); // bottom-up: red row comes first
+    }
+
+    // ── the tint ─────────────────────────────────────────────────────────────
+
+    [Fact]
+    public void A_pale_theme_colour_is_kept_and_a_dark_one_is_lightened_until_it_reads()
+    {
+        var pale = MuseTint.Readable("#DBC6F1")!.Value;
+        Assert.Equal((0xDB, 0xC6, 0xF1), (pale.R, pale.G, pale.B));
+        var dark = MuseTint.Readable("#102030")!.Value;
+        Assert.True(MuseTint.Luminance(dark) >= MuseTint.MinLuminance);
+        Assert.True(dark.B > 0x30);
+        Assert.Null(MuseTint.Readable(null));
+        Assert.Null(MuseTint.Readable("not a colour"));
+    }
+
+    [Fact]
+    public void Only_a_main_or_side_muse_chat_takes_the_tint_and_a_task_or_other_session_does_not()
+    {
+        MuseSessions.SetSnapshotForTests(new MuseSnapshot(MuseLinkState.Connected, "", [], [], new MuseIdentity("J", "#DBC6F1", null, null)));
+        Assert.NotNull(MuseTint.For(MuseScan.MainKey));
+        Assert.NotNull(MuseTint.For(MuseScan.KeyFor("s1")));
+        Assert.Null(MuseTint.For(MuseScan.TaskKeyFor("t")));
+        Assert.Null(MuseTint.For("openclaw:x"));
+        Assert.Null(MuseTint.For(null));
+        MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty);
+        Assert.Null(MuseTint.For(MuseScan.MainKey));
+    }
 }

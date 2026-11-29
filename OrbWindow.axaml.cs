@@ -1461,7 +1461,8 @@ namespace Orbweaver
 
             // CB-521: the Muse agent's own picture on its main orb; side chats and tasks carry none.
             if (status.Source == SessionSource.Muse)
-                return MuseAvatars.For(status.MuseAvatarFile, status.MuseAvatarDarkFile);
+                return status.Kind == SessionKind.Cron ? null
+                    : MuseAvatars.ForState(MuseSessions.Snapshot().Identity, status.MuseClipState ?? "idle");
 
             if (!status.IsLocalCli) return null;
 

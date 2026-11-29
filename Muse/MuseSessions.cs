@@ -32,8 +32,9 @@ namespace Orbweaver
         internal static readonly TimeSpan ConnectedEvery = TimeSpan.FromSeconds(5);
         internal static readonly TimeSpan IdleEvery = TimeSpan.FromSeconds(30);
         private const int RunsLimit = 40;
-        internal static readonly TimeSpan IdentityEvery = TimeSpan.FromMinutes(5);
-        internal static readonly TimeSpan IdentityRetry = TimeSpan.FromMinutes(1);
+        internal static readonly TimeSpan IdentityEvery = TimeSpan.FromMinutes(1);
+        private static readonly IReadOnlyDictionary<string, string> EmptyClips = new Dictionary<string, string>();
+        internal static readonly TimeSpan IdentityRetry = TimeSpan.FromSeconds(30);
 
         private static volatile MuseSnapshot _snapshot = MuseSnapshot.Empty;
         private static string _signature = "";
@@ -58,7 +59,11 @@ namespace Orbweaver
             $"{s.Link}|{s.StatusText}|" +
             string.Join(";", s.Chats.Select(c => $"{c.SessionId},{c.Title},{c.IsPrimary},{c.Pinned},{c.Archived},{c.State},{c.Snippet},{c.Unread},{c.LastActivityUtc.Ticks}")) + "|" +
             string.Join(";", s.Tasks.Select(t => $"{t.Id},{t.Title},{t.Enabled},{t.IsHeartbeat},{t.CadenceKind},{t.NextRunUtc?.Ticks},{t.LastRunStatus},{t.LastRunSummary},{t.LastRunUtc?.Ticks}")) + "|" +
-            $"{s.Identity?.Name},{s.Identity?.ThemeColor},{s.Identity?.ImageFile},{s.Identity?.DarkImageFile}";
+            $"{s.Identity?.Name},{s.Identity?.ThemeColor},{s.Identity?.ImageFile},{s.Identity?.DarkImageFile},{s.Identity?.Clips?.Revision},{s.Identity?.Clips?.UpdatedMs}";
+
+        // Something a drawn picture depends on changed outside the snapshot (a clip finished
+        // decoding, the theme flipped): scan again without publishing a new snapshot.
+        internal static void NotifyChanged() => Changed?.Invoke();
 
         internal static void SetSnapshotForTests(MuseSnapshot s) { _snapshot = s; _signature = Signature(s); }
 
@@ -201,7 +206,9 @@ namespace Orbweaver
                     if (light != null && info.DarkImagePath != null) dark = await avatars.FetchAsync(gw, info.DarkImagePath, info.Revision, info.UpdatedMs, ct).ConfigureAwait(false);
                     avatars.Prune(light, dark);
                 }
-                return st.Identity = new MuseIdentity(info.Name, info.ThemeColor, light, dark);
+                var clips = info.Videos == null && info.DarkVideos == null ? null
+                    : new MuseClips(info.Revision, info.UpdatedMs, info.Videos ?? EmptyClips, info.DarkVideos ?? EmptyClips);
+                return st.Identity = new MuseIdentity(info.Name, info.ThemeColor, light, dark, clips);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception e)
