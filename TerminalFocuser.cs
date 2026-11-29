@@ -1500,6 +1500,7 @@ namespace Orbweaver
                     // on macOS, where every other TryRun caller lives.
                     CreateNoWindow = true
                 };
+                TmuxChildEnv.Apply(psi);
                 foreach (var arg in TerminalScripts.TmuxProcessArgs(exe, args)) psi.ArgumentList.Add(arg);
 
                 using var process = Process.Start(psi);

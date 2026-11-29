@@ -9,25 +9,29 @@ namespace Orbweaver.Tests;
 // `orbweaver` session) are never touched: both the default socket and `-L orbweaver` live
 // under it. Skipped where tmux is not installed (the Windows leg, a Mac without it): named
 // in the PR body.
-[Collection("DeskTmuxProcessEnv")]
 public class DeskTmuxSocketTests : IDisposable
 {
-    private readonly string? _savedTmuxTmpdir = Environment.GetEnvironmentVariable("TMUX_TMPDIR");
 
     // Short on purpose: a unix socket path is capped at 104 bytes.
     private readonly string _tmp = Path.Combine("/tmp", "cb514-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly string _home = Path.Combine(Path.GetTempPath(), "cb514h-" + Guid.NewGuid().ToString("N")[..8]);
 
     // The launch seams under test (LaunchRunner.ReadPane / PressKey / ClosePane, and
-    // TerminalLauncher.PlaceForPhone) start tmux as THIS process's child, so the scratch
-    // TMUX_TMPDIR has to be this process's environment, not just the helper's. Serialised
-    // with the other classes that set it (the collection) and restored on the way out; the
-    // real default server of the machine is never reached while it is set.
+    // TerminalLauncher.PlaceForPhone) start tmux themselves, so the scratch TMUX_TMPDIR and HOME
+    // reach them through TmuxChildEnv, an AsyncLocal scope each such test opens: it flows into
+    // that test's awaited code and nowhere else, so no other test class that starts tmux in
+    // parallel can inherit it and the process environment is never touched.
+    private IDisposable Scope() => TmuxChildEnv.Use(new Dictionary<string, string?>
+    {
+        ["TMUX_TMPDIR"] = _tmp,
+        ["HOME"] = _home,
+        ["TMUX"] = null,
+    });
+
     public DeskTmuxSocketTests()
     {
         Directory.CreateDirectory(_tmp);
         Directory.CreateDirectory(_home);
-        Environment.SetEnvironmentVariable("TMUX_TMPDIR", _tmp);
     }
 
     public void Dispose()
@@ -37,7 +41,6 @@ public class DeskTmuxSocketTests : IDisposable
             Run(tmux, "kill-server");
             Run(tmux, "-L", TerminalScripts.DesktopSocketName, "kill-server");
         }
-        Environment.SetEnvironmentVariable("TMUX_TMPDIR", _savedTmuxTmpdir);
         try { Directory.Delete(_tmp, recursive: true); } catch { }
         try { Directory.Delete(_home, recursive: true); } catch { }
     }
@@ -118,6 +121,7 @@ public class DeskTmuxSocketTests : IDisposable
     [Fact]
     public async Task The_same_pane_id_on_both_servers_is_read_pressed_and_closed_on_the_right_one()
     {
+        using var scope = Scope();
         if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
 
         Assert.Equal(0, Run(tmux, "-f", "/dev/null", "new-session", "-d", "-s", "anchor", "echo DEFAULT-TEXT; exec cat").Code);
@@ -174,6 +178,7 @@ public class DeskTmuxSocketTests : IDisposable
     [Fact]
     public void A_default_session_named_orbweaver_does_not_make_the_launch_join_it()
     {
+        using var scope = Scope();
         if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
         Assert.Equal(0, Run(tmux, "-f", "/dev/null", "new-session", "-d", "-s", "orbweaver", "sleep 60").Code);
 
@@ -208,6 +213,7 @@ public class DeskTmuxSocketTests : IDisposable
     [Fact]
     public void A_launch_with_no_server_anywhere_starts_no_default_server()
     {
+        using var scope = Scope();
         if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
         Assert.NotEqual(0, Run(tmux, "list-sessions").Code);   // none to begin with
 
@@ -226,6 +232,7 @@ public class DeskTmuxSocketTests : IDisposable
     [Fact]
     public void A_reused_desk_server_is_launched_into_only_if_it_can_reach_the_keychain()
     {
+        using var scope = Scope();
         if (!OperatingSystem.IsMacOS() || Tmux() is not { } tmux) return;
         Assert.Equal(0, Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60")).Code);
 
@@ -256,11 +263,15 @@ public class DeskTmuxSocketTests : IDisposable
     [Fact]
     public void A_launch_with_a_client_attached_follows_the_probe_of_that_server()
     {
+        using var scope = Scope();
         if (!OperatingSystem.IsMacOS() || Tmux() is not { } tmux || !File.Exists("/usr/bin/script")) return;
         Assert.Equal(0, Run(tmux, "-f", "/dev/null", "new-session", "-d", "-s", "anchor", "sleep 60").Code);
 
         var psi = new ProcessStartInfo("/usr/bin/script") { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
         if (string.IsNullOrEmpty(psi.Environment.TryGetValue("TERM", out var term) ? term : null)) psi.Environment["TERM"] = "xterm-256color";   // a headless runner may have none
+        psi.Environment["TMUX_TMPDIR"] = _tmp;   // the client is a child of the test process, so it is told here, not by the process environment
+        psi.Environment["HOME"] = _home;
+        psi.Environment.Remove("TMUX");
         foreach (var a in new[] { "-q", "/dev/null", tmux, "attach", "-t", "anchor" }) psi.ArgumentList.Add(a);
         using var client = Process.Start(psi)!;
         client.OutputDataReceived += (_, _) => { };
@@ -354,25 +365,21 @@ public class DeskTmuxSocketTests : IDisposable
 }
 
 // CB-514: the probe the desk runs inside an attached client's server, on real tmux.
-[Collection("DeskTmuxProcessEnv")]
 public class AttachedPlacementProbeTests : IDisposable
 {
     private readonly string _tmp = Path.Combine("/tmp", "cb514p-" + Guid.NewGuid().ToString("N")[..8]);
 
-    private readonly string? _savedTmuxTmpdir = Environment.GetEnvironmentVariable("TMUX_TMPDIR");
 
     // TerminalFocuser.TryRun starts tmux as this process's child, so the scratch directory is
     // this process's environment too (serialised by the collection, restored in Dispose).
     public AttachedPlacementProbeTests()
     {
         Directory.CreateDirectory(_tmp);
-        Environment.SetEnvironmentVariable("TMUX_TMPDIR", _tmp);
     }
 
     public void Dispose()
     {
         if (Tmux() is { } tmux) Run(tmux, 10_000, "kill-server");
-        Environment.SetEnvironmentVariable("TMUX_TMPDIR", _savedTmuxTmpdir);
         try { Directory.Delete(_tmp, recursive: true); } catch { }
     }
 
@@ -419,6 +426,7 @@ public class AttachedPlacementProbeTests : IDisposable
     [Fact]
     public void A_probe_that_hangs_is_ended_by_the_production_time_box_and_reads_as_no()
     {
+        using var scope = TmuxChildEnv.Use(new Dictionary<string, string?> { ["TMUX_TMPDIR"] = _tmp, ["TMUX"] = null });
         if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
         Assert.True(Run(tmux, 10_000, "-f", "/dev/null", "new-session", "-d", "-s", "a", "sleep 60").Ok);
 

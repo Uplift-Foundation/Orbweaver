@@ -280,6 +280,7 @@ namespace Orbweaver
                 // CB-413: never target a tmux server by inheritance (TMUX) or
                 // hand a launched session this app's inherited agent identity.
                 AgentEnvironment.Scrubbed(psi);
+                TmuxChildEnv.Apply(psi);
                 foreach (var arg in TerminalScripts.TmuxProcessArgs(exe, args)) psi.ArgumentList.Add(arg);
 
                 using var process = Process.Start(psi);
