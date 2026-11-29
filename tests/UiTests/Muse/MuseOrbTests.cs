@@ -58,7 +58,7 @@ public class MuseOrbTests : IDisposable
     {
         var orb = Orb(Status(state));
         Assert.Equal("muse", orb.CliMarkName);
-        Assert.Equal("#8E4FD8", orb.CliMarkFill);
+        Assert.Equal("#C04FD8", orb.CliMarkFill);
         Assert.True(orb.CliMarkVisible);
     }
 

@@ -82,13 +82,13 @@ namespace Orbweaver
             "M11.2,10 V5 A3.2,3.2 0 0 0 4.8,5 V11.5 A1.7,1.7 0 0 0 8.2,11.5 V6 H9.8 "
             + "V11.5 A3.3,3.3 0 0 1 3.2,11.5 V5 A4.8,4.8 0 0 1 12.8,5 V10 Z");
 
-        // Muse violet, a four-lobed bloom: four petals round one point. Violet
+        // Muse orchid (a pinker violet, kept clear of Paperclip indigo), a four-lobed bloom: four petals round one point. Violet
         // is the one hue the other five discs leave free (terracotta, green,
         // black, lobster-red, indigo), and the rounded lobes do not read as
         // Claude's pointed spark or Codex's star at 72 px.
         internal static readonly CliMarkStyle Muse = new(
             "muse",
-            "#8E4FD8",
+            "#C04FD8",
             "M8,1.4 C10.4,1.4 11.6,3.2 11.6,4.4 C12.8,4.4 14.6,5.6 14.6,8 "
             + "C14.6,10.4 12.8,11.6 11.6,11.6 C11.6,12.8 10.4,14.6 8,14.6 "
             + "C5.6,14.6 4.4,12.8 4.4,11.6 C3.2,11.6 1.4,10.4 1.4,8 "
