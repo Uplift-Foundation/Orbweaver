@@ -56,4 +56,56 @@ public class MuseToggleLoopTests : IDisposable
         Assert.False(OrbweaverSettings.MuseEnabled);
         Assert.Same(MuseSnapshot.Empty, MuseSessions.Snapshot());
     }
+
+    // The order that used to be left to the scheduler: a connect already in flight when the switch goes off
+    // returns afterwards, and its answer (still waking) must not overwrite the Empty snapshot the stop
+    // published. The connect is held on a gate so the order is forced, not hoped for.
+    private static (Task Loop, TaskCompletionSource Entered, TaskCompletionSource Release) StartHeldConnect()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        MuseSessions.RuntimeFactory = () => new MuseRuntime(
+            () => OrbweaverSettings.MuseEnabled,
+            async _ => { entered.TrySetResult(); await release.Task; return ((IMuseGateway?)null, MuseLinkState.Waking); },
+            () => "stamp", () => DateTime.UtcNow);
+        OrbweaverSettings.MuseEnabled = true;
+        return (MuseSessions.Restart(), entered, release);
+    }
+
+    [AvaloniaFact]
+    public async Task A_connect_that_returns_after_the_switch_went_off_does_not_undo_the_off()
+    {
+        var (loop, entered, release) = StartHeldConnect();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        OrbweaverSettings.MuseEnabled = false;
+        await MuseSessions.Restart();            // the switch going off: cancels the loop, publishes Empty
+        Assert.Same(MuseSnapshot.Empty, MuseSessions.Snapshot());
+
+        release.SetResult();                     // only now does the held connect answer "waking"
+        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Same(MuseSnapshot.Empty, MuseSessions.Snapshot());
+    }
+
+    [AvaloniaFact]
+    public async Task The_same_held_connect_does_publish_waking_when_the_switch_stays_on()
+    {
+        var (_, entered, release) = StartHeldConnect();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        release.SetResult();
+
+        await WaitForAsync(() => MuseSessions.Snapshot().Link == MuseLinkState.Waking);   // control: the rig can show the answer
+        MuseSessions.Stop();
+    }
+
+    private static async Task WaitForAsync(Func<bool> done)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!done())
+        {
+            cts.Token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+    }
 }
