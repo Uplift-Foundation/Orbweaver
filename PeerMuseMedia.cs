@@ -101,16 +101,16 @@ namespace Orbweaver
         }
 
         // The whole clip as one document, or null when it has no frames, a frame that will not encode, or
-        // does not fit the 2 MiB a bundle is allowed.
+        // does not fit the 2 MiB a bundle is allowed. The frames are the relay's own (MuseClipFrames, the
+        // one builder both paths send a clip from, with its reduction ladder), so a phone and a near Buddy
+        // are sent the same pictures at the same delays; only the wrapping differs.
         internal static byte[]? BundleOf(OpenClawAvatars.Avatar avatar)
         {
             try
             {
-                if (avatar.Frames.Count is 0 or > PersonaFrames.MaxFrames) return null;
-                var first = avatar.Frames[0];
-                var frames = avatar.Frames.Select((frame, i) => new BundleFrame(
-                    PersonaFrames.SentMs(avatar.DelaysMs[i], avatar.Frames.Count), Convert.ToBase64String(PngOf(frame)))).ToList();
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(new Bundle(first.PixelSize.Width, first.PixelSize.Height, frames));
+                if (MuseClipFrames.BundleOf(avatar) is not { } built) return null;
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(new Bundle(built.W, built.H,
+                    built.Frames.Select(f => new BundleFrame(f.Ms, Convert.ToBase64String(f.Data))).ToList()));
                 return bytes.Length > PersonaFrames.MaxImageBytes ? null : bytes;
             }
             catch { return null; }
