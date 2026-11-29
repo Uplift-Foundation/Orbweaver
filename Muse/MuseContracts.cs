@@ -27,11 +27,16 @@ namespace Orbweaver
     // reached the server.
     internal delegate Task<IMuseSocket> MuseSocketConnector(Uri uri, CancellationToken ct);
 
+    // MaxBodyBytes, when set, caps this one reply's body below the gateway's own limit:
+    // the request fails (InvalidDataException) as soon as the body would pass it, by the
+    // reply's Content-Length if it states one and otherwise by the bytes received, so a
+    // caller that will refuse a large file never buffers it.
     // One request through the tunnel. Path carries the query already; the
     // only place a path or body is spelled is MuseRoutes.
     internal sealed record MuseRequest(
         string Verb, string Path, byte[]? Body = null,
-        MuseService Service = MuseService.Daemon, TimeSpan? Timeout = null);
+        MuseService Service = MuseService.Daemon, TimeSpan? Timeout = null,
+        long? MaxBodyBytes = null);
 
     // A finished unary reply, whatever its status: the tunnel carries HTTP
     // errors in-band, so a 404 is a reply and not an exception.

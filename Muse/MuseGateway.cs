@@ -147,6 +147,7 @@ namespace Orbweaver
                 var status = 0;
                 IReadOnlyList<MuseHeader> headers = Array.Empty<MuseHeader>();
                 var body = new MemoryStream();
+                var limit = Math.Min(MaxBodyBytes, request.MaxBodyBytes ?? long.MaxValue);
                 while (true)
                 {
                     var frame = await ReadAsync(channel, timeout.Token).ConfigureAwait(false);
@@ -158,12 +159,14 @@ namespace Orbweaver
                     {
                         status = response.Status;
                         headers = response.Headers;
-                        Append(body, response.Body);
+                        if (request.MaxBodyBytes is { } cap && DeclaredLength(headers) is { } declared && declared > cap)
+                            throw new InvalidDataException($"a Muse reply declared {declared} bytes, over the {cap}-byte limit for this request");
+                        Append(body, response.Body, limit);
                         end = response.EndBody;
                     }
                     else if (frame.BodyChunk is { } chunk)
                     {
-                        Append(body, chunk.Data);
+                        Append(body, chunk.Data, limit);
                         end = chunk.EndBody;
                     }
                     else
@@ -304,12 +307,18 @@ namespace Orbweaver
             }
         }
 
-        private void Append(MemoryStream body, byte[] data)
+        private void Append(MemoryStream body, byte[] data) => Append(body, data, MaxBodyBytes);
+
+        private static void Append(MemoryStream body, byte[] data, long limit)
         {
-            if (body.Length + data.Length > MaxBodyBytes)
-                throw new InvalidDataException($"a Muse reply exceeded the {MaxBodyBytes}-byte limit");
+            if (body.Length + data.Length > limit)
+                throw new InvalidDataException($"a Muse reply exceeded the {limit}-byte limit");
             body.Write(data);
         }
+
+        private static long? DeclaredLength(IReadOnlyList<MuseHeader> headers) =>
+            headers.FirstOrDefault(h => h.Key.Equals("content-length", StringComparison.OrdinalIgnoreCase)) is { } h
+            && long.TryParse(h.Value, out var n) && n >= 0 ? n : null;
 
         private async Task<(long Id, Channel<MuseServiceFrame> Channel)> OpenStreamAsync(MuseRequest request, CancellationToken ct)
         {

@@ -451,6 +451,53 @@ public class MuseGatewayTests
     }
 
     [Fact]
+    public async Task A_request_with_its_own_body_cap_fails_as_soon_as_the_bytes_pass_it()
+    {
+        var (gw, far, _) = await Open();
+        await using var _gw = gw;
+
+        var call = gw.RequestAsync(new MuseRequest("GET", "/media", MaxBodyBytes: 100), CancellationToken.None);
+        var (frame, _) = await far.ReadRequestAsync();
+        far.Send(FarEnd.Response(frame.StreamId, 200, new string('x', 60), end: false));
+        far.Send(FarEnd.Chunk(frame.StreamId, new string('y', 60), end: false));   // 120 bytes: over, before any end_body
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => call.WaitAsync(Wait));
+        await Until(() => gw.OpenStreams == 0);
+
+        // Within the cap it is an ordinary reply, and a gateway-wide limit still applies without one.
+        var ok = gw.RequestAsync(new MuseRequest("GET", "/media", MaxBodyBytes: 100), CancellationToken.None);
+        var (second, _) = await far.ReadRequestAsync();
+        far.Send(FarEnd.Response(second.StreamId, 200, new string('z', 100), end: true));
+        Assert.Equal(100, (await ok.WaitAsync(Wait)).Body.Length);
+    }
+
+    [Fact]
+    public async Task A_reply_that_declares_a_length_over_the_cap_is_refused_before_any_body_arrives()
+    {
+        var (gw, far, _) = await Open();
+        await using var _gw = gw;
+
+        var call = gw.RequestAsync(new MuseRequest("GET", "/media", MaxBodyBytes: 100), CancellationToken.None);
+        var (frame, _) = await far.ReadRequestAsync();
+        far.Send(new MuseServiceFrame(frame.StreamId)
+        {
+            Response = new MuseAppResponse(200, [new MuseHeader("Content-Length", "5000")], [], false),
+        });
+
+        var e = await Assert.ThrowsAsync<InvalidDataException>(() => call.WaitAsync(Wait));
+        Assert.Contains("declared 5000", e.Message);
+
+        // A header that is not a number is ignored, and the bytes decide.
+        var odd = gw.RequestAsync(new MuseRequest("GET", "/media", MaxBodyBytes: 100), CancellationToken.None);
+        var (next, _) = await far.ReadRequestAsync();
+        far.Send(new MuseServiceFrame(next.StreamId)
+        {
+            Response = new MuseAppResponse(200, [new MuseHeader("content-length", "lots")], System.Text.Encoding.UTF8.GetBytes("ok"), true),
+        });
+        Assert.Equal(2, (await odd.WaitAsync(Wait)).Body.Length);
+    }
+
+    [Fact]
     public async Task A_Closed_handler_attached_after_the_close_is_called_at_once_with_the_reason()
     {
         var (gw, far, _) = await Open();
