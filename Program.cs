@@ -184,6 +184,12 @@ namespace Orbweaver
                     PaperclipSessions.Restart();
                     PaperclipHint.StartAtLaunch();
 
+                    // Muse (CB-521): a poll loop and a WebSocket, the same shape as
+                    // Paperclip above and parked here for the same reason. Does
+                    // nothing, not even create the loop, unless museEnabled is on.
+                    SessionManager.MuseGatewayProvider = () => MuseSessions.CurrentGateway;
+                    _ = MuseSessions.Restart();
+
                     // The phone relay too, for the same reason again: a
                     // WebSocket on pool threads. Behind the wait, a Mac that
                     // restarted locked (1.0.7's auto-update on the mini) was

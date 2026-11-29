@@ -122,6 +122,7 @@ namespace Orbweaver
             SessionSource.RemoteControl => "Other machine",
             SessionSource.ClaudeCloud => "Claude cloud",
             SessionSource.Paperclip => "Paperclip agent",
+            SessionSource.Muse => "Muse",
             _ => status.Source.ToString()
         };
 

@@ -748,6 +748,9 @@ namespace Orbweaver
             // you run, drawn as orbs (CB-421). Release 1 is view-only.
             root.Children.Add(Group("paperclip", "Paperclip agents", Card(PaperclipRows())));
 
+            // Then a Muse agent (CB-521): a chat on muse.ai, drawn as orbs.
+            root.Children.Add(Group("muse", "Muse agent", Card(MuseRows())));
+
             // Beside the cloud section and not inside it (CB-306's
             // product-readiness round): it is on by default and governs
             // sessions on this machine, so it must not hide behind "Show cloud
@@ -2332,6 +2335,7 @@ namespace Orbweaver
             if (HiddenOrbsKey() != _hiddenOrbsKey) Rebuild();
 
             TickPaperclip();
+            TickMuse();
 
             if (_openClawStatus is not null)
             {

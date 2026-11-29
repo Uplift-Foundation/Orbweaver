@@ -91,6 +91,7 @@ namespace Orbweaver
             "openclawReplyEnabled", "openclawApproveEnabled", "openclawActiveWithinMinutes",
             "claudeCloudEnabled", "bridgeCommandsEnabled",
             "paperclipEnabled", "paperclipUrl", "paperclipCompanyId", "paperclipSleeping", "paperclipHintShown",
+            "museEnabled", "museReplyEnabled", "museSideChats", "museCronMode", "museNodeId",
             // Still written, though nothing reads it into the model any more —
             // see OpenClawHeartbeatMode. Listed here so it does not also
             // round-trip through _unknownKeys, which Save would reject as a
@@ -372,6 +373,18 @@ namespace Orbweaver
             public string? PaperclipCompanyId { get; set; }
             public string? PaperclipSleeping { get; set; }
             public bool PaperclipHintShown { get; set; }
+
+            // Muse (CB-521). Off by default for the reason the two above are: it
+            // opens a connection to a third party with the user's browser
+            // sign-in. MuseReplyEnabled is the second switch, as
+            // OpenClawReplyEnabled is: sending acts on the user's account, so the
+            // panel is read-only until it is on. The sign-in itself is not here;
+            // it lives in MuseCookieStore, outside this file.
+            public bool MuseEnabled { get; set; }
+            public bool MuseReplyEnabled { get; set; }
+            public bool MuseSideChats { get; set; } = true;
+            public ClusterMode MuseCronMode { get; set; } = ClusterMode.WithChats;
+            public string? MuseNodeId { get; set; }
 
             // On by default (CB-306's product-readiness round): slash control
             // commands — /color, /rename, /model, /permissions, /think — reach a
@@ -1445,6 +1458,38 @@ namespace Orbweaver
             value is "show" or "hide" ? value : "fold";
 
         // Whether the one-time "Paperclip found" hint has been used or dismissed.
+        // Muse (CB-521). See the model fields for why the first two are off.
+        public static bool MuseEnabled
+        {
+            get { Load(); lock (Gate) return _model.MuseEnabled; }
+            set { Load(); lock (Gate) _model.MuseEnabled = value; Save(); }
+        }
+
+        public static bool MuseReplyEnabled
+        {
+            get { Load(); lock (Gate) return _model.MuseReplyEnabled; }
+            set { Load(); lock (Gate) _model.MuseReplyEnabled = value; Save(); }
+        }
+
+        public static bool MuseSideChats
+        {
+            get { Load(); lock (Gate) return _model.MuseSideChats; }
+            set { Load(); lock (Gate) _model.MuseSideChats = value; Save(); }
+        }
+
+        public static ClusterMode MuseCronMode
+        {
+            get { Load(); lock (Gate) return _model.MuseCronMode; }
+            set { Load(); lock (Gate) _model.MuseCronMode = value; Save(); }
+        }
+
+        // The 16-hex id chat.stream wants. Made on first send and kept: "" until then.
+        public static string MuseNodeId
+        {
+            get { Load(); lock (Gate) return _model.MuseNodeId ?? ""; }
+            set { Load(); lock (Gate) _model.MuseNodeId = value; Save(); }
+        }
+
         public static bool PaperclipHintShown
         {
             get { Load(); lock (Gate) return _model.PaperclipHintShown; }
@@ -2876,6 +2921,11 @@ namespace Orbweaver
                         PaperclipCompanyId = Text(root["paperclipCompanyId"]),
                         PaperclipSleeping = Text(root["paperclipSleeping"]),
                         PaperclipHintShown = root["paperclipHintShown"]?.GetValue<bool>() ?? false,
+                        MuseEnabled = root["museEnabled"]?.GetValue<bool>() ?? false,
+                        MuseReplyEnabled = root["museReplyEnabled"]?.GetValue<bool>() ?? false,
+                        MuseSideChats = root["museSideChats"]?.GetValue<bool>() ?? true,
+                        MuseCronMode = ClusterModeFrom(root["museCronMode"], null),
+                        MuseNodeId = Text(root["museNodeId"]),
                         BridgeCommandsEnabled = root["bridgeCommandsEnabled"]?.GetValue<bool>() ?? true,
                         OpenClawHost = Text(root["openclawHost"]),
                         OpenClawPort = root["openclawPort"]?.GetValue<int>() ?? DefaultOpenClawPort,
@@ -3667,6 +3717,11 @@ namespace Orbweaver
                         ["paperclipCompanyId"] = _model.PaperclipCompanyId,
                         ["paperclipSleeping"] = _model.PaperclipSleeping,
                         ["paperclipHintShown"] = _model.PaperclipHintShown,
+                        ["museEnabled"] = _model.MuseEnabled,
+                        ["museReplyEnabled"] = _model.MuseReplyEnabled,
+                        ["museSideChats"] = _model.MuseSideChats,
+                        ["museCronMode"] = OrbClusters.Name(_model.MuseCronMode),
+                        ["museNodeId"] = _model.MuseNodeId,
                         ["bridgeCommandsEnabled"] = _model.BridgeCommandsEnabled,
                         ["openclawHost"] = _model.OpenClawHost,
                         ["openclawPort"] = _model.OpenClawPort,

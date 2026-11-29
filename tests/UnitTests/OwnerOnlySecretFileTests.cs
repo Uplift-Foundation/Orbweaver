@@ -57,6 +57,28 @@ public sealed class OwnerOnlySecretFileTests : IDisposable
         WriteOverWiderFile(path, () => source.WriteDiskCache("stamp", "{}"));
     }
 
+    // CB-521: the Muse sign-in file, written by the real store (DPAPI-wrapped on Windows).
+    private MuseCookieStore MuseStore() => new(_dir,
+        OperatingSystem.IsWindows() ? new MuseDpapiWrap() : new MusePlainWrap(),
+        () => new DateTime(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc));
+
+    private static MuseSignIn MuseSignInValue() =>
+        new("synthetic-value-not-real", null, "paste", new DateTime(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc));
+
+    [Fact]
+    public void MuseSignInFile_OverAWiderFile() =>
+        WriteOverWiderFile(Path.Combine(_dir, "muse-signin.json"), () =>
+            Assert.Equal(MuseSaveOutcome.Saved, MuseStore().Save(MuseSignInValue())));
+
+    [Fact]
+    public void MuseSignInFile_WrittenFresh_IsOwnerOnlyFromTheFirstWrite()
+    {
+        var path = Path.Combine(_dir, "muse-signin.json");
+        Assert.Equal(MuseSaveOutcome.Saved, MuseStore().Save(MuseSignInValue()));
+        AssertOwnerOnly(path);
+        Assert.Equal("synthetic-value-not-real", MuseStore().Load()!.HatchSess);
+    }
+
     [Fact]
     public void TheWriterKeepsTheContentAndLeavesNoTempFile()
     {

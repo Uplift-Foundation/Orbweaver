@@ -102,6 +102,7 @@ public class HiddenOrbsTests
     [InlineData(SessionSource.OpenClaw, "")]      // the lead field is the room
     [InlineData(SessionSource.ClaudeCloud, "")]
     [InlineData(SessionSource.Paperclip, "")]     // CB-421: a company's reporting line is not a team to hide
+    [InlineData(SessionSource.Muse, "")]          // CB-521: side chats point at the main chat; that is not a team to hide
     public void OnlyAgentTeamsPropagateAHide(SessionSource source, string expected)
     {
         Assert.Equal(expected, HiddenOrbs.PropagatingLead(source, "lead"));
@@ -111,7 +112,7 @@ public class HiddenOrbsTests
     public void EverySourceIsCoveredByThePropagationCases()
     {
         // Fails when a source is added without deciding whether it has teams.
-        Assert.Equal(7, Enum.GetValues<SessionSource>().Length);
+        Assert.Equal(8, Enum.GetValues<SessionSource>().Length);
     }
 
     [Fact]

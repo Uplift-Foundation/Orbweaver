@@ -425,7 +425,13 @@ namespace Orbweaver
         // rather than by a hook (see PaperclipSessions). No process, terminal
         // or transcript here, so like ClaudeCloud a click opens a browser, and
         // like it the orb outlives the agent's runs. Not in IsLocalCli.
-        Paperclip
+        Paperclip,
+
+        // A Muse (muse.ai) agent: the main chat, a side chat or a scheduled
+        // task, listed over Muse's gateway (see MuseSessions) rather than by a
+        // hook. No process, terminal or transcript here, so a click opens the
+        // chat panel and the orb outlives any one reply. Not in IsLocalCli.
+        Muse
     }
 
     // Watches %TEMP%\orbweaver\<session_id>.txt (one per running Claude
@@ -985,6 +991,10 @@ namespace Orbweaver
             // for a scan now rather than at the next 2 s tick. Marshalled to the
             // UI thread, where the scan state lives; Paperclip-only.
             PaperclipSessions.Changed += () => Dispatcher.UIThread.Post(OnPaperclipChanged);
+
+            // CB-521: the same for Muse. Its snapshot is replaced whole by the poll loop,
+            // so a change is just "scan now".
+            MuseSessions.Changed += () => Dispatcher.UIThread.Post(RequestScan);
 
             StartupTimeline.Default.Mark("first scan requested");
             _ = ScheduleScan();
@@ -1738,6 +1748,11 @@ namespace Orbweaver
                 // flag, not a clock — CB-182's argument above, for the same
                 // reason. OpenClawRetention says which sessions qualify.
                 && !(status.Source == SessionSource.OpenClaw && status.KeptRegardlessOfAge)
+
+                // CB-521: the main Muse chat, a pinned side chat and every enabled task
+                // are durable (MuseScan sets the flag); an unpinned side chat is not, and
+                // the user's "Keep orbs for" decides it.
+                && !(status.Source == SessionSource.Muse && status.KeptRegardlessOfAge)
                 && now - written > staleAfter)
             {
                 return ScanVerdict.Expired;
@@ -3112,6 +3127,16 @@ namespace Orbweaver
                 paperclipSnapshot, PaperclipSessions.Link, PaperclipSessions.StatusText,
                 OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered));
 
+            // Muse (CB-521): the main chat, side chats and scheduled tasks, from the
+            // poll loop's snapshot. The loop publishes an empty one while museEnabled is
+            // off; the check here is the same gate said twice so a stale snapshot can
+            // never draw an orb for a feature that has been switched off.
+            if (!OrbweaverSettings.MuseEnabled && _museChats.Count > 0) ClearMuseChats();
+            if (OrbweaverSettings.MuseEnabled)
+                found.AddRange(MuseScan.Entries(
+                    MuseSessions.Snapshot(), OrbweaverSettings.MuseSideChats,
+                    OrbweaverSettings.MuseCronMode, DateTime.UtcNow, MuseSignedInProvider()));
+
             // Before InheritTerminalInfo, so this describes the files as the
             // hooks wrote them. It happens to be immune to the donation — pid and
             // source are not among the fields moved — but this ordering is the one
@@ -3614,6 +3639,10 @@ namespace Orbweaver
                 // per dead session is a handle leak measured in days.
                 if (_chats.Remove(id, out var chat)) chat.Dispose();
                 if (_paperclipChats.Remove(id, out var gonePaperclip)) gonePaperclip.PanelClosed();
+                // And the Muse panel: a side chat archived or deleted on the VM, or a
+                // task removed, would otherwise keep its history and its history
+                // reads for as long as the app runs, as the Paperclip panel above would.
+                if (_museChats.Remove(id, out var goneMuse)) { goneMuse.Cancel(); ChatPanel.HideFor(id); }
 
                 // A cloud panel is kept (see _cloudChats), but it hears that its
                 // row has gone — the orb can go for reasons of its own, so the
@@ -3962,6 +3991,11 @@ namespace Orbweaver
             // to TerminalFocuser and hunt a pane for an agent that has no terminal.
             if (status.Source == SessionSource.Paperclip) return PaperclipChatFor(sessionId, status);
 
+            // CB-521: a Muse chat (main or side). Task orbs ("muse:task:<id>") get the
+            // read-only runs panel instead. Cached like the others: the history came
+            // over the network and a rebuilt panel would reload it.
+            if (status.Source == SessionSource.Muse) return MuseChatFor(sessionId, status);
+
             if (status.Source == SessionSource.OpenClaw)
                 return OpenClawSessions.ChatFor(sessionId, status.Title);
 
@@ -4099,6 +4133,58 @@ namespace Orbweaver
         // are: the transcript came over the network and there is nothing on this
         // disk to read it back from.
         private readonly Dictionary<string, PaperclipChatSession> _paperclipChats = new();
+
+        private readonly Dictionary<string, IRemoteChatSession> _museChats = new(StringComparer.Ordinal);
+
+        // The open Muse gateway the poll loop holds, or null while there is none. Set
+        // where the loop is built at app start; panels read it per call so a
+        // reconnect is picked up without rebuilding them.
+        internal static Func<IMuseGateway?> MuseGatewayProvider { get; set; } = () => null;
+
+        // Whether the sign-in store holds a sign-in, which is what tells "Not signed in"
+        // from "expired". A seam so a test does not read the real store.
+        internal static Func<bool> MuseSignedInProvider { get; set; } = () => MuseStoreFactory().HasSignIn();
+
+        // The sign-in store, for Settings and the scan; a seam for the UI suite.
+        internal static Func<IMuseCookieStore> MuseStoreFactory { get; set; } = () => MuseCookieStore.Default();
+
+        // Sign out, or museEnabled going off: the cached panels hold the history of an
+        // account that is no longer connected, so they are closed and dropped. Opening an
+        // orb again, after signing back in, builds a fresh one.
+        internal void ClearMuseChats()
+        {
+            foreach (var (id, chat) in _museChats.ToList())
+            {
+                chat.Cancel();
+                ChatPanel.HideFor(id);
+            }
+            _museChats.Clear();
+        }
+
+        internal int MuseChatCount => _museChats.Count;
+
+        // museReplyEnabled flipped: every open Muse panel re-reads whether it is read-only.
+        internal void MuseReplySettingChanged()
+        {
+            foreach (var chat in _museChats.Values.OfType<MuseChatSession>()) chat.ReplySettingChanged();
+        }
+
+        internal static string MuseMediaDir => System.IO.Path.Combine(OrbweaverSettings.Directory, "muse-media");
+
+        internal IRemoteChatSession MuseChatFor(string sessionId, SessionStatus status)
+        {
+            if (_museChats.TryGetValue(sessionId, out var existing)) return existing;
+            IRemoteChatSession chat = sessionId.StartsWith(MuseScan.TaskKeyPrefix, StringComparison.Ordinal)
+                ? new MuseTaskRunsSession(
+                    sessionId, status.Title, () => MuseGatewayProvider(),
+                    post: a => Dispatcher.UIThread.Post(a))
+                : new MuseChatSession(
+                    sessionId, status.Title, () => MuseGatewayProvider(),
+                    () => OrbweaverSettings.MuseReplyEnabled, MuseChatSession.EnsureNodeId, MuseMediaDir,
+                    post: a => Dispatcher.UIThread.Post(a));
+            _museChats[sessionId] = chat;
+            return chat;
+        }
 
         // The live feed for one agent's panel, replaced by a fake in the UI suite. It is handed the
         // session's own task chooser, which is what the feed reads on every tick.

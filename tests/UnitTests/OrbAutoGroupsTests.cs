@@ -38,6 +38,13 @@ public class OrbAutoGroupsTests
         Assert.Equal(new AutoGroupValue(key, name), value);
     }
 
+    [Fact]
+    public void CliGroupsMuseOrbsAsMuseNotAsClaude()
+    {
+        var value = OrbAutoGroups.Classify(AutoGroupBy.Cli, Facts(SessionSource.Muse), Home);
+        Assert.Equal(new AutoGroupValue("muse", "Muse"), value);
+    }
+
     // ---- Directory ------------------------------------------------------------
 
     [Fact]
