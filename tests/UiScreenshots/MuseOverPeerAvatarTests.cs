@@ -15,8 +15,13 @@ public class MuseOverPeerAvatarTests : IDisposable
 {
     private readonly Func<MuseIdentity?, string, OpenClawAvatars.Avatar?> _source = MusePeerArt.Source;
 
+    // CI runners have the OS "reduce motion" on, which hands the orb the clip's first frame and keeps it
+    // still by design; the animated-orb case needs it off.
+    public MuseOverPeerAvatarTests() => MotionPolicy.ReduceMotionProbe = () => false;
+
     public void Dispose()
     {
+        MotionPolicy.ReduceMotionProbe = null;
         MusePeerArt.Source = _source;
         PeerMuseClips.ClearForTests();
         MuseSessions.SetSnapshotForTests(MuseSnapshot.Empty);

@@ -343,7 +343,16 @@ public class MuseOverPeerLinkTests
 
         await MuseWorld.WaitAsync(() => { link.Server.TickAsync().GetAwaiter().GetResult(); return link.Windows.Count >= 2; });
 
-        Assert.DoesNotContain(link.Deltas, d => d.Mode == RemoteMirrorClient.MirrorDelivery.Replace);
+        // The words changed, so the far side bumped the generation and the near side refetched the window: the
+        // second window is a new generation and holds the edited row. The picture may resolve in the same
+        // version or a moment later (which one depends on the scheduler, and Windows shows both), and when it
+        // is a moment later it patches in place under the NEW generation. What must never happen is an
+        // in-place patch under the generation the edited row was first sent in.
+        var first = link.Windows[0];
+        var second = link.Windows[1];
+        Assert.True(second.Gen > first.Gen);
+        Assert.Contains("m2 edited", second.Turns.Select(t => t.Text));
+        Assert.DoesNotContain(link.Deltas, d => d.Mode == RemoteMirrorClient.MirrorDelivery.Replace && d.Gen == first.Gen);
     }
 
     // The QA probe's own loop, against a real far server: counts only, and no word of the chat.
