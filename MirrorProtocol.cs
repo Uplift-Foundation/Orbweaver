@@ -109,6 +109,12 @@ namespace Orbweaver
 
         public const string ErrReplyOff = "reply-off";
         public const string ErrBadHash = "bad-hash";
+
+        // CB-521: a Muse send the far desktop did not make, or could not confirm. The far desktop's
+        // own sentence rides as the detail; the near side words its panel from the desktop's constants.
+        public const string ErrMuseSendOff = "muse-send-off";
+        public const string ErrMuseRefused = "muse-refused";
+        public const string ErrMuseUnconfirmed = "muse-unconfirmed";
         public const string ErrUnsupported = "unsupported";
 
         // Never on the wire: made here when a request got no reply at all (nothing came back

@@ -33,7 +33,7 @@ namespace Orbweaver
     //    and the link's answer is a certificate somebody pinned with a pairing
     //    code — checked at TLS for a connection we dialled, and at its hello
     //    for one that dialled us, which sends nothing here before then (CB-344).
-    internal sealed class RemoteMirrorServer
+    internal sealed partial class RemoteMirrorServer
     {
         // Everything this needs from the world outside itself.
         internal sealed record Seams(
@@ -634,19 +634,23 @@ namespace Orbweaver
                     break;
 
                 case MirrorProtocol.Fetch:
-                    await FetchAsync(fromPeer, frame).ConfigureAwait(false);
+                    if (IsMuseRoute(frame.Text("n"))) await MuseFetchAsync(fromPeer, frame).ConfigureAwait(false);
+                    else await FetchAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
 
                 case MirrorProtocol.Watch:
-                    await WatchAsync(fromPeer, frame).ConfigureAwait(false);
+                    if (IsMuseRoute(frame.Text("n"))) await MuseWatchAsync(fromPeer, frame).ConfigureAwait(false);
+                    else await WatchAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
 
                 case MirrorProtocol.Unwatch:
                     lock (_gate) _watches.Remove(frame.Id);
+                    MuseUnwatch(frame.Id);
                     break;
 
                 case MirrorProtocol.Input:
-                    await InputAsync(fromPeer, frame).ConfigureAwait(false);
+                    if (IsMuseRoute(frame.Text("n"))) await MuseInputAsync(fromPeer, frame).ConfigureAwait(false);
+                    else await InputAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
 
                 case MirrorProtocol.Resend:
@@ -1417,8 +1421,7 @@ namespace Orbweaver
             return matched.Count == 1 ? matched[0] : null;
         }
 
-        // The live host, set once Muse's remote thread exists on this desktop. Read when the seams
-        // are built, so a host installed later is picked up by the next one.
+        // This desktop's live Muse host. Read when the seams are built; a test swaps it.
         internal static Func<IMuseRemoteHost?> MuseHostProvider { get; set; } = () => MuseRemoteThreads.Live;
 
         // This desktop's Muse orbs for a peer: the scan's own rows, nothing when Muse is off.
@@ -2317,6 +2320,8 @@ namespace Orbweaver
         // run far more often than anything that spends a model turn.
         public async Task TickAsync()
         {
+            await MuseTickAsync().ConfigureAwait(false);
+
             List<Subscription> due;
             var now = Now();
 
@@ -2821,7 +2826,7 @@ namespace Orbweaver
         // RemoteControlSessions to keep draining the relay quickly.
         public bool Busy
         {
-            get { lock (_gate) return _watches.Count > 0; }
+            get { lock (_gate) return _watches.Count > 0 || _museHolds.Count > 0; }
         }
     }
 }
