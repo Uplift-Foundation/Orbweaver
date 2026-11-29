@@ -686,6 +686,7 @@ class Medic:
         if not tripped:
             if st.get("incident"):
                 self.log(f"RECOVERED: {st['incident']['key']} (since {iso(st['incident']['since'])})")
+                self.resolve_escalation(st["incident"])
                 st.pop("incident", None)
                 self.save("medic-state.json", st)
             return 0
@@ -1069,6 +1070,29 @@ class Medic:
             self.log(f"escalation failed: {type(e).__name__} {getattr(e, 'code', '')}".rstrip())
         return False
 
+    def resolve_escalation(self, inc):
+        """The incident recovered: approve (POST /api/approvals/{id}/approve,
+        body {"decisionNote": ...}) the medic's own pending approval for it,
+        so the app stops showing the org as needing input. Only an approval
+        this medic made for this incident is touched; a failure is logged and
+        the tick goes on."""
+        if not inc.get("escalated"):
+            return
+        try:
+            pending = self.pc.call("GET", f"/api/companies/{self.company}/approvals?status=pending") or []
+            mine = [a for a in pending
+                    if a.get("status") == "pending"
+                    and (a.get("payload") or {}).get("source") == MEDIC_SOURCE
+                    and (a.get("payload") or {}).get("incident") == inc["key"]
+                    and (not inc.get("approval_id") or a.get("id") == inc["approval_id"])]
+            for a in mine:
+                self.pc.call("POST", f"/api/approvals/{a['id']}/approve", {
+                    "decisionNote": f"Recovered by itself at {iso(self.now)}: the medic's checks pass again "
+                                    f"({inc['key']}, since {iso(inc['since'])}). Resolved by the medic."})
+                self.log(f"RESOLVED escalation {a['id']} ({inc['key']})")
+        except Exception as e:
+            self.log(f"escalation not resolved: {type(e).__name__} {getattr(e, 'code', '')}".rstrip())
+
     def escalate(self, line, by):
         """Once per incident, and never while a medic escalation is still
         pending, so a pause that keeps coming back reaches Warren once."""
@@ -1085,10 +1109,15 @@ class Medic:
         # A pending board approval is what the app already shows as "needs you":
         # PaperclipApi.Compose puts it on the lead's orb (no agent named) with
         # the payload's title and summary.
-        self.pc.call("POST", f"/api/companies/{self.company}/approvals", {
+        # An unreadable API says nothing about the org: it may be running.
+        title = ("Paperclip API unreadable; org state unknown" if inc["key"] == "paperclip_unreadable"
+                 else "Bug-fix org stopped: " + line[:160])
+        made = self.pc.call("POST", f"/api/companies/{self.company}/approvals", {
             "type": "request_board_approval",
-            "payload": {"title": "Bug-fix org stopped: " + line[:160], "summary": line,
+            "payload": {"title": title, "summary": line,
                         "source": MEDIC_SOURCE, "incident": inc["key"]}})
+        if isinstance(made, dict) and made.get("id"):
+            inc["approval_id"] = made["id"]
         inc["escalated"] = self.now
         self.save("medic-state.json", st)
         self.log(f"ESCALATED ({by}): " + json.dumps(line))

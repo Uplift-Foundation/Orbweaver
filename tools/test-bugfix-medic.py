@@ -73,7 +73,7 @@ def issue(ident, id8, status, parent=None, attention=None, blocked_at=None):
 
 class FakePC:
     def __init__(self, status="active", paused_at=None, issues=(), runs=None, approvals=(),
-                 routine_status="active", comments=None, logs=None, fail=False):
+                 routine_status="active", comments=None, logs=None, fail=False, fail_approve=False):
         self.company = {"id": CO, "status": status, "pausedAt": paused_at}
         self.routine = {"id": medic.ROUTINE_ID, "status": routine_status}
         self.issues = [dict(i) for i in issues]
@@ -84,6 +84,7 @@ class FakePC:
         self.comments = comments or {}
         self.logs = logs or {}
         self.fail = fail
+        self.fail_approve = fail_approve
         self.writes = []
 
     def call(self, method, path, body=None):
@@ -92,8 +93,17 @@ class FakePC:
         if method != "GET":
             self.writes.append((method, path, body))
             if path.endswith("/approvals"):
-                self.approvals.append({"id": "ap" * 4 + "-x", "status": "pending", "payload": body["payload"],
-                                       "createdAt": iso(NOW)})
+                made = {"id": "ap" * 4 + "-x", "status": "pending", "payload": body["payload"],
+                        "createdAt": iso(NOW)}
+                self.approvals.append(made)
+                return dict(made)
+            if path.startswith("/api/approvals/") and path.endswith("/approve"):
+                if self.fail_approve:
+                    raise OSError("approve refused")
+                for a in self.approvals:
+                    if a["id"] == path.split("/")[3]:
+                        a["status"], a["decisionNote"] = "approved", body["decisionNote"]
+                return {}
             if path == f"/api/companies/{CO}" and body == {"status": "active"}:
                 self.company["status"], self.company["pausedAt"] = "active", None
             return {}
@@ -896,6 +906,80 @@ class Cycle(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- acceptance (CB-485)
+
+class Recovery(unittest.TestCase):
+    """CB-513: an escalation whose incident recovered is resolved, and only
+    the medic's own."""
+    env = Cycle.env
+
+    def mine(self, **kw):
+        return {"id": "mine-1", "status": "pending", "createdAt": iso(NOW - 7200),
+                "payload": {"source": medic.MEDIC_SOURCE, "incident": "paused"}, **kw}
+
+    def state(self, **kw):
+        return {"incident": {"key": "paused", "since": NOW - 7200, "launches": 1, "escalated": NOW - 3600, **kw}}
+
+    def test_escalated_incident_that_recovers_leaves_no_pending_medic_approval(self):
+        e = self.env(pc=FakePC("active", approvals=[self.mine()]), medic_state=self.state(approval_id="mine-1"))
+        e.m.check()
+        (a,) = e.pc.approvals
+        self.assertEqual(a["status"], "approved")
+        self.assertIn("Recovered by itself at " + iso(NOW), a["decisionNote"])
+        self.assertNotIn("incident", e.mstate())
+        self.assertTrue(any(l.startswith("RESOLVED escalation mine-1") for l in e.lines))
+
+    def test_the_created_approval_id_is_kept_and_resolved_end_to_end(self):
+        pc = FakePC("paused", PAUSED_AT)
+        e = self.env(pc=pc, medic_state={"incident": {"key": "paused", "since": NOW, "launches": 0, "escalated": None}})
+        e.act("escalate", line="x")
+        self.assertEqual(e.mstate()["incident"]["approval_id"], "apap" "apap-x")
+        pc.company["status"], pc.company["pausedAt"] = "active", None
+        e.m.check()
+        self.assertEqual(pc.approvals[0]["status"], "approved")
+
+    def test_control_another_sources_approval_is_untouched(self):
+        other = self.mine(id="other-1", payload={"source": "someone-else", "incident": "paused"})
+        other_inc = self.mine(id="other-2", payload={"source": medic.MEDIC_SOURCE, "incident": "stuck"})
+        e = self.env(pc=FakePC("active", approvals=[other, other_inc]), medic_state=self.state())
+        e.m.check()
+        self.assertEqual([a["status"] for a in e.pc.approvals], ["pending", "pending"])
+        self.assertEqual([w for w in e.pc.writes if "/approve" in w[1]], [])
+
+    def test_stored_id_limits_which_medic_approval_is_resolved(self):
+        e = self.env(pc=FakePC("active", approvals=[self.mine(id="old-1"), self.mine()]),
+                     medic_state=self.state(approval_id="mine-1"))
+        e.m.check()
+        self.assertEqual({a["id"]: a["status"] for a in e.pc.approvals}, {"old-1": "pending", "mine-1": "approved"})
+
+    def test_control_an_incident_still_open_keeps_its_approval_pending(self):
+        e = self.env(pc=FakePC("paused", PAUSED_AT, approvals=[self.mine()]), log_lines=merge_audit_log(),
+                     medic_state=self.state(approval_id="mine-1"))
+        e.m.check()
+        self.assertEqual(e.pc.approvals[0]["status"], "pending")
+
+    def test_control_an_incident_that_never_escalated_resolves_nothing(self):
+        e = self.env(pc=FakePC("active", approvals=[self.mine()]), medic_state=self.state(escalated=None))
+        e.m.check()
+        self.assertEqual(e.pc.approvals[0]["status"], "pending")
+
+    def test_a_failure_to_resolve_is_logged_and_the_tick_goes_on(self):
+        e = self.env(pc=FakePC("active", approvals=[self.mine()], fail_approve=True), medic_state=self.state())
+        self.assertEqual(e.m.check(), 0)
+        self.assertTrue(any(l.startswith("escalation not resolved: OSError") for l in e.lines))
+        self.assertNotIn("incident", e.mstate())
+
+    def test_unreadable_api_title_says_what_is_known(self):
+        st = {"incident": {"key": "paperclip_unreadable", "since": NOW, "launches": 0, "escalated": None}}
+        e = self.env(pc=FakePC("active"), medic_state=st)
+        e.act("escalate", line="Paperclip API unreadable: OSError")
+        (w,) = e.pc.escalations()
+        self.assertEqual(w[2]["payload"]["title"], "Paperclip API unreadable; org state unknown")
+
+    def test_other_incidents_keep_the_stopped_title(self):
+        e = self.env(pc=FakePC("active"), medic_state=self.state(escalated=None))
+        e.act("escalate", line="merge audit pause")
+        self.assertEqual(e.pc.escalations()[0][2]["payload"]["title"], "Bug-fix org stopped: merge audit pause")
+
 
 class Acceptance(unittest.TestCase):
     def env(self, **kw):
