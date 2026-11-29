@@ -19,7 +19,7 @@ namespace Orbweaver
 
         internal PaperclipCredentials(string directory)
         {
-            _path = Path.Combine(directory, "paperclip-credentials.json");
+            _path = Path.Combine(directory, SecretFiles.PaperclipCredentials);
         }
 
         internal static PaperclipCredentials Default() => new(OrbweaverSettings.Directory);

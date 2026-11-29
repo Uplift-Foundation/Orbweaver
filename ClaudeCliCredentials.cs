@@ -987,7 +987,7 @@ namespace Orbweaver
                         : Path.Combine(
                             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                             Brand.DataDirName),
-                    "credential-cache");
+                    SecretFiles.ClaudeCredentialCacheDir);
                 return appSupport;
             }
         }

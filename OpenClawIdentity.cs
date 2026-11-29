@@ -30,7 +30,7 @@ namespace Orbweaver
         // every time, which is the one part of this feature that can't be made
         // automatic.
         private static string Path_ =>
-            System.IO.Path.Combine(OrbweaverSettings.Directory, "openclaw-identity.json");
+            System.IO.Path.Combine(OrbweaverSettings.Directory, SecretFiles.OpenClawIdentity);
 
         private static readonly object Gate = new();
         private static Identity? _cached;
@@ -146,7 +146,7 @@ namespace Orbweaver
         }
 
         private static string TokensPath =>
-            System.IO.Path.Combine(OrbweaverSettings.Directory, "openclaw-devices.json");
+            System.IO.Path.Combine(OrbweaverSettings.Directory, SecretFiles.OpenClawDevices);
 
         private static void LoadTokens()
         {

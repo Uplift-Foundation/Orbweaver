@@ -21,7 +21,7 @@ namespace Orbweaver
     // the UI thread — RelayClient loads it on its own task.
     internal sealed class RelayIdentity
     {
-        internal const string FileName = "relay-identity.json";
+        internal const string FileName = SecretFiles.RelayIdentity;
 
         internal sealed record Phone(
             string PhoneId,
