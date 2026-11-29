@@ -90,7 +90,9 @@ namespace Orbweaver
             ScreenReaderCommands.Osascript(ITerm2Script, status.TermId, body);
 
         // The Windows console: each character as a key-down/key-up pair, CR as
-        // VK_RETURN. Nothing after the last one.
+        // VK_RETURN and ESC as VK_ESCAPE (CB-511: a bare 0x1B with no virtual key was answered `ok interrupted` by the
+        // desk and did not stop a real Claude turn on the Windows box; the arrows and Enter already carry theirs).
+        // Nothing after the last one.
         internal static List<TerminalFocuser.NativeMethods.InputRecord> ConsoleRecords(string bytes)
         {
             if (ArrowVirtualKey(bytes) is var vk and > 0)
@@ -104,7 +106,7 @@ namespace Orbweaver
                         EventType = TerminalFocuser.NativeMethods.KeyEvent,
                         KeyDown = down,
                         RepeatCount = 1,
-                        VirtualKeyCode = c == '\r' ? (ushort)0x0D : (ushort)0,
+                        VirtualKeyCode = c == '\r' ? (ushort)0x0D : c == '\u001b' ? (ushort)0x1B : (ushort)0,
                         Char = c,
                     });
             return records;

@@ -135,14 +135,24 @@ public class TerminalPressTests
         Assert.Null(TerminalPress.Bytes("escape"));
     }
 
+    // CB-511: the bare 0x1B record (no virtual key) closed CB-400's overlay on the Windows box but did NOT stop a
+    // generating Claude turn there: the desk answered `ok interrupted` and the roster stayed `generating`. Escape is
+    // now sent the way Enter and the arrows are, as its virtual key with the character it carries.
     [Fact]
-    public void A_console_escape_is_a_plain_esc_character_record_with_no_virtual_key()
+    public void A_console_escape_is_vk_escape_with_the_esc_character_as_one_down_up_pair()
     {
         var r = TerminalPress.ConsoleRecords(TerminalPress.Bytes("Escape")!);
         Assert.Equal(2, r.Count);
-        // The form QA measured closing the real overlay on the Windows box; VK 0x1B was never tried.
-        Assert.All(r, x => Assert.Equal((0, '\u001b'), (x.VirtualKeyCode, x.Char)));
+        Assert.All(r, x => Assert.Equal((0x1B, '\u001b'), (x.VirtualKeyCode, x.Char)));
         Assert.Equal([1, 0], r.Select(x => x.KeyDown));
+        Assert.All(r, x => Assert.Equal(1, (int)x.RepeatCount));
+    }
+
+    [Fact]
+    public void Only_escape_gains_a_virtual_key_a_digit_and_text_still_have_none()
+    {
+        Assert.All(TerminalPress.ConsoleRecords("3a"), x => Assert.Equal(0, x.VirtualKeyCode));
+        Assert.All(TerminalPress.ConsoleRecords("\r"), x => Assert.Equal(0x0D, x.VirtualKeyCode));
     }
 
     [Fact]
