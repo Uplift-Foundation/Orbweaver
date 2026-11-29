@@ -286,6 +286,23 @@ public class MuseAvatarTests : IDisposable
         finally { MotionPolicy.ReduceMotionProbe = () => false; MuseAvatars.Clips = saved; MuseAvatars.IsDark = () => false; }
     }
 
+    // The relay builds a phone's roster on its own thread too, and used to hand MuseAvatars.IsDark (the
+    // thread-affine reading) to the avatar offer. Run through the real relay entry from a pool thread.
+    [AvaloniaFact]
+    public async Task The_relay_builds_the_muse_persona_off_the_ui_thread_without_reading_the_theme_there()
+    {
+        MuseAvatars.IsDark = () => Avalonia.Application.Current?.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
+        Identity(File2("relay.png"), null, null, name: "Juno");
+        MuseAvatars.ForState(MuseSessions.Snapshot().Identity, "idle");   // the UI thread keeps the snapshot
+        var live = typeof(RelayService).GetMethod("LiveMusePersona", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        try
+        {
+            var persona = await Task.Run(() => live.Invoke(null, new object[] { "Juno" }));
+            Assert.NotNull(persona);
+        }
+        finally { MuseAvatars.IsDark = () => false; }
+    }
+
     [AvaloniaFact]
     public void The_dark_snapshot_follows_what_the_ui_thread_last_saw()
     {
