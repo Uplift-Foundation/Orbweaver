@@ -78,6 +78,10 @@ namespace Orbweaver
         internal const string SendFailed = "send_failed";
         internal const int SendFailedWhyLimit = 140;
 
+        // CB-521 round 2 (frames-v21): a Muse message the desk could not confirm. The write may have landed, so
+        // the phone says only the why and offers no resend. `why` required, at most 140 characters.
+        internal const string SendUnconfirmed = "send_unconfirmed";
+
         // CB-339 (frames-v11 errors_added.sealed_err_codes): the folder picker's four. forbidden_path is
         // the one answer for everything outside the roots, whether or not the folder exists.
         internal const string ForbiddenPath = "forbidden_path", UnknownPath = "unknown_path",
@@ -96,6 +100,8 @@ namespace Orbweaver
             UnknownResume, ResumeUnsupported,
             // CB-447 (frames-v18).
             SendFailed,
+            // CB-521 (frames-v21).
+            SendUnconfirmed,
             // CB-505 (frames-v19).
             InterruptFrames.NotGenerating,
         ];
@@ -104,7 +110,7 @@ namespace Orbweaver
         // copy is the phone's (frames-v4 err.rules).
         // frames-v13 adds two: a set the desk cannot make here, and one the CLI refused.
         internal static readonly string[] CodesWithWhy =
-            [NotAtPrompt, TypingFailed, NoTerminal, LaunchFailed, RunFrames.Unavailable, RunFrames.SetFailed, ResumeUnsupported, SendFailed, InterruptFrames.NotGenerating];
+            [NotAtPrompt, TypingFailed, NoTerminal, LaunchFailed, RunFrames.Unavailable, RunFrames.SetFailed, ResumeUnsupported, SendFailed, SendUnconfirmed, InterruptFrames.NotGenerating];
 
         internal static string Ok(string reference, string code, string sessionId, long? total = null)
         {
@@ -154,7 +160,7 @@ namespace Orbweaver
 
     internal static class RelayRequests
     {
-        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage"];
+        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "chat_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage"];
 
         // Null when the plaintext is not a v4 request at all (an answer, or a
         // type this desktop does not know) — those keep their existing paths.
@@ -183,6 +189,11 @@ namespace Orbweaver
                 case "persona_image":
                     return PersonaFrames.IsHash(Str(f, "hash"))
                         ? new PersonaImageRequest(reference, Str(f, "hash")!)
+                        : new BadFrameRequest(reference, null);
+                // CB-521 (frames-v21): the same rule for a chat picture's hash.
+                case "chat_image":
+                    return PersonaFrames.IsHash(Str(f, "hash"))
+                        ? new ChatImageRequest(reference, Str(f, "hash")!)
                         : new BadFrameRequest(reference, null);
                 // CB-339: `path` a string within the cap and free of control characters, `hidden`
                 // absent or a boolean (false is read as absent, though no sender writes it).

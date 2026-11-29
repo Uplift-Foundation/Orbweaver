@@ -2984,6 +2984,11 @@ namespace Orbweaver
             // machine sends no team shape, and its rows stay flat.
             foreach (var remote in RemoteControlSessions.Snapshot())
             {
+                // CB-521: another desktop's Muse orbs, unless this one has its own Muse link (the same
+                // account signed in on both would draw every orb twice).
+                if (string.Equals(remote.Cli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase)
+                    && !MuseOverPeer.ShouldDraw(MuseSessions.Snapshot().Link)) continue;
+
                 // Received data only. A remote cwd is intentionally absent
                 // from this ScanEntry, so ApplyPersona below returns before any
                 // local candidate path can be constructed for it.
@@ -3033,7 +3038,9 @@ namespace Orbweaver
                         Agent = remote.LeadKey is null ? "" : remote.Agent ?? "",
                         AgentColor = remote.LeadKey is null ? "" : remote.AgentColor ?? "",
 
-                        Kind = SessionKind.Remote,
+                        Kind = MuseOverPeer.KindFor(remote.Muse),
+                        Heartbeat = remote.Muse?.Kind == MirrorProtocol.MuseKindHeartbeat,
+                        HoverLines = MuseOverPeer.HoverLines(remote.Muse),
 
                         // CB-307: the host's own verdict that nobody has spoken
                         // to this session for a while, carried on the roster.

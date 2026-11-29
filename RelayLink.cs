@@ -491,9 +491,10 @@ namespace Orbweaver
             var personasFlipped = false;
             if (parsed is { } prefs)
             {
-                personasFlipped = c.Alerts.PaperclipPersonas != prefs.PaperclipPersonas;
+                // CB-521: a phone whose muse_rows flipped is sent a fresh whole roster too, since its Muse rows come or go.
+                personasFlipped = c.Alerts.PaperclipPersonas != prefs.PaperclipPersonas || c.Alerts.MuseRows != prefs.MuseRows;
                 c.Alerts = prefs;
-                Note($"prefs from {Safe(from)} done_alerts={prefs.DoneAlerts} amber_members={prefs.AmberMembers} broke_alerts={prefs.BrokeAlerts} paperclip_personas={prefs.PaperclipPersonas} paperclip_unreachable={prefs.PaperclipUnreachable}");
+                Note($"prefs from {Safe(from)} done_alerts={prefs.DoneAlerts} amber_members={prefs.AmberMembers} broke_alerts={prefs.BrokeAlerts} paperclip_personas={prefs.PaperclipPersonas} paperclip_unreachable={prefs.PaperclipUnreachable} muse_rows={prefs.MuseRows}");
                 // Still prefs.ok when the write fails: the choice is in force
                 // now, and the phone has nothing better to do with a refusal.
                 if (!_identity.SaveAlerts(c.Phone.PhoneId, prefs))
@@ -744,7 +745,9 @@ namespace Orbweaver
                 }
                 // An online phone has always been sent a roster (presence,
                 // Allow and resync all send one), so its stream is numbered.
-                foreach (var d in update.Deltas.Where(d => !d.Finished && !sentBroke.Contains((c.Phone.PhoneId, d.SessionId))))
+                // CB-521 (frames-v21): a delta for a Muse row goes only to a phone that was sent the row.
+                foreach (var d in update.Deltas.Where(d => !d.Finished && !sentBroke.Contains((c.Phone.PhoneId, d.SessionId))
+                                                           && (c.Alerts.MuseRows || !RelayRoster.IsMuseKey(d.SessionId))))
                     if (SealTo(c, "state", RelayCrypto.Ck(c.CkKey, d.SessionId), c.Stream.Delta(d)!) is { } frame)
                         frames.Add(frame);
             }
@@ -1039,6 +1042,13 @@ namespace Orbweaver
         // Ck("img:" + hash). Online only, as transcript windows are: a picture
         // in flight to a phone that went away is abandoned upstream, and a
         // window that still arrives here for it is dropped rather than queued.
+        // CB-521 (frames-v21): one chat_image window, class chat, ck Ck("cimg:" + hash), online only for the same reason.
+        internal IReadOnlyList<string> SendChatImageWindow(string phoneId, string hash, string plaintext)
+        {
+            if (!Welcomed || !_channels.TryGetValue(phoneId, out var c) || !c.Online) return [];
+            return Collect(SealTo(c, "chat", RelayCrypto.Ck(c.CkKey, MusePictureFrames.CkFor(hash)), Encoding.UTF8.GetBytes(plaintext)));
+        }
+
         internal IReadOnlyList<string> SendImageWindow(string phoneId, string hash, string plaintext)
         {
             if (!Welcomed || !_channels.TryGetValue(phoneId, out var c) || !c.Online) return [];
@@ -1057,7 +1067,7 @@ namespace Orbweaver
         }
 
         private string? RosterFor(Channel c) =>
-            SealTo(c, "state", "", c.Stream.Roster(RelayRoster.ForPhone(_book.Snapshot(), c.Alerts.PaperclipPersonas)));
+            SealTo(c, "state", "", c.Stream.Roster(RelayRoster.ForPhone(_book.Snapshot(), c.Alerts.PaperclipPersonas, c.Alerts.MuseRows)));
 
         // CB-316: a phone coming online (or just paired) gets its roster, then
         // the latest usage frame (frames-v4: "sent on connect, after the

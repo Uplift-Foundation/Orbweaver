@@ -28,7 +28,12 @@ namespace Orbweaver
     // CB-321 adds Id and ImageHash (frames-v5 roster_changes), written after
     // the v2 three so a v4 phone's decoder ignores them. A changed id or hash
     // is a changed record, so SameShape re-sends the whole roster for it.
-    internal sealed record RelayPersona(string Name, string Initials, string? Color, string? Id = null, string? ImageHash = null);
+    //
+    // CB-521 round 2 (frames-v21) adds, after those and in this order, the Muse clips (the hash of the waking and of
+    // the working clip, written as a `clips` object with its keys sorted) and the tint (#rrggbb). Plain fields rather than a
+    // dictionary so the record's value equality, which SameShape leans on, still holds.
+    internal sealed record RelayPersona(string Name, string Initials, string? Color, string? Id = null, string? ImageHash = null,
+        string? ClipWaking = null, string? ClipWorking = null, string? Tint = null);
 
     internal sealed record RelaySession(
         string SessionId,
@@ -40,10 +45,14 @@ namespace Orbweaver
         RelayPersona? Persona,
         string? Broke = null,
         bool Unseen = false,
-        // CB-521 round 2 (names provisional until the architect's contract lands): a Muse scheduled task, which
-        // wears the cron glyph, and a Muse orb whose sign-in is expired or missing, which is drawn dimmed.
-        bool MuseTask = false,
-        bool MuseDim = false)
+        // CB-521 round 2 (frames-v21), written after persona and only as stated: `kind` on a Muse task row ("cron" or
+        // "heartbeat"), `dim` on a Muse orb drawn parked (sign-in expired or never made), `detail` the orb's first hover
+        // line cut to 200 bytes, only on a dim orb (the line that says why it is dim), `clip` ("waking" or "working") only when the clip being played is not the one the
+        // row's state implies. All four are part of the shape, so a change re-sends the roster.
+        string? MuseKind = null,
+        bool MuseDim = false,
+        string? MuseDetail = null,
+        string? MuseClip = null)
     {
         // When this session entered State, as this desktop saw it. Not part of
         // what Project produces — the book stamps it — and not compared when
@@ -54,7 +63,7 @@ namespace Orbweaver
         // part of the shape: a break is a delta (carrying the "broke" push), never a roster.
         internal bool SameShape(RelaySession other) =>
             Cli == other.Cli && Cwd == other.Cwd && ParentSessionId == other.ParentSessionId && Persona == other.Persona
-            && MuseTask == other.MuseTask && MuseDim == other.MuseDim;
+            && MuseKind == other.MuseKind && MuseDim == other.MuseDim && MuseDetail == other.MuseDetail && MuseClip == other.MuseClip;
     }
 
     // From is the state the session left (null when the state did not change):
@@ -137,10 +146,12 @@ namespace Orbweaver
                     TrayController.DisplayName(new TrayController.SessionEntry(s.SessionId, s.Status)),
                     "",
                     MapState(s.Status.State),
-                    museIds.Contains(s.Status.Lead) ? s.Status.Lead : null,
+                    s.Status.Kind != SessionKind.Cron && museIds.Contains(s.Status.Lead) ? s.Status.Lead : null,
                     persona(s.SessionId, s.Status),
-                    MuseTask: s.Status.Kind == SessionKind.Cron,
-                    MuseDim: s.Status.Presence == OrbPresence.Parked)
+                    MuseKind: s.Status.Kind == SessionKind.Cron ? (s.Status.Heartbeat ? "heartbeat" : "cron") : null,
+                    MuseDim: s.Status.Presence == OrbPresence.Parked,
+                    MuseDetail: s.Status.Presence == OrbPresence.Parked ? MuseDetailOf(s.Status.StatusDetail) : null,
+                    MuseClip: MuseClipOf(s.Status))
                 : s.Status.Source == SessionSource.Paperclip
                 ? new RelaySession(
                     s.SessionId,
@@ -164,11 +175,33 @@ namespace Orbweaver
                     persona(s.SessionId, s.Status))).ToList();
         }
 
+        // frames-v21 `detail`: the orb's first hover line, at most 200 UTF-8 bytes cut the way v4 cuts a line.
+        internal const int MuseDetailBytes = 200;
+        internal static string? MuseDetailOf(string? detail) =>
+            string.IsNullOrEmpty(detail) ? null : TranscriptWatch.CutText(detail, MuseDetailBytes).Text;
+
+        // frames-v21 `clip`: written only when the clip the desktop plays is not the one the row's state implies
+        // (generating implies working, anything else idle). waking is the main chat while the VM wakes;
+        // waiting_for_subagents is the working file, played while the main chat is idle and a side chat generates.
+        internal static string? MuseClipOf(SessionStatus status) => status.MuseClipState switch
+        {
+            "waking" => "waking",
+            "working" or "waiting_for_subagents" when status.State != Generating => "working",
+            _ => null,
+        };
+
+        // frames-v21 prefs.muse_rows: a Muse row (and every delta for one) goes only to a phone that said so.
+        internal const string MusePrefix = "muse:";
+        internal static bool IsMuseKey(string sessionId) => sessionId.StartsWith(MusePrefix, StringComparison.Ordinal);
+
         // CB-447 (frames-v18): the roster one phone is sent. A Paperclip row's persona goes only to a phone whose
         // stored prefs say paperclip_personas true; every other phone gets the row exactly as frames-v15 had it, so
         // its roster is byte for byte what it was. The same list comes back when nothing needs stripping.
-        internal static IReadOnlyList<RelaySession> ForPhone(IReadOnlyList<RelaySession> rows, bool paperclipPersonas)
+        internal static IReadOnlyList<RelaySession> ForPhone(IReadOnlyList<RelaySession> rows, bool paperclipPersonas, bool museRows = false)
         {
+            // frames-v21: without muse_rows a phone's roster is byte for byte what it was before Muse was on it.
+            if (!museRows && rows.Any(r => r.Cli == MirrorProtocol.CliMuse))
+                rows = rows.Where(r => r.Cli != MirrorProtocol.CliMuse).ToList();
             if (paperclipPersonas || !rows.Any(r => r.Cli == "paperclip" && r.Persona is not null)) return rows;
             return rows.Select(r => r.Cli == "paperclip" && r.Persona is not null ? r with { Persona = null } : r).ToList();
         }
@@ -230,10 +263,6 @@ namespace Orbweaver
                     w.WriteString("state", s.State);
                     w.WriteNumber("since", Timestamp(s.Since));
                     if (s.ParentSessionId is { } parent) w.WriteString("parent_session_id", parent);
-                    // CB-521 round 2: written only when true, so every non-Muse row is byte for byte what it was.
-                    // Wire names are provisional until the contract names them.
-                    if (s.MuseTask) w.WriteBoolean("muse_task", true);
-                    if (s.MuseDim) w.WriteBoolean("muse_dim", true);
                     if (s.Persona is { } p)
                     {
                         w.WriteStartObject("persona");
@@ -242,8 +271,22 @@ namespace Orbweaver
                         if (p.Color is { } color) w.WriteString("color", color);
                         if (p.Id is { } id) w.WriteString("id", id);
                         if (p.ImageHash is { } hash) w.WriteString("image_hash", hash);
+                        if (p.ClipWaking is not null || p.ClipWorking is not null)
+                        {
+                            w.WriteStartObject("clips");
+                            if (p.ClipWaking is { } waking) w.WriteString("waking", waking);
+                            if (p.ClipWorking is { } working) w.WriteString("working", working);
+                            w.WriteEndObject();
+                        }
+                        if (p.Tint is { } tint) w.WriteString("tint", tint);
                         w.WriteEndObject();
                     }
+                    // CB-521 round 2 (frames-v21): after persona, only as stated, so every other row is byte for byte
+                    // what it was.
+                    if (s.MuseKind is { } kind) w.WriteString("kind", kind);
+                    if (s.MuseDim) w.WriteBoolean("dim", true);
+                    if (s.MuseDetail is { } detail) w.WriteString("detail", detail);
+                    if (s.MuseClip is { } clip) w.WriteString("clip", clip);
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();

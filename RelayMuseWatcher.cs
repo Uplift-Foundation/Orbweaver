@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Orbweaver
+{
+    // CB-521 round 2 (frames-v21): one phone's watch on one Muse row. What it has been sent of the chat and what
+    // it is owed next, over the shared MuseRemoteThread. Numbering is the thread's (while Muse has more to
+    // load, the first held row is 100000, and loading older extends downward from it; reaching the start
+    // renumbers from 0 once). The tail rule is the Paperclip one, a row-by-row compare of role, text and error,
+    // with the picture hash compared too.
+    internal sealed class MuseRelayWatcher
+    {
+        private readonly MuseRemoteThread _thread;
+        private IReadOnlyList<TranscriptWatch.WireLine> _held = Array.Empty<TranscriptWatch.WireLine>();
+        private long _version = -1;
+        private int _base, _epoch;
+        private bool _backfilled;
+        private bool _released;
+        private bool _loading;
+        private readonly object _lock = new();
+
+        internal MuseRelayWatcher(string phoneId, string sessionId, MuseRemoteThread thread)
+        {
+            PhoneId = phoneId;
+            SessionId = sessionId;
+            _thread = thread;
+        }
+
+        internal string PhoneId { get; }
+        internal string SessionId { get; }
+        internal MuseRemoteThread Thread => _thread;
+
+        // `total` for `ok watching`: the number one past the last held line.
+        internal long Total { get { lock (_lock) return _held.Count == 0 ? 0 : _base + _held.Count; } }
+
+        internal (long Total, IReadOnlyList<string> Windows) Start()
+        {
+            lock (_lock)
+            {
+                var snap = _thread.Current();
+                _version = snap.Version;
+                if (snap.Lines.Count == 0) return (0, Array.Empty<string>());
+                Hold(snap);
+                return (Total, Backfill(snap, reset: false));
+            }
+        }
+
+        // Rows are numbered absolutely, so what this watch holds is a range of the thread's: its first held row is
+        // thread index _base, wherever the thread's own base has since moved. A load that prepended older rows (made
+        // by this phone or another) therefore changes nothing here, and only a renumber of the whole chat, or rows
+        // that went missing, is a reset.
+        internal IReadOnlyList<string> Poll()
+        {
+            lock (_lock)
+            {
+                // Another call of this watch is loading older rows: it will say what it sent. Leave the version
+                // unread so the next tick judges the thread afresh.
+                if (_loading) return Array.Empty<string>();
+                var snap = _thread.Current();
+                if (snap.Version == _version) return Array.Empty<string>();
+                _version = snap.Version;
+                if (snap.Lines.Count == 0) return Array.Empty<string>();
+                if (!_backfilled)
+                {
+                    Hold(snap);
+                    return Backfill(snap, reset: false);
+                }
+                var offset = _base - snap.Base;
+                if (snap.Epoch != _epoch || offset < 0 || offset + _held.Count > snap.Lines.Count)
+                {
+                    Hold(snap);
+                    return Backfill(snap, reset: true);
+                }
+                var first = -1;
+                for (var i = 0; i < _held.Count; i++)
+                    if (!Same(_held[i], snap.Lines[offset + i])) { first = i; break; }
+                var from = first >= 0 ? first : offset + _held.Count < snap.Lines.Count ? _held.Count : -1;
+                _held = snap.Lines.Skip(offset).ToList();
+                return from < 0 ? Array.Empty<string>()
+                    : TranscriptWatch.Chunk(SessionId, _base + from, snap.Base + snap.Lines.Count, live: true, Slice(snap.Lines, offset + from, snap.Lines.Count));
+            }
+        }
+
+        // `watch` with `before`: load another page and send the rows older than `before` (at most a page of them) as
+        // one window run ending there, live false. When the load reached the start every row was renumbered, so it is
+        // a reset run from 0 instead. Nothing older, or a `before` at or below the first row: no window.
+        internal async Task<IReadOnlyList<string>> OlderAsync(long before, CancellationToken ct)
+        {
+            lock (_lock) _loading = true;
+            try
+            {
+                var was = _thread.Current();
+                await _thread.LoadOlderAsync(ct).ConfigureAwait(false);
+                var snap = _thread.Current();
+                lock (_lock)
+                {
+                    if (snap.Epoch != was.Epoch)
+                    {
+                        _version = snap.Version;
+                        Hold(snap);
+                        return Backfill(snap, reset: true);
+                    }
+                    var end = (int)Math.Clamp(before - snap.Base, 0, snap.Lines.Count);
+                    if (end <= 0) return Array.Empty<string>();
+                    var from = Math.Max(0, end - MuseRemoteThread.PageSize);
+                    // Nothing more than this watch already holds.
+                    if (snap.Base + from >= _base && _backfilled) return Array.Empty<string>();
+                    var windows = TranscriptWatch.Chunk(SessionId, snap.Base + from, snap.Base + snap.Lines.Count, live: false, Slice(snap.Lines, from, end));
+                    if (!_backfilled || snap.Base + from < _base)
+                    {
+                        _held = snap.Lines.Skip(from).ToList();
+                        _base = snap.Base + from;
+                        _epoch = snap.Epoch;
+                        _backfilled = true;
+                    }
+                    return windows;
+                }
+            }
+            finally
+            {
+                lock (_lock) _loading = false;
+            }
+        }
+
+        internal void Release()
+        {
+            if (_released) return;
+            _released = true;
+            _thread.Release();
+        }
+
+        private void Hold(MuseRemoteThread.Snapshot snap)
+        {
+            _held = snap.Lines;
+            _base = snap.Base;
+            _epoch = snap.Epoch;
+            _backfilled = true;
+        }
+
+        private List<string> Backfill(MuseRemoteThread.Snapshot snap, bool reset)
+        {
+            var from = Math.Max(0, snap.Lines.Count - TranscriptWatch.BackfillLines);
+            return TranscriptWatch.Chunk(SessionId, snap.Base + from, snap.Base + snap.Lines.Count, live: false,
+                Slice(snap.Lines, from, snap.Lines.Count), reset);
+        }
+
+        private static List<TranscriptWatch.WireLine> Slice(IReadOnlyList<TranscriptWatch.WireLine> all, int from, int to) =>
+            all.Skip(from).Take(to - from).ToList();
+
+        internal static bool Same(TranscriptWatch.WireLine a, TranscriptWatch.WireLine b) =>
+            a.Role == b.Role && a.Text == b.Text && a.Error == b.Error && a.Img == b.Img;
+    }
+}

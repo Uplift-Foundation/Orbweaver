@@ -386,7 +386,7 @@ namespace Orbweaver
                     ? PaperclipOrb.TipBody(WithPaperclipNote(status.HoverLines), status.FoldedCount, status.FoldedNames)
                     // CB-521: a Muse orb has no folder; what it says is MuseScan's hover lines
                     // (why it is dimmed, when a task runs next), one per line, or nothing.
-                    : status.Source == SessionSource.Muse
+                    : status.Source == SessionSource.Muse || status.Source == SessionSource.RemoteControl && status.HoverLines.Count > 0
                         ? (status.HoverLines.Count == 0 ? null : string.Join("\n", status.HoverLines))
                         : string.IsNullOrEmpty(status.Cwd) ? null : status.Cwd;
 
@@ -1069,7 +1069,9 @@ namespace Orbweaver
                 source = string.Equals(remoteCli, MirrorProtocol.CliGrok, StringComparison.OrdinalIgnoreCase)
                     ? SessionSource.Grok
                     : string.Equals(remoteCli, MirrorProtocol.CliCodex, StringComparison.OrdinalIgnoreCase)
-                        ? SessionSource.Codex : SessionSource.ClaudeCode;
+                        ? SessionSource.Codex
+                        : string.Equals(remoteCli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase)
+                            ? SessionSource.Muse : SessionSource.ClaudeCode;
             }
             var mark = CliMark.For(source);
             if (mark is null)

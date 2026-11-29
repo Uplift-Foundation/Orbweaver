@@ -33,7 +33,7 @@ namespace Orbweaver
     //    and the link's answer is a certificate somebody pinned with a pairing
     //    code — checked at TLS for a connection we dialled, and at its hello
     //    for one that dialled us, which sends nothing here before then (CB-344).
-    internal sealed class RemoteMirrorServer
+    internal sealed partial class RemoteMirrorServer
     {
         // Everything this needs from the world outside itself.
         internal sealed record Seams(
@@ -190,7 +190,18 @@ namespace Orbweaver
             // harness built before this reads exactly as it did; LiveSeams wires the
             // route-aware reader (tmux, iTerm2, kitty, WezTerm, a Windows console).
             Func<SessionStatus, Task<string?>>? DialogCapture = null,
-            Func<SessionStatus, bool>? DialogCanRead = null);
+            Func<SessionStatus, bool>? DialogCanRead = null,
+
+            // CB-521: this desktop's Muse orbs (main chat, side chats, task crons) as MuseScan
+            // draws them, which are not in LocalSessions: Muse writes no status file. Null means
+            // this server offers none, as every build before this did. The cookie behind them never
+            // leaves this machine; what a peer gets is what this desktop already renders.
+            Func<IReadOnlyList<(string SessionId, SessionStatus Status)>>? MuseSessions = null,
+
+            // CB-521: the one place a Muse chat is served from and its send gate is read.
+            // `muse.send` on a roster entry is this host's SendEnabled and nothing else. Null
+            // (no live host yet, or an older harness) reads as send off.
+            IMuseRemoteHost? MuseHost = null);
 
         // What running a slash line on the far machine came to: one of
         // MirrorProtocol.ViaTyped/ViaControl/ViaRefused, and for a refusal the
@@ -536,7 +547,9 @@ namespace Orbweaver
                 Files: LiveFiles,
                 RunControls: RunControlsLive.Shared,
                 DialogCapture: status => LocalCliChatSession.PickCapture(TerminalFocuser.RouteFor(status))(status),
-                DialogCanRead: status => TerminalFocuser.CanReadPane(status) || ScreenReaders.For(status) is not null);
+                DialogCanRead: status => TerminalFocuser.CanReadPane(status) || ScreenReaders.For(status) is not null,
+                MuseSessions: LiveMuseSessions,
+                MuseHost: MuseHostProvider());
         }
 
         // CB-307: shadow mode, read the way the local panel's gate reads it —
@@ -621,19 +634,23 @@ namespace Orbweaver
                     break;
 
                 case MirrorProtocol.Fetch:
-                    await FetchAsync(fromPeer, frame).ConfigureAwait(false);
+                    if (IsMuseRoute(frame.Text("n"))) await MuseFetchAsync(fromPeer, frame).ConfigureAwait(false);
+                    else await FetchAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
 
                 case MirrorProtocol.Watch:
-                    await WatchAsync(fromPeer, frame).ConfigureAwait(false);
+                    if (IsMuseRoute(frame.Text("n"))) await MuseWatchAsync(fromPeer, frame).ConfigureAwait(false);
+                    else await WatchAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
 
                 case MirrorProtocol.Unwatch:
                     lock (_gate) _watches.Remove(frame.Id);
+                    MuseUnwatch(frame.Id);
                     break;
 
                 case MirrorProtocol.Input:
-                    await InputAsync(fromPeer, frame).ConfigureAwait(false);
+                    if (IsMuseRoute(frame.Text("n"))) await MuseInputAsync(fromPeer, frame).ConfigureAwait(false);
+                    else await InputAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
 
                 case MirrorProtocol.Resend:
@@ -884,6 +901,19 @@ namespace Orbweaver
             // cluster settings to judge.
             entries = WithOpenClawFields(entries, sessions,
                 OpenClawSessions.OwnerIndexSnapshot().AgentWorkspaces.Values.ToList());
+
+            // CB-521: this desktop's Muse orbs, on the complete roster only (as Codex and Grok
+            // are). They come from the Muse scan, not HeadlessSnapshot. Added after the passes
+            // above and below that were written for sessions with status files (quiet duplicates,
+            // team members, team fields), which match by name or route and must not meet a Muse orb.
+            // Only to an asker that said it can draw them (mu=1), so an older Buddy's roster is
+            // byte for byte what it was.
+            if (everything && frame.Get(MirrorProtocol.MuseField) == "1" && _seams.MuseSessions is { } muse)
+            {
+                var museRows = muse().Where(m => m.Status.Source == SessionSource.Muse).ToList();
+                foreach (var (museId, museStatus) in museRows)
+                    entries.Add(MuseEntry(museId, museStatus, museRows.Any(m => m.SessionId == MuseScan.MainKey)));
+            }
 
             // CB-300: a live session the roster never named leaves no trace in
             // the loops above — it is not in `wanted`, so it is never looked up,
@@ -1389,6 +1419,79 @@ namespace Orbweaver
             var id = name[RoutePrefix.Length..];
             var matched = sessions.Where(s => string.Equals(s.SessionId, id, StringComparison.Ordinal)).ToList();
             return matched.Count == 1 ? matched[0] : null;
+        }
+
+        // This desktop's live Muse host. Read when the seams are built; a test swaps it.
+        internal static Func<IMuseRemoteHost?> MuseHostProvider { get; set; } = () => MuseRemoteThreads.Live;
+
+        // This desktop's Muse orbs for a peer: the scan's own rows, nothing when Muse is off.
+        internal static IReadOnlyList<(string SessionId, SessionStatus Status)> LiveMuseSessions() =>
+            OrbweaverSettings.MuseEnabled
+                ? MuseScan.Entries(
+                        MuseSessions.Snapshot(), OrbweaverSettings.MuseSideChats,
+                        OrbweaverSettings.MuseCronMode, DateTime.UtcNow, SessionManager.MuseSignedInProvider())
+                    .Select(e => (e.SessionId, e.Status)).ToList()
+                : Array.Empty<(string, SessionStatus)>();
+
+        // One roster entry for a Muse orb. Dimmed (expired or not signed in) rides the existing
+        // `parked` flag, which a peer already draws dimmed. A side chat names the main orb as its
+        // lead when that orb is in the same roster.
+        internal MirrorProtocol.MirrorRosterEntry MuseEntry(string sessionId, SessionStatus status, bool mainOffered)
+        {
+            var isTask = status.Kind == SessionKind.Cron;
+            // A scheduled task is never sent to, so it never says it can be.
+            var send = !isTask && (_seams.MuseHost?.SendEnabled ?? false);
+            var parked = status.Presence == OrbPresence.Parked;
+            var muse = new MirrorProtocol.PeerMuse(
+                isTask ? (status.Heartbeat ? MirrorProtocol.MuseKindHeartbeat : MirrorProtocol.MuseKindCron)
+                       : MirrorProtocol.MuseKindChat,
+                // Only a dimmed orb says why. A live chat's first line is its last message and a
+                // task's carries a countdown, so either would change the roster's bytes (and its
+                // hash) on every message and every minute.
+                parked ? MuseDetail(status.StatusDetail) : null,
+                send ? true : null,
+                ClipOverride(status),
+                isTask ? null : MuseTint());
+
+            return new(
+                string.IsNullOrWhiteSpace(status.Title) ? "Muse" : status.Title,
+                MirrorProtocol.CliMuse,
+                HasTranscript: false,
+                HasPane: false,
+                Color: string.IsNullOrWhiteSpace(status.Color) ? null : status.Color,
+                Status: status.State,
+                CanDeliver: send,
+                Route: sessionId,
+                Lead: !isTask && sessionId != MuseScan.MainKey && mainOffered ? MuseScan.MainKey : null,
+                Parked: parked ? true : null,
+                Muse: muse);
+        }
+
+        // The orb's first hover line, at most 200 UTF-8 bytes, cut on a character boundary.
+        internal static string? MuseDetail(string? line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return null;
+            if (Encoding.UTF8.GetByteCount(line) <= 200) return line;
+            var cut = line;
+            while (Encoding.UTF8.GetByteCount(cut) > 200) cut = cut[..^1];
+            // Never end on the first half of a surrogate pair.
+            return cut.Length > 0 && char.IsHighSurrogate(cut[^1]) ? cut[..^1] : cut;
+        }
+
+        // Written only when the clip being played is not the one the row's state implies
+        // (generating implies working, anything else implies idle): waking, or idle-with-helpers.
+        internal static string? ClipOverride(SessionStatus status)
+        {
+            var implied = status.State == "generating" ? "working" : "idle";
+            var playing = status.MuseClipState;
+            return string.IsNullOrEmpty(playing) || playing == implied ? null : playing;
+        }
+
+        // The agent's theme colour as #rrggbb, lowercase, or nothing when it is not one.
+        internal static string? MuseTint()
+        {
+            var colour = MuseSessions.Snapshot().Identity?.ThemeColor?.Trim().ToLowerInvariant();
+            return colour is { Length: 7 } && colour[0] == '#' && colour[1..].All(Uri.IsHexDigit) ? colour : null;
         }
 
         internal const string RoutePrefix = "sid:";
@@ -2217,6 +2320,8 @@ namespace Orbweaver
         // run far more often than anything that spends a model turn.
         public async Task TickAsync()
         {
+            await MuseTickAsync().ConfigureAwait(false);
+
             List<Subscription> due;
             var now = Now();
 
@@ -2721,7 +2826,7 @@ namespace Orbweaver
         // RemoteControlSessions to keep draining the relay quickly.
         public bool Busy
         {
-            get { lock (_gate) return _watches.Count > 0; }
+            get { lock (_gate) return _watches.Count > 0 || _museHolds.Count > 0; }
         }
     }
 }
