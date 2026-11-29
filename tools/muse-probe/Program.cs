@@ -25,6 +25,7 @@ using Org.BouncyCastle.Tls.Crypto.Impl.BC;
 //   dotnet run --project tools/muse-probe -- watch [seconds] [sessionId]
 //   dotnet run --project tools/muse-probe -- call <GET|POST> <path> [jsonBody]
 //   dotnet run --project tools/muse-probe -- concurrent
+//   dotnet run --project tools/muse-probe -- clips <outDir>   (read-only: GET /identity and the clip media)
 //
 // Transports: `plain` is HttpClient + ClientWebSocket on the platform's TLS,
 // HTTP/1.1; `plain-h2` the same with HTTP/2 for the HTTPS hops; `bc` is
@@ -105,6 +106,23 @@ switch (command)
             JsonSerializer.SerializeToUtf8Bytes(new { vmAddress = $"wss://{vm}.metaaivm.com/", vmName = vm }), cts.Token)).Body)
             .RootElement.GetProperty("token").GetString()!;
         return await MuseConcurrent.RunAsync(new Uri($"wss://{GatewayHost}/v1/noise?vm_id={vm}&auth_token={Uri.EscapeDataString(hatch)}"));
+    }
+
+    // Downloads the agent's animated clips, read-only, for measuring (CB-521): GET /identity and the raw media
+    // for each state. Never sends a chat message and never wakes the VM.
+    case "clips":
+    {
+        if (args.Length < 2) { Console.Error.WriteLine("clips <outDir>"); return 1; }
+        var plain = Transport("plain");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var access = JsonDocument.Parse((await plain.SendAsync("POST", "https://muse.ai/api/auth/check", Headers(cookies, null), [], cts.Token)).Body)
+            .RootElement.GetProperty("access_token").GetString()!;
+        var vm = JsonDocument.Parse((await plain.SendAsync("GET", "https://muse.ai/api/session", Headers(cookies, null), null, cts.Token)).Body)
+            .RootElement.GetProperty("vm_id").GetString()!;
+        var hatch = JsonDocument.Parse((await plain.SendAsync("POST", "https://muse.ai/api/hatch/token", Headers(cookies, access),
+            JsonSerializer.SerializeToUtf8Bytes(new { vmAddress = $"wss://{vm}.metaaivm.com/", vmName = vm }), cts.Token)).Body)
+            .RootElement.GetProperty("token").GetString()!;
+        return await MuseClipsProbe.RunAsync(new Uri($"wss://{GatewayHost}/v1/noise?vm_id={vm}&auth_token={Uri.EscapeDataString(hatch)}"), args[1]);
     }
 
     case "call":
