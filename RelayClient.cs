@@ -257,7 +257,7 @@ namespace Orbweaver
             line => MirrorLog.Say("relay", line))
         {
             // CB-321: pictures are answered only from a finished bundle.
-            Images = hash => PersonaImageStore.Find(hash, PersonaImageStore.Shared, PersonaImageStore.Accounts),
+            Images = hash => PersonaImageStore.Find(hash, PersonaImageStore.Shared, PersonaImageStore.Accounts, PersonaImageStore.Muse),
             Accounts = new RelayRemote.AccountSeams(RelayAccounts.Choices, OrbweaverSettings.PhoneLaunchProfileFor),
             Summarize = RelayAccounts.Summarize,
             Settle = () => Task.Delay(500),
