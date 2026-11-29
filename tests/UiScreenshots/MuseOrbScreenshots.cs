@@ -42,4 +42,25 @@ public class MuseOrbScreenshots
         }
         finally { foreach (var o in orbs) o.Close(); }
     }
+
+    // The plan asks for the Muse pick to be checked against the existing marks at orb size:
+    // one orb per source, same title and state, so only the badge differs.
+    [AvaloniaFact]
+    public void MuseBadge_AgainstTheOtherMarks()
+    {
+        var sources = new[] { SessionSource.ClaudeCode, SessionSource.Codex, SessionSource.Grok, SessionSource.OpenClaw, SessionSource.Paperclip, SessionSource.Muse };
+        var orbs = sources.Select((src, i) =>
+        {
+            var orb = new OrbWindow("badge:" + src) { Position = new Avalonia.PixelPoint(40 + i * 100, 40) };
+            orb.UpdateFrom(new SessionStatus { Source = src, State = "idle", Title = "Agent", Cwd = "", Presence = OrbPresence.Present });
+            orb.Show();
+            return orb;
+        }).ToList();
+        try
+        {
+            ScreenshotHelper.Flush();
+            ScreenshotHelper.SideBySide(orbs, "muse-badge-vs-others.png");
+        }
+        finally { foreach (var o in orbs) o.Close(); }
+    }
 }
