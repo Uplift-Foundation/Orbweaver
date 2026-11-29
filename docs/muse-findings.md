@@ -315,3 +315,15 @@ Not run at all:
 ### The unit of `next_run_at_utc` and `scheduled_for_utc`
 
 - **Still not measured.** The one read that would settle it, `GET /tasks`, was attempted once on 2026-11-28 with the probe's digit-count output (10 digits means seconds, 13 milliseconds; the value is never printed) and the upgrade was refused with 502, a sleeping VM. No wake was sent. `MuseSessions.FromEpoch` therefore keeps its guess: above 1e11 is milliseconds, anything else seconds.
+
+## Avatar identity and clips (measured 2026-11-28, CB-521 addendum)
+
+Read-only, on the real account, through `tools/muse-probe call GET`. **Confirmed:**
+
+- `GET /identity` answers 200 with `{ok, result:{name, name_set, path, updated_ms, avatar:{image_exists, video_exists, canonical_path, chat_theme_color, image_path, darkmode_image_path, video_variants, aspect_ratio_video_variants, darkmode_video_variants, call_idle_videos, call_portraits, video_call_eligible, assets_revision}}}`. `chat_theme_color` is `#RRGGBB`.
+- Every path is a bare workspace path (`workspace/avatars/...`), fetched with `GET /media/raw/<path>` over the same tunnel as chat media. `peers.avatar` was not needed and was not called.
+- The still (`image_path`) is a **static** 1600x1600 webp of 281 KiB, so a 128 KiB cap would have refused it. Its dark twin is `darkmode_image_path`.
+- `video_variants` and `darkmode_video_variants` map a state (`idle`, `connecting`, `working`, `waking`, `waiting_for_subagents`, `milestone_level_up`, and `making_something` in dark only) to an MP4. The two idle clips measured: H.264 High, yuv420p, 720x720, 24 fps, 5.0 s (479,774 bytes) light and 8.0 s (734,940 bytes) dark. `aspect_ratio_video_variants` are 9:16 dance clips and `call_idle_videos` are 7x12, neither square, so neither is used.
+- A 735 KB clip came over the tunnel in 210 ms.
+
+**Not measured:** the other states' clips (only idle and dark idle were fetched), and what changes `assets_revision` versus `updated_ms`. The app reads `/identity` about once a minute and refetches a file only when its name, a hash of path, revision and `updated_ms`, is new. `identity.subscribe` was not used.
