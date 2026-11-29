@@ -384,6 +384,24 @@ public partial class RelayLinkTests
         Assert.Single(back);                                                            // the roster alone: the resend was not kept for it
     }
 
+    // frames-v19 desktop_rules.log: a request is logged as `interrupt from <phone> ref=<id>` / `refresh_usage from <phone>
+    // ref=<id>`. The handlers no longer write it (it was doubled); this is the line that keeps the link's from vanishing.
+    [Fact]
+    public void The_link_logs_interrupt_and_refresh_usage_requests_by_name_with_the_phone_and_the_ref_and_nothing_more()
+    {
+        var (link, _, phone, notes, _) = Paired();
+        var got = new List<RelayRequest>();
+        link.RequestReceived += (_, _, r) => got.Add(r);
+
+        link.OnFrame(phone.Sealed("action", """{"t":"interrupt","session_id":"0f6c4f2a"}"""));
+        link.OnFrame(phone.Sealed("action", """{"t":"refresh_usage"}"""));
+
+        Assert.Equal([typeof(InterruptRequest), typeof(RefreshUsageRequest)], got.Select(r => r.GetType()).ToArray());
+        Assert.Contains(notes, n => n == $"interrupt from {phone.Id} ref=y");
+        Assert.Contains(notes, n => n == $"refresh_usage from {phone.Id} ref=y");
+        Assert.DoesNotContain(notes, n => n.Contains("0f6c4f2a"));          // never the session id
+    }
+
     [Fact]
     public void A_usage_frame_to_named_phones_before_the_relay_has_welcomed_the_desk_goes_nowhere()
     {
