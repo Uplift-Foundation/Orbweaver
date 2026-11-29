@@ -139,6 +139,57 @@ public class DeskTmuxSocketTests : IDisposable
         Assert.Equal("anchor", Run(tmux, "list-sessions", "-F", "#{session_name}").Out.Trim());
     }
 
+    // CB-521 QA: the attach line run by a real sh with a tmux binary and a working directory
+    // whose names hold a space and an apostrophe. A stand-in tmux records what it was handed, so
+    // the test sees each argument arrive intact and the cd guard land in the right directory.
+    [Fact]
+    public void The_desk_attach_command_survives_spaces_and_apostrophes_in_the_tmux_path_and_cwd()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var bin = Path.Combine(_tmp, "o'b bin");
+        var cwd = Path.Combine(_tmp, "o'b proj dir");
+        Directory.CreateDirectory(bin);
+        Directory.CreateDirectory(cwd);
+        var record = Path.Combine(_tmp, "rec.txt");
+        var fake = Path.Combine(bin, "tmux");
+        File.WriteAllText(fake, "#!/bin/sh\n{ echo \"PWD=$(pwd -P)\"; echo \"TMUX=${TMUX-unset}\"; for a in \"$@\"; do echo \"ARG=$a\"; done; echo --; } >> \"" + record + "\"\n");
+        File.SetUnixFileMode(fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        var line = TerminalScripts.ShellCommandLine(cwd, TerminalScripts.DeskAttachCommand(fake, "%4"));
+        Assert.Equal(0, Run("/bin/sh", "-n", "-c", line).Code);
+        Assert.Equal(0, Run("/bin/sh", "-c", line).Code);
+
+        var calls = File.ReadAllText(record).Split("--\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, calls.Length);
+        var realCwd = new DirectoryInfo(cwd).ResolveLinkTarget(true)?.FullName ?? Path.GetFullPath(cwd);
+        foreach (var call in calls) Assert.Contains("PWD=", call);
+        Assert.Contains("ARG=-L\nARG=orbweaver\nARG=select-window\nARG=-t\nARG=%4", calls[0]);
+        Assert.Contains("ARG=-L\nARG=orbweaver\nARG=attach\nARG=-t\nARG==orbweaver", calls[1]);
+        Assert.Contains("TMUX=unset", calls[1]);
+        Assert.EndsWith(Path.GetFileName(realCwd), calls[1].Split('\n')[0]);
+    }
+
+    // CB-521 QA: a desk socket left behind by a server that died (kill -9, no cleanup) is not
+    // "the desk's session exists"; the has-session probe says no and a fresh start still works.
+    [Fact]
+    public void A_stale_desk_socket_reads_as_no_session_and_a_fresh_start_still_works()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+
+        Assert.Equal(0, Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60")).Code);
+        var pid = Run(tmux, "-L", "orbweaver", "display-message", "-p", "#{pid}").Out.Trim();
+        Assert.True(int.TryParse(pid, out var server), pid);
+        Assert.Equal(0, Run("/bin/kill", "-9", server.ToString()).Code);
+        Thread.Sleep(300);
+
+        Assert.NotEqual(0, Run(tmux, TerminalScripts.TmuxDetachedHasSessionArgs()).Code);
+        var fresh = Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60"));
+        Assert.Equal(0, fresh.Code);
+        Assert.NotNull(DeskTmuxPane.FromTmuxOutput(fresh.Out));
+        Assert.Equal(0, Run(tmux, TerminalScripts.TmuxDetachedHasSessionArgs()).Code);
+    }
+
     private string PaneIds(string tmux, params string[] server) =>
         string.Join(",", Run(tmux, [.. server, "list-panes", "-a", "-F", "#{pane_id}"]).Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
 
