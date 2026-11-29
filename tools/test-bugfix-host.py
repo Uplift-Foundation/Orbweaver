@@ -568,6 +568,9 @@ class FakePC:
         self.plugin_rows = [{"id": "pl1", "pluginKey": warden.ROUTER_PLUGIN_KEY, "status": "ready"}]
         self.enables, self.escalations, self.enable_result = [], [], "ready"
         self.fail_plugins = self.fail_enable = False
+        # CB-509: agents, their runtime state, live processes, clear-error.
+        self.agents_by, self.agent_state, self.procs = {}, {}, {}
+        self.clears, self.fail_clear, self.clear_result = [], False, "idle"
 
     def runs_today(self):
         return self.runs
@@ -626,6 +629,30 @@ class FakePC:
         if self.fail_plugins:
             raise OSError("plugin list unreadable")
         return self.plugin_rows
+
+    def company_agents(self, company):
+        return self.agents_by.get(company, [])
+
+    def agent_runtime_state(self, agent_id):
+        return self.agent_state.get(agent_id, {})
+
+    def agent_processes(self, agent_id):
+        return self.procs.get(agent_id, [])
+
+    def clear_agent_error(self, agent_id):
+        self.clears.append(agent_id)
+        if self.fail_clear:
+            raise urllib.error.HTTPError("u", 500, "Server Error", {}, None)
+        for rows in self.agents_by.values():
+            for a in rows:
+                if a["id"] == agent_id:
+                    a["status"] = self.clear_result
+
+    def get_agent(self, agent_id):
+        for rows in self.agents_by.values():
+            for a in rows:
+                if a["id"] == agent_id:
+                    return a
 
     def enable_plugin(self, plugin_id):
         self.enables.append(plugin_id)
@@ -4695,6 +4722,147 @@ class WorktreeCleanTests(unittest.TestCase):
         self.assertTrue(self.exists(base, "src/App/bin"))
         self.assertTrue(any("worktree clean failed" in l for l in logs))
         self.assertFalse(paused)
+
+
+# ---------------------------------------------------------------- quarantined agents (CB-509)
+
+QUARANTINE_ERR = ("native_session_cleanup_quarantined: prior session cleanup requires "
+                  "operator recovery; the agent id is held")
+
+
+def ticket(i, key, status="blocked", created=3600, assignee="ag1", **over):
+    return I(i, status, None, assignee=assignee, description=f"{key}\n\nbody",
+             createdAt=warden.iso(NOW - created), **over)
+
+
+class QuarantinedAgentTests(unittest.TestCase):
+    CFG = {"company_id": "co"}
+
+    def pc(self, issues=(), err=QUARANTINE_ERR, status="error"):
+        pc = FakePC()
+        pc.all, pc.pool = list(issues), POOL_OK
+        pc.agents_by = {"co": [{"id": "ag1", "name": "Hana", "status": status}]}
+        pc.agent_state = {"ag1": {"lastError": err}}
+        return pc
+
+    def run_tick(self, pc, state=None, now=NOW, cfg=None):
+        return tick(pc=pc, state={} if state is None else state, now=now, cfg=cfg or self.CFG)
+
+    def test_quarantined_agent_is_cleared_read_back_and_its_task_woken(self):
+        pc = self.pc([ticket("t", "Ticket: CB-1")])
+        _, _, logs = self.run_tick(pc)
+        self.assertEqual(pc.clears, ["ag1"])
+        self.assertEqual(pc.statuses, [("t", "todo")])
+        self.assertEqual(pc.comments, [], "a comment would change the task's state")
+        self.assertEqual(len([l for l in logs if "quarantined agent Hana cleared: now idle" in l]), 1)
+
+    def test_error_for_any_other_reason_is_not_cleared(self):
+        pc = self.pc([ticket("t", "Ticket: CB-1")], err="adapter_failed: exit 1")
+        self.run_tick(pc)
+        self.assertEqual((pc.clears, pc.statuses), ([], []))
+
+    def test_agent_not_in_error_is_left_alone(self):
+        pc = self.pc([ticket("t", "Ticket: CB-1")], status="idle")
+        self.run_tick(pc)
+        self.assertEqual((pc.clears, pc.statuses), ([], []))
+
+    def test_live_process_is_logged_and_the_agent_left_alone(self):
+        pc = self.pc([ticket("t", "Ticket: CB-1")])
+        pc.procs = {"ag1": ["123 claude --agent ag1"]}
+        _, _, logs = self.run_tick(pc)
+        self.assertEqual((pc.clears, pc.statuses), ([], []))
+        self.assertTrue([l for l in logs if "has 1 live process(es): not clearing" in l])
+
+    def test_reissued_ticket_cancels_the_stale_task_and_does_not_wake_it(self):
+        pc = self.pc([ticket("old", "Ticket: CB-1", created=7200),
+                      ticket("new", "Ticket: CB-1", status="todo", created=600),
+                      ticket("other", "Ticket: CB-2", created=7200)])
+        self.run_tick(pc)
+        self.assertEqual(sorted(pc.statuses), [("old", "cancelled"), ("other", "todo")])
+
+    def test_a_settled_newer_task_does_not_make_the_old_one_stale(self):
+        pc = self.pc([ticket("old", "Ticket: CB-1", created=7200),
+                      ticket("new", "Ticket: CB-1", status="cancelled", created=600)])
+        self.run_tick(pc)
+        self.assertEqual(pc.statuses, [("old", "todo")])
+
+    def test_triage_company_is_covered_and_a_paused_one_is_not(self):
+        pc = self.pc()
+        pc.agents_by = {"tri": pc.agents_by["co"]}
+        cfg = {"company_id": "co", "triage_company_id": "tri"}
+        self.run_tick(pc, cfg=cfg)
+        self.assertEqual(pc.clears, ["ag1"])
+        pc2 = self.pc()
+        pc2.agents_by, pc2.paused_cos = {"tri": pc2.agents_by["co"]}, {"tri"}
+        self.run_tick(pc2, cfg=cfg)
+        self.assertEqual(pc2.clears, [])
+
+    def test_second_quarantine_within_the_hour_escalates_once(self):
+        pc = self.pc()
+        state = {}
+        self.run_tick(pc, state, now=NOW)
+        self.assertEqual(pc.escalations, [], "the first quarantine is only cleared")
+        for later in (NOW + 600, NOW + 1200):
+            pc.agents_by["co"][0]["status"] = "error"
+            self.run_tick(pc, state, now=later)
+        self.assertEqual(len(pc.escalations), 1)
+        self.assertIn("again within an hour", pc.escalations[0][0])
+
+    def test_quarantine_after_an_hour_is_not_a_repeat(self):
+        pc = self.pc()
+        state = {}
+        self.run_tick(pc, state, now=NOW)
+        pc.agents_by["co"][0]["status"] = "error"
+        self.run_tick(pc, state, now=NOW + 3700)
+        self.assertEqual((len(pc.clears), pc.escalations), (2, []))
+
+    def test_three_failed_clears_escalate_once(self):
+        pc = self.pc()
+        pc.clear_result = "error"
+        state = {}
+        for n in range(4):
+            self.run_tick(pc, state, now=NOW + n * 300)
+        self.assertEqual(len(pc.clears), 4)
+        self.assertEqual(len(pc.escalations), 1)
+        self.assertIn("3 cycles in a row", pc.escalations[0][0])
+
+    def test_a_clear_that_raises_is_logged_counted_and_does_not_stop_the_cycle(self):
+        pc = self.pc([ticket("t", "Ticket: CB-1")])
+        pc.fail_clear = True
+        state = {}
+        _, paused, logs = self.run_tick(pc, state)
+        self.assertFalse(paused)
+        self.assertEqual((pc.statuses, state["quarantine"]["ag1"]["failures"]), ([], 1))
+        self.assertTrue([l for l in logs if "quarantine clear failed for Hana" in l])
+
+    def test_unreadable_agent_list_is_one_log_line(self):
+        pc = self.pc()
+        pc.company_agents = lambda co: (_ for _ in ()).throw(OSError("down"))
+        _, paused, logs = self.run_tick(pc)
+        self.assertFalse(paused)
+        self.assertEqual(len([l for l in logs if "quarantine check failed for company co" in l]), 1)
+
+    def test_a_failed_wake_is_logged(self):
+        pc = self.pc([ticket("t", "Ticket: CB-1")])
+        pc.fail_writes = True
+        _, _, logs = self.run_tick(pc)
+        self.assertEqual(pc.clears, ["ag1"])
+        self.assertTrue([l for l in logs if "quarantine wake failed for company co" in l])
+
+    def test_a_failed_escalation_is_logged(self):
+        pc = self.pc()
+        pc.clear_result = "error"
+        pc.escalate = lambda line, source: (_ for _ in ()).throw(OSError("no"))
+        state = {}
+        for n in range(3):
+            _, _, logs = self.run_tick(pc, state, now=NOW + n * 300)
+        self.assertTrue([l for l in logs if "quarantine escalation failed" in l])
+
+    def test_a_paused_main_company_is_not_touched(self):
+        pc = self.pc()
+        pc.paused = True
+        self.run_tick(pc)
+        self.assertEqual(pc.clears, [])
 
 
 if __name__ == "__main__":
