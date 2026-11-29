@@ -21,6 +21,10 @@ namespace Orbweaver
         // (the phone is offline or the link is down), which ends the transfer.
         bool ImageWindow(string phoneId, string hash, string plaintext);
 
+        // CB-521 (frames-v21): one chat_image window, class chat, ck Ck("cimg:" + hash). A default so a sender that
+        // predates it (a test's) simply produces nothing.
+        bool ChatImageWindow(string phoneId, string hash, string plaintext) => false;
+
         // CB-404: a frames-v13 run state frame to a phone watching the session.
         void Run(string phoneId, string sessionId, string plaintext);
     }
@@ -98,6 +102,10 @@ namespace Orbweaver
             // with nothing in it, and input is untypeable.
             internal IMuseRemoteHost? Muse { get; init; }
 
+            // CB-521 (frames-v21): the picture offered under a hash a Muse line named. Null answers every chat_image
+            // unknown_image.
+            internal Func<string, MusePictureOffer.Offered?>? ChatImages { get; init; }
+
             // CB-505 (frames-v19): what an `interrupt` presses through, and what a `refresh_usage` makes due.
             // Null means this desk does neither: an interrupt is untypeable, a refresh unavailable.
             internal InterruptSeams? Interrupt { get; init; }
@@ -142,7 +150,7 @@ namespace Orbweaver
         // CB-321: one picture per phone at a time, later requests queued, and a
         // generation per phone that going offline bumps, so a transfer in
         // flight notices it was abandoned at its next window.
-        private readonly Dictionary<string, Queue<PersonaImageRequest>> _imageQueues = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Queue<RelayRequest>> _imageQueues = new(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _imageGeneration = new(StringComparer.Ordinal);
 
         internal RelayRemote(Seams seams, IRemoteSender send, NonceWindow nonces)
@@ -414,6 +422,8 @@ namespace Orbweaver
             // Off the event pump: chunking a picture is milliseconds, but the
             // pump is the one place CB-322 says must never wait on a picture.
             PersonaImageRequest p => Task.Run(() => ImageAsync(phoneId, p)),
+            // CB-521: a chat picture goes the same way, queued behind any picture already going to this phone.
+            ChatImageRequest c => Task.Run(() => ImageAsync(phoneId, c)),
             // CB-339: a folder listing, built off the pump with its own clock on the read.
             ListDirRequest d => ListDirAsync(phoneId, d),
             // CB-434: a past-sessions page, off the pump: it reads transcript heads.
@@ -894,9 +904,15 @@ namespace Orbweaver
         // A hash this desktop does not hold is refused at once; one it does is
         // queued behind any picture already going to this phone, and the first
         // request to find the phone idle carries the queue.
-        private async Task ImageAsync(string phoneId, PersonaImageRequest r)
+        private static string HashOf(RelayRequest r) => r is ChatImageRequest c ? c.Hash : ((PersonaImageRequest)r).Hash;
+
+        private bool Offered(RelayRequest r) => r is ChatImageRequest c
+            ? _seams.ChatImages?.Invoke(c.Hash) is not null
+            : _seams.Images(HashOf(r)) is not null;
+
+        private async Task ImageAsync(string phoneId, RelayRequest r)
         {
-            if (_seams.Images(r.Hash) is null)
+            if (!Offered(r))
             {
                 UnknownImage(phoneId, r);
                 return;
@@ -908,10 +924,10 @@ namespace Orbweaver
                     queue.Enqueue(r);
                     return;
                 }
-                _imageQueues[phoneId] = new Queue<PersonaImageRequest>();
+                _imageQueues[phoneId] = new Queue<RelayRequest>();
             }
 
-            for (PersonaImageRequest? next = r; next is not null;)
+            for (RelayRequest? next = r; next is not null;)
             {
                 await SendImageAsync(phoneId, next).ConfigureAwait(false);
                 lock (_gate)
@@ -926,9 +942,9 @@ namespace Orbweaver
             }
         }
 
-        private void UnknownImage(string phoneId, PersonaImageRequest r)
+        private void UnknownImage(string phoneId, RelayRequest r)
         {
-            _seams.Log($"unknown_image {PersonaFrames.Short(r.Hash)}");
+            _seams.Log($"unknown_image {PersonaFrames.Short(HashOf(r))}");
             _send.Reply(phoneId, null, RelayReplies.Err(r.Ref, RelayReplies.UnknownImage));
         }
 
@@ -936,30 +952,44 @@ namespace Orbweaver
         // queued request can outlive the bundle's place in the bounded store.
         // Stops when the phone went offline (its generation moved) or the link
         // produced nothing for a window.
-        private async Task SendImageAsync(string phoneId, PersonaImageRequest r)
+        private async Task SendImageAsync(string phoneId, RelayRequest r)
         {
-            if (_seams.Images(r.Hash) is not { } bundle)
+            var hash = HashOf(r);
+            var chat = r is ChatImageRequest;
+            IReadOnlyList<(string Json, int From, int Count)> windows;
+            int frames;
+            if (chat)
             {
-                UnknownImage(phoneId, r);
-                return;
+                if (_seams.ChatImages?.Invoke(hash) is not { } picture) { UnknownImage(phoneId, r); return; }
+                var js = MusePictureFrames.Windows(hash, picture.Mime, picture.Bytes);
+                windows = js.Select((j, i) => (j, i, 1)).ToList();
+                frames = js.Count;
             }
+            else
+            {
+                if (_seams.Images(hash) is not { } bundle) { UnknownImage(phoneId, r); return; }
+                windows = bundle.Windows.Select(w => (w.Json, w.From, w.Count)).ToList();
+                frames = bundle.Frames.Count;
+            }
+            var kind = chat ? "chat_image" : "persona_image";
             int generation;
             lock (_gate) generation = _imageGeneration.GetValueOrDefault(phoneId);
-            foreach (var window in bundle.Windows)
+            foreach (var window in windows)
             {
                 if (window.From > 0) await _seams.Delay(ImageWindowEvery).ConfigureAwait(false);
                 lock (_gate)
                     if (_imageGeneration.GetValueOrDefault(phoneId) != generation)
                     {
-                        _seams.Log($"persona_image {PersonaFrames.Short(r.Hash)} abandoned at frame {window.From}: phone offline");
+                        _seams.Log($"{kind} {PersonaFrames.Short(hash)} abandoned at frame {window.From}: phone offline");
                         return;
                     }
-                if (!_send.ImageWindow(phoneId, r.Hash, window.Json))
+                var sent = chat ? _send.ChatImageWindow(phoneId, hash, window.Json) : _send.ImageWindow(phoneId, hash, window.Json);
+                if (!sent)
                 {
-                    _seams.Log($"persona_image {PersonaFrames.Short(r.Hash)} abandoned at frame {window.From}: not sent");
+                    _seams.Log($"{kind} {PersonaFrames.Short(hash)} abandoned at frame {window.From}: not sent");
                     return;
                 }
-                _seams.Log($"persona_image {PersonaFrames.Short(r.Hash)} frames {window.From}..{window.From + window.Count - 1}/{bundle.Frames.Count}");
+                _seams.Log($"{kind} {PersonaFrames.Short(hash)} frames {window.From}..{window.From + window.Count - 1}/{frames}");
             }
         }
 

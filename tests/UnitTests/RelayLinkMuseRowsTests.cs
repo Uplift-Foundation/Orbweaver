@@ -62,3 +62,23 @@ public partial class RelayLinkTests
             System.Text.Encoding.UTF8.GetString(new RelayPhoneStream().Roster(gated)));
     }
 }
+
+public partial class RelayLinkTests
+{
+    [Fact]
+    public void Chat_picture_windows_seal_to_the_asking_phone_as_chat_under_the_cimg_ck()
+    {
+        var (link, _, phone, _, _) = Paired();
+        var hash = new string('a', 64);
+        var window = link.SendChatImageWindow(phone.Id, hash, """{"t":"chat_image"}""").Single();
+        Assert.Equal(("chat", RelayCrypto.Ck(RelayCrypto.CoalesceKey(phone.Base()), "cimg:" + hash)),
+            (J(window).GetProperty("class").GetString(), CkOf(window)));
+        Assert.Equal("chat_image", phone.OpenFromDesktop(window).GetProperty("t").GetString());
+
+        Assert.Empty(link.SendChatImageWindow("ph_nobody", hash, "{}"));
+        link.OnFrame(Presence(phone.Id, false));
+        Assert.Empty(link.SendChatImageWindow(phone.Id, hash, "{}"));      // offline: dropped, never queued
+        link.Disconnected();
+        Assert.Empty(link.SendChatImageWindow(phone.Id, hash, "{}"));      // not welcomed
+    }
+}

@@ -58,8 +58,21 @@ namespace Orbweaver
                 on => { Action h = on; MuseSessions.Changed += h; return new Unsubscribe(() => MuseSessions.Changed -= h); },
                 () => DateTime.UtcNow,
                 (t, ct) => Task.Delay(t, ct),
-                (_, _) => Task.FromResult<string?>(null),
+                LivePictureAsync,
                 MuseChatSession.SendConfirmWithin));
+
+        // The hash of the picture a message carries, once it has been fetched into the media cache and re-encoded
+        // for the wire (MusePictureOffer). Null when there is no gateway, the fetch failed or it cannot be offered.
+        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
+        private static async Task<string?> LivePictureAsync(MuseMessage m, CancellationToken ct)
+        {
+            if (SessionManager.MuseGatewayProvider() is not { } gw || m.Resources.FirstOrDefault(MuseHistory.IsImage) is not { } r) return null;
+            if (await MuseMedia.DownloadAsync(gw, r, SessionManager.MuseMediaDir, ct).ConfigureAwait(false) is not { } file) return null;
+            byte[] bytes;
+            try { bytes = await System.IO.File.ReadAllBytesAsync(file, ct).ConfigureAwait(false); }
+            catch (System.IO.IOException) { return null; }
+            return MusePictureOffer.Shared.Add(bytes)?.Hash;
+        }
 
         private sealed class Unsubscribe(Action end) : IDisposable { public void Dispose() => end(); }
 

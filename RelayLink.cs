@@ -1042,6 +1042,13 @@ namespace Orbweaver
         // Ck("img:" + hash). Online only, as transcript windows are: a picture
         // in flight to a phone that went away is abandoned upstream, and a
         // window that still arrives here for it is dropped rather than queued.
+        // CB-521 (frames-v21): one chat_image window, class chat, ck Ck("cimg:" + hash), online only for the same reason.
+        internal IReadOnlyList<string> SendChatImageWindow(string phoneId, string hash, string plaintext)
+        {
+            if (!Welcomed || !_channels.TryGetValue(phoneId, out var c) || !c.Online) return [];
+            return Collect(SealTo(c, "chat", RelayCrypto.Ck(c.CkKey, MusePictureFrames.CkFor(hash)), Encoding.UTF8.GetBytes(plaintext)));
+        }
+
         internal IReadOnlyList<string> SendImageWindow(string phoneId, string hash, string plaintext)
         {
             if (!Welcomed || !_channels.TryGetValue(phoneId, out var c) || !c.Online) return [];

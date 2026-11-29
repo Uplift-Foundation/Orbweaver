@@ -160,7 +160,7 @@ namespace Orbweaver
 
     internal static class RelayRequests
     {
-        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage"];
+        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "chat_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage"];
 
         // Null when the plaintext is not a v4 request at all (an answer, or a
         // type this desktop does not know) — those keep their existing paths.
@@ -189,6 +189,11 @@ namespace Orbweaver
                 case "persona_image":
                     return PersonaFrames.IsHash(Str(f, "hash"))
                         ? new PersonaImageRequest(reference, Str(f, "hash")!)
+                        : new BadFrameRequest(reference, null);
+                // CB-521 (frames-v21): the same rule for a chat picture's hash.
+                case "chat_image":
+                    return PersonaFrames.IsHash(Str(f, "hash"))
+                        ? new ChatImageRequest(reference, Str(f, "hash")!)
                         : new BadFrameRequest(reference, null);
                 // CB-339: `path` a string within the cap and free of control characters, `hidden`
                 // absent or a boolean (false is read as absent, though no sender writes it).
