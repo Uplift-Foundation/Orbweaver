@@ -612,6 +612,59 @@ public class MuseOverPeerLinkTests
         Assert.Contains(printed, l => l.StartsWith("older ") && l.Contains("renumbers=1") && l.Contains("reached_start=yes") && l.Contains("oldest_index=0"));
     }
 
+    // One picture asked for twice while the first ask is out (a Replace and the page that carries the same row) is
+    // one request. The first is held on the near side until both asks are in, so the order is forced.
+    [Fact]
+    public async Task OnePictureAskedForTwiceWhileTheFirstAskIsOutIsOneMediaRequest()
+    {
+        var link = new Link(2, withPicture: true) { PictureBytes = Encoding.UTF8.GetBytes("pretend jpeg bytes") };
+        await link.OpenAsync();
+        var id = link.Windows.Single().Turns.First(t => t.Picture is not null).Picture!;
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        link.BeforeServe = f => f.Type == MirrorProtocol.Media ? held.Task : Task.CompletedTask;
+        int Medias() { lock (link.ToServer) return link.ToServer.Count(f => f.Type == MirrorProtocol.Media); }
+
+        var first = link.Client.FetchMuseMediaAsync(Chat, id);
+        await MuseWorld.WaitAsync(() => Medias() == 1);   // the first ask is out and held
+        var second = link.Client.FetchMuseMediaAsync(Chat, id);
+        held.SetResult();
+
+        Assert.Equal(link.PictureBytes, await first);
+        Assert.Equal(link.PictureBytes, await second);
+        Assert.Equal(1, Medias());
+        Assert.Equal(link.PictureBytes, await link.Client.FetchMuseMediaAsync(Chat, id));   // and later asks come from the cache
+        Assert.Equal(1, Medias());
+    }
+
+    // A FETCH for an older page waits on the far gateway while the same peer's UNWATCH is served. The hold the watch
+    // and the fetch share goes with the UNWATCH, and the FETCH finishing afterwards takes nothing back: the thread
+    // ends with no holder and makes no further read, however long the clock runs on.
+    [Fact]
+    public async Task AnUnwatchServedWhileAnOlderFetchIsHeldEndsTheThreadAndTheFetchTakesNothingBack()
+    {
+        var link = new Link(120);
+        await link.OpenAsync();
+        Assert.Equal(1, link.Host.Count);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = 0;
+        link.Muse.Override = new HeldGateway(link.Muse.Gw!, gate.Task, () => Interlocked.Increment(ref entered));
+
+        var older = link.Client.LoadOlderAsync(Chat);          // the FETCH is at the far gateway, held
+        await MuseWorld.WaitAsync(() => Volatile.Read(ref entered) > 0);
+        await link.Client.CloseAsync(Chat);                    // the UNWATCH is served meanwhile
+        Assert.Equal(0, link.Host.Count);                      // the thread went with the last hold
+
+        gate.SetResult();
+        await older;
+        var reads = link.Muse.Convo.Reads;
+        link.Muse.Clock.Tick(TimeSpan.FromSeconds(120));       // far longer than any safety interval
+        link.Muse.Clock.Tick(TimeSpan.FromSeconds(120));
+        await Task.Yield();
+
+        Assert.Equal(0, link.Host.Count);                      // finishing the fetch did not take a hold back
+        Assert.Equal(reads, link.Muse.Convo.Reads);            // and nothing reads on behalf of nobody
+    }
+
     [Fact]
     public async Task TheProbeSaysWhenARouteIsNotAMuseEntry()
     {

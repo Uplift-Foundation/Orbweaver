@@ -541,30 +541,52 @@ namespace Orbweaver
 
         // CB-521: the picture a far Muse turn carries, by its id, asked of the machine serving that chat. Kept
         // in the same bounded cache as persona pictures, and only when the bytes are the ones the id names.
-        public async Task<byte[]?> FetchMuseMediaAsync(string name, string id)
+        public Task<byte[]?> FetchMuseMediaAsync(string name, string id)
         {
+            Task<byte[]?> fetch;
             lock (_gate)
             {
-                if (_pictures.Get(id) is { } held) return held;
+                if (_pictures.Get(id) is { } held) return Task.FromResult<byte[]?>(held);
+                // The same picture asked for twice while the first ask is still out (a row's picture announced
+                // again, or a page that carries a picture a Replace already named) is one request, not two.
+                if (_mediaInFlight.TryGetValue(id, out var running)) return running;
+                fetch = _mediaInFlight[id] = FetchMuseMediaCoreAsync(name, id);
             }
 
-            var relay = RelayFor(name);
-            if (relay is null) return null;
+            return fetch;
+        }
 
-            var reply = await RequestAsync(
-                relay, MirrorProtocol.Media,
-                new Dictionary<string, string> { [MirrorProtocol.AvatarIdField] = id },
-                payload: null, TimeSpan.FromSeconds(60))
-                .ConfigureAwait(false);
+        private readonly Dictionary<string, Task<byte[]?>> _mediaInFlight = new(StringComparer.Ordinal);
 
-            if (!reply.Ok || !MirrorProtocol.AvatarMatches(id, reply.Payload))
+        private async Task<byte[]?> FetchMuseMediaCoreAsync(string name, string id)
+        {
+            try
             {
-                MirrorLog.Say("media-missed", $"n={name} id={id} ok={reply.Ok}");
-                return null;
-            }
+                // Off the caller's lock and thread, so the in-flight entry is in place before the request goes out.
+                await Task.Yield();
 
-            lock (_gate) _pictures.Add(id, reply.Payload!);
-            return reply.Payload;
+                var relay = RelayFor(name);
+                if (relay is null) return null;
+
+                var reply = await RequestAsync(
+                    relay, MirrorProtocol.Media,
+                    new Dictionary<string, string> { [MirrorProtocol.AvatarIdField] = id },
+                    payload: null, TimeSpan.FromSeconds(60))
+                    .ConfigureAwait(false);
+
+                if (!reply.Ok || !MirrorProtocol.AvatarMatches(id, reply.Payload))
+                {
+                    MirrorLog.Say("media-missed", $"n={name} id={id} ok={reply.Ok}");
+                    return null;
+                }
+
+                lock (_gate) _pictures.Add(id, reply.Payload!);
+                return reply.Payload;
+            }
+            finally
+            {
+                lock (_gate) _mediaInFlight.Remove(id);
+            }
         }
 
         // One clip bundle, by the id the roster named it with. Kept only when the bytes are the ones the id

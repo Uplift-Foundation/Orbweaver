@@ -742,7 +742,7 @@ namespace Orbweaver
                     _museLater.Add((from + i, id));
                     continue;
                 }
-                Observe(FetchPictureAsync(_museTurns[(int)at], id));
+                if (_museTurns[(int)at].ImageBytes is null) Observe(FetchPictureAsync(_museTurns[(int)at], id));
             }
         }
 
@@ -756,7 +756,7 @@ namespace Orbweaver
             {
                 var at = _museLater[i].Index - _museFrom;
                 if (at < 0 || at >= _museTurns.Count) continue;   // still older than what is held; kept for a later page
-                Observe(FetchPictureAsync(_museTurns[(int)at], _museLater[i].Id));
+                if (_museTurns[(int)at].ImageBytes is null) Observe(FetchPictureAsync(_museTurns[(int)at], _museLater[i].Id));
                 _museLater.RemoveAt(i);
             }
         }
