@@ -914,7 +914,10 @@ namespace Orbweaver
                     // which steps over it rather than reading it forever — see
                     // RemoteMirrorServer.ReadWindow.
                     var aligned = Num(reply.Fields, "wfrom", from);
-                    feed.BacklogFrom = aligned >= to ? 0 : aligned;
+                    // A Muse far side that says there is more beyond an empty answer has not reached the start: keep asking
+                    // from the same place rather than conclude, from a page with nothing in it, that there is nothing older.
+                    var moreBeyond = IsMuseRoute(name) && reply.Fields.TryGetValue("more", out var moreField) && moreField == "1";
+                    feed.BacklogFrom = aligned >= to ? (moreBeyond ? to : 0) : aligned;
                 }
             }
 

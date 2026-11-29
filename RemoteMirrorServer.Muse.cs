@@ -140,7 +140,12 @@ namespace Orbweaver
             var snap = hold.Thread.Current();
 
             var renumbered = false;
-            if (!tail && frame.Num("from", 0) < snap.Base)
+            var asked = frame.Num("from", 0);
+            var askedTo = frame.Num("to", 0);
+            // The thread holds rows below what the asker has when its base is under the asker's `to`: those are served as they
+            // are, and Muse is asked for another page only when there is none, as the relay does. Loading on every ask
+            // would also make another holder's earlier load cost this peer a read for nothing.
+            if (!tail && (askedTo <= 0 || askedTo <= snap.Base))
             {
                 // Below the held range: load one more page of older rows, then answer what is in range.
                 await hold.Thread.LoadOlderAsync(CancellationToken.None).ConfigureAwait(false);
@@ -166,10 +171,10 @@ namespace Orbweaver
             }
             else
             {
-                var asked = frame.Num("from", 0);
-                var upTo = frame.Num("to", 0);
-                from = Math.Max(snap.Base, asked);
+                var upTo = askedTo;
                 to = Math.Min(snap.Base + snap.Lines.Count, upTo <= 0 ? to : upTo);
+                // One page ending at `to`, not everything the thread holds below it.
+                from = Math.Max(Math.Max(snap.Base, asked), to - MuseRemoteThread.PageSize);
                 if (to < from) to = from;
                 var held = to > from ? snap.Lines.Skip((int)(from - snap.Base)).Take((int)(to - from)).ToList() : new List<TranscriptWatch.WireLine>();
 
@@ -194,6 +199,10 @@ namespace Orbweaver
                 ["flen"] = (snap.Base + snap.Lines.Count).ToString(),
                 ["gen"] = hold.Gen.ToString()
             };
+            // A page that came back with no rows is not the start of the chat: the load may have failed, or read only events that
+            // are not messages. The far thread knows whether there is more below; the near side must not conclude "start" from an
+            // empty answer, which is all its own arithmetic can see.
+            if (!tail && to <= from && snap.HasMore) fields["more"] = "1";
 
             await SendTransferAsync(fromPeer, frame.Id, MirrorProtocol.EncodeTurns(TurnsOf(lines)), fields, sub: null)
                 .ConfigureAwait(false);

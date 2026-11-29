@@ -15,6 +15,7 @@ public class MuseOverPeerLinkTests
     private sealed class Link
     {
         public readonly MuseWorld Muse;
+        public readonly MuseRemoteThreads Host;
         public readonly RemoteMirrorServer Server;
         public readonly RemoteMirrorClient Client;
         public readonly List<MirrorProtocol.MirrorFrame> ToServer = new();
@@ -41,7 +42,7 @@ public class MuseOverPeerLinkTests
                 Muse.Convo.Extra = ",\"resources\":[{\"kind\":\"image\",\"label\":\"cat\",\"mime_type\":\"image/png\",\"uri\":\"sandbox://workspace/a.png\"}]";
                 for (var i = 0; i < events; i++) Muse.Convo.Say(i % 2 == 0 ? "message.user" : "message.assistant", "m" + i);
             }
-            var host = new MuseRemoteThreads(() => true, () => Muse.Reply, _ => new MuseRemoteThread.Seams(
+            var host = Host = new MuseRemoteThreads(() => true, () => Muse.Reply, _ => new MuseRemoteThread.Seams(
                 () => Muse.Gw, () => Muse.Reply, () => "0123456789abcdef", () => Muse.Signal,
                 on => { Muse.Changed = on; return new Off(Muse); }, () => Muse.Clock.Now, Muse.Clock.Delay,
                 async (_, _) => { await PictureGate.Task; return withPicture ? PictureHash : null; }, TimeSpan.FromSeconds(30)),
@@ -113,6 +114,59 @@ public class MuseOverPeerLinkTests
         Assert.Equal("m0", link.Windows[1].Turns[0].Text);
         Assert.Equal(120, link.Windows[1].Turns.Select(t => t.Text).Distinct().Count());
         Assert.False(link.Client.HasMore(Chat));
+    }
+
+    // QA's near-side runs against the real desk: older paging stopped at random (six pages, then two). A load that gets nothing
+    // (a read that failed, a page of events that are not messages) comes back as an empty answer, and the near side read an empty
+    // answer as "there is no more", which ended the person's scrollback with the chat still going on below.
+    [Fact]
+    public async Task AnOlderLoadThatGetsNothingIsNotTheStartOfTheChat()
+    {
+        var link = new Link(400);
+        await link.OpenAsync();
+        Assert.True(link.Client.HasMore(Chat));
+
+        link.Muse.Convo.Fail = true;                                  // the far thread's read of the next page fails
+        var failed = await link.Client.LoadOlderAsync(Chat);
+        Assert.True(failed is null || failed.Count == 0);
+        Assert.True(link.Client.HasMore(Chat));                       // not "the start": the offset it asks from is unchanged
+        Assert.Equal(100000, link.Client.BacklogOf(Chat));
+
+        link.Muse.Convo.Fail = false;
+        var page = await link.Client.LoadOlderAsync(Chat);            // and the next ask finds the rows
+        Assert.Equal(50, page!.Count);
+        Assert.Equal(99950, link.Client.BacklogOf(Chat));
+        Assert.True(link.Client.HasMore(Chat));
+    }
+
+    // Rows another holder of the far thread already loaded are served as they are, a page at a time, without asking Muse
+    // again; Muse is asked only when nothing is held below what the near side has.
+    [Fact]
+    public async Task RowsTheFarThreadAlreadyHoldsAreServedAPageAtATimeWithoutAnotherRead()
+    {
+        var link = new Link(400);
+        await link.OpenAsync();
+        var other = link.Host.Acquire(Chat)!;                          // another holder (a phone, say) pages the shared thread
+        await other.LoadOlderAsync(default);
+        await other.LoadOlderAsync(default);                           // its base is now 99900, the near side's is 100000
+        var reads = link.Muse.Convo.Reads;
+
+        var first = await link.Client.LoadOlderAsync(Chat);
+        Assert.Equal(50, first!.Count);                                // a page ending where the near side has rows, not all 100
+        Assert.Equal(99950, link.Client.BacklogOf(Chat));
+        var second = await link.Client.LoadOlderAsync(Chat);
+        Assert.Equal(50, second!.Count);
+        Assert.Equal(99900, link.Client.BacklogOf(Chat));
+        Assert.Equal(reads, link.Muse.Convo.Reads);                    // both came from rows already held
+
+        var third = await link.Client.LoadOlderAsync(Chat);            // nothing held below now: one read, one page
+        Assert.Equal(50, third!.Count);
+        Assert.True(link.Muse.Convo.Reads > reads);
+        Assert.Equal(99850, link.Client.BacklogOf(Chat));
+        // Every row, once and in order, across the three pages and the window.
+        var texts = third.Concat(second).Concat(first).Select(t => t.Text).ToList();
+        Assert.Equal(texts.Count, texts.Distinct().Count());
+        other.Release();
     }
 
     [Fact]
