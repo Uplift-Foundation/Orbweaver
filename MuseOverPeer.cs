@@ -42,28 +42,5 @@ namespace Orbweaver
             if (!string.IsNullOrWhiteSpace(muse.LastSummary)) lines.Add(muse.LastSummary!);
             return lines;
         }
-
-        // The detail line a peer is sent for an orb (2.13). A chat: its first hover line, which is the
-        // last message's snippet, or the fixed sentence when it is dimmed. A task: the cadence words
-        // when it has them. Never a line that moves with the clock, and at most 200 bytes.
-        internal static string? DetailFor(SessionStatus status, MuseTask? task) =>
-            CutUtf8(status.Kind == SessionKind.Cron
-                ? (string.IsNullOrEmpty(task?.CadenceKind) ? null : MuseScan.CadenceWords(task!.CadenceKind))
-                : status.StatusDetail, 200);
-
-        internal static MuseTask? TaskFor(string sessionId, MuseSnapshot snapshot) =>
-            sessionId.StartsWith(MuseScan.TaskKeyPrefix, StringComparison.Ordinal)
-                ? snapshot.Tasks.FirstOrDefault(t => t.Id == sessionId[MuseScan.TaskKeyPrefix.Length..])
-                : null;
-
-        // At most `max` UTF-8 bytes, cut on a character and never between the halves of a surrogate pair.
-        internal static string? CutUtf8(string? line, int max)
-        {
-            if (string.IsNullOrWhiteSpace(line)) return null;
-            if (System.Text.Encoding.UTF8.GetByteCount(line) <= max) return line;
-            var cut = line;
-            while (System.Text.Encoding.UTF8.GetByteCount(cut) > max) cut = cut[..^1];
-            return cut.Length > 0 && char.IsHighSurrogate(cut[^1]) ? cut[..^1] : cut;
-        }
     }
 }

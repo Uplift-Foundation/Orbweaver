@@ -1444,26 +1444,26 @@ namespace Orbweaver
             var send = !isTask && (_seams.MuseHost?.SendEnabled ?? false);
             var parked = status.Presence == OrbPresence.Parked;
             var snapshot = MuseSessions.Snapshot();
-            var task = isTask ? MuseOverPeer.TaskFor(sessionId, snapshot) : null;
 
             // The agent's picture and animated clips. A chat wears them (a side chat is the same agent);
             // a task carries none, as on the desktop.
             var art = isTask ? (Persona: null, Clips: null)
                 : MusePeerArt.Offer(snapshot.Identity, snapshot.Identity?.Name ?? status.Title, PeerMuseMedia.Shared);
+
+            // The words and numbers the scan already holds on the status, cut by the same functions the
+            // relay uses, so a phone and a near Buddy are sent the same ones (2.13, 2.14). Nothing here moves
+            // with the clock: a minute passing changes no roster byte.
             var muse = new MirrorProtocol.PeerMuse(
                 isTask ? (status.Heartbeat ? MirrorProtocol.MuseKindHeartbeat : MirrorProtocol.MuseKindCron)
                        : MirrorProtocol.MuseKindChat,
-                // The live snippet for a chat, the cadence words for a task, the fixed sentence for a
-                // dimmed orb: nothing here moves with the clock, so the roster's hash only changes when
-                // something real did.
-                MuseOverPeer.DetailFor(status, task),
+                MuseScan.DetailOf(status),
                 send ? true : null,
                 ClipOverride(status),
                 isTask ? null : MuseTint(),
-                task?.NextRunUtc is { } next ? new DateTimeOffset(DateTime.SpecifyKind(next, DateTimeKind.Utc)).ToUnixTimeSeconds() : null,
-                task?.LastRunUtc is { } last ? new DateTimeOffset(DateTime.SpecifyKind(last, DateTimeKind.Utc)).ToUnixTimeSeconds() : null,
-                MuseOverPeer.CutUtf8(task?.LastRunStatus, 40),
-                MuseOverPeer.CutUtf8(task?.LastRunSummary, 200),
+                MuseScan.Seconds(status.MuseNextRun),
+                MuseScan.Seconds(status.MuseLastRun),
+                MuseScan.LastStatusOf(status),
+                MuseScan.LastSummaryOf(status),
                 art.Clips);
 
             return new(

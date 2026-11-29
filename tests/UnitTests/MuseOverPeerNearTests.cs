@@ -64,29 +64,6 @@ public class MuseOverPeerNearTests
         Assert.Empty(MuseOverPeer.HoverLines(new MirrorProtocol.PeerMuse("cron"), Now));
 
     [Fact]
-    public void TheDetailForAChatIsItsSnippetAndForATaskTheCadenceWordsNeverACountdown()
-    {
-        var chat = new SessionStatus { Source = SessionSource.Muse, StatusDetail = "hello there" };
-        Assert.Equal("hello there", MuseOverPeer.DetailFor(chat, null));
-
-        var taskStatus = new SessionStatus { Source = SessionSource.Muse, Kind = SessionKind.Cron, StatusDetail = "next run in 3 min" };
-        var task = new MuseTask("t1", "Digest", true, false, "cron", Now, "completed", "did it", Now);
-        Assert.Equal("on a schedule", MuseOverPeer.DetailFor(taskStatus, task));
-        Assert.Null(MuseOverPeer.DetailFor(taskStatus, task with { CadenceKind = "" }));
-        Assert.Null(MuseOverPeer.DetailFor(taskStatus, null));
-    }
-
-    [Fact]
-    public void ATaskIsFoundInTheSnapshotByItsKeyAndAChatKeyFindsNone()
-    {
-        var task = new MuseTask("t1", "Digest", true, false, "cron", null, null, null, null);
-        var snapshot = MuseSnapshot.Empty with { Tasks = new[] { task } };
-        Assert.Equal(task, MuseOverPeer.TaskFor(MuseScan.TaskKeyFor("t1"), snapshot));
-        Assert.Null(MuseOverPeer.TaskFor(MuseScan.TaskKeyFor("t2"), snapshot));
-        Assert.Null(MuseOverPeer.TaskFor(MuseScan.MainKey, snapshot));
-    }
-
-    [Fact]
     public void TheRosterCarriesTheMuseMemberToTheRemoteRow()
     {
         var muse = new MirrorProtocol.PeerMuse("cron", null, null, "waking");

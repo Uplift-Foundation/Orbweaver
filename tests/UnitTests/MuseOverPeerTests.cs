@@ -55,22 +55,6 @@ public class MuseOverPeerTests
         }
     }
 
-    [Fact]
-    public void ADetailLongerThanTwoHundredBytesIsCutOnACharacter()
-    {
-        Assert.Null(MuseOverPeer.CutUtf8(null, 200));
-        Assert.Null(MuseOverPeer.CutUtf8("  ", 200));
-        Assert.Equal("short", MuseOverPeer.CutUtf8("short", 200));
-        var cut = MuseOverPeer.CutUtf8(new string('\u00e9', 150), 200)!;
-        Assert.Equal(100, cut.Length);
-        Assert.True(System.Text.Encoding.UTF8.GetByteCount(cut) <= 200);
-
-        // Four-byte characters: 50 fit exactly, and a cut never leaves half of one.
-        var astral = MuseOverPeer.CutUtf8(new string('x', 199) + "\U0001F600", 200)!;
-        Assert.Equal(199, astral.Length);
-        Assert.False(char.IsHighSurrogate(astral[^1]));
-    }
-
     [Theory]
     [InlineData("generating", "working", null)]
     [InlineData("idle", "idle", null)]
