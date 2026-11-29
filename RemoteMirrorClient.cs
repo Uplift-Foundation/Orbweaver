@@ -532,7 +532,31 @@ namespace Orbweaver
                 filled.Add(entry with { Persona = persona with { Avatar = bytes } });
             }
 
+            // CB-521: a Muse agent's animated clips, each a bundle of still frames fetched once by id.
+            foreach (var clipId in filled.SelectMany(e => e.Muse?.Clips?.Values ?? Enumerable.Empty<string>()).Distinct())
+                if (!PeerMuseClips.Has(clipId) && !await FetchMediaAsync(peer, clipId).ConfigureAwait(false)) all = false;
+
             return (filled, all);
+        }
+
+        // One clip bundle, by the id the roster named it with. Kept only when the bytes are the ones the id
+        // names, so a corrupt or substituted bundle is never shown.
+        private async Task<bool> FetchMediaAsync(string peer, string id)
+        {
+            var reply = await RequestAsync(
+                peer, MirrorProtocol.Media,
+                new Dictionary<string, string> { [MirrorProtocol.AvatarIdField] = id },
+                payload: null, TimeSpan.FromSeconds(60))
+                .ConfigureAwait(false);
+
+            if (!reply.Ok || !MirrorProtocol.AvatarMatches(id, reply.Payload))
+            {
+                MirrorLog.Say("media-missed", $"from={peer} id={id} ok={reply.Ok}");
+                return false;
+            }
+
+            PeerMuseClips.Add(id, reply.Payload!);
+            return true;
         }
 
         private async Task<byte[]?> FetchPictureAsync(string peer, string id)

@@ -252,6 +252,11 @@ namespace Orbweaver
         [JsonIgnore]
         public bool Heartbeat { get; set; }
 
+        // CB-521: another desktop's Muse orb, as that desktop described it (kind, clip, the ids of its
+        // animated clips). [JsonIgnore]: derived from the peer roster, never a status file's.
+        [JsonIgnore]
+        internal MirrorProtocol.PeerMuse? PeerMuse { get; set; }
+
         // CB-270: whether the gateway lists this session with no chat surface
         // behind it. [JsonIgnore] for the same reason Heartbeat is — derived
         // during the scan, and ResetSessionToIdle rewrites a status file from
@@ -3059,6 +3064,7 @@ namespace Orbweaver
 
                         Kind = MuseOverPeer.KindFor(remote.Muse),
                         Heartbeat = remote.Muse?.Kind == MirrorProtocol.MuseKindHeartbeat,
+                        PeerMuse = remote.Muse,
                         HoverLines = MuseOverPeer.HoverLines(remote.Muse, DateTime.UtcNow),
 
                         // CB-307: the host's own verdict that nobody has spoken

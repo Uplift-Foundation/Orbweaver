@@ -1,0 +1,219 @@
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using Avalonia.Media.Imaging;
+
+namespace Orbweaver
+{
+    // CB-521 round 2: a Muse agent's picture and animated clips over the peer link. The far desktop decoded
+    // the clip from video to frames already; what crosses is a bundle of still images (PNG) in one JSON
+    // document, never the video and never a decoder's input. The near side builds its frame list from the
+    // bundle, so no video decoder runs on another machine's bytes.
+    //
+    //   {"w":72,"h":72,"frames":[{"ms":83,"data":"<base64 PNG>"}, ...]}
+    //
+    // The far side offers each picture and bundle under an id (hash:length, the AvatarIdOf form) from this
+    // bounded store; the near side asks for an id with AVATAR (the still) or MEDIA (a bundle) and is
+    // answered only for an id that was offered.
+    internal sealed class PeerMuseMedia
+    {
+        internal const int Capacity = 32;
+        internal static PeerMuseMedia Shared { get; } = new();
+
+        private readonly object _gate = new();
+        private readonly Dictionary<string, byte[]> _byId = new(StringComparer.Ordinal);
+        private readonly Queue<string> _order = new();
+
+        internal string Offer(byte[] bytes)
+        {
+            var id = MirrorProtocol.AvatarIdOf(bytes);
+            lock (_gate)
+            {
+                if (_byId.TryAdd(id, bytes))
+                {
+                    _order.Enqueue(id);
+                    while (_order.Count > Capacity) _byId.Remove(_order.Dequeue());
+                }
+            }
+
+            return id;
+        }
+
+        internal byte[]? ById(string? id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            lock (_gate) return _byId.GetValueOrDefault(id);
+        }
+    }
+
+    internal static class MusePeerArt
+    {
+        internal const string Still = "still";
+        internal static readonly string[] ClipStates = { "idle", "working", "waking" };
+
+        // The far desktop's picture for a state: "still" is the agent's picture, the others its clips.
+        // Replaced by tests, which have no Muse gateway to download a clip from.
+        internal static Func<MuseIdentity?, string, OpenClawAvatars.Avatar?> Source { get; set; } = (identity, state) =>
+            identity is null ? null
+            : state == Still ? MuseAvatars.For(identity.ImageFile, identity.DarkImageFile)
+            : identity.Clips is { } clips && !MotionPolicy.ReduceMotion ? MuseAvatars.Clips.Get(clips, state, MuseAvatars.IsDark()) : null;
+
+        // What one Avatar encodes to, kept for as long as the Avatar is, so a roster built every ten seconds
+        // does not re-encode forty-eight frames each time.
+        private sealed record Encoded(byte[]? Still, byte[]? Bundle);
+        private static readonly ConditionalWeakTable<OpenClawAvatars.Avatar, Encoded> Cache = new();
+
+        // The persona and clips an entry carries: the agent's first frame as a PNG (the still, offered
+        // under an id AVATAR serves), and an id per animated clip that fits a bundle (MEDIA serves).
+        internal static (MirrorProtocol.PeerPersona? Persona, SortedDictionary<string, string>? Clips) Offer(
+            MuseIdentity? identity, string name, PeerMuseMedia store)
+        {
+            if (identity is null) return (null, null);
+
+            string? stillId = null;
+            if (Source(identity, Still) is { } still && EncodedOf(still).Still is { } png) stillId = store.Offer(png);
+
+            var clips = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var state in ClipStates)
+                if (Source(identity, state) is { IsAnimated: true } clip && EncodedOf(clip).Bundle is { } bundle)
+                    clips[state] = store.Offer(bundle);
+
+            var persona = stillId is null && string.IsNullOrWhiteSpace(name) ? null
+                : new MirrorProtocol.PeerPersona(Name: string.IsNullOrWhiteSpace(name) ? null : name, AvatarId: stillId);
+            return (persona, clips.Count == 0 ? null : clips);
+        }
+
+        private static Encoded EncodedOf(OpenClawAvatars.Avatar avatar) =>
+            Cache.GetValue(avatar, a => new Encoded(StillPng(a), BundleOf(a)));
+
+        // The first frame as a PNG, or null when it cannot be encoded.
+        internal static byte[]? StillPng(OpenClawAvatars.Avatar avatar)
+        {
+            try { return PngOf(avatar.Frames[0]); }
+            catch { return null; }
+        }
+
+        private static byte[] PngOf(Bitmap frame)
+        {
+            using var stream = new MemoryStream();
+            frame.Save(stream);
+            return stream.ToArray();
+        }
+
+        // The whole clip as one document, or null when it has no frames, a frame that will not encode, or
+        // does not fit the 2 MiB a bundle is allowed.
+        internal static byte[]? BundleOf(OpenClawAvatars.Avatar avatar)
+        {
+            try
+            {
+                if (avatar.Frames.Count is 0 or > PersonaFrames.MaxFrames) return null;
+                var first = avatar.Frames[0];
+                var frames = avatar.Frames.Select((frame, i) => new BundleFrame(
+                    PersonaFrames.SentMs(avatar.DelaysMs[i], avatar.Frames.Count), Convert.ToBase64String(PngOf(frame)))).ToList();
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(new Bundle(first.PixelSize.Width, first.PixelSize.Height, frames));
+                return bytes.Length > PersonaFrames.MaxImageBytes ? null : bytes;
+            }
+            catch { return null; }
+        }
+
+        private sealed record BundleFrame(
+            [property: System.Text.Json.Serialization.JsonPropertyName("ms")] int Ms,
+            [property: System.Text.Json.Serialization.JsonPropertyName("data")] string Data);
+
+        private sealed record Bundle(
+            [property: System.Text.Json.Serialization.JsonPropertyName("w")] int W,
+            [property: System.Text.Json.Serialization.JsonPropertyName("h")] int H,
+            [property: System.Text.Json.Serialization.JsonPropertyName("frames")] List<BundleFrame> Frames);
+
+        // The near side's half: a bundle back to frames and delays, or null for anything that is not one.
+        // Bounded as the relay bounds a persona picture (sides 16 to 256, at most 120 frames, each frame
+        // at most 32 KiB), because these are another machine's bytes.
+        internal static OpenClawAvatars.Avatar? Decode(byte[] bundle)
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<Bundle>(bundle);
+                if (parsed is null || !PersonaFrames.SideAllowed(parsed.W, parsed.H)
+                    || parsed.Frames is not { Count: > 0 and <= PersonaFrames.MaxFrames }) return null;
+
+                var frames = new List<Bitmap>();
+                var delays = new List<int>();
+                foreach (var frame in parsed.Frames)
+                {
+                    var png = Convert.FromBase64String(frame.Data);
+                    if (!PersonaFrames.FrameAllowed(png.Length)) return null;
+                    frames.Add(new Bitmap(new MemoryStream(png)));
+                    delays.Add(frame.Ms > 0 ? frame.Ms : 100);
+                }
+
+                return new OpenClawAvatars.Avatar(frames, delays);
+            }
+            catch { return null; }
+        }
+    }
+
+    // The near side's decoded clips, by bundle id, so a bundle is decoded once however many scans ask.
+    internal static class PeerMuseClips
+    {
+        internal const int Capacity = 24;
+        private static readonly object Gate = new();
+        private static readonly Dictionary<string, byte[]> Bytes = new(StringComparer.Ordinal);
+        private static readonly Dictionary<string, OpenClawAvatars.Avatar?> Decoded = new(StringComparer.Ordinal);
+        private static readonly Queue<string> Order = new();
+
+        internal static void Add(string id, byte[] bundle)
+        {
+            lock (Gate)
+            {
+                if (!Bytes.TryAdd(id, bundle)) return;
+                Order.Enqueue(id);
+                while (Order.Count > Capacity)
+                {
+                    var old = Order.Dequeue();
+                    Bytes.Remove(old);
+                    Decoded.Remove(old);
+                }
+            }
+        }
+
+        internal static bool Has(string id) { lock (Gate) return Bytes.ContainsKey(id); }
+
+        internal static void ClearForTests() { lock (Gate) { Bytes.Clear(); Decoded.Clear(); Order.Clear(); } }
+
+        // The animated picture for a far orb: the clip its far desktop is playing when it names one (waking
+        // or waiting_for_subagents, the second being the working clip), else working while it generates,
+        // else idle. A clip not held yet, or one that will not decode, falls back to idle, then to null (the
+        // still the persona carries).
+        internal static OpenClawAvatars.Avatar? For(MirrorProtocol.PeerMuse? muse, string state)
+        {
+            if (muse?.Clips is not { Count: > 0 } clips) return null;
+            foreach (var want in Wanted(muse, state))
+                if (clips.TryGetValue(want, out var id) && Avatar(id) is { } avatar) return avatar;
+            return null;
+        }
+
+        internal static IEnumerable<string> Wanted(MirrorProtocol.PeerMuse muse, string state)
+        {
+            var playing = muse.Clip == "waiting_for_subagents" ? "working"
+                : !string.IsNullOrEmpty(muse.Clip) ? muse.Clip
+                : state == "generating" ? "working" : "idle";
+            yield return playing;
+            if (playing != "idle") yield return "idle";
+        }
+
+        private static OpenClawAvatars.Avatar? Avatar(string id)
+        {
+            byte[]? bytes;
+            lock (Gate)
+            {
+                if (Decoded.TryGetValue(id, out var done)) return done;
+                bytes = Bytes.GetValueOrDefault(id);
+            }
+
+            if (bytes is null) return null;
+            var avatar = MusePeerArt.Decode(bytes);
+            lock (Gate) Decoded[id] = avatar;
+            return avatar;
+        }
+    }
+}

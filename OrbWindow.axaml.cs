@@ -1451,6 +1451,10 @@ namespace Orbweaver
             // letters, which is what it did before any of this.
             if (status.Source == SessionSource.RemoteControl)
             {
+                // CB-521: another desktop's Muse agent plays the clip its desktop is playing, once the
+                // bundle has arrived; until then, and when it does not fit, it wears the still.
+                if (PeerMuseClips.For(status.PeerMuse, status.State) is { } clip) return clip;
+
                 var persona = PeerPersonas.For(SessionId);
                 return persona?.Avatar is null
                     ? null
