@@ -244,4 +244,48 @@ public class RelayV4FileTests : IDisposable
         Assert.Equal(0, code);
         Assert.Equal("--model it's a model --parent-session-id $HOME", output.Trim());
     }
+
+    // CB-518: the line is run by a real zsh with a scratch ZDOTDIR and HOME (never the real
+    // ~/.zshrc). A directory added to PATH only in .zshrc must reach the started process, a
+    // directory added nowhere must not, and an .zshrc that prints must neither break the launch
+    // nor feed its text to the command.
+    private string EnvPathUnderZsh(string zshrc, string shell = "/bin/zsh")
+    {
+        var home = Path.Combine(_dir, "zhome-" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, ".zshrc"), zshrc);
+        var line = NewChatCommand.LaunchLine(shell, "/usr/bin/env", []);
+        var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(line);
+        psi.Environment["ZDOTDIR"] = home;
+        psi.Environment["HOME"] = home;
+        using var p = Process.Start(psi)!;
+        p.StandardInput.Close();
+        p.StandardError.ReadToEndAsync();
+        var output = p.StandardOutput.ReadToEnd();
+        p.WaitForExit(10_000);
+        Assert.Equal(0, p.ExitCode);
+        return output;
+    }
+
+    [Fact]
+    public void A_path_added_only_in_zshrc_reaches_the_launched_process_and_an_unadded_one_does_not()
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/bin/zsh")) return;
+        var output = EnvPathUnderZsh("export PATH=\"/cb518-marker/bin:$PATH\"\n");
+        Assert.Contains("PATH=/cb518-marker/bin:", output);
+        Assert.DoesNotContain("cb518-absent", output);
+    }
+
+    [Fact]
+    public void A_zshrc_that_prints_does_not_break_the_launch_or_reach_the_command()
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/bin/zsh")) return;
+        var output = EnvPathUnderZsh("echo cb518-noise\nexport PATH=\"/cb518-marker/bin:$PATH\"\n");
+        Assert.Contains("PATH=/cb518-marker/bin:", output);
+        // The text is the shell's own output, written before the command starts; the command
+        // (env) received no input and its environment does not carry it.
+        Assert.DoesNotContain(output.Split('\n'), l => l.StartsWith("PATH=") && l.Contains("cb518-noise"));
+    }
 }

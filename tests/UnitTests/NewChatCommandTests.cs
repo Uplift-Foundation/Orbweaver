@@ -373,5 +373,16 @@ namespace Orbweaver.Tests
 
             Assert.Equal(new[] { "/k", "claude.exe" }, start!.ArgumentList);
         }
+
+        // CB-518: zsh and bash read their rc files (-i); any other shell keeps today's line.
+        [Theory]
+        [InlineData("/bin/zsh", " -lic ")]
+        [InlineData("/opt/homebrew/bin/bash", " -lic ")]
+        [InlineData("/usr/local/bin/fish", " -lc ")]
+        [InlineData("/bin/sh", " -lc ")]
+        public void OnlyZshAndBashAreStartedInteractive(string shell, string flags)
+        {
+            Assert.Contains(flags, NewChatCommand.LaunchLine(shell, "/bin/claude", []));
+        }
     }
 }

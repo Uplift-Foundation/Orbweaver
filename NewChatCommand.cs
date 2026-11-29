@@ -185,7 +185,19 @@ namespace Orbweaver
                 ? "env " + NewChatAccountHome.For(a.Cli).EnvVar + "=" + TerminalScripts.ShellQuote(a.ConfigDir) + " " + TerminalScripts.ShellQuote(binaryPath)
                 : TerminalScripts.ShellQuote(binaryPath);
             var inner = "exec " + head + string.Concat(args.Select(w => " " + TerminalScripts.ShellQuote(w)));
-            return TerminalScripts.ShellQuote(shell) + " -lc " + TerminalScripts.ShellQuote(inner);
+            return TerminalScripts.ShellQuote(shell) + (ReadsRcFile(shell) ? " -lic " : " -lc ") + TerminalScripts.ShellQuote(inner);
+        }
+
+        // CB-518: a terminal's shell is interactive, so it reads .zshrc / .bashrc, where
+        // many people put tools on PATH (the Grok CLI, say). `-lc` is a login shell that
+        // is not interactive and never reads them, so a phone's session lacked those tools.
+        // `-lic` reads them. Only zsh and bash: any other shell (fish, sh) keeps `-lc`.
+        // An rc file's own output goes to the pane, not to the command, which `exec`
+        // starts after the file has been read.
+        internal static bool ReadsRcFile(string shell)
+        {
+            var name = shell.Substring(shell.LastIndexOf('/') + 1);
+            return name is "zsh" or "bash";
         }
 
         // CB-316: a phone's launch on Windows, in a console window conhost
