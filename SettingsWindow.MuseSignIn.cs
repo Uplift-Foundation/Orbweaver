@@ -80,15 +80,13 @@ namespace Orbweaver
             return b;
         }
 
-        internal Control[] MuseSignInRows()
+        // `withSummary` false leaves out the first row, the "Signed in until..." note: the
+        // Muse group's own status line says the same with the link state.
+        internal Control[] MuseSignInRows(bool withSummary = true)
         {
             var c = MuseSignIn();
-            // The first row is the summary line. MuseRows() leaves it out, because its own
-            // status line says the same with the link state, so it relies on this order.
-            var rows = new List<Control>
-            {
-                NoteRow(Note(MuseSignInSummary(c.Store.Load()))),
-            };
+            var rows = new List<Control>();
+            if (withSummary) rows.Add(NoteRow(Note(MuseSignInSummary(c.Store.Load()))));
 
             var contact = new TextBox { Text = _museContact, Watermark = "you@example.com or phone", Width = 240, IsEnabled = !c.Busy };
             AutomationProperties.SetName(contact, MuseContactName);

@@ -186,4 +186,24 @@ public class MuseOrbTests : IDisposable
         }
         finally { OrbweaverSettings.MuseReplyEnabled = was; }
     }
+
+    [AvaloniaFact]
+    public void Sign_out_and_switching_off_drop_the_cached_panels_so_the_next_open_is_fresh()
+    {
+        OrbweaverSettings.MuseEnabled = true;
+        SessionManager.MuseSignedInProvider = () => true;
+        MuseSessions.SetSnapshotForTests(Snapshot());
+        var m = Manager();
+        m.ScanAndUpdate();
+        var first = m.RemoteChatFor("muse:main");
+        m.ClearMuseChats();                                   // what Sign out calls
+        Assert.NotSame(first, m.RemoteChatFor("muse:main"));
+
+        var second = m.RemoteChatFor("muse:main");
+        OrbweaverSettings.MuseEnabled = false;
+        m.ScanAndUpdate();                                    // off: the scan itself clears them
+        OrbweaverSettings.MuseEnabled = true;
+        m.ScanAndUpdate();
+        Assert.NotSame(second, m.RemoteChatFor("muse:main"));
+    }
 }

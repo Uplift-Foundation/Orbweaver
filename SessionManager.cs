@@ -3131,6 +3131,7 @@ namespace Orbweaver
             // poll loop's snapshot. The loop publishes an empty one while museEnabled is
             // off; the check here is the same gate said twice so a stale snapshot can
             // never draw an orb for a feature that has been switched off.
+            if (!OrbweaverSettings.MuseEnabled && _museChats.Count > 0) ClearMuseChats();
             if (OrbweaverSettings.MuseEnabled)
                 found.AddRange(MuseScan.Entries(
                     MuseSessions.Snapshot(), OrbweaverSettings.MuseSideChats,
@@ -4138,10 +4139,23 @@ namespace Orbweaver
 
         // Whether the sign-in store holds a sign-in, which is what tells "Not signed in"
         // from "expired". A seam so a test does not read the real store.
-        internal static Func<bool> MuseSignedInProvider { get; set; } = () => MuseStoreFactory().Load() != null;
+        internal static Func<bool> MuseSignedInProvider { get; set; } = () => MuseStoreFactory().HasSignIn();
 
         // The sign-in store, for Settings and the scan; a seam for the UI suite.
         internal static Func<IMuseCookieStore> MuseStoreFactory { get; set; } = () => MuseCookieStore.Default();
+
+        // Sign out, or museEnabled going off: the cached panels hold the history of an
+        // account that is no longer connected, so they are closed and dropped. Opening an
+        // orb again, after signing back in, builds a fresh one.
+        internal void ClearMuseChats()
+        {
+            foreach (var (id, chat) in _museChats.ToList())
+            {
+                chat.Cancel();
+                ChatPanel.HideFor(id);
+            }
+            _museChats.Clear();
+        }
 
         // museReplyEnabled flipped: every open Muse panel re-reads whether it is read-only.
         internal void MuseReplySettingChanged()

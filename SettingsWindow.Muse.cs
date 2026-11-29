@@ -83,10 +83,9 @@ namespace Orbweaver
                 if (amber) _museStatus.Foreground = new SolidColorBrush(Color.Parse("#E0A030"));
                 rows.Add(NoteRow(_museStatus));
 
-                // B's rows start with their own "Signed in until..." note, which says in
-                // a second place what the status line above already says with the link
-                // state and the days left; the first row is left out for that reason.
-                rows.AddRange(MuseSignInRows().Skip(1));
+                // Without B's own "Signed in until..." note: the status line above says it,
+                // with the link state and the days left.
+                rows.AddRange(MuseSignInRows(withSummary: false));
 
                 rows.Add(Row("Allow replying from Orbweaver", Switch(OrbweaverSettings.MuseReplyEnabled, OnMuseReplyToggled),
                     "Off, the chat panel only shows your conversation. On, you can send a message to your Muse from it, "
@@ -111,6 +110,7 @@ namespace Orbweaver
         internal void OnMuseToggled(bool enabled)
         {
             OrbweaverSettings.MuseEnabled = enabled;
+            if (!enabled) SessionManager.Instance?.ClearMuseChats();
             // Off means no loop at all, so switching on has to start one; Restart also
             // stops a running loop when this is the switch going off.
             _ = MuseSessions.Restart();
@@ -142,6 +142,7 @@ namespace Orbweaver
         internal void OnMuseSignOut()
         {
             try { SessionManager.MuseStoreFactory().Clear(); } catch (Exception) { /* nothing stored to clear */ }
+            SessionManager.Instance?.ClearMuseChats();
             MuseSessions.PollNow();
             SessionManager.Instance?.RequestScan();
             Rebuild();
