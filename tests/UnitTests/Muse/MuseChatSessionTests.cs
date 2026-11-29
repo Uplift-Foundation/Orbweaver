@@ -203,12 +203,13 @@ public class MuseChatSessionTests : IDisposable
         public bool Sent;
         public bool StreamFails;
         public bool BaselineFails;
-        public ScriptedMuseGateway Gateway => new(r =>
+        public ScriptedMuseGateway Gateway => new(Answer);
+        public MuseReply Answer(MuseRequest r)
         {
             if (r.Path.StartsWith("/chat/stream")) { if (StreamFails) return Failed(); Sent = true; return Ok("{}"); }
             if (BaselineFails && !Sent) return Failed();
             return Ok(History(false, [.. Initial, .. (Sent ? AfterSend : [])]));
-        });
+        }
     }
 
     [Fact]
@@ -254,7 +255,7 @@ public class MuseChatSessionTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_a_reply_the_wait_ends_at_the_timeout_and_a_new_event_extends_it()
+    public async Task Without_a_reply_the_wait_ends_at_the_timeout_and_an_early_event_never_shortens_it()
     {
         var polls = 0;
         var sent = false;
@@ -270,8 +271,9 @@ public class MuseChatSessionTests : IDisposable
         var s = Session(gw);
         await s.SendAsync("ping");
         await s.Waiting!;
-        // 120 s of 2 s polls = 60, and the push at poll 10 moved the deadline 20 s out of poll 10
-        Assert.Equal(10 + 10, polls);
+        // 120 s of 2 s polls = 60. The push at poll 10 would move the deadline to 20 s + 20 s,
+        // which is earlier than the one already set, so it must not shorten the wait.
+        Assert.Equal(60, polls);
         Assert.Equal(RemoteChatState.Connected, s.State);
     }
 
@@ -427,5 +429,116 @@ public class MuseChatSessionTests : IDisposable
         Assert.All(gw.Requests, r => Assert.DoesNotContain("session_id", r.Path));
         var body = JsonDocument.Parse(gw.Requests.Single(r => r.Path == "/chat/stream").Body!).RootElement;
         Assert.False(body.TryGetProperty("session_id", out _));
+    }
+
+    // ---- the send path's failure modes (a double send acts on the user's account) ----
+
+    private static string Record(string shape) => shape switch
+    {
+        "top" => "{\"message_id\":\"sent-1\"}",
+        "payload" => "{\"event\":\"x\",\"payload\":{\"message_id\":\"sent-1\"}}",
+        "result" => "{\"result\":{\"message_id\":\"sent-1\"}}",
+        _ => "{\"nothing\":true}",
+    };
+
+    private Script WithSentEcho(string text) => new()
+    {
+        AfterSend = [Ev("message.user", 3, "sent-1", text), Ev("message.assistant", 4, "a2", "pong")],
+    };
+
+    [Theory]
+    [InlineData("top")]
+    [InlineData("payload")]
+    [InlineData("result")]
+    public async Task The_sent_message_id_is_read_from_any_shape_and_its_echo_is_matched_by_id(string shape)
+    {
+        // Same text as an older message would be ambiguous: the echo must go by id, so the
+        // user's text shows once even though another user message already says it.
+        var script = new Script { Initial = [Ev("message.user", 1, "old", "ping")], AfterSend = WithSentEcho("ping").AfterSend };
+        var inner = script;
+        var gw = new ScriptedMuseGateway(inner.Answer, (r, ct) => { inner.Answer(r); return ScriptedMuseGateway.One(Record(shape)); });
+        var s = Session(gw);
+        var added = new List<string>();
+        s.TurnAdded += t => added.Add(t.Text);
+        Assert.Equal(ChatSendOutcome.Sent, await s.SendAsync("ping"));
+        await s.Waiting!;
+        Assert.Equal(["ping", "pong"], added);
+    }
+
+    [Fact]
+    public async Task A_record_with_no_id_falls_back_to_matching_the_echo_by_text_once()
+    {
+        var script = WithSentEcho("ping");
+        var inner = script;
+        var gw = new ScriptedMuseGateway(inner.Answer, (r, ct) => { inner.Answer(r); return ScriptedMuseGateway.One(Record("none")); });
+        var s = Session(gw);
+        var added = new List<string>();
+        s.TurnAdded += t => added.Add(t.Text);
+        await s.SendAsync("ping");
+        await s.Waiting!;
+        Assert.Equal(["ping", "pong"], added);
+        Assert.Null(MuseChatSession.MessageIdOf(JsonDocument.Parse("[1]").RootElement));
+    }
+
+    [Fact]
+    public async Task A_dropped_socket_after_the_write_is_unconfirmed_not_refused_and_the_wait_keeps_running()
+    {
+        var script = new Script { AfterSend = [Ev("message.assistant", 3, "a2", "pong")] };
+        var inner = script;
+        var gw = new ScriptedMuseGateway(inner.Answer, (r, ct) =>
+        {
+            inner.Answer(r);   // the write landed
+            return Throwing(new MuseSocketClosedException("gone"));
+        });
+        var s = Session(gw);
+        var added = new List<string>();
+        s.TurnAdded += t => added.Add(t.Text);
+        Assert.Equal(ChatSendOutcome.Sent, await s.SendAsync("ping"));
+        Assert.Contains(MuseChatSession.UnconfirmedNote, added);
+        await s.Waiting!;
+        Assert.Contains("pong", added);   // the reply wait still ran
+    }
+
+    private static async IAsyncEnumerable<JsonElement> Throwing(Exception e)
+    {
+        await Task.CompletedTask;
+        throw e;
+#pragma warning disable CS0162
+        yield break;
+#pragma warning restore CS0162
+    }
+
+    [Fact]
+    public async Task A_confirmation_that_never_comes_is_unconfirmed_after_the_timeout()
+    {
+        var script = new Script();
+        var inner = script;
+        var gw = new ScriptedMuseGateway(inner.Answer, (r, ct) => Hang(ct));
+        var s = new MuseChatSession("muse:S1", "Muse", () => gw, () => true, () => "n", _dir,
+            now: () => _t, delay: (d, ct) => { _t += d; return Task.CompletedTask; },
+            sendConfirmWithin: TimeSpan.FromMilliseconds(50));
+        var added = new List<string>();
+        s.TurnAdded += t => added.Add(t.Text);
+        Assert.Equal(ChatSendOutcome.Sent, await s.SendAsync("ping"));
+        Assert.Contains(MuseChatSession.UnconfirmedNote, added);
+        await s.Waiting!;
+    }
+
+    private static async IAsyncEnumerable<JsonElement> Hang([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        await Task.Delay(Timeout.Infinite, ct);
+        yield break;
+    }
+
+    [Fact]
+    public async Task Cancelling_while_waiting_for_the_confirmation_sends_nothing_further_and_fails()
+    {
+        var script = new Script();
+        var inner = script;
+        MuseChatSession? s = null;
+        var gw = new ScriptedMuseGateway(inner.Answer, (r, ct) => { s!.Cancel(); return Hang(ct); });
+        s = Session(gw);
+        Assert.Equal(ChatSendOutcome.Failed, await s.SendAsync("ping"));
+        Assert.Contains("Cancelled", s.History.Last().Text);
     }
 }

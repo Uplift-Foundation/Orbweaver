@@ -8,9 +8,15 @@ namespace Orbweaver.Tests;
 internal sealed class ScriptedMuseGateway : IMuseGateway
 {
     private readonly Func<MuseRequest, MuseReply> _answer;
+    private readonly Func<MuseRequest, CancellationToken, IAsyncEnumerable<JsonElement>>? _subscribe;
     public List<MuseRequest> Requests { get; } = new();
 
-    public ScriptedMuseGateway(Func<MuseRequest, MuseReply> answer) => _answer = answer;
+    public ScriptedMuseGateway(Func<MuseRequest, MuseReply> answer,
+        Func<MuseRequest, CancellationToken, IAsyncEnumerable<JsonElement>>? subscribe = null)
+    {
+        _answer = answer;
+        _subscribe = subscribe;
+    }
 
     public Task<MuseReply> RequestAsync(MuseRequest request, CancellationToken ct)
     {
@@ -19,8 +25,25 @@ internal sealed class ScriptedMuseGateway : IMuseGateway
         return Task.FromResult(_answer(request));
     }
 
-    public IAsyncEnumerable<JsonElement> SubscribeAsync(MuseRequest request, CancellationToken ct) =>
-        throw new NotSupportedException();
+    // By default a subscription is a request whose answer decides the outcome: a non-2xx
+    // reply is the gateway refusing it (MuseGatewayException), a 2xx is a stream that
+    // opens and ends with no record.
+    public IAsyncEnumerable<JsonElement> SubscribeAsync(MuseRequest request, CancellationToken ct)
+    {
+        lock (Requests) Requests.Add(request);
+        if (_subscribe != null) return _subscribe(request, ct);
+        var reply = _answer(request);
+        if (!reply.Ok) throw new MuseGatewayException(reply.Status, null, "the request failed");
+        return Empty();
+    }
+
+    private static async IAsyncEnumerable<JsonElement> Empty() { await Task.CompletedTask; yield break; }
+
+    public static async IAsyncEnumerable<JsonElement> One(string json)
+    {
+        await Task.CompletedTask;
+        yield return JsonDocument.Parse(json).RootElement.Clone();
+    }
 
     public event Action<Exception?>? Closed { add { } remove { } }
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,6 +26,7 @@ namespace Orbweaver
         internal static readonly TimeSpan PollEvery = TimeSpan.FromSeconds(2);
         internal static readonly TimeSpan WaitFor = TimeSpan.FromSeconds(120);
         internal static readonly TimeSpan ExtendBy = TimeSpan.FromSeconds(20);
+        internal static readonly TimeSpan SendConfirmWithin = TimeSpan.FromSeconds(30);
 
         private readonly string? _muse;                      // the session id Muse knows; null is the main chat
         private readonly Func<IMuseGateway?> _gateway;
@@ -41,13 +43,15 @@ namespace Orbweaver
         private long _newest;
         private CancellationTokenSource? _wait;
         private bool _readOnlyWas;
+        private readonly TimeSpan _sendConfirmWithin;
 
         internal MuseChatSession(
             string sessionKey, string title, Func<IMuseGateway?> gateway, Func<bool> replyEnabled,
             Func<string> nodeId, string mediaDir,
             Func<DateTime>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null,
-            Action<Action>? post = null)
+            Action<Action>? post = null, TimeSpan? sendConfirmWithin = null)
         {
+            _sendConfirmWithin = sendConfirmWithin ?? SendConfirmWithin;
             SessionId = sessionKey;
             _muse = sessionKey == MuseScan.MainKey ? null
                 : sessionKey.StartsWith(MuseScan.KeyPrefix, StringComparison.Ordinal)
@@ -225,21 +229,68 @@ namespace Orbweaver
                 return Note("Could not read Muse's chat first, so nothing was sent.");
             }
 
+            string? sentId = null;
+            var unconfirmed = false;
             try
             {
                 var node = _nodeId();
-                (await gw.RequestAsync(MuseRoutes.ChatStream(_muse, text, node), cts.Token).ConfigureAwait(false)).Result();
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                linked.CancelAfter(_sendConfirmWithin);
+                try
+                {
+                    // chat.stream is sent as a subscription and read for its first record,
+                    // then cancelled: the reply is read from chat.history, not from here.
+                    // Any record, or a stream that simply ends, means Muse took it.
+                    await foreach (var record in gw.SubscribeAsync(MuseRoutes.ChatStream(_muse, text, node), linked.Token).ConfigureAwait(false))
+                    {
+                        sentId = MessageIdOf(record);
+                        break;
+                    }
+                }
+                catch (OperationCanceledException) when (!cts.IsCancellationRequested)
+                {
+                    unconfirmed = true;   // our own confirm timeout: the write may have landed
+                }
+            }
+            catch (OperationCanceledException) { return Note("Cancelled before it was sent."); }
+            catch (MuseGatewayException)
+            {
+                // The gateway answered with an error or reset the stream: it did not take it.
+                return Note("Muse did not accept the message.");
             }
             catch (Exception)
             {
-                return Note("Muse did not accept the message.");
+                // A dropped socket or a transport failure after the write started: it may
+                // have landed, so it is not retried and not reported as refused.
+                unconfirmed = true;
             }
 
             Add(new ChatTurn { Role = ChatRole.User, Text = text, IsComplete = true, At = DateTimeOffset.Now });
+            if (sentId is { Length: > 0 }) _shown.Add(sentId);
+            if (unconfirmed)
+                Add(new ChatTurn { Role = ChatRole.System, Text = UnconfirmedNote, IsComplete = true, At = DateTimeOffset.Now });
             SetState(RemoteChatState.Connecting);   // working until the reply or the timeout
-            Waiting = WaitForReplyAsync(gw, baseline, text, cts.Token);
+            Waiting = WaitForReplyAsync(gw, baseline, sentId is null ? text : null, cts.Token);
             return ChatSendOutcome.Sent;
         }
+
+        internal const string UnconfirmedNote = "Muse did not confirm it got that message. Check the conversation before sending it again.";
+
+        // The id of the message just sent, from whichever shape the record carries it in:
+        // at the top level, in its payload, or in a result.
+        internal static string? MessageIdOf(JsonElement record)
+        {
+            if (record.ValueKind != JsonValueKind.Object) return null;
+            foreach (var holder in new[] { record, Child(record, "payload"), Child(record, "result") })
+                if (holder.ValueKind == JsonValueKind.Object
+                    && holder.TryGetProperty("message_id", out var id) && id.ValueKind == JsonValueKind.String
+                    && id.GetString() is { Length: > 0 } s)
+                    return s;
+            return null;
+        }
+
+        private static JsonElement Child(JsonElement e, string name) =>
+            e.TryGetProperty(name, out var c) ? c : default;
 
         public void Cancel() { _wait?.Cancel(); }
 
@@ -255,7 +306,7 @@ namespace Orbweaver
             _post(() => TurnAdded?.Invoke(t));
         }
 
-        private async Task WaitForReplyAsync(IMuseGateway gw, long baseline, string sent, CancellationToken ct)
+        private async Task WaitForReplyAsync(IMuseGateway gw, long baseline, string? echoText, CancellationToken ct)
         {
             var deadline = _now() + WaitFor;
             var seen = baseline;
@@ -270,11 +321,14 @@ namespace Orbweaver
                     if (fresh.Count == 0) continue;
                     seen = fresh.Max(m => m.Seq);
                     _newest = Math.Max(_newest, seen);
-                    deadline = _now() + ExtendBy;
+                    var extended = _now() + ExtendBy;
+                    if (extended > deadline) deadline = extended;
                     foreach (var m in fresh)
                     {
-                        // Our own message comes back as an event; it is already shown.
-                        if (m.IsUser && !echoed && m.Text == sent) { echoed = true; continue; }
+                        // Our own message comes back as an event and is already shown: matched
+                        // by its id (put in _shown at send), and by its text once only when
+                        // the send never told us the id.
+                        if (echoText != null && m.IsUser && !echoed && m.Text == echoText) { echoed = true; continue; }
                         if (m.MessageId.Length > 0 && !_shown.Add(m.MessageId)) continue;
                         if (MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct).ConfigureAwait(false)) is { } t) Add(t);
                     }

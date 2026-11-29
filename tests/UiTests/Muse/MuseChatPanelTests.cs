@@ -30,7 +30,9 @@ public class MuseChatPanelTests : IDisposable
         public List<MuseRequest> Requests { get; } = new();
         public Task<MuseReply> RequestAsync(MuseRequest request, CancellationToken ct)
         { lock (Requests) Requests.Add(request); return Task.FromResult(answer(request)); }
-        public IAsyncEnumerable<JsonElement> SubscribeAsync(MuseRequest request, CancellationToken ct) => throw new NotSupportedException();
+        public IAsyncEnumerable<JsonElement> SubscribeAsync(MuseRequest request, CancellationToken ct)
+        { lock (Requests) Requests.Add(request); answer(request); return Empty(); }
+        private static async IAsyncEnumerable<JsonElement> Empty() { await Task.CompletedTask; yield break; }
         public event Action<Exception?>? Closed { add { } remove { } }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
