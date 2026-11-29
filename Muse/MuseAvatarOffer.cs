@@ -135,7 +135,6 @@ namespace Orbweaver
     // The one step that needs Avalonia: a decoded frame as PNG bytes, which the pure builder takes from there.
     internal static class MuseClipFrames
     {
-        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage] // Avalonia's own bitmap encoder, with no seam
         internal static PersonaImageBundle? BundleOf(OpenClawAvatars.Avatar avatar)
         {
             var pngs = new List<byte[]>();
