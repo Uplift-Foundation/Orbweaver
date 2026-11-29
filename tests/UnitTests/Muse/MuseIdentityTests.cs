@@ -629,7 +629,7 @@ public sealed class MuseIdentityTests : IDisposable
     }
 
     [Theory]
-    [InlineData(5.0, 40, 12, 40)]   // 60 wanted, the cap holds it to 40
+    [InlineData(5.0, 48, 12, 48)]   // 60 wanted, the cap holds it to 48
     [InlineData(1.0, 40, 12, 12)]
     [InlineData(0.01, 40, 12, 1)]   // never fewer than one
     [InlineData(2.0, 0, 12, 1)]     // a nonsense cap still gives one
@@ -641,7 +641,7 @@ public sealed class MuseIdentityTests : IDisposable
     {
         Assert.Equal(0.125, VideoFrameDecoders.TimeOfFrame(0, 4, 1.0), 6);
         Assert.Equal(0.875, VideoFrameDecoders.TimeOfFrame(3, 4, 1.0), 6);
-        Assert.Equal(125, VideoFrameDecoders.DelayFor(5.0, 40));
+        Assert.Equal(104, VideoFrameDecoders.DelayFor(5.0, 48));
         Assert.Equal(20, VideoFrameDecoders.DelayFor(0.01, 40));   // never faster than 50 per second
     }
 

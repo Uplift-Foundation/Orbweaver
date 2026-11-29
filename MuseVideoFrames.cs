@@ -25,8 +25,8 @@ namespace Orbweaver
 
     internal static class VideoFrameDecoders
     {
-        // Frames kept per clip. 40 frames at 144 px is 3.3 MB resident per clip.
-        internal const int MaxFrames = 40;
+        // Frames kept per clip. 48 frames at 144 px is 4 MB resident per clip.
+        internal const int MaxFrames = 48;
         internal const int FramesPerSecond = 12;
 
         // The OS one; replaced by a fake in the headless tests. Null where there is none (Linux).
