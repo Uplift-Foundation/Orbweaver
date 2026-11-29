@@ -93,8 +93,11 @@ namespace Orbweaver
             try
             {
                 var was = _thread.Current();
-                await _thread.LoadOlderAsync(ct).ConfigureAwait(false);
-                var snap = _thread.Current();
+                // Rows the thread already holds below `before` are served as they are; a load is made only when there
+                // are none, so a phone paging through a long chat is not made to wait on Muse for rows already here.
+                var held = (int)Math.Clamp(before - was.Base, 0, was.Lines.Count);
+                if (held == 0) await _thread.LoadOlderAsync(ct).ConfigureAwait(false);
+                var snap = held == 0 ? _thread.Current() : was;
                 lock (_lock)
                 {
                     if (snap.Epoch != was.Epoch)
@@ -106,8 +109,6 @@ namespace Orbweaver
                     var end = (int)Math.Clamp(before - snap.Base, 0, snap.Lines.Count);
                     if (end <= 0) return Array.Empty<string>();
                     var from = Math.Max(0, end - MuseRemoteThread.PageSize);
-                    // Nothing more than this watch already holds.
-                    if (snap.Base + from >= _base && _backfilled) return Array.Empty<string>();
                     var windows = TranscriptWatch.Chunk(SessionId, snap.Base + from, snap.Base + snap.Lines.Count, live: false, Slice(snap.Lines, from, end));
                     if (!_backfilled || snap.Base + from < _base)
                     {
@@ -116,6 +117,7 @@ namespace Orbweaver
                         _epoch = snap.Epoch;
                         _backfilled = true;
                     }
+                    if (held == 0) _version = snap.Version;
                     return windows;
                 }
             }
@@ -132,10 +134,13 @@ namespace Orbweaver
             _thread.Release();
         }
 
+        // What the phone has been sent is the backfill's range, the last 200 rows at most, not every row the thread
+        // holds: the rows below it are the phone's to ask for, and must still be there to send.
         private void Hold(MuseRemoteThread.Snapshot snap)
         {
-            _held = snap.Lines;
-            _base = snap.Base;
+            var from = Math.Max(0, snap.Lines.Count - TranscriptWatch.BackfillLines);
+            _held = from == 0 ? snap.Lines : snap.Lines.Skip(from).ToList();
+            _base = snap.Base + from;
             _epoch = snap.Epoch;
             _backfilled = true;
         }
