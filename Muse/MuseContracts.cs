@@ -23,8 +23,8 @@ namespace Orbweaver
     }
 
     // Opens the socket. Throws MuseUpgradeRefusedException for a refused
-    // upgrade (401, 403 and 502 are the ones measured), and an ordinary
-    // network exception for anything that never got an HTTP answer.
+    // upgrade, and an ordinary network exception for anything that never
+    // reached the server.
     internal delegate Task<IMuseSocket> MuseSocketConnector(Uri uri, CancellationToken ct);
 
     // One request through the tunnel. Path carries the query already; the
@@ -95,14 +95,18 @@ namespace Orbweaver
         public MuseSocketClosedException(string message, Exception? inner = null) : base(message, inner) { }
     }
 
-    // The WebSocket upgrade got an HTTP answer other than 101. The message
-    // names the status only: the upgrade URI carries the auth token.
+    // The WebSocket upgrade was refused. Status is for the log only: Windows'
+    // SChannel reports a refusal as a TLS error with no status at all, so
+    // nothing may branch on it (docs/muse-findings.md). The message names the
+    // status and nothing else, because the upgrade URI carries the auth token.
     internal sealed class MuseUpgradeRefusedException : Exception
     {
-        public int Status { get; }
+        public int? Status { get; }
 
-        public MuseUpgradeRefusedException(int status)
-            : base($"the Muse gateway refused the upgrade with HTTP {status}") => Status = status;
+        public MuseUpgradeRefusedException(int? status, Exception? inner = null)
+            : base(status is { } s
+                ? $"the Muse gateway refused the upgrade with HTTP {s}"
+                : "the Muse gateway refused the upgrade", inner) => Status = status;
     }
 
     // A stream reset by the server, or a reply that is not {ok: true, result}.
@@ -162,19 +166,6 @@ namespace Orbweaver
     }
 
     // ── C: sessions, orbs and chat ──────────────────────────────────────────
-
-    internal enum MuseLinkState { Off, Connecting, Connected, Waking, SignInExpired, Unreachable }
-
-    internal sealed record MuseChat(
-        string SessionId, string Title, bool IsPrimary, bool Pinned, bool Archived,
-        string State,                      // "idle" | "generating"
-        string Snippet, int Unread, DateTime LastActivityUtc);
-
-    internal sealed record MuseTask(
-        string Id, string Title, bool Enabled, bool IsHeartbeat, string CadenceKind,
-        DateTime? NextRunUtc, string? LastRunStatus, string? LastRunSummary, DateTime? LastRunUtc);
-
-    internal sealed record MuseSnapshot(
-        MuseLinkState Link, string StatusText,
-        IReadOnlyList<MuseChat> Chats, IReadOnlyList<MuseTask> Tasks);
+    // MuseLinkState, MuseChat, MuseTask and MuseSnapshot are C's, and live in
+    // Muse/MuseSnapshot.cs beside the empty snapshot.
 }

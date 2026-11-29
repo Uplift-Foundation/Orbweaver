@@ -91,6 +91,17 @@ public class MuseContractsTests
         var e = new MuseUpgradeRefusedException(502);
         Assert.Equal(502, e.Status);
         Assert.Contains("502", e.Message);
+        Assert.Null(e.InnerException);
+    }
+
+    [Fact]
+    public void An_upgrade_refusal_without_a_status_says_so_and_keeps_its_cause()
+    {
+        var inner = new IOException("schannel");
+        var e = new MuseUpgradeRefusedException(null, inner);
+        Assert.Null(e.Status);
+        Assert.DoesNotContain("HTTP", e.Message);
+        Assert.Same(inner, e.InnerException);
     }
 
     [Fact]
