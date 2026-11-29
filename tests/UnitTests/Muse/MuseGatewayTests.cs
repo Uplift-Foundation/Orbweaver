@@ -19,6 +19,9 @@ public class MuseGatewayTests
         public readonly Channel<byte[]> Out = Channel.CreateUnbounded<byte[]>();
         public Exception? FailSends;
         public int Disposals;
+        // Reads ignore the token and end with a closed-socket error when the socket is
+        // disposed, as a real socket whose read does not honour cancellation would.
+        public bool ReceiveIgnoresCancel;
 
         public Task SendAsync(ReadOnlyMemory<byte> message, CancellationToken ct)
         {
@@ -31,7 +34,7 @@ public class MuseGatewayTests
         {
             try
             {
-                return await In.Reader.ReadAsync(ct);
+                return await In.Reader.ReadAsync(ReceiveIgnoresCancel ? CancellationToken.None : ct);
             }
             catch (ChannelClosedException e)
             {
@@ -43,6 +46,7 @@ public class MuseGatewayTests
         {
             Disposals++;
             Out.Writer.TryComplete();
+            if (ReceiveIgnoresCancel) In.Writer.TryComplete();
             return ValueTask.CompletedTask;
         }
     }
@@ -451,6 +455,53 @@ public class MuseGatewayTests
     }
 
     [Fact]
+    public async Task A_dispose_that_ends_the_read_with_a_closed_socket_is_the_reason_and_not_an_error()
+    {
+        var far = new FarEnd();
+        far.Socket.ReceiveIgnoresCancel = true;
+        var opening = MuseGateway.OpenAsync(far.Socket, CancellationToken.None, _ => { });
+        await far.HandshakeAsync();
+        var gw = await opening.WaitAsync(Wait);
+        var closed = new TaskCompletionSource<Exception?>();
+        gw.Closed += r => closed.TrySetResult(r);
+
+        await gw.DisposeAsync();
+
+        // The read did not honour the cancellation and failed as a closed socket instead.
+        Assert.IsType<MuseSocketClosedException>(await closed.Task.WaitAsync(Wait));
+    }
+
+    [Fact]
+    public async Task A_send_that_reaches_a_disposed_lock_ends_as_a_closed_connection()
+    {
+        var (gw, _, _) = await Open();
+        await gw.DisposeAsync();
+
+        // The race: the request passed the disposed check just before the dispose ran, so it
+        // finds the send lock already gone. Simulated by clearing the flag the dispose set.
+        typeof(MuseGateway).GetField("_disposed", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(gw, 0);
+
+        await Assert.ThrowsAsync<MuseSocketClosedException>(() => gw.RequestAsync(Get("/a"), CancellationToken.None).WaitAsync(Wait));
+    }
+
+    [Fact]
+    public async Task A_caller_that_cancels_a_pending_request_gets_its_own_cancellation_and_not_a_timeout()
+    {
+        var (gw, far, _) = await Open();
+        await using var _gw = gw;
+        using var cts = new CancellationTokenSource();
+
+        var call = gw.RequestAsync(Get("/slow"), cts.Token);
+        await far.ReadRequestAsync();
+        cts.Cancel();
+
+        var e = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call.WaitAsync(Wait));
+        Assert.IsNotType<TimeoutException>(e);
+        Assert.Equal(0, gw.OpenStreams);
+    }
+
+    [Fact]
     public async Task A_frame_of_a_kind_this_client_does_not_know_is_skipped_in_a_request_and_a_subscription()
     {
         var (gw, far, _) = await Open();
@@ -520,6 +571,15 @@ public class MuseGatewayTests
             Response = new MuseAppResponse(200, [new MuseHeader("content-length", "lots")], System.Text.Encoding.UTF8.GetBytes("ok"), true),
         });
         Assert.Equal(2, (await odd.WaitAsync(Wait)).Body.Length);
+
+        // A negative length is no length either.
+        var negative = gw.RequestAsync(new MuseRequest("GET", "/media", MaxBodyBytes: 100), CancellationToken.None);
+        var (third, _) = await far.ReadRequestAsync();
+        far.Send(new MuseServiceFrame(third.StreamId)
+        {
+            Response = new MuseAppResponse(200, [new MuseHeader("content-length", "-5")], System.Text.Encoding.UTF8.GetBytes("ok"), true),
+        });
+        Assert.Equal(2, (await negative.WaitAsync(Wait)).Body.Length);
     }
 
     [Fact]

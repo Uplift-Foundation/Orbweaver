@@ -499,6 +499,13 @@ public sealed class MuseSessionsTests : IDisposable
         Assert.Equal((null, null, null), (tasks[2].LastRunStatus, tasks[2].LastRunSummary, tasks[2].NextRunUtc));
     }
 
+    [Fact]
+    public void A_run_reply_with_no_runs_key_leaves_the_tasks_without_runs()
+    {
+        var t = Assert.Single(MuseSessions.ParseTasks(J("{\"schedules\":[{\"id\":\"t\"}]}"), J("{}")));
+        Assert.Null(t.LastRunStatus);
+    }
+
     [Theory]
     [InlineData("{}", "{\"runs\":[]}")]
     [InlineData("{\"schedules\":1}", "{}")]
@@ -569,6 +576,28 @@ public sealed class MuseSessionsTests : IDisposable
         await loop.WaitAsync(Wait);
         Assert.Equal(1, gw.Disposals);
         Assert.Null(MuseSessions.CurrentGateway);
+    }
+
+    [Fact]
+    public async Task A_record_arriving_when_the_list_has_no_main_chat_is_still_applied()
+    {
+        var gw = new FakeGateway
+        {
+            Reply = r => r.Path.StartsWith("/api/session/list")
+                ? FakeGateway.Ok("{\"sessions\":[{\"session_id\":\"s9\",\"title\":\"Side\"}]}")
+                : FakeGateway.DefaultReply(r),
+        };
+        MuseSessions.RuntimeFactory = () => Runtime(() => true, _ => Task.FromResult<(IMuseGateway?, MuseLinkState)>((gw, MuseLinkState.Connected)));
+        var loop = MuseSessions.Restart();
+        await Until(() => MuseSessions.Snapshot().Chats.Count == 1 && gw.Subscriptions == 1);
+
+        // A delta with no session of its own falls back to the main chat's id, and there is none.
+        gw.Records.Writer.TryWrite(J("{\"event\":\"delta.text_append\",\"payload\":{}}"));
+        gw.Records.Writer.TryWrite(J("{\"event\":\"agent.status\",\"payload\":{\"session_id\":\"s9\",\"activity_code\":\"working\"}}"));
+        await Until(() => MuseSessions.Snapshot().Chats[0].State == "generating");
+
+        MuseSessions.Stop();
+        await loop.WaitAsync(Wait);
     }
 
     [Fact]

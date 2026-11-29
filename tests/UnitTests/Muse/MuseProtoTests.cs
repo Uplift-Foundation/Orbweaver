@@ -196,4 +196,17 @@ public class MuseProtoTests
         var reset = new MuseServiceFrame(1) { Reset = new MuseReset(-3, "x") };
         Assert.Equal(-3, MuseServiceFrame.Decode(reset.Encode()).Reset!.Code);
     }
+
+    [Fact]
+    public void A_response_with_status_zero_and_a_reset_with_code_zero_round_trip_without_those_fields()
+    {
+        var response = new MuseServiceFrame(7) { Response = new MuseAppResponse(0, [], [1, 2], true) };
+        var back = MuseServiceFrame.Decode(response.Encode());
+        Assert.Equal(0, back.Response!.Status);
+        Assert.Equal(new byte[] { 1, 2 }, back.Response.Body);
+
+        var reset = new MuseServiceFrame(8) { Reset = new MuseReset(0, "bye") };
+        var resetBack = MuseServiceFrame.Decode(reset.Encode());
+        Assert.Equal((0, "bye"), (resetBack.Reset!.Code, resetBack.Reset.Reason));
+    }
 }
