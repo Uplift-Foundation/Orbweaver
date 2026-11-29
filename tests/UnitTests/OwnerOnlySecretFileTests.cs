@@ -90,6 +90,59 @@ public sealed class OwnerOnlySecretFileTests : IDisposable
         AssertOwnerOnly(path);
     }
 
+    // CB-423 round 1: files written before the fix keep the folder's wide ACL
+    // until something rewrites them. The launch step brings each one to
+    // owner-only without touching its content.
+    [Fact]
+    public void LaunchTightensExistingSecretFiles_KeepingTheirContent()
+    {
+        var paths = SecretFiles.Paths(_dir).ToList();
+        Assert.Contains(Path.Combine(_dir, "openclaw-identity.json"), paths);
+        Assert.Contains(Path.Combine(_dir, "openclaw-devices.json"), paths);
+        Assert.Contains(Path.Combine(_dir, "peer-identity.json"), paths);
+        Assert.Contains(Path.Combine(_dir, RelayIdentity.FileName), paths);
+        Assert.Contains(Path.Combine(_dir, "paperclip-credentials.json"), paths);
+        Assert.Contains(Path.Combine(_dir, "muse-signin.json"), paths);
+
+        var cache = Path.Combine(_dir, "credential-cache", "svc.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
+        File.WriteAllText(cache, "cache-body");
+        var existing = paths.Where(p => !p.EndsWith("muse-signin.json")).Append(cache).ToList();
+        foreach (var p in existing)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+            File.WriteAllText(p, "body-of-" + Path.GetFileName(p));
+            Widen(p);
+        }
+
+        SecretFiles.TightenExisting(_dir); // muse-signin.json is missing: must not throw
+
+        foreach (var p in existing)
+        {
+            Assert.Equal("body-of-" + Path.GetFileName(p), File.ReadAllText(p).Replace("cache-body", "body-of-svc.json"));
+            if (OperatingSystem.IsWindows()) AssertOwnerOnly(p);
+        }
+        Assert.False(File.Exists(Path.Combine(_dir, "muse-signin.json")));
+    }
+
+    // The Claude Desktop config.json holds a profile's login cache; the rewrite
+    // goes through a temp file and a rename, so neither may be wider than owner-only.
+    [Fact]
+    public void ClaudeDesktopConfigRewrite_IsNotWiderThanOwnerOnly()
+    {
+        var profile = Path.Combine(_dir, "claude-profile");
+        Directory.CreateDirectory(profile);
+        var path = Path.Combine(profile, "config.json");
+        File.WriteAllText(path, "{\"oauth:tokenCache\":\"x\"}");
+        Widen(path);
+
+        Assert.Null(ClaudeDesktopManager.WriteThemeMode(profile, "dark"));
+
+        Assert.Contains("oauth:tokenCache", File.ReadAllText(path));
+        Assert.Contains("dark", File.ReadAllText(path));
+        AssertOwnerOnly(path);
+    }
+
     private static void WriteOverWiderFile(string path, Action write)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
