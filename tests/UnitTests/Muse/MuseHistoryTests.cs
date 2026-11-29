@@ -159,4 +159,75 @@ public class MuseHistoryTests
             Ev("delta.presentation", 6, "x", "a card", extra: ",\"payload\":{\"fallback_text\":\"a card\"}")), out _);
         Assert.Equal(["message.assistant", "delta.presentation"], m.Select(x => x.EventName));
     }
+
+    // A generated picture exactly as the server's history carried it (2026-11-29): the picture is
+    // in payload.data.images[] and payload.image_path, `resources` is empty, and the fallback text is
+    // the markdown "![label](sandbox://...)", which the panel showed as "!label" with no picture.
+    private const string Webp = "sandbox://workspace/imagine_media/media-generation-a-small-glowing-orb-0-a9d6.webp";
+
+    private static string RealImageEvent(long seq = 9, string imagesJson = "", string payloadExtra = "") =>
+        "{\"event_name\":\"delta.presentation\",\"seq\":" + seq + ",\"message_id\":\"img-1\",\"display_text\":\"!glowing orb\"," +
+        "\"occurred_at_ms\":1795930213903,\"resources\":[],\"payload\":{\"kind\":\"image\",\"image_path\":\"" + Webp + "\"," +
+        "\"fallback_text\":\"![glowing orb](" + Webp + ")\"," +
+        "\"data\":{\"fallback_text\":\"![glowing orb](" + Webp + ")\",\"images\":" +
+        (imagesJson.Length > 0 ? imagesJson
+            : "[{\"path\":\"" + Webp + "\",\"mime\":\"image/webp\",\"label\":\"glowing orb\",\"missing\":false,\"width\":512,\"height\":512,\"byte_len\":4096,\"variants\":{}}]") +
+        "}" + payloadExtra + "}}";
+
+    [Fact]
+    public void A_real_generated_picture_is_one_image_resource_and_its_turn_says_the_label_not_the_markdown()
+    {
+        var m = Assert.Single(MuseHistory.Parse(Result(RealImageEvent()), out _));
+        var r = Assert.Single(m.Resources);
+        Assert.Equal(("image", "glowing orb", "image/webp", Webp), (r.Kind, r.Label, r.Mime, r.Uri));
+        Assert.True(MuseHistory.IsImage(r));
+        Assert.Equal("glowing orb", m.Text);
+        Assert.NotNull(MuseHistory.ToTurn(m, [1]));
+    }
+
+    [Fact]
+    public void A_picture_the_server_marks_missing_is_not_offered_and_the_words_stay()
+    {
+        var gone = "[{\"path\":\"" + Webp + "\",\"mime\":\"image/webp\",\"label\":\"glowing orb\",\"missing\":true}]";
+        var m = Assert.Single(MuseHistory.Parse(Result(RealImageEvent(imagesJson: gone)), out _));
+        // image_path still names it, so it is offered once; the missing flag only removes the images[] entry.
+        Assert.Single(m.Resources);
+        Assert.Contains("glowing orb", m.Text);
+    }
+
+    [Fact]
+    public void An_images_entry_with_no_path_or_a_non_object_payload_adds_nothing()
+    {
+        var nopath = "[{\"mime\":\"image/webp\",\"label\":\"x\"}]";
+        var ev = "{\"event_name\":\"delta.presentation\",\"seq\":1,\"message_id\":\"a\",\"display_text\":\"plain\",\"payload\":{\"data\":{\"images\":" + nopath + "}}}";
+        var m = Assert.Single(MuseHistory.Parse(Result(ev), out _));
+        Assert.Empty(m.Resources);
+        Assert.Equal("plain", m.Text);
+
+        var bare = "{\"event_name\":\"delta.presentation\",\"seq\":2,\"message_id\":\"b\",\"display_text\":\"bare\"}";
+        Assert.Empty(Assert.Single(MuseHistory.Parse(Result(bare), out _)).Resources);
+    }
+
+    [Fact]
+    public void An_image_path_alone_is_offered_once_and_a_listed_picture_is_not_offered_twice()
+    {
+        var only = "{\"event_name\":\"delta.presentation\",\"seq\":1,\"message_id\":\"a\",\"display_text\":\"card\",\"payload\":{\"image_path\":\"" + Webp + "\"}}";
+        var one = Assert.Single(MuseHistory.Parse(Result(only), out _));
+        Assert.Equal(Webp, Assert.Single(one.Resources).Uri);
+        Assert.Equal("card", one.Text);
+
+        var both = Assert.Single(MuseHistory.Parse(Result(RealImageEvent()), out _));
+        Assert.Single(both.Resources);
+    }
+
+    [Fact]
+    public void Two_listed_pictures_both_come_back_the_second_without_its_label_replacing_the_first()
+    {
+        var two = "[{\"path\":\"sandbox://workspace/a.webp\",\"mime\":\"image/webp\",\"label\":\"first\"}," +
+                  "{\"path\":\"sandbox://workspace/b.png\",\"label\":\"second\"}]";
+        var m = Assert.Single(MuseHistory.Parse(Result(RealImageEvent(imagesJson: two)), out _));
+        Assert.Equal(["sandbox://workspace/a.webp", "sandbox://workspace/b.png"], m.Resources.Select(r => r.Uri).Take(2));
+        Assert.Equal("image/*", m.Resources.Single(r => r.Uri.EndsWith("b.png")).Mime);
+        Assert.Equal("first", m.Text);
+    }
 }
