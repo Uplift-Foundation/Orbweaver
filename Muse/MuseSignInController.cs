@@ -25,6 +25,8 @@ namespace Orbweaver
         private readonly Func<MuseSignInFlow> _newFlow;
         private MuseSignInFlow? _flow;
 
+        internal IMuseCookieStore Store => _store;
+
         public bool CodeRequested { get; private set; }
         public bool Busy { get; private set; }
         public string Status { get; private set; } = "";
