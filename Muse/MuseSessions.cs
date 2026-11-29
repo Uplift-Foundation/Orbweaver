@@ -23,7 +23,7 @@ namespace Orbweaver
     // The Muse poll loop (CB-521), shaped on PaperclipSessions: a snapshot
     // replaced whole, a pure StepAsync that takes its transport, its clock and its
     // settings as arguments, and a loop around it that is only a while and a wait.
-    internal static class MuseSessions
+    internal static partial class MuseSessions
     {
         internal static readonly TimeSpan ConnectedEvery = TimeSpan.FromSeconds(5);
         internal static readonly TimeSpan IdleEvery = TimeSpan.FromSeconds(30);
@@ -120,6 +120,11 @@ namespace Orbweaver
                 }
                 st.ExpiredFor = null;   // the sign-in changed: try again
             }
+
+            // Signed out while connected: the open gateway is a ticket's worth of
+            // access to an account the user has just left, so it goes, and the next
+            // connect finds no sign-in and makes no request.
+            if (st.Gateway != null && signInStamp() == null) await Drop(st);
 
             if (st.Gateway != null && st.Closed) await Drop(st);
 
