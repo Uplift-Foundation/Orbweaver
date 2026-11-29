@@ -106,14 +106,17 @@ namespace Orbweaver
                     if (end <= 0) return Array.Empty<string>();
                     var from = Math.Max(0, end - MuseRemoteThread.PageSize);
                     var windows = TranscriptWatch.Chunk(SessionId, snap.Base + from, snap.Base + snap.Lines.Count, live: false, Slice(snap.Lines, from, end));
-                    if (!_backfilled || snap.Base + from < _base)
+                    // What was sent is the page, and the held range grows downward by exactly that. The tail (rows that reached
+                    // the thread since this watch last polled) and the version are the next Poll's to judge, so a row or a
+                    // picture that arrived while the page was loading is still sent.
+                    var pageStart = snap.Base + from;
+                    var pageEnd = snap.Base + end;
+                    if (_backfilled && pageStart < _base && pageEnd >= _base)
                     {
-                        _held = snap.Lines.Skip(from).ToList();
-                        _base = snap.Base + from;
-                        _epoch = snap.Epoch;
-                        _backfilled = true;
+                        var overlap = (int)(_base - snap.Base) - from;
+                        _held = Slice(snap.Lines, from, from + overlap).Concat(_held).ToList();
+                        _base = pageStart;
                     }
-                    if (held == 0) _version = snap.Version;
                     return windows;
                 }
             }

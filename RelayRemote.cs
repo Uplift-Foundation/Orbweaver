@@ -415,6 +415,8 @@ namespace Orbweaver
 
         internal Task HandleAsync(string phoneId, byte[] phoneIdPublic, RelayRequest request) => request switch
         {
+            // CB-521: a Muse row's answer waits for its first read, so it is async; every other watch is as it was.
+            WatchRequest w when IsMuse(w.SessionId) => Task.Run(() => WatchMuseAsync(phoneId, w)),
             WatchRequest w => Task.Run(() => Watch(phoneId, w)),
             UnwatchRequest u => Task.Run(() => Unwatch(phoneId, u)),
             InputRequest i => InputAsync(phoneId, i),
@@ -594,11 +596,6 @@ namespace Orbweaver
 
         private void Watch(string phoneId, WatchRequest w)
         {
-            if (IsMuse(w.SessionId))
-            {
-                WatchMuse(phoneId, w);
-                return;
-            }
             if (Listed(w.SessionId))
             {
                 WatchPaperclip(phoneId, w);
@@ -676,7 +673,10 @@ namespace Orbweaver
         // so a phone that opens a dim Muse orb shows an empty conversation instead of "That session is gone".
         // A watch with `before` asks for older turns: the session loads another page, and the rows it prepends
         // reach the phone as a reset backfill on the next tick.
-        private void WatchMuse(string phoneId, WatchRequest w)
+        // How long a first watch waits for the chat's first read before answering with what it has.
+        internal static readonly TimeSpan MuseFirstReadWait = TimeSpan.FromSeconds(8);
+
+        private async Task WatchMuseAsync(string phoneId, WatchRequest w)
         {
             var key = (phoneId, w.SessionId);
             if (_seams.Muse is not { Available: true } host)
@@ -708,6 +708,9 @@ namespace Orbweaver
                 Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, 0);
                 return;
             }
+            // The first holder of a chat has nothing yet: the total it states is the one its backfill carries, so wait for the
+            // read (a later holder finds the thread already loaded and does not wait).
+            await thread.WaitFirstReadAsync(MuseFirstReadWait).ConfigureAwait(false);
             var watcher = new MuseRelayWatcher(phoneId, w.SessionId, thread);
             MuseRelayWatcher? replaced;
             lock (_gate)

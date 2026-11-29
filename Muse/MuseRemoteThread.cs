@@ -89,6 +89,7 @@ namespace Orbweaver
         private CancellationTokenSource? _life_cts;
         private int _sending;
         private long _newest;
+        private TaskCompletionSource _firstRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly HashSet<string> _pinned = new(StringComparer.Ordinal);
         private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
         private int _historyLimit = PageSize;
@@ -123,6 +124,7 @@ namespace Orbweaver
                 lock (_gate) first = ++_holders == 1;
                 if (!first) return;
                 _life_cts = new CancellationTokenSource();
+                _firstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _lastSignal = _s.Signal();
                 _subscription = _s.OnChanged(OnPublished);
                 var ct = _life_cts.Token;
@@ -154,6 +156,15 @@ namespace Orbweaver
         }
 
         // ---- reads -------------------------------------------------------------
+
+        // Completes when the first read of this hold has finished, whether it found anything or failed, or after `within`
+        // has passed. A watch asks before it answers `ok watching`, so the total it states is the one its backfill carries.
+        internal async Task WaitFirstReadAsync(TimeSpan within)
+        {
+            Task first;
+            lock (_gate) first = _firstRead.Task;
+            await Task.WhenAny(first, Task.Delay(within)).ConfigureAwait(false);
+        }
 
         // The poll published something: re-read only when this chat's own entry moved.
         private void OnPublished()
@@ -190,7 +201,7 @@ namespace Orbweaver
         // The newest page of the chat (or a task's recent runs), merged into the held rows.
         internal async Task ReadAsync(CancellationToken ct)
         {
-            if (_s.Gateway() is not { } gw) return;
+            if (_s.Gateway() is not { } gw) { lock (_gate) _firstRead.TrySetResult(); return; }
             try { await _read.WaitAsync(ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
             try
@@ -234,7 +245,11 @@ namespace Orbweaver
             }
             catch (OperationCanceledException) { }
             catch (Exception) { /* a failed read keeps what is held; the next trigger tries again */ }
-            finally { _read.Release(); }
+            finally
+            {
+                lock (_gate) _firstRead.TrySetResult();
+                _read.Release();
+            }
         }
 
         private async Task ReadTaskAsync(IMuseGateway gw, CancellationToken ct)

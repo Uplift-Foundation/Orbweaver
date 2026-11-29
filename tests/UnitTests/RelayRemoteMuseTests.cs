@@ -189,6 +189,57 @@ public class RelayRemoteMuseTests
     }
 
     [Fact]
+    public async Task The_first_ok_watching_states_the_total_its_backfill_carries()
+    {
+        var w = new World(120);
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r1", Chat, null));
+        Assert.Equal(("watching", 100050L), (w.Code(0), w.Total(0)));
+        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count == 1; });
+        Assert.Equal(100050, w.Sent.Windows[0].Body.GetProperty("total").GetInt64());
+        // A second phone finds the thread loaded and says the same without waiting.
+        await w.Remote.HandleAsync("p2", [], new WatchRequest("r1", Chat, null));
+        Assert.Equal(100050L, w.Total(1));
+    }
+
+    [Fact]
+    public async Task A_first_watch_whose_read_never_comes_answers_with_what_it_has_after_the_wait()
+    {
+        var w = new World(3);
+        var gate = new TaskCompletionSource();
+        w.Muse.Gw = new ScriptedMuseGateway(r => { gate.Task.Wait(); return w.Muse.Convo.History(r); });
+        var watch = w.Remote.HandleAsync("ph", [], new WatchRequest("r1", Chat, null));
+        await Task.Delay(50);
+        Assert.Empty(w.Sent.Replies);                       // still waiting for the read
+        gate.SetResult();
+        await watch;
+        Assert.Equal(3L, w.Total(0));
+    }
+
+    // A row that reaches the thread while this watch's older page is loading is still sent, as a tail.
+    [Fact]
+    public async Task A_row_that_arrives_during_an_older_load_is_sent_afterwards_not_swallowed()
+    {
+        var w = new World(400);
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r1", Chat, null));
+        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Count == 1; });
+        var hold = new TaskCompletionSource();
+        var gw = new ScriptedMuseGateway(r =>
+        {
+            if (r.Path.Contains("limit=100")) hold.Task.Wait();
+            return w.Muse.Convo.History(r);
+        });
+        w.Muse.Gw = gw;
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r2", Chat, 100000));
+        await WaitFor(() => gw.Requests.Count > 0);
+        // While the load is out, a new message reaches the thread (its own read, not the watch's).
+        w.Muse.Convo.Say("message.assistant", "arrived during the load");
+        w.Muse.Signal = "s1"; w.Muse.Changed!();
+        hold.SetResult();   // the thread's own read was queued behind the load: it lands right after the page does
+        await WaitFor(() => w.Sent.Windows.Count >= 2);
+        await WaitFor(() => { w.Tick(); return w.Sent.Windows.Any(x => x.Body.GetProperty("live").GetBoolean() && x.Body.GetProperty("lines")[0].GetProperty("text").GetString() == "arrived during the load"); });
+    }
+
+    [Fact]
     public async Task A_tick_while_this_watch_is_loading_older_sends_nothing_of_its_own()
     {
         var w = new World(120);

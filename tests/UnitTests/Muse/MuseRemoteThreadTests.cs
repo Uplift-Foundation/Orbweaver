@@ -485,6 +485,35 @@ public class MuseRemoteThreadTests
         w.Thread.Release();
     }
 
+    // The forced order: a row reaches the thread after this watch last polled and before its older page is answered.
+    // The page must not swallow it, or the phone gets later rows with a hole beneath them.
+    [Fact]
+    public async Task A_row_that_reached_the_thread_before_an_older_page_was_answered_is_still_sent_as_a_tail()
+    {
+        var w = new World(400);
+        var snap = await w.HoldAndLoadAsync();
+        var watcher = new MuseRelayWatcher("ph", "muse:S1", w.Thread);
+        w.Thread.Hold();   // the watch's own share
+        var (total, _) = watcher.Start();
+        Assert.Equal(100050L, total);
+
+        w.Convo.Say("message.assistant", "the new row");
+        await w.Thread.ReadAsync(default);                       // in the thread, not yet polled by the watch
+        var older = await watcher.OlderAsync(100000, default);
+        Assert.Single(older);                                    // the page, ending at before
+        Assert.Equal(99950, JsonDocument.Parse(older[0]).RootElement.GetProperty("from_line").GetInt32());
+
+        var tail = watcher.Poll();
+        var window = JsonDocument.Parse(Assert.Single(tail)).RootElement;
+        Assert.True(window.GetProperty("live").GetBoolean());
+        Assert.Equal("the new row", window.GetProperty("lines")[0].GetProperty("text").GetString());
+        Assert.Equal(100050, window.GetProperty("from_line").GetInt32());     // right after the last row it had, no hole
+        Assert.Empty(watcher.Poll());
+        w.Thread.Release();
+        w.Thread.Release();
+        _ = snap;
+    }
+
     // ---- lifetime ----------------------------------------------------------
 
     [Fact]
