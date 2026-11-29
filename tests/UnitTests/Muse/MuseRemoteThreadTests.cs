@@ -23,15 +23,25 @@ public class MuseRemoteThreadTests
             Events.Add(Ev(name, seq, id.Length > 0 ? id : "id" + seq, text, replyTo, Extra ?? ""));
         }
 
+        // As Muse answers (measured on the real account): at most 200 events whatever `limit` says, the newest first, and a
+        // `before_seq` cursor that returns those with a lower seq. has_more says whether anything older remains.
+        public const int ServerCap = 200;
+        public readonly List<string> Queries = new();
+
         public MuseReply History(MuseRequest r)
         {
             Reads++;
             if (Fail) return Failed();
+            lock (Queries) Queries.Add(r.Path);
             var q = System.Web.HttpUtility.ParseQueryString(r.Path[(r.Path.IndexOf('?') + 1)..]);
-            var limit = int.Parse(q["limit"]!);
-            var slice = Events.Skip(Math.Max(0, Events.Count - limit)).ToList();
-            return Ok(ScriptedMuseGateway.History(Events.Count > limit, slice.ToArray()));
+            var limit = Math.Min(int.Parse(q["limit"]!), ServerCap);
+            var before = q["before_seq"] is { } b ? long.Parse(b) : long.MaxValue;
+            var older = Events.Where(e => SeqOf(e) < before).ToList();
+            var slice = older.Skip(Math.Max(0, older.Count - limit)).ToList();
+            return Ok(ScriptedMuseGateway.History(older.Count > limit, slice.ToArray()));
         }
+
+        private static long SeqOf(string eventJson) => JsonDocument.Parse(eventJson).RootElement.GetProperty("seq").GetInt64();
     }
 
     internal sealed class Clock
@@ -149,6 +159,51 @@ public class MuseRemoteThreadTests
         Assert.Equal((120, 0, false, 1), (b.Lines.Count, b.Base, b.HasMore, b.Epoch));
         Assert.Equal("m0", b.Lines[0].Text);
         Assert.Equal(0, await w.Thread.LoadOlderAsync(default));   // nothing older
+        w.Thread.Release();
+    }
+
+    // QA, on the real account: Muse returns at most 200 events whatever `limit` says. A growing limit stopped at 200 rows and
+    // the phone could never reach row 0; before_seq goes further back. The fake gateway enforces the same cap.
+    [Fact]
+    public async Task A_450_row_chat_pages_back_to_row_0_through_a_server_that_caps_every_read_at_200()
+    {
+        var w = new World(450);
+        var snap = await w.HoldAndLoadAsync();
+        Assert.Equal((50, 100000, true), (snap.Lines.Count, snap.Base, snap.HasMore));
+        var loads = 0;
+        while (w.Thread.Current().HasMore && loads < 20)
+        {
+            await w.Thread.LoadOlderAsync(default);
+            loads++;
+        }
+        var end = w.Thread.Current();
+        Assert.Equal((450, 0, false, 1), (end.Lines.Count, end.Base, end.HasMore, end.Epoch));   // every row, renumbered once from 0
+        Assert.Equal("m0", end.Lines[0].Text);
+        Assert.Equal(Enumerable.Range(0, 450).Select(i => "m" + i), end.Lines.Select(l => l.Text));   // in order, none missing, none doubled
+        Assert.Equal(8, loads);                                                                      // 400 older rows in pages of 50
+        // Every read asked for a page, never for more than the server will give, and the older ones carry a cursor.
+        lock (w.Convo.Queries)
+        {
+            Assert.All(w.Convo.Queries, q => Assert.Contains("limit=50", q));
+            Assert.Equal(8, w.Convo.Queries.Count(q => q.Contains("before_seq=")));
+        }
+        w.Thread.Release();
+    }
+
+    [Fact]
+    public async Task A_page_that_holds_only_events_that_are_not_messages_does_not_end_the_chat()
+    {
+        var w = new World(0);
+        for (var i = 0; i < 30; i++) w.Convo.Say("message.user", "old" + i);
+        // Sixty events between, none of them a message the panel shows.
+        for (var i = 0; i < 60; i++) w.Convo.Events.Add(Ev("delta.noise", w.Convo.NextSeq++, "n" + i, "x"));
+        for (var i = 0; i < 50; i++) w.Convo.Say("message.assistant", "new" + i);
+        var snap = await w.HoldAndLoadAsync();
+        Assert.Equal((50, true), (snap.Lines.Count, snap.HasMore));
+        Assert.Equal(0, await w.Thread.LoadOlderAsync(default));     // the page is all noise: nothing to show yet
+        Assert.True(w.Thread.Current().HasMore);                      // but it is not the start of the chat
+        Assert.Equal(30, await w.Thread.LoadOlderAsync(default));     // the next page reaches the 30 old messages
+        Assert.Equal("old0", w.Thread.Current().Lines[0].Text);
         w.Thread.Release();
     }
 

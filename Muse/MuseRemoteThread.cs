@@ -89,10 +89,11 @@ namespace Orbweaver
         private CancellationTokenSource? _life_cts;
         private int _sending;
         private long _newest;
+        // The lowest seq of any event read so far, which an older page is asked for with (before_seq).
+        private long _oldestRaw = long.MaxValue;
         private TaskCompletionSource _firstRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly HashSet<string> _pinned = new(StringComparer.Ordinal);
         private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
-        private int _historyLimit = PageSize;
 
         internal MuseRemoteThread(string key, Seams seams, Action<MuseRemoteThread> onEmpty)
         {
@@ -208,29 +209,37 @@ namespace Orbweaver
             {
                 lock (_gate) _lastRead = _s.Now();
                 if (_job is not null) { await ReadTaskAsync(gw, ct).ConfigureAwait(false); return; }
-                var limit = PageSize;
-                IReadOnlyList<MuseMessage> messages;
-                bool more;
-                while (true)
+                var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, PageSize), ct).ConfigureAwait(false)).Result();
+                var messages = MuseHistory.Parse(result, out var more).ToList();
+                var rawOldest = MuseHistory.OldestSeq(result);
+                more = more && rawOldest != long.MaxValue;
+                long heldNewest;
+                lock (_gate) heldNewest = _rows.Where(r => !r.Local).Select(r => r.Seq).DefaultIfEmpty(-1).Max();
+                // A read that stops short of what is held (more than a page of events since the last one) would leave a
+                // silent hole between them: page back with before_seq until it reaches what is held, or give up and start
+                // over. before_seq, not a larger limit, because Muse returns at most 200 events whatever the limit.
+                var newestPage = messages;
+                var newestRaw = rawOldest;
+                while (heldNewest >= 0 && more && messages.Count > 0 && messages.Min(m => m.Seq) > heldNewest)
                 {
-                    var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, limit), ct).ConfigureAwait(false)).Result();
-                    messages = MuseHistory.Parse(result, out more);
-                    // A read that stops short of what is held (more than a page of events since the last one) would
-                    // leave a silent hole between them: widen it until it reaches back, or give up and start over.
-                    long heldNewest;
-                    lock (_gate) heldNewest = _rows.Where(r => !r.Local).Select(r => r.Seq).DefaultIfEmpty(-1).Max();
-                    var reaches = heldNewest < 0 || messages.Count == 0 || !more || messages.Min(m => m.Seq) <= heldNewest;
-                    if (reaches) break;
-                    if (limit >= GapReadLimit)
+                    if (messages.Count >= GapReadLimit)
                     {
                         // Start over from the newest page, as a first read would, and say so with a new epoch.
-                        lock (_gate) { _loaded = false; _rows = _rows.Where(r => r.Local).ToList(); _epoch++; }
-                        messages = messages.Skip(Math.Max(0, messages.Count - PageSize)).ToList();
+                        lock (_gate) { _loaded = false; _rows = _rows.Where(r => r.Local).ToList(); _epoch++; _oldestRaw = long.MaxValue; }
+                        messages = newestPage;
+                        rawOldest = newestRaw;
                         more = true;
                         break;
                     }
-                    limit = Math.Min(limit * 2, GapReadLimit);
+                    var back = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, PageSize, rawOldest), ct).ConfigureAwait(false)).Result();
+                    var page = MuseHistory.Parse(back, out var pageMore);
+                    var pageOldest = MuseHistory.OldestSeq(back);
+                    if (pageOldest == long.MaxValue) { more = false; break; }
+                    messages = page.Concat(messages).ToList();
+                    rawOldest = pageOldest;
+                    more = pageMore;
                 }
+                lock (_gate) _oldestRaw = Math.Min(_oldestRaw, rawOldest);
                 var pending = new List<(MuseMessage, string)>();
                 var fresh = Rows(messages, pending);
                 lock (_gate)
@@ -361,10 +370,13 @@ namespace Orbweaver
             catch (OperationCanceledException) { return 0; }
             try
             {
-                int historyCount;
-                lock (_gate) historyCount = _rows.Count(r => !r.Local);
-                var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, historyCount + PageSize), ct).ConfigureAwait(false)).Result();
+                long cursor;
+                lock (_gate) cursor = _oldestRaw;
+                var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, PageSize, cursor), ct).ConfigureAwait(false)).Result();
                 var messages = MuseHistory.Parse(result, out var more);
+                var pageOldest = MuseHistory.OldestSeq(result);
+                // A page with no event at all is the start of the chat, whatever has_more says.
+                more = more && pageOldest != long.MaxValue;
                 long firstHeld;
                 lock (_gate) firstHeld = _rows.Where(r => !r.Local).Select(r => r.Seq).DefaultIfEmpty(long.MaxValue).Min();
                 var pendingOlder = new List<(MuseMessage, string)>();
@@ -372,6 +384,7 @@ namespace Orbweaver
                 lock (_gate)
                 {
                     _hasMore = more;
+                    _oldestRaw = Math.Min(_oldestRaw, pageOldest);
                     if (older.Count == 0 && more) return 0;
                     _rows = older.Concat(_rows).ToList();
                     if (more) _base -= older.Count;

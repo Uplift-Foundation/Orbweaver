@@ -41,7 +41,8 @@ namespace Orbweaver
         private readonly Action<Action> _post;
         private readonly List<ChatTurn> _history = new();
         private readonly HashSet<string> _shown = new(StringComparer.Ordinal);
-        private int _limit = PageSize;
+        // The lowest seq of any event read so far, which an older page is asked for with (before_seq).
+        private long _oldestRaw = long.MaxValue;
         private bool _hasMore;
         private long _newest;
         private CancellationTokenSource? _wait;
@@ -123,7 +124,8 @@ namespace Orbweaver
             SetState(RemoteChatState.Connecting);
             try
             {
-                var turns = await ReadTurnsAsync(gw, _limit, ct);
+                _oldestRaw = long.MaxValue;
+                var turns = await ReadTurnsAsync(gw, null, ct);
                 _history.Clear();
                 _history.AddRange(turns);
                 SetState(RemoteChatState.Connected);
@@ -142,16 +144,12 @@ namespace Orbweaver
             if (!_hasMore || _gateway() is not { } gw) return false;
             try { await _loadGate.WaitAsync(ct); }
             catch (OperationCanceledException) { throw; }
-            var before = _history.Count;
             try
             {
-                var limit = _limit + PageSize;
-                var turns = await ReadTurnsAsync(gw, limit, ct);
-                _limit = limit;
-                var added = turns.Count - before;
-                if (added <= 0) return false;
-                // The older ones are the front of a longer read of the same chat.
-                var older = turns.Take(added).ToList();
+                // One page of what is older than anything held: before_seq, not a longer read, since Muse returns at most
+                // 200 events whatever the limit and a growing limit stopped there.
+                var older = await ReadTurnsAsync(gw, _oldestRaw, ct);
+                if (older.Count == 0) return false;
                 _history.InsertRange(0, older);
                 _post(() => HistoryPrepended?.Invoke(older.Count));
                 return true;
@@ -163,13 +161,16 @@ namespace Orbweaver
 
         // One chat.history read as turns, remembering has_more, the newest seq
         // and which message ids are on screen.
-        private async Task<List<ChatTurn>> ReadTurnsAsync(IMuseGateway gw, int limit, CancellationToken ct)
+        private async Task<List<ChatTurn>> ReadTurnsAsync(IMuseGateway gw, long? beforeSeq, CancellationToken ct)
         {
-            var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, limit), ct)).Result();
+            var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, PageSize, beforeSeq), ct)).Result();
             var messages = MuseHistory.Parse(result, out var more);
-            _hasMore = more;
+            var rawOldest = MuseHistory.OldestSeq(result);
+            // A page with no event at all is the start of the chat, whatever has_more says.
+            _hasMore = more && rawOldest != long.MaxValue;
+            _oldestRaw = Math.Min(_oldestRaw, rawOldest);
             _newest = Math.Max(_newest, MuseHistory.NewestSeq(messages));
-            _shown.Clear();
+            if (beforeSeq is null) _shown.Clear();
             foreach (var m in messages) if (m.MessageId.Length > 0) _shown.Add(m.MessageId);
             var turns = new List<ChatTurn>();
             foreach (var m in messages)

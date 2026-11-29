@@ -53,9 +53,13 @@ public class RelayMuseTests : IAsyncLifetime
 
         public Task<MuseReply> RequestAsync(MuseRequest request, CancellationToken ct)
         {
-            var limit = int.Parse(System.Web.HttpUtility.ParseQueryString(request.Path[(request.Path.IndexOf('?') + 1)..])["limit"]!);
-            var slice = Events.Skip(Math.Max(0, Events.Count - limit)).ToList();
-            var body = "{\"ok\":true,\"result\":{\"has_more\":" + (Events.Count > limit ? "true" : "false") + ",\"chat_events\":[" + string.Join(",", slice) + "]}}";
+            // As Muse answers: at most 200 events whatever the limit, newest first, and `before_seq` as the cursor.
+            var q = System.Web.HttpUtility.ParseQueryString(request.Path[(request.Path.IndexOf('?') + 1)..]);
+            var limit = Math.Min(int.Parse(q["limit"]!), 200);
+            var before = q["before_seq"] is { } b ? long.Parse(b) : long.MaxValue;
+            var older = Events.Where(e => JsonDocument.Parse(e).RootElement.GetProperty("seq").GetInt64() < before).ToList();
+            var slice = older.Skip(Math.Max(0, older.Count - limit)).ToList();
+            var body = "{\"ok\":true,\"result\":{\"has_more\":" + (older.Count > limit ? "true" : "false") + ",\"chat_events\":[" + string.Join(",", slice) + "]}}";
             return Task.FromResult(new MuseReply(200, [], Encoding.UTF8.GetBytes(body)));
         }
 

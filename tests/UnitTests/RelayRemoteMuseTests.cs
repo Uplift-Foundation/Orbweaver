@@ -225,7 +225,7 @@ public class RelayRemoteMuseTests
         var hold = new TaskCompletionSource();
         var gw = new ScriptedMuseGateway(r =>
         {
-            if (r.Path.Contains("limit=100")) hold.Task.Wait();
+            if (r.Path.Contains("before_seq")) hold.Task.Wait();
             return w.Muse.Convo.History(r);
         });
         w.Muse.Gw = gw;
@@ -249,7 +249,7 @@ public class RelayRemoteMuseTests
         var inner = w.Muse.Gw!;
         w.Muse.Gw = new ScriptedMuseGateway(r =>
         {
-            if (r.Path.Contains("limit=100")) hold.Task.Wait();
+            if (r.Path.Contains("before_seq")) hold.Task.Wait();
             return w.Muse.Convo.History(r);
         });
         await w.Remote.HandleAsync("a", [], new WatchRequest("r2", Chat, 100000));

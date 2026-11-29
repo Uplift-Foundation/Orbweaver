@@ -76,7 +76,7 @@ public class MuseChatSessionTests : IDisposable
     }
 
     [Fact]
-    public async Task Load_older_raises_the_limit_and_prepends_only_the_new_front()
+    public async Task Load_older_pages_back_from_the_oldest_seq_held_and_prepends_only_that_page()
     {
         var calls = 0;
         var gw = new ScriptedMuseGateway(r =>
@@ -84,7 +84,7 @@ public class MuseChatSessionTests : IDisposable
             calls++;
             return calls == 1
                 ? Ok(History(true, Ev("message.user", 5, "e", "newest")))
-                : Ok(History(false, Ev("message.user", 3, "c", "older"), Ev("message.user", 5, "e", "newest")));
+                : Ok(History(false, Ev("message.user", 3, "c", "older")));   // only what is below the cursor
         });
         var s = Session(gw);
         var prepended = 0;
@@ -97,8 +97,26 @@ public class MuseChatSessionTests : IDisposable
         Assert.Equal(["older", "newest"], s.History.Select(t => t.Text));
         Assert.Equal(1, prepended);
         Assert.False(s.HasMore);
-        Assert.Contains("limit=100", gw.Requests[1].Path);
+        Assert.Contains("before_seq=5", gw.Requests[1].Path);   // the cursor, not a longer read
+        Assert.Contains("limit=50", gw.Requests[1].Path);
         Assert.False(await s.LoadOlderAsync(CancellationToken.None));   // nothing more
+    }
+
+    // QA, on the real account: a read returns at most 200 events whatever `limit` says, so the old growing limit stopped at 200
+    // rows in the desktop panel too. The fake enforces the same cap and honours before_seq.
+    [Fact]
+    public async Task The_panel_pages_a_450_message_chat_back_to_the_first_through_a_server_that_caps_reads_at_200()
+    {
+        var convo = new MuseRemoteThreadTests.Convo(450);
+        var gw = new ScriptedMuseGateway(r => r.Path.StartsWith("/chat/history") ? convo.History(r) : Failed());
+        var s = Session(gw);
+        await s.LoadInitialAsync(CancellationToken.None);
+        Assert.Equal((50, true), (s.History.Count, s.HasMore));
+        var loads = 0;
+        while (s.HasMore && loads < 20) { await s.LoadOlderAsync(CancellationToken.None); loads++; }
+        Assert.False(s.HasMore);
+        Assert.Equal(Enumerable.Range(0, 450).Select(i => "m" + i), s.History.Select(t => t.Text));
+        Assert.Equal(8, loads);
     }
 
     [Fact]
@@ -109,13 +127,14 @@ public class MuseChatSessionTests : IDisposable
         {
             1 => Ok(History(true, Ev("message.user", 5, "e"))),
             2 => Failed(),
-            _ => Ok(History(true, Ev("message.user", 5, "e"))),
+            _ => Ok(History(true)),   // a page with no event at all: the start of the chat, whatever has_more says
         });
         var s = Session(gw);
         Assert.False(await s.LoadOlderAsync(CancellationToken.None));   // nothing loaded yet: HasMore false
         await s.LoadInitialAsync(CancellationToken.None);
         Assert.False(await s.LoadOlderAsync(CancellationToken.None));   // read failed
-        Assert.False(await s.LoadOlderAsync(CancellationToken.None));   // same content, nothing added
+        Assert.False(await s.LoadOlderAsync(CancellationToken.None));   // an empty page: nothing added, and no more to ask for
+        Assert.False(s.HasMore);
 
         var nogw = Session(null);
         Assert.False(await nogw.LoadOlderAsync(CancellationToken.None));
@@ -683,13 +702,13 @@ public class MuseChatSessionTests : IDisposable
         var gw = new ScriptedMuseGateway(r =>
         {
             calls++;
-            return Ok(History(true, Ev("message.user", 5, "e", "newest")));
+            return calls == 1 ? Ok(History(true, Ev("message.user", 5, "e", "newest"))) : Ok(History(true));
         });
         var s = Session(gw);
         await s.LoadInitialAsync(CancellationToken.None);
         var both = await Task.WhenAll(s.LoadOlderAsync(CancellationToken.None), s.LoadOlderAsync(CancellationToken.None));
-        Assert.Equal(3, calls);   // one initial, then each older read in turn
-        Assert.All(both, b => Assert.False(b));   // same content: nothing to prepend
+        Assert.Equal(2, calls);   // one initial, one older read; the second waits for the first, finds the start and asks nothing
+        Assert.All(both, b => Assert.False(b));   // an empty page: nothing to prepend
         gate.SetResult();
     }
 

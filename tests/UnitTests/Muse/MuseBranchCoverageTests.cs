@@ -43,7 +43,7 @@ public class MuseBranchCoverageTests : IDisposable
         var n = 0;
         var gw = new ScriptedMuseGateway(r => ++n == 1
             ? Ok(History(true, Ev("message.user", 5, "e", "newest")))
-            : Ok(History(false, Ev("message.user", 3, "c", "older"), Ev("message.user", 5, "e", "newest"))));
+            : Ok(History(false, Ev("message.user", 3, "c", "older"))));
         var s = Session(gw);
         await s.LoadInitialAsync(CancellationToken.None);   // no subscribers on any event
         Assert.True(await s.LoadOlderAsync(CancellationToken.None));

@@ -347,3 +347,14 @@ Read-only, on the one signed-in account on a MacBook, with `tools/muse-probe cli
 
 **Not measured:** any other account; the app's own decoder on these files (the frame count and pixels are the ffmpeg approximation); 144 px frames through the relay's builder (at four times the pixels the bundles are expected to be about four times larger, so under 600 KB, but that is an estimate and not a measurement); a clip on a second machine, a phone or Windows.
 
+||||||| parent of 1e90b6f5e (Page Muse history by before_seq, since a read never returns more than 200 events (CB-521 round 2))
+
+## History reads are capped at 200 events, and `before_seq` is the cursor (QA, real account, 2026-11-29)
+
+**Measured (confirmed, read-only against the real account, by QA with `muse-probe` GETs):** `chat.history` returns at most 200 events whatever `limit` says: `limit=200`, `250` and `400` each returned `chat_events` of exactly 200. So a client that pages by growing `limit` (round 1's panel, `docs/muse-plan.md` around line 286, and the first headless thread) reaches 200 events and then gets the same 200 back for ever, which read as "nothing older" and left every older message unreachable.
+
+**The cursor that works (confirmed):** `/chat/history?limit=<n>&before_seq=<seq>` returns the events with a seq below it, newest first up to `limit`. `before_seq=1` returned no events; `limit=200` with `before_seq=10000` returned 200; `before_seq=3000` returned 107, `1000` returned 78 and `300` returned 44. History is therefore at least a few thousand events deep.
+
+**What the code does now:** both the desktop panel (`MuseChatSession.LoadOlderAsync`) and the shared remote thread (`MuseRemoteThread`) ask for one page of 50 with `before_seq` set to the lowest seq of any event read so far (messages or not, `MuseHistory.OldestSeq`), and prepend only that page. A page with no event at all is the start of the chat whatever `has_more` says; a page of events that are not messages shows nothing and does not end the chat, since the next cursor moves past it. The thread's catch-up read after a burst pages back the same way rather than widening the limit.
+
+**Not confirmed:** whether `has_more` is reliable on a `before_seq` page (the code does not depend on it alone: an empty page ends the chat), and whether events are ever numbered non-monotonically across `before_seq`.
