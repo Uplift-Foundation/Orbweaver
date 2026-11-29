@@ -14,7 +14,7 @@ namespace Orbweaver.UnitTests.Muse
         {
             public readonly List<Call> Calls = new();
             public Func<Call, MuseHttpResponse> Reply = _ => new(200, "{}"u8.ToArray());
-            public Task<MuseHttpResponse> SendAsync(HttpMethod m, string path, string cookie, string? bearer, byte[]? body, CancellationToken ct)
+            public Task<MuseHttpResponse> SendAsync(HttpMethod m, string path, string cookie, string? bearer, byte[]? body, CancellationToken ct, IReadOnlyDictionary<string, string>? extra = null)
             {
                 var c = new Call(m, path, cookie, bearer, body is null ? null : Encoding.UTF8.GetString(body));
                 Calls.Add(c);

@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Threading;
@@ -41,7 +43,8 @@ namespace Orbweaver
         { Timeout = Timeout.InfiniteTimeSpan }; // the per-call timeout below is the one that applies
 
         public async Task<MuseHttpResponse> SendAsync(HttpMethod method, string path, string cookieHeader,
-            string? bearer, byte[]? jsonBody, CancellationToken ct)
+            string? bearer, byte[]? jsonBody, CancellationToken ct,
+            IReadOnlyDictionary<string, string>? extraHeaders = null)
         {
             using var req = new HttpRequestMessage(method, new Uri(_base, path.TrimStart('/')));
             var origin = _base.GetLeftPart(UriPartial.Authority);
@@ -53,6 +56,8 @@ namespace Orbweaver
             req.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "cors");
             req.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "empty");
             req.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+            if (extraHeaders is not null)
+                foreach (var (name, value) in extraHeaders) req.Headers.TryAddWithoutValidation(name, value);
             if (bearer is not null) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
             if (jsonBody is not null)
             {
@@ -66,7 +71,8 @@ namespace Orbweaver
             {
                 using var resp = await _client.SendAsync(req, HttpCompletionOption.ResponseContentRead, timeout.Token).ConfigureAwait(false);
                 var body = await resp.Content.ReadAsByteArrayAsync(timeout.Token).ConfigureAwait(false);
-                return new MuseHttpResponse((int)resp.StatusCode, body);
+                var cookies = resp.Headers.TryGetValues("Set-Cookie", out var sc) ? sc.ToArray() : Array.Empty<string>();
+                return new MuseHttpResponse((int)resp.StatusCode, body) { SetCookies = cookies };
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {

@@ -83,6 +83,42 @@ public sealed class MuseHttpTests
         Assert.Equal("GET", seen.Method);
     }
 
+    [Fact]
+    public async Task ExtraHeaders_ArriveOnTheWire_BesideTheBrowserHeaders()
+    {
+        var extra = new Dictionary<string, string> { ["X-Hatch-CSRF-Token"] = "csrf-value", ["X-Hatch-Waterfall-Id"] = "wf-1" };
+        var (resp, seen, err) = await Run(r => Ok(r),
+            h => h.SendAsync(HttpMethod.Post, "/x", "c=1", null, "{}"u8.ToArray(), default, extra));
+        Assert.Null(err);
+        Assert.Equal("csrf-value", seen!.Headers["X-Hatch-CSRF-Token"]);
+        Assert.Equal("wf-1", seen.Headers["X-Hatch-Waterfall-Id"]);
+        Assert.Equal(MuseHttp.UserAgent, seen.Headers["User-Agent"]);
+        Assert.Empty(resp!.SetCookies);
+    }
+
+    [Fact]
+    public async Task NoExtraHeaders_SendsNoHatchHeaders()
+    {
+        var (_, seen, err) = await Run(r => Ok(r), h => h.SendAsync(HttpMethod.Get, "/x", "c=1", null, null, default));
+        Assert.Null(err);
+        Assert.Null(seen!.Headers["X-Hatch-CSRF-Token"]);
+    }
+
+    [Fact]
+    public async Task SeveralSetCookieValues_AreReturnedIntactAndSeparate()
+    {
+        var first = "hatch_native_auth_state=abc=def; Path=/; Max-Age=600; HttpOnly";
+        var second = "hatch_sess=zzz; Max-Age=2592000; Domain=.muse.ai; HttpOnly; Secure; SameSite=Lax";
+        var (resp, _, err) = await Run(r =>
+        {
+            r.AppendHeader("Set-Cookie", first);
+            r.AppendHeader("Set-Cookie", second);
+            return Ok(r);
+        }, h => h.SendAsync(HttpMethod.Get, "/x", "c=1", null, null, default));
+        Assert.Null(err);
+        Assert.Equal(new[] { first, second }, resp!.SetCookies);
+    }
+
     [Theory]
     [InlineData(401)]
     [InlineData(403)]

@@ -13,7 +13,7 @@ namespace Orbweaver.UnitTests.Muse
         {
             public int Calls; public string? Cookie; public string? Path; public HttpMethod? Method;
             public Func<MuseHttpResponse> Reply = () => new(200, Encoding.UTF8.GetBytes("{\"access_token\":\"t\"}"));
-            public Task<MuseHttpResponse> SendAsync(HttpMethod m, string p, string c, string? b, byte[]? body, CancellationToken ct)
+            public Task<MuseHttpResponse> SendAsync(HttpMethod m, string p, string c, string? b, byte[]? body, CancellationToken ct, IReadOnlyDictionary<string, string>? extra = null)
             { Calls++; Cookie = c; Path = p; Method = m; return Task.FromResult(Reply()); }
         }
 

@@ -137,10 +137,16 @@ namespace Orbweaver
     {
         Task<MuseHttpResponse> SendAsync(
             HttpMethod method, string path, string cookieHeader, string? bearer,
-            byte[]? jsonBody, CancellationToken ct);
+            byte[]? jsonBody, CancellationToken ct,
+            IReadOnlyDictionary<string, string>? extraHeaders = null);
     }
 
-    internal sealed record MuseHttpResponse(int Status, byte[] Body);
+    // SetCookies holds each Set-Cookie header value whole, one entry per header
+    // (the sign-in flow reads hatch_sess and its Max-Age out of them).
+    internal sealed record MuseHttpResponse(int Status, byte[] Body)
+    {
+        public IReadOnlyList<string> SetCookies { get; init; } = Array.Empty<string>();
+    }
 
     internal sealed record MuseSignIn(string HatchSess, DateTime? ExpiresUtc, string Source, DateTime ImportedUtc);
 
