@@ -2118,7 +2118,7 @@ Paste and file are what to use when the code flow answers **Muse needs you to fi
 
 - **The sign-in lasts about 30 days.** Settings shows the days left, turns amber in the last three, and says when it has expired; sign in again the same way. A new sign-in replaces the old one.
 - **It is stored on this machine only**, in `muse-signin.json` beside the settings file: owner-only (mode 0600) on macOS, and wrapped with the Windows data-protection API for your account on Windows. Only the one cookie is kept. Tokens made from it live in memory and are not written anywhere.
-- **Sign out removes that file and stops Muse's orbs. It does not end the session on muse.ai's side**: the cookie stays valid there until it expires, so sign out of muse.ai itself if you need it dead sooner.
+- **Sign out deletes the local copy and stops Muse's orbs. It does not end the session on muse.ai's side**; that session otherwise lasts about 30 days.
 - **This is the web app's own sign-in, not an official integration, and it may stop working** whenever muse.ai changes it. When it does, the orbs go and Settings says why; nothing else in Orbweaver is affected. What was measured, and what is only assumed, is in [`docs/muse-findings.md`](docs/muse-findings.md); the email-code flow was run end to end once, on one account, and a second account, two-factor and a wrong code were not.
 
 ## Adding a persona from a paired phone (CB-506)
