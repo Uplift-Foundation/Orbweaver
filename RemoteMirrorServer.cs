@@ -190,7 +190,13 @@ namespace Orbweaver
             // harness built before this reads exactly as it did; LiveSeams wires the
             // route-aware reader (tmux, iTerm2, kitty, WezTerm, a Windows console).
             Func<SessionStatus, Task<string?>>? DialogCapture = null,
-            Func<SessionStatus, bool>? DialogCanRead = null);
+            Func<SessionStatus, bool>? DialogCanRead = null,
+
+            // CB-521: this desktop's Muse orbs (main chat, side chats, task crons) as MuseScan
+            // draws them, which are not in LocalSessions: Muse writes no status file. Null means
+            // this server offers none, as every build before this did. The cookie behind them never
+            // leaves this machine; what a peer gets is what this desktop already renders.
+            Func<IReadOnlyList<(string SessionId, SessionStatus Status)>>? MuseSessions = null);
 
         // What running a slash line on the far machine came to: one of
         // MirrorProtocol.ViaTyped/ViaControl/ViaRefused, and for a refusal the
@@ -512,7 +518,7 @@ namespace Orbweaver
                 sendFrame,
                 localSessions,
                 () => AgentRoster.Read(profileDir),
-                source => CliChatFormat.For(source).ReplyEnabled(),
+                ReplyEnabledFor,
                 status => TerminalFocuser.CanSendQuietly(status),
                 (status, text) => TerminalFocuser.SendTextAndSubmit(status, text),
                 CanDeliver: status => RegistryEntryFor(status) is { } entry && SessionRegistry.Speaks(entry),
@@ -536,7 +542,8 @@ namespace Orbweaver
                 Files: LiveFiles,
                 RunControls: RunControlsLive.Shared,
                 DialogCapture: status => LocalCliChatSession.PickCapture(TerminalFocuser.RouteFor(status))(status),
-                DialogCanRead: status => TerminalFocuser.CanReadPane(status) || ScreenReaders.For(status) is not null);
+                DialogCanRead: status => TerminalFocuser.CanReadPane(status) || ScreenReaders.For(status) is not null,
+                MuseSessions: LiveMuseSessions);
         }
 
         // CB-307: shadow mode, read the way the local panel's gate reads it —
@@ -833,6 +840,12 @@ namespace Orbweaver
                     Run: RunFor(status)));
                 }
             }
+
+            // CB-521: this desktop's Muse orbs, on the complete roster only (as Codex and Grok
+            // are). They come from the Muse scan, not HeadlessSnapshot.
+            if (everything && _seams.MuseSessions is { } muse)
+                foreach (var (museId, museStatus) in muse())
+                    if (museStatus.Source == SessionSource.Muse) entries.Add(MuseEntry(museId, museStatus));
 
             // CB-307: the one case where a quiet session is still left out — a
             // parked copy beside a live copy of the same name, which is two
@@ -1390,6 +1403,36 @@ namespace Orbweaver
             var matched = sessions.Where(s => string.Equals(s.SessionId, id, StringComparison.Ordinal)).ToList();
             return matched.Count == 1 ? matched[0] : null;
         }
+
+        // CB-521: the one send switch a source answers to. Muse has its own (museReplyEnabled,
+        // off by default), read here so a peer is refused exactly as the desktop's own panel is.
+        internal static bool ReplyEnabledFor(SessionSource source) =>
+            source == SessionSource.Muse
+                ? OrbweaverSettings.MuseReplyEnabled
+                : CliChatFormat.For(source).ReplyEnabled();
+
+        // This desktop's Muse orbs for a peer: the scan's own rows, nothing when Muse is off.
+        internal static IReadOnlyList<(string SessionId, SessionStatus Status)> LiveMuseSessions() =>
+            OrbweaverSettings.MuseEnabled
+                ? MuseScan.Entries(
+                        MuseSessions.Snapshot(), OrbweaverSettings.MuseSideChats,
+                        OrbweaverSettings.MuseCronMode, DateTime.UtcNow, SessionManager.MuseSignedInProvider())
+                    .Select(e => (e.SessionId, e.Status)).ToList()
+                : Array.Empty<(string, SessionStatus)>();
+
+        // One roster entry for a Muse orb. Dimmed (expired or not signed in) rides the existing
+        // `parked` flag, which a peer already draws dimmed.
+        internal MirrorProtocol.MirrorRosterEntry MuseEntry(string sessionId, SessionStatus status) =>
+            new(
+                string.IsNullOrWhiteSpace(status.Title) ? "Muse" : status.Title,
+                MirrorProtocol.CliMuse,
+                HasTranscript: false,
+                HasPane: false,
+                Color: string.IsNullOrWhiteSpace(status.Color) ? null : status.Color,
+                Status: status.State,
+                CanDeliver: _seams.ReplyEnabled(SessionSource.Muse),
+                Route: RouteFor(sessionId),
+                Parked: status.Presence == OrbPresence.Parked ? true : null);
 
         internal const string RoutePrefix = "sid:";
         internal static string RouteFor(string sessionId) => RoutePrefix + sessionId;

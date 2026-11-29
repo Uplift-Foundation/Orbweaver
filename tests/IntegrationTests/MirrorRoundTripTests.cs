@@ -4848,6 +4848,9 @@ public partial class MirrorRoundTripTests : IDisposable
         public int RecordReads { get; private set; }
 
         public bool ReplyEnabled { get; init; } = true;
+
+        // CB-521: the far desktop's Muse orbs, as its Muse scan draws them.
+        public List<(string, SessionStatus)> MuseRows { get; } = new();
         public bool CanType { get; init; } = true;
 
         // Sessions that have no pane to type into, by title, while every
@@ -4948,6 +4951,7 @@ public partial class MirrorRoundTripTests : IDisposable
                 // because a peer has completed a TLS handshake with a certificate
                 // somebody pinned by typing a code. A harness says yes explicitly.
                 PeerAllowed: _ => true,
+                MuseSessions: () => MuseRows,
                 UserConfigDirs: machineUserConfigDirs ? null : () => UserConfigDirs,
                 PersonaFor: (status, dirs, byId) => PersonaCache is { } personas
                     ? personas.Peek(status, dirs, byId)

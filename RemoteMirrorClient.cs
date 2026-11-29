@@ -665,8 +665,11 @@ namespace Orbweaver
         // A roster entry is worth drawing when there is something to read or
         // somewhere to type: a transcript, or a pane. A running session that
         // has not been spoken to yet has only the pane.
+        // CB-521: a Muse orb has neither (its history is read through the far desktop's own
+        // gateway, not from a file or a pane), and is drawn all the same.
         internal static bool Shows(MirrorProtocol.MirrorRosterEntry entry) =>
-            entry.HasTranscript || entry.HasPane;
+            entry.HasTranscript || entry.HasPane
+            || string.Equals(entry.Cli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase);
 
         // Narrow on purpose: only when the roster itself said there was no
         // transcript. If it said there was one and the server cannot read it,

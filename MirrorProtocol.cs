@@ -718,6 +718,8 @@ namespace Orbweaver
         public const string CliClaudeCode = "claude";
         public const string CliCodex = "codex";
         public const string CliGrok = "grok";
+        // CB-521: a Muse (muse.ai) agent orb served by the desktop it is signed in on.
+        public const string CliMuse = "muse";
         public const string CliPaperclip = "paperclip";
         // CB-521 round 2: a Muse (muse.ai) agent row. Provisional until the contract names it.
         public const string CliMuse = "muse";
