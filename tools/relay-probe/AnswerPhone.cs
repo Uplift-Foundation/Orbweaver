@@ -268,6 +268,26 @@ internal static class AnswerPhone
                     Console.WriteLine($"{Now()} sent {frame}");
                     break;
                 }
+                case "older":
+                {
+                    // CB-521: page back from the newest window with watch before=<first held index> until a reset
+                    // renumbers from 0 or the first held index is 0 (or N pages), timing each page.
+                    var maxPages = words.Count > 1 ? int.Parse(words[1]) : 1000;
+                    var started = DateTimeOffset.UtcNow;
+                    var pages = 0;
+                    var sidOlder = words.Count > 2 ? words[2] : "muse:main";
+                    while (pages < maxPages && FirstHeld != 0 && !ResetSeen && FirstHeld != long.MaxValue)
+                    {
+                        var before = FirstHeld;
+                        await SendSealed($"{{\"t\":\"watch\",\"session_id\":{JsonSerializer.Serialize(sidOlder, Relaxed)},\"before\":{before}}}");
+                        var t0 = DateTimeOffset.UtcNow;
+                        while (FirstHeld == before && !ResetSeen && (DateTimeOffset.UtcNow - t0).TotalSeconds < 12) await Task.Delay(50);
+                        if (FirstHeld == before && !ResetSeen) { Console.WriteLine($"{Now()} older: no page for before={before} within 12 s; stopping"); break; }
+                        pages++;
+                    }
+                    Console.WriteLine($"{Now()} older: {pages} page(s) in {(DateTimeOffset.UtcNow - started).TotalSeconds:F1}s; first held index {FirstHeld}, total {LastTotal}, reset {(ResetSeen ? "seen" : "not seen")}");
+                    break;
+                }
                 case "images":
                 {
                     string[] hs; lock (ImgHashes) hs = ImgHashes.Distinct().ToArray();
@@ -277,6 +297,25 @@ internal static class AnswerPhone
                         var frame = $"{{\"t\":\"chat_image\",\"hash\":\"{imgHash}\"}}";
                         await SendSealed(frame);
                         Console.WriteLine($"{Now()} sent chat_image request {imgHash[..12]}…");
+                    }
+                    break;
+                }
+                case "personas":
+                {
+                    // CB-521: request the picture of every Muse row's persona: image_hash and each clip hash.
+                    var hashes = new List<(string, string)>();
+                    lock (roster)
+                        foreach (var row in roster.Values.Where(IsMuse))
+                            if (row.TryGetProperty("persona", out var pp) && pp.ValueKind == JsonValueKind.Object)
+                            {
+                                if (pp.TryGetProperty("image_hash", out var ih) && ih.GetString() is { } h0) hashes.Add(("image_hash", h0));
+                                if (pp.TryGetProperty("clips", out var cl) && cl.ValueKind == JsonValueKind.Object)
+                                    foreach (var o in cl.EnumerateObject()) hashes.Add(("clip " + o.Name, o.Value.GetString()!));
+                            }
+                    foreach (var (what, ph) in hashes.DistinctBy(x => x.Item2))
+                    {
+                        await SendSealed($"{{\"t\":\"persona_image\",\"hash\":\"{ph}\"}}");
+                        Console.WriteLine($"{Now()} requested {what} {ph[..12]}…");
                     }
                     break;
                 }
@@ -357,6 +396,9 @@ internal static class AnswerPhone
 
     private static readonly HashSet<string> SeenLines = new();
     private static readonly List<string> ImgHashes = new();
+    internal static long FirstHeld = long.MaxValue;   // lowest from_line of a settled window; 0 after a reset
+    internal static bool ResetSeen;
+    internal static long LastTotal;
     private static readonly Dictionary<string, (string Mime, long Total, SortedDictionary<long, byte[]> Parts)> Transfers = new();
 
     private static bool IsMuse(JsonElement row) =>
@@ -410,6 +452,15 @@ internal static class AnswerPhone
                 Console.WriteLine($"{Now()} chat chat_image {hash[..12]}… {mime} window from_byte={from} {have}/{total}{done}");
                 break;
             }
+            case "persona_image":
+            {
+                var ph = msg.GetProperty("hash").GetString()!;
+                long N(string n) => msg.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : -1;
+                var fr = msg.TryGetProperty("frames", out var fa) && fa.ValueKind == JsonValueKind.Array ? fa.GetArrayLength() : 0;
+                var fb = msg.TryGetProperty("frames", out var fa2) && fa2.ValueKind == JsonValueKind.Array ? fa2.EnumerateArray().Sum(x => (long)FromBase64Url(x.GetProperty("data").GetString())!.Length) : 0;
+                Console.WriteLine($"{Now()} chat persona_image {ph[..12]}… {N("w")}x{N("h")} frames_total={N("frames_total")} from_frame={N("from_frame")} in_window={fr} ({fb} decoded bytes) wire={plain.Length}");
+                break;
+            }
             case "delta":
                 Console.WriteLine($"{Now()} {cls} delta {Encoding.UTF8.GetString(plain)}");
                 break;
@@ -432,6 +483,13 @@ internal static class AnswerPhone
                         if (!SeenLines.Add(key)) dups++;
                     }
                     long N(string n) => msg.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : -1;
+                    {
+                        var rsT = msg.TryGetProperty("reset", out var rsv) && rsv.ValueKind == JsonValueKind.True;
+                        var lvT = msg.TryGetProperty("live", out var lvv) && lvv.ValueKind == JsonValueKind.True;
+                        if (rsT) { ResetSeen = true; FirstHeld = 0; }
+                        else if (!lvT && N("from_line") >= 0 && N("from_line") < FirstHeld) FirstHeld = N("from_line");
+                        LastTotal = N("total");
+                    }
                     win = $" from_line={N("from_line")} total={N("total")} live={(msg.TryGetProperty("live", out var lv) ? lv.ToString() : "?")} reset={(msg.TryGetProperty("reset", out var rs) ? rs.ToString() : "no")} img={imgs} dup={dups}";
                 }
                 Console.WriteLine($"{Now()} {cls} {t}{lines}{win} bytes={plain.Length} picture-ish-mentions={pics}" + (win.Length > 0 ? "" : $" :: {(raw.Length > 300 ? raw[..300] + "…" : raw)}"));
