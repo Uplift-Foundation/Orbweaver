@@ -15,7 +15,11 @@ namespace Orbweaver
         internal sealed record InterruptSeams(
             Func<SessionStatus, TerminalTyping.Route> Route,
             Func<SessionStatus, string, Func<string?, bool>, Task<InterruptPress>> CaptureAndPress,
-            Func<SessionStatus, bool?>? PaneHolds = null);
+            Func<SessionStatus, bool?>? PaneHolds = null,
+            // CB-512: whether the session's transcript says its turn already ended (an interrupt the hook never reported).
+            // Asked at the moment of the press, with a bounded tail read of that one transcript, because the scan's own
+            // derived state is only as fresh as the last scan and a loaded headless desk's scans take tens of seconds.
+            Func<SessionStatus, bool>? TurnEnded = null);
 
         // Whether usage is switched on at all, and "make the next read due now": through whichever side owns the
         // pump (headless before the unlock, the orbs after). A read already in flight serves the request.
@@ -78,7 +82,12 @@ namespace Orbweaver
                 PaperclipRow: status is null && Listed(r.SessionId),
                 DeskHosted: status?.IsDesktopHosted == true,
                 Route: route,
-                State: status?.State ?? "",
+                // A turn the transcript says ended counts as idle HERE, in the state check that follows `untypeable`, so an
+                // Escape is never pressed into an idle prompt (Claude Code opens its rewind list). It is the contract's idle
+                // case ("It isn't running a turn."), not the 5 s repeat case.
+                State: status is not null && status.State == RelayRoster.Generating && seams?.TurnEnded?.Invoke(status) == true
+                    ? RelayRoster.Idle
+                    : status?.State ?? "",
                 Screen: InterruptScreen.Unreadable,
                 DialogTitle: null,
                 SincePress: null,

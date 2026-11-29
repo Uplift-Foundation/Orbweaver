@@ -275,7 +275,9 @@ namespace Orbweaver
                     var (pressed, before) = await TerminalFocuser.CaptureAndPress(status, key, approved).ConfigureAwait(false);
                     return new RelayRemote.InterruptPress(pressed, before);
                 },
-                TerminalFocuser.TmuxPaneHolds),
+                TerminalFocuser.TmuxPaneHolds,
+                // CB-512: the transcript says the turn ended (an interrupt no hook reported), asked at the moment of the press.
+                TranscriptInterrupt.EndedSinceHook),
             Refresh = // Usage on, and a pump to make due: with neither, `unavailable` is the truthful answer rather than an
             // ok the phone then waits 30 s on.
             new RelayRemote.UsageRefreshSeams(() => AccountOrbs.AnyEnabled() && RelayService.CurrentUsagePump is not null, RelayService.MakeUsageDue),
