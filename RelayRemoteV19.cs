@@ -57,7 +57,6 @@ namespace Orbweaver
 
         private async Task InterruptAsync(string phoneId, InterruptRequest r)
         {
-            _seams.Log($"interrupt from {RelayLink.Safe(phoneId)} ref={RelayLink.Safe(r.Ref)}");
             // An id this desk does not have shares one lock, so a phone sending ids at random cannot grow the table.
             var one = InterruptLock(Local(r.SessionId) is null ? "" : r.SessionId);
             await one.WaitAsync().ConfigureAwait(false);
@@ -147,7 +146,6 @@ namespace Orbweaver
         // phone does not count a frame that arrives before its ok.
         private void RefreshUsage(string phoneId, RefreshUsageRequest r)
         {
-            _seams.Log($"refresh_usage from {RelayLink.Safe(phoneId)} ref={RelayLink.Safe(r.Ref)}");
             var now = _seams.Now();
             string? refusal = null;
             bool rateOk;

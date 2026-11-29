@@ -255,13 +255,14 @@ public class RelayInterruptRefreshTests
     }
 
     [Fact]
-    public async Task The_log_has_the_request_and_the_code_and_never_a_sentence_title_or_session_id()
+    public async Task The_handlers_log_the_code_and_never_a_sentence_title_or_session_id_and_the_request_line_is_the_links_alone()
     {
         var d = Generating(x => x.Screen = PaneFixtures.MiniExitDialog);
         await d.Interrupt1("01JCE0INTERRUPT00000000005");
         var log = string.Join("\n", d.Log);
-        Assert.Contains($"interrupt from {Phone} ref=01JCE0INTERRUPT00000000005", log);
         Assert.Contains("err 01JCE0INTERRUPT00000000005 not_generating", log);
+        // `interrupt from <phone> ref=<id>` is RelayLink's one line for every request; a second one here doubled it.
+        Assert.DoesNotContain("interrupt from", log);
         Assert.DoesNotContain(Sid, log);
         Assert.DoesNotContain(InterruptFrames.DialogPrefix, log);
         Assert.DoesNotContain(ChatTranscript.ParseDialog(PaneFixtures.MiniExitDialog)!.Title, log);
@@ -331,13 +332,13 @@ public class RelayInterruptRefreshTests
     }
 
     [Fact]
-    public async Task The_refresh_log_has_the_request_and_the_code_and_no_usage_figure_or_sentence()
+    public async Task The_refresh_log_has_the_code_and_no_usage_figure_or_sentence()
     {
         var d = Refreshing(() => false, () => { });
         await d.Remote.HandleAsync(Phone, [], new RefreshUsageRequest("01JCE0REFRESH0000000000009"));
         var log = string.Join("\n", d.Log);
-        Assert.Contains($"refresh_usage from {Phone} ref=01JCE0REFRESH0000000000009", log);
         Assert.Contains("err 01JCE0REFRESH0000000000009 unavailable", log);
+        Assert.DoesNotContain("refresh_usage from", log);
         Assert.DoesNotContain(RefreshFrames.OffWhy, log);
     }
 
@@ -381,6 +382,24 @@ public partial class RelayLinkTests
         Assert.Empty(link.SendUsageTo([phone.Id], UsageText));                          // offline: nothing
         var back = link.OnFrame(Presence(phone.Id, true));
         Assert.Single(back);                                                            // the roster alone: the resend was not kept for it
+    }
+
+    // frames-v19 desktop_rules.log: a request is logged as `interrupt from <phone> ref=<id>` / `refresh_usage from <phone>
+    // ref=<id>`. The handlers no longer write it (it was doubled); this is the line that keeps the link's from vanishing.
+    [Fact]
+    public void The_link_logs_interrupt_and_refresh_usage_requests_by_name_with_the_phone_and_the_ref_and_nothing_more()
+    {
+        var (link, _, phone, notes, _) = Paired();
+        var got = new List<RelayRequest>();
+        link.RequestReceived += (_, _, r) => got.Add(r);
+
+        link.OnFrame(phone.Sealed("action", """{"t":"interrupt","session_id":"0f6c4f2a"}"""));
+        link.OnFrame(phone.Sealed("action", """{"t":"refresh_usage"}"""));
+
+        Assert.Equal([typeof(InterruptRequest), typeof(RefreshUsageRequest)], got.Select(r => r.GetType()).ToArray());
+        Assert.Contains(notes, n => n == $"interrupt from {phone.Id} ref=y");
+        Assert.Contains(notes, n => n == $"refresh_usage from {phone.Id} ref=y");
+        Assert.DoesNotContain(notes, n => n.Contains("0f6c4f2a"));          // never the session id
     }
 
     [Fact]
