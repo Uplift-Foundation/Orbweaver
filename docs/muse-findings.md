@@ -250,6 +250,26 @@ One message, `Orbweaver CB-521 test: reply with the single word ok`, into the ma
 
 What this capture did not do, against the architect's brief: it used one connection, not two; it did not poll `/api/session/list` during the run, so whether that list's `status` ever leaves `completed` is still unmeasured; it kept the listener up about 12 s after the reply, not 120 s, so a late media or follow-up event would be missed; and it saved no raw ndjson, only the scrubbed log (structure and enum words, ids as ordinals, text as a length), which is what the fixtures under `tests/UnitTests/Fixtures/muse/` are cut from.
 
+### Signing in without a browser
+
+muse.ai's own email-code sign-in works from a plain HTTP client. The endpoints were read out of the login page's script bundle (the logged-out `https://muse.ai/` is the login page; 47 public chunks), and the flow was then run once, end to end, with stock `curl` 8.7.1 and a cookie jar: no browser, no JavaScript, a non-Chrome TLS hello. It sent the account's owner one code email, which the lead read out of the mailbox.
+
+| Step | Request | Result |
+| --- | --- | --- |
+| 1 | `POST /api/auth/native/restart`, body `{}` | 201. `flow_state = "started"`, a 43-character `csrf_token`, `saved_accounts`, `tos`, `password_encryption {key_id, public_key}`. Sets `hatch_native_auth_state`, `_device`, `_temp` and `_csrf` cookies. |
+| 2 | `POST /api/auth/native/send-otp`, body `{contact_point: <email>, region: "US"}` | 201. `registration_state = "otp_sent"`, `password_login_available`, `flow`, `has_muse_account = true`. The email arrived within two seconds. |
+| 3 | `POST /api/auth/native/confirm-otp`, body `{otp_code, remember_device: true, return_to: "/", security_key_related_origins: false}` | 200. `{redirect_to, auth_meta_session: {frl_access_token, frl_account_id}}`, and `Set-Cookie: hatch_sess=…; Max-Age=2592000; Domain=.muse.ai; HttpOnly; Secure; SameSite=Lax`. |
+
+Every request carried the headers the other muse.ai POSTs need (`Origin`, `Referer`, the Chrome `User-Agent`, `Sec-Fetch-*`), `Content-Type: application/json`, an `X-Hatch-Waterfall-Id` (a client-made UUID, the same one on all three), the cookies set so far, and from step 2 on `X-Hatch-CSRF-Token` with the token from step 1. The bundle also sends `X-Hatch-Activation-Source` and `X-Hatch-Caa-Reg-Entry-Point`; they were left out and nothing objected.
+
+- **Confirmed:** the three steps produce a `hatch_sess` of 889 characters with `Max-Age` of exactly 30 days, and that cookie completes all six hops of the chain on the probe's `plain` transport. Forty seconds passed between requesting the code and confirming it.
+- **Confirmed:** no captcha, checkpoint or two-factor step appeared for this account, from this network, on this one run.
+- **Confirmed:** signing in this way did not disturb the existing session. The original jar still completed the chain afterwards.
+- **Confirmed:** the reply to step 3 contains a Meta access token (`frl_access_token`) in its body. Orbweaver has no use for it; it must be discarded unread and never logged.
+- **Not run:** a wrong code, an expired code, resend (`resend-otp`), a phone number as the contact point, an account with two-factor on, an account with no Muse (`has_muse_account = false`), and a second attempt soon after the first (rate limits). One run, one account.
+- **Read in the bundle, not seen live:** step 1 can answer `flow_state = "new"`, after which the client posts `{}` to `/api/auth/native/start`; other states are `two_factor_required`, `completion_required`, `reactivation_required`, `linking_disclosure_required`, `registration_blocked` and `ntp_upsell_restart_required`. Any step can answer 403 with `{type: "checkpointRequired", checkpointUrl}` or `{type: "regionNotSupported"}`, as a problem object `{type, title, detail}`. A password sign-in exists (`confirm-password`) and encrypts the password client-side with the key from step 1; it was not attempted and is not wanted.
+- **The session this created was not kept.** Its cookie jar was deleted from the scratch directory as soon as the chain had passed, and it was never copied into the repository or printed. It was **not** revoked on the server, so it remains a valid, unused sign-in on the account until it expires in 30 days; `/api/logout` exists in the bundle and was not called, because whether it ends one session or all of them is unknown and the working jar was not worth the test.
+
 ## Open questions
 
 - **Why the logged-in Edge profile has no `hatch_sess` on disk.** Unknown. It is recorded as a fact about one profile, and no cause is assumed. It is the reason reading a browser's cookie database is best-effort and importing a cookies file or a pasted cookie line is the path that has to work.
@@ -266,7 +286,7 @@ From muse-cli's notes, not run here:
 - Generated media arrives as a separate assistant event some seconds after the text, as `delta.presentation` with `payload.kind` of `image`, `file`, `external_link`, `internal_link_action_card`, `space_build_completed`, `browser_task`, `html` or `voice_options`, and is fetched with `GET /media/raw/workspace/<path>` as a raw-path daemon request over the tunnel.
 - A reply larger than 65535 bytes is split across transport frames sharing a `chunk_id`. `MuseChunkAssembler` implements and unit-tests this, but **no chunked frame was seen live**: the largest reply here was 56.7 KB and every frame had `total_chunks = 1`.
 - `session.start`, `session.rename`, `session.pin` and the rest of the route table's 402 methods.
-- Chromium cookie decryption on macOS (`v10`, AES-128-CBC, PBKDF2-HMAC-SHA1 of the "<Browser> Safe Storage" keychain item, salt `saltysalt`, 1003 rounds, a SHA-256(host) prefix on database version 24 and later) and Firefox's plain `moz_cookies`.
+- (No longer planned for v1, kept for the record.) Chromium cookie decryption on macOS (`v10`, AES-128-CBC, PBKDF2-HMAC-SHA1 of the "<Browser> Safe Storage" keychain item, salt `saltysalt`, 1003 rounds, a SHA-256(host) prefix on database version 24 and later) and Firefox's plain `moz_cookies`.
 - The `hatch_sess` lifetime stays about 30 days and is not slid forward by use.
 
 Not run at all:
