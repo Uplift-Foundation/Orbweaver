@@ -83,7 +83,7 @@ namespace Orbweaver
             MuseLinkState.Connected => "Connected",
             MuseLinkState.Connecting => "Connecting…",
             MuseLinkState.Waking => MuseScan.WakingLine,
-            MuseLinkState.SignInExpired => "Muse sign-in expired. Re-import below",
+            MuseLinkState.SignInExpired => "Muse sign-in expired. Sign in again below",
             MuseLinkState.Unreachable => "Could not reach muse.ai",
             _ => "",
         };

@@ -184,9 +184,9 @@ public class MuseScanTests
     [Fact]
     public void The_status_line_says_not_signed_in_for_an_empty_store_and_otherwise_the_snapshots_text()
     {
-        var s = new MuseSnapshot(MuseLinkState.SignInExpired, "Muse sign-in expired. Re-import below", [], []);
+        var s = new MuseSnapshot(MuseLinkState.SignInExpired, "Muse sign-in expired. Sign in again below", [], []);
         Assert.Equal("Not signed in", MuseScan.StatusLine(s, signedIn: false));
-        Assert.Equal("Muse sign-in expired. Re-import below", MuseScan.StatusLine(s, signedIn: true));
+        Assert.Equal("Muse sign-in expired. Sign in again below", MuseScan.StatusLine(s, signedIn: true));
     }
 
     [Fact]

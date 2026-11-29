@@ -176,10 +176,15 @@ namespace Orbweaver
 
         // ---- media -------------------------------------------------------------
 
-        private async Task<string?> FirstImageAsync(IMuseGateway gw, MuseMessage m, CancellationToken ct)
+        // The picture's bytes, read back from the cached file: the panel draws ImageBytes, since
+        // ImageUrl is for the OpenClaw gateway's own media route and would be fetched from there.
+        private async Task<byte[]?> FirstImageAsync(IMuseGateway gw, MuseMessage m, CancellationToken ct)
         {
             var image = m.Resources.FirstOrDefault(MuseHistory.IsImage);
-            return image == null ? null : await DownloadAsync(gw, image, ct);
+            if (image == null || await DownloadAsync(gw, image, ct) is not { } file) return null;
+            try { return await File.ReadAllBytesAsync(file, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (IOException) { return null; }
         }
 
         // The file name comes from a hash of the reference, never from the
@@ -190,7 +195,9 @@ namespace Orbweaver
             {
                 var file = Path.Combine(_mediaDir, FileNameFor(r));
                 if (File.Exists(file)) return file;
-                var reply = await gw.RequestAsync(MuseRoutes.MediaRaw(r.Uri), ct);
+                // The cap goes on the request, so the gateway refuses an over-size reply while reading
+                // it instead of buffering it whole; the length check below is a second guard.
+                var reply = await gw.RequestAsync(MuseRoutes.MediaRaw(r.Uri) with { MaxBodyBytes = MediaCapBytes }, ct);
                 if (!reply.Ok || reply.Body.LongLength > MediaCapBytes || reply.Body.Length == 0) return null;
                 Directory.CreateDirectory(_mediaDir);
                 // Written under a temp name and moved into place, so a panel that finds the
@@ -270,7 +277,7 @@ namespace Orbweaver
                         break;
                     }
                     // The user's own Cancel is never "sent" and never "unconfirmed".
-                    if (records == 0 && cts.IsCancellationRequested) return Note("Cancelled before it was sent.");
+                    if (records == 0 && cts.IsCancellationRequested) return Note(CancelledNote);
                     if (records == 0) unconfirmed = true;
                 }
                 catch (OperationCanceledException) when (!cts.IsCancellationRequested)
@@ -278,7 +285,7 @@ namespace Orbweaver
                     unconfirmed = true;   // our own confirm timeout: the write may have landed
                 }
             }
-            catch (OperationCanceledException) { return Note("Cancelled before it was sent."); }
+            catch (OperationCanceledException) { return Note(CancelledNote); }
             catch (MuseGatewayException)
             {
                 // The gateway answered with an error or reset the stream: it did not take it.
@@ -299,6 +306,10 @@ namespace Orbweaver
             Waiting = WaitForReplyAsync(gw, baseline, sentId is null ? text : null, cts.Token);
             return ChatSendOutcome.Sent;
         }
+
+        // A Cancel after the request went out cannot say whether Muse got it, so it does not claim
+        // the message was never sent.
+        internal const string CancelledNote = "Cancelled. Muse may already have received it, so check the conversation before sending it again.";
 
         internal const string UnconfirmedNote = "Muse did not confirm it got that message. Check the conversation before sending it again.";
 

@@ -82,9 +82,9 @@ public class MuseSettingsGroupTests : IDisposable
         Assert.Equal(("Signed in. Sign-in expires in 23 days", false), SettingsWindow.MuseStatusLine(connected, Info(Now.AddDays(22.5)), Now));
         Assert.Equal(("Signed in. Sign-in expires in 3 days", true), SettingsWindow.MuseStatusLine(connected, Info(Now.AddDays(3)), Now));
         Assert.Equal(("Signed in. Sign-in expires in 1 day", true), SettingsWindow.MuseStatusLine(connected, Info(Now.AddHours(5)), Now));
-        Assert.Equal(("Muse sign-in expired. Re-import below", true), SettingsWindow.MuseStatusLine(connected, Info(Now.AddMinutes(-1)), Now));
-        Assert.Equal(("Muse sign-in expired. Re-import below", true),
-            SettingsWindow.MuseStatusLine(Snap(MuseLinkState.SignInExpired, "Muse sign-in expired. Re-import below"), Info(Now.AddDays(9)), Now));
+        Assert.Equal(("Muse sign-in expired. Sign in again below", true), SettingsWindow.MuseStatusLine(connected, Info(Now.AddMinutes(-1)), Now));
+        Assert.Equal(("Muse sign-in expired. Sign in again below", true),
+            SettingsWindow.MuseStatusLine(Snap(MuseLinkState.SignInExpired, "Muse sign-in expired. Sign in again below"), Info(Now.AddDays(9)), Now));
         Assert.Equal(("Waking your Muse…", false),
             SettingsWindow.MuseStatusLine(Snap(MuseLinkState.Waking, "Waking your Muse…"), Info(Now.AddDays(9)), Now));
         Assert.Equal(("Could not reach muse.ai", false),
@@ -96,7 +96,7 @@ public class MuseSettingsGroupTests : IDisposable
     [Fact]
     public void An_empty_store_is_not_signed_in_whatever_the_link_last_said()
     {
-        var expired = Snap(MuseLinkState.SignInExpired, "Muse sign-in expired. Re-import below");
+        var expired = Snap(MuseLinkState.SignInExpired, "Muse sign-in expired. Sign in again below");
         Assert.Equal("Not signed in", SettingsWindow.MuseStatusLine(expired, null, Now).Text);
     }
 
@@ -116,7 +116,7 @@ public class MuseSettingsGroupTests : IDisposable
     public void On_with_no_sign_in_says_not_signed_in_and_has_no_sign_out()
     {
         OrbweaverSettings.MuseEnabled = true;
-        MuseSessions.SetSnapshotForTests(Snap(MuseLinkState.SignInExpired, "Muse sign-in expired. Re-import below"));
+        MuseSessions.SetSnapshotForTests(Snap(MuseLinkState.SignInExpired, "Muse sign-in expired. Sign in again below"));
         var w = NewWindow();
         var rows = w.MuseRows();
         Assert.Equal("Not signed in", w.MuseStatusText);

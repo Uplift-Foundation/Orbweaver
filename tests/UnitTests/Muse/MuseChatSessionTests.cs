@@ -146,8 +146,9 @@ public class MuseChatSessionTests : IDisposable
         await s.LoadInitialAsync(CancellationToken.None);
         await s.LoadInitialAsync(CancellationToken.None);   // a second read finds the cached file
 
-        var file = s.History[0].ImageUrl!;
-        Assert.StartsWith(_dir, file);
+        Assert.Equal([1, 2, 3], s.History[0].ImageBytes);
+        Assert.Null(s.History[0].ImageUrl);          // the panel would fetch a url from the OpenClaw gateway
+        var file = Assert.Single(Directory.GetFiles(_dir));
         Assert.Matches("^[0-9a-f]{32}\\.png$", Path.GetFileName(file));
         Assert.Equal([1, 2, 3], File.ReadAllBytes(file));
         Assert.Equal(1, gw.Count("/media/raw/"));
@@ -162,7 +163,7 @@ public class MuseChatSessionTests : IDisposable
                 ? reply : Ok(History(false, Ev("message.assistant", 2, "a1", "look", extra: Image("workspace/p.png")))));
             var s = Session(gw);
             await s.LoadInitialAsync(CancellationToken.None);
-            Assert.Null(s.History[0].ImageUrl);
+            Assert.Null(s.History[0].ImageBytes);
             Assert.Equal("look", s.History[0].Text);
         }
         Assert.False(Directory.Exists(_dir));
@@ -174,7 +175,7 @@ public class MuseChatSessionTests : IDisposable
         var gw = new ScriptedMuseGateway(r => Ok(History(false, Ev("message.assistant", 2, "a1", "x", extra: Image("workspace/../../etc/passwd")))));
         var s = Session(gw);
         await s.LoadInitialAsync(CancellationToken.None);
-        Assert.Null(s.History[0].ImageUrl);
+        Assert.Null(s.History[0].ImageBytes);
         Assert.Equal(0, gw.Count("/media/raw/"));
     }
 
@@ -539,7 +540,7 @@ public class MuseChatSessionTests : IDisposable
         var gw = new ScriptedMuseGateway(inner.Answer, (r, ct) => { s!.Cancel(); return Hang(ct); });
         s = Session(gw);
         Assert.Equal(ChatSendOutcome.Failed, await s.SendAsync("ping"));
-        Assert.Contains("Cancelled", s.History.Last().Text);
+        Assert.Equal(MuseChatSession.CancelledNote, s.History.Last().Text);
     }
 
     [Fact]
@@ -575,7 +576,7 @@ public class MuseChatSessionTests : IDisposable
         var gw = new ScriptedMuseGateway(script.Answer, (r, ct) => { s!.Cancel(); return ScriptedMuseGateway.NoRecords(); });
         s = Session(gw);
         Assert.Equal(ChatSendOutcome.Failed, await s.SendAsync("ping"));
-        Assert.Contains("Cancelled", s.History.Last().Text);
+        Assert.Equal(MuseChatSession.CancelledNote, s.History.Last().Text);
         Assert.DoesNotContain(s.History, t => t.Text == MuseChatSession.UnconfirmedNote);
         Assert.Null(s.Waiting);
     }
@@ -597,5 +598,24 @@ public class MuseChatSessionTests : IDisposable
         Assert.Equal(ChatSendOutcome.Failed, await s.SendAsync("ping"));
         Assert.Null(s.Waiting);
         Assert.DoesNotContain(s.History, t => t.Role == ChatRole.User);
+    }
+
+    [Fact]
+    public async Task The_media_request_carries_the_cap_so_an_over_size_reply_is_refused_before_buffering()
+    {
+        long? seen = null;
+        var gw = new ScriptedMuseGateway(r =>
+        {
+            if (!r.Path.StartsWith("/media/raw/")) return Ok(History(false, Ev("message.assistant", 2, "a1", "look", extra: Image("workspace/big.png"))));
+            seen = r.MaxBodyBytes;
+            // what the real gateway does with the cap: refuse while reading
+            throw new MuseGatewayException(0, null, "the reply is over the limit");
+        });
+        var s = Session(gw);
+        await s.LoadInitialAsync(CancellationToken.None);
+        Assert.Equal(MuseChatSession.MediaCapBytes, seen);
+        Assert.Null(s.History[0].ImageBytes);
+        Assert.Equal("look", s.History[0].Text);
+        Assert.False(Directory.Exists(_dir));
     }
 }

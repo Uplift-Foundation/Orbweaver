@@ -25,7 +25,7 @@ namespace Orbweaver
         internal static string KeyFor(string sessionId) => KeyPrefix + sessionId;
         internal static string TaskKeyFor(string taskId) => TaskKeyPrefix + taskId;
 
-        internal const string ExpiredLine = "Muse sign-in expired. Re-import in Settings";
+        internal const string ExpiredLine = "Muse sign-in expired. Sign in again in Settings";
         internal const string NotSignedInLine = "Not signed in. Sign in from Settings";
         internal const string WakingLine = "Waking your Muse…";
 

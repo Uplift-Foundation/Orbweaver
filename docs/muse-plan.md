@@ -278,7 +278,7 @@ Files: `Muse/MuseSessions.cs`, `Muse/MuseScan.cs`, `Muse/MuseLiveState.cs`, `Mus
 | Side chat | `muse:<session_id>` | `is_thread`, not archived, `museSideChats` on. Pinned ones are `KeptRegardlessOfAge`; the rest carry `LastActivity = updated_at_ms` and let the user's existing "Keep orbs for" setting decide, exactly as OpenClaw sessions do. `Lead` is the main chat's id, so the team arrows draw. |
 | Task | `muse:task:<id>` | `enabled` schedules only. `Kind = SessionKind.Cron`; `Heartbeat = true` when `is_heartbeat`. Hover lines: cadence, next run, last run's status and summary. |
 
-All carry `Source = SessionSource.Muse`. When the link is `SignInExpired`, the main-chat orb stays, dimmed, with hover "Muse sign-in expired. Re-import in Settings", and the others go. When `Waking`, the main orb's hover says "Waking your Muse…". `SessionManager` gets one block beside the Paperclip one (`found.AddRange(_museScan.Entries(…))`) and nothing else in the scan changes.
+All carry `Source = SessionSource.Muse`. When the link is `SignInExpired`, the main-chat orb stays, dimmed, with hover "Muse sign-in expired. Sign in again in Settings", and the others go. When `Waking`, the main orb's hover says "Waking your Muse…". `SessionManager` gets one block beside the Paperclip one (`found.AddRange(_museScan.Entries(…))`) and nothing else in the scan changes.
 
 **`MuseChatSession : IRemoteChatSession, IRemoteChatBacklog, IRemoteChatReadOnly`**, dispatched from `SessionManager.RemoteChatFor` on `status.Source == SessionSource.Muse`, cached per session id like the Paperclip panels.
 
@@ -295,7 +295,7 @@ All carry `Source = SessionSource.Muse`. When the link is `SignInExpired`, the m
 **Settings UI** (`SettingsWindow.Muse.cs`, a `MuseRows()` partial like `PaperclipRows()`, grouped as "Muse agent" after Paperclip):
 
 - **Show my Muse agent** toggle.
-- A status line from the snapshot and the store: "Not signed in" / "Signed in. Sign-in expires in 23 days" (amber at 3 days or fewer) / "Sign-in expiry unknown" / "Muse sign-in expired. Re-import below" / "Waking your Muse…" / "Could not reach muse.ai".
+- A status line from the snapshot and the store: "Not signed in" / "Signed in. Sign-in expires in 23 days" (amber at 3 days or fewer) / "Sign-in expiry unknown" / "Muse sign-in expired. Sign in again below" / "Waking your Muse…" / "Could not reach muse.ai".
 - **Sign in**: an email-or-phone box and **Send code**; then a code box, **Sign in** and **Resend**. Each `MuseSignInResult` has its own line in the status text. The code box takes digits only and is cleared after one use.
 - **Other ways to sign in**, collapsed by default: **Paste sign-in** and **Choose cookies file…**, with the three-line how-to for copying `hatch_sess` out of a browser's developer tools.
 - **Allow replying from Orbweaver**, **Show side chats as orbs**, and the cron-mode picker.
@@ -366,7 +366,7 @@ QA runs from the first slice, owns the two fakes, and is the only role that runs
 
 | # | Check | Expect |
 | --- | --- | --- |
-| N1 | Stored `hatch_sess` corrupted by one character | "Muse sign-in expired. Re-import"; polling stops; no crash loop; CPU idle |
+| N1 | Stored `hatch_sess` corrupted by one character | "Muse sign-in expired. Sign in again"; polling stops; no crash loop; CPU idle |
 | N2 | Import of a bad value while a good one is stored | Refused; the good one still works |
 | N3 | `museEnabled` off | No connection to `muse.ai` or `hatch.metaaivm.com` over five minutes, read off the process's sockets, with an enabled run alongside as the control that the instrument can see one |
 | N4 | `museReplyEnabled` off | Composer read-only; no `chat.stream` on the fake |

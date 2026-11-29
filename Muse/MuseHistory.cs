@@ -117,19 +117,19 @@ namespace Orbweaver
         internal static bool IsImage(MuseResource r) =>
             r.Kind == "image" || r.Mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
 
-        // The turn for one message. `imageFile` is the cached local copy of its
-        // first picture, or null when there is none (or it could not be fetched).
+        // The turn for one message. `image` is the bytes of its first
+        // picture (the panel draws ImageBytes, and ImageUrl is only for the gateway's own media route), or null when there is none (or it could not be fetched).
         // A message with neither words nor a picture is not a turn.
-        internal static ChatTurn? ToTurn(MuseMessage m, string? imageFile)
+        internal static ChatTurn? ToTurn(MuseMessage m, byte[]? image)
         {
-            if (m.Text.Length == 0 && imageFile == null) return null;
+            if (m.Text.Length == 0 && image == null) return null;
             return new ChatTurn
             {
                 Role = m.IsUser ? ChatRole.User : ChatRole.Assistant,
                 Text = m.Text,
                 IsComplete = true,
                 At = m.AtUtc == DateTime.MinValue ? DateTimeOffset.Now : new DateTimeOffset(m.AtUtc, TimeSpan.Zero).ToLocalTime(),
-                ImageUrl = imageFile,
+                ImageBytes = image,
             };
         }
 

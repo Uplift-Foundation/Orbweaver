@@ -81,7 +81,7 @@ public class MuseSettingsScreenshots : IDisposable
     public void Expired_SaysSoAndOffersTheSignInRows()
     {
         Arrange(new MuseSignIn("v", DateTime.UtcNow.AddDays(-1), "test", DateTime.UtcNow.AddDays(-30)),
-            Snap(MuseLinkState.SignInExpired, "Muse sign-in expired. Re-import below"));
+            Snap(MuseLinkState.SignInExpired, "Muse sign-in expired. Sign in again below"));
         Capture("settings-muse-expired.png");
     }
 }

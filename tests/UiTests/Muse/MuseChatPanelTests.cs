@@ -117,8 +117,7 @@ public class MuseChatPanelTests : IDisposable
 
         Assert.Equal(2, s.History.Count);
         Assert.Equal(2, panel.FindControl<ItemsControl>("Turns")!.ItemsPanelRoot!.Children.Count);
-        Assert.NotNull(s.History[1].ImageUrl);
-        Assert.True(File.Exists(s.History[1].ImageUrl));
+        Assert.Equal(new byte[] { 137, 80, 78, 71 }, s.History[1].ImageBytes);
         Assert.Equal(1, gw.Requests.Count(r => r.Path.StartsWith("/media/raw/")));
     }
 
@@ -157,13 +156,13 @@ public class MuseChatPanelTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void A_task_panel_is_read_only_and_says_what_it_shows()
+    public async Task A_task_panel_is_read_only_and_says_what_it_shows()
     {
         var gw = new Gateway(_ => Ok("{\"runs\":[{\"scheduled_for_utc\":1795930213,\"status\":\"completed\",\"result_summary\":\"done\"}]}"));
         var s = new MuseTaskRunsSession("muse:task:j", "Digest", () => gw, post: a => a());
         _toClean.Add(s.SessionId);
         var panel = Open(s);
-        s.LoadAsync(CancellationToken.None).GetAwaiter().GetResult();
+        await s.LoadAsync(CancellationToken.None);
         FlushRender();
 
         Assert.False(panel.FindControl<Control>("ComposerRow")!.IsVisible);
@@ -221,7 +220,7 @@ public class MuseChatPanelTests : IDisposable
         await Type(panel, s, "Remember the milk");
 
         Assert.Equal("Remember the milk", InputOf(panel).Text);
-        Assert.Contains("Cancelled", s.History.Last().Text);
+        Assert.Equal(MuseChatSession.CancelledNote, s.History.Last().Text);
         Assert.DoesNotContain(s.History, t => t.Text == MuseChatSession.UnconfirmedNote);
         Assert.Null(s.Waiting);
     }

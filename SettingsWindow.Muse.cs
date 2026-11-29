@@ -43,7 +43,7 @@ namespace Orbweaver
             }
             if (stored.ExpiresUtc is not { } ends) return ("Signed in. Sign-in expiry unknown", false);
             var left = ends - nowUtc;
-            if (left <= TimeSpan.Zero) return ("Muse sign-in expired. Re-import below", true);
+            if (left <= TimeSpan.Zero) return ("Muse sign-in expired. Sign in again below", true);
             var days = (int)Math.Ceiling(left.TotalDays);
             return ($"Signed in. Sign-in expires in {days} {(days == 1 ? "day" : "days")}", days <= 3);
         }

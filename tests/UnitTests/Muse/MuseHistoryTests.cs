@@ -96,13 +96,14 @@ public class MuseHistoryTests
         Assert.Equal("q", turn.Text);
         Assert.True(turn.IsComplete);
         Assert.Equal(u.AtUtc, turn.At.UtcDateTime);
-        Assert.Null(turn.ImageUrl);
+        Assert.Null(turn.ImageBytes);
 
         var empty = new MuseMessage(2, "b", "message.assistant", "", "", DateTime.MinValue, []);
         Assert.Null(MuseHistory.ToTurn(empty, null));
-        var pic = MuseHistory.ToTurn(empty, "/cache/x.png")!;
+        var pic = MuseHistory.ToTurn(empty, new byte[] { 1, 2 })!;
         Assert.Equal(ChatRole.Assistant, pic.Role);
-        Assert.Equal("/cache/x.png", pic.ImageUrl);
+        Assert.Equal(new byte[] { 1, 2 }, pic.ImageBytes);
+        Assert.Null(pic.ImageUrl);
     }
 
     [Fact]

@@ -198,7 +198,7 @@ public sealed class MuseSessionsTests : IDisposable
     [Theory]
     [InlineData("Waking", "Waking your Muse…")]
     [InlineData("Unreachable", "Could not reach muse.ai")]
-    [InlineData("SignInExpired", "Muse sign-in expired. Re-import below")]
+    [InlineData("SignInExpired", "Muse sign-in expired. Sign in again below")]
     [InlineData("Connecting", "Connecting…")]
     public async Task A_link_that_could_not_connect_says_why_keeps_the_last_lists_and_waits_thirty_seconds(string stateName, string text)
     {
