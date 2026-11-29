@@ -32,6 +32,7 @@ namespace Orbweaver
     {
         internal const int DefaultMaxBodyBytes = 64 * 1024 * 1024;
         internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+        internal static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(15);
 
         private readonly IMuseSocket _socket;
         private readonly MuseNoiseCipher _send;
@@ -109,14 +110,27 @@ namespace Orbweaver
         // caller treats as a protocol error rather than as something to retry.
         public static async Task<MuseGateway> OpenAsync(
             IMuseSocket socket, CancellationToken ct,
-            Action<string>? log = null, byte[]? staticPrivate = null, int maxBodyBytes = DefaultMaxBodyBytes)
+            Action<string>? log = null, byte[]? staticPrivate = null, int maxBodyBytes = DefaultMaxBodyBytes,
+            TimeSpan? handshakeTimeout = null)
         {
-            var noise = new MuseNoiseHandshake(true, staticPrivate ?? RandomNumberGenerator.GetBytes(MuseNoiseHandshake.KeyLength));
-            await socket.SendAsync(noise.WriteMessage(), ct).ConfigureAwait(false);
-            noise.ReadMessage(await socket.ReceiveAsync(ct).ConfigureAwait(false));
-            await socket.SendAsync(noise.WriteMessage(), ct).ConfigureAwait(false);
-            var (send, receive) = noise.Split();
-            return new MuseGateway(socket, send, receive, log ?? DiagnosticsLog.Write, maxBodyBytes);
+            // A server that accepts the upgrade and then says nothing would
+            // otherwise hold the connect forever: the socket's own timeout covers
+            // only the upgrade.
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(handshakeTimeout ?? HandshakeTimeout);
+            try
+            {
+                var noise = new MuseNoiseHandshake(true, staticPrivate ?? RandomNumberGenerator.GetBytes(MuseNoiseHandshake.KeyLength));
+                await socket.SendAsync(noise.WriteMessage(), limit.Token).ConfigureAwait(false);
+                noise.ReadMessage(await socket.ReceiveAsync(limit.Token).ConfigureAwait(false));
+                await socket.SendAsync(noise.WriteMessage(), limit.Token).ConfigureAwait(false);
+                var (send, receive) = noise.Split();
+                return new MuseGateway(socket, send, receive, log ?? DiagnosticsLog.Write, maxBodyBytes);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && limit.IsCancellationRequested)
+            {
+                throw new TimeoutException("the Muse gateway did not finish the handshake in time");
+            }
         }
 
         public async Task<MuseReply> RequestAsync(MuseRequest request, CancellationToken ct)
@@ -303,7 +317,18 @@ namespace Orbweaver
             var body = request.Body ?? Array.Empty<byte>();
             if (body.Length > 0) headers.Add(new MuseHeader("content-type", "application/json"));
 
-            await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+            if (Volatile.Read(ref _disposed) != 0) throw ClosedException();
+
+            try
+            {
+                await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                throw ClosedException();
+            }
+
+            Exception? sendFailure = null;
             try
             {
                 if (Volatile.Read(ref _finished) != 0) throw ClosedException();
@@ -324,9 +349,6 @@ namespace Orbweaver
                 var channel = Channel.CreateUnbounded<MuseServiceFrame>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
                 _streams[id] = channel;
 
-                // A failed write leaves the cipher a nonce ahead of the wire,
-                // which no later send can recover from, so the connection is
-                // finished rather than the one stream.
                 try
                 {
                     await _socket.SendAsync(_send.Encrypt(transport), CancellationToken.None).ConfigureAwait(false);
@@ -334,20 +356,29 @@ namespace Orbweaver
                 catch (Exception e)
                 {
                     _streams.TryRemove(id, out _);
-                    Finish(e);
-                    _stop.Cancel();
-                    throw ClosedException();
+                    sendFailure = e;
                 }
 
-                // Raced against the pump finishing between the check above and
-                // the registration: Finish may have swept the table already.
-                if (Volatile.Read(ref _finished) != 0) channel.Writer.TryComplete();
-                return (id, channel);
+                if (sendFailure is null)
+                {
+                    // Raced against the pump finishing between the check above and
+                    // the registration: Finish may have swept the table already.
+                    if (Volatile.Read(ref _finished) != 0) channel.Writer.TryComplete();
+                    return (id, channel);
+                }
             }
             finally
             {
-                _sendLock.Release();
+                try { _sendLock.Release(); } catch (ObjectDisposedException) { /* disposed while this send held it */ }
             }
+
+            // A failed write leaves the cipher a nonce ahead of the wire, which no
+            // later send can recover from, so the connection is finished rather
+            // than the one stream. Done here, after the lock is released, so a
+            // Closed handler that calls back into the gateway cannot deadlock on it.
+            Finish(sendFailure);
+            try { _stop.Cancel(); } catch (ObjectDisposedException) { }
+            throw ClosedException();
         }
 
         // The next frame for a stream, or null once the connection is finished.

@@ -253,4 +253,112 @@ public sealed class MuseWebSocketTests
             Assert.DoesNotContain(Vm, line);
         });
     }
+
+    // ── what counts as "nothing reached" ─────────────────────────────────────
+
+    [Theory]
+    [InlineData(System.Net.Sockets.SocketError.ConnectionRefused, true)]
+    [InlineData(System.Net.Sockets.SocketError.HostNotFound, true)]
+    [InlineData(System.Net.Sockets.SocketError.TimedOut, true)]
+    [InlineData(System.Net.Sockets.SocketError.NetworkUnreachable, true)]
+    [InlineData(System.Net.Sockets.SocketError.ConnectionReset, false)]
+    [InlineData(System.Net.Sockets.SocketError.ConnectionAborted, false)]
+    [InlineData(System.Net.Sockets.SocketError.Shutdown, false)]
+    public void Only_socket_errors_that_mean_nothing_was_reached_count_as_a_network_failure(System.Net.Sockets.SocketError code, bool nothing)
+    {
+        var chain = new WebSocketException("x", new HttpRequestException("y", new System.Net.Sockets.SocketException((int)code)));
+        Assert.Equal(nothing, MuseWebSocket.ReachedNothing(chain));
+    }
+
+    [Fact]
+    public void A_chain_with_no_socket_error_is_a_refusal()
+    {
+        Assert.False(MuseWebSocket.ReachedNothing(new WebSocketException("x")));
+        Assert.False(MuseWebSocket.ReachedNothing(new WebSocketException("x", new InvalidOperationException("tls"))));
+    }
+
+    // ── the handshake and the lifetime ───────────────────────────────────────
+
+    [Fact]
+    public async Task A_server_that_accepts_the_upgrade_and_never_answers_the_handshake_times_out()
+    {
+        await using var server = new MuseLoopbackGateway { SilentAfterUpgrade = true };
+        var socket = await MuseWebSocket.Connector(_ => { })(UriFor(server), CancellationToken.None).WaitAsync(Wait);
+        await using var _s = socket;
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            MuseGateway.OpenAsync(socket, CancellationToken.None, _ => { }, handshakeTimeout: TimeSpan.FromMilliseconds(300)).WaitAsync(Wait));
+
+        // The caller's own cancellation is not a timeout, and propagates as itself.
+        var second = await MuseWebSocket.Connector(_ => { })(UriFor(server), CancellationToken.None).WaitAsync(Wait);
+        await using var _s2 = second;
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            MuseGateway.OpenAsync(second, cts.Token, _ => { }, handshakeTimeout: TimeSpan.FromSeconds(30)).WaitAsync(Wait));
+    }
+
+    [Fact]
+    public async Task Nothing_throws_ObjectDisposedException_after_the_gateway_is_disposed()
+    {
+        await using var server = new MuseLoopbackGateway().OnJson("/api/session/list", "{}");
+        var gw = await OpenGatewayAsync(server);
+        await gw.DisposeAsync();
+
+        await Assert.ThrowsAsync<MuseSocketClosedException>(() => gw.RequestAsync(MuseRoutes.SessionsList(), CancellationToken.None).WaitAsync(Wait));
+        await Assert.ThrowsAsync<MuseSocketClosedException>(async () =>
+        {
+            await foreach (var _ in gw.SubscribeAsync(MuseRoutes.ChatSubscribe(null), CancellationToken.None)) { }
+        });
+        await gw.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Disposing_while_a_request_is_in_flight_ends_it_as_a_closed_connection()
+    {
+        await using var server = new MuseLoopbackGateway().On("/slow", (_, _) => []);
+        var gw = await OpenGatewayAsync(server);
+        var pending = gw.RequestAsync(new MuseRequest("GET", "/slow"), CancellationToken.None);
+        while (server.Requests.Count == 0) await Task.Delay(5);
+
+        await gw.DisposeAsync();
+
+        await Assert.ThrowsAsync<MuseSocketClosedException>(() => pending.WaitAsync(Wait));
+    }
+
+    // ── sending chat.stream ──────────────────────────────────────────────────
+
+    [Fact]
+    public async Task A_chat_stream_sent_as_a_subscription_yields_the_reply_record_and_may_be_cancelled_or_left_to_end()
+    {
+        await using var server = new MuseLoopbackGateway()
+            .OnJson("/chat/stream", "{\"message_id\":\"m1\"}");
+        await using var gw = await OpenGatewayAsync(server);
+        var send = MuseRoutes.ChatStream(null, "hello", "0123456789abcdef");
+
+        // The server answers in one frame and ends the body: one record, then the sequence ends.
+        var seen = new List<JsonElement>();
+        await foreach (var r in gw.SubscribeAsync(send, CancellationToken.None).WithCancellation(new CancellationTokenSource(Wait).Token)) seen.Add(r);
+        Assert.Equal("m1", Assert.Single(seen).GetProperty("result").GetProperty("message_id").GetString());
+
+        // A server that answers and never ends the body: the caller takes the first record and cancels.
+        server.On("/chat/stream", (_, id) => [MuseLoopbackGateway.Json(id, 200, "{\"ok\":true,\"result\":{\"message_id\":\"m2\"}}\n") with { }]);
+        server.On("/chat/stream", (_, id) => [new MuseServiceFrame(id)
+            { Response = new MuseAppResponse(200, [], Encoding.UTF8.GetBytes("{\"ok\":true,\"result\":{\"message_id\":\"m2\"}}\n"), false) }]);
+        using var cts = new CancellationTokenSource(Wait);
+        string? first = null;
+        await foreach (var r in gw.SubscribeAsync(send, cts.Token))
+        {
+            first = r.GetProperty("result").GetProperty("message_id").GetString();
+            cts.Cancel();
+        }
+        Assert.Equal("m2", first);
+        Assert.Equal(0, gw.OpenStreams);
+
+        // A non-2xx is an exception, not a record.
+        server.OnJson("/chat/stream", "null", status: 403);
+        await Assert.ThrowsAsync<MuseGatewayException>(async () =>
+        {
+            await foreach (var _ in gw.SubscribeAsync(send, CancellationToken.None)) { }
+        });
+    }
 }

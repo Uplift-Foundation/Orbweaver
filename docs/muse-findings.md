@@ -295,3 +295,23 @@ Not run at all:
 - **Another network.** All three machines share one egress address. A fingerprint or reputation check keyed on the address would not have shown here.
 - **A second account**, or an account without a VM assigned (`/api/session` is documented as able to return `{"status":"unavailable","vm_resolution_issue":{"kind":"retryable"}}` with no `vm_id`; this account always returned one).
 - **An expired or revoked cookie.** The 401 above is from sending none.
+
+## Transport follow-ups (engineer A, 2026-11-28)
+
+### One connection for a subscription and requests
+
+- **Confirmed (by the lead's account, from the one real send):** a single connection carried the `chat.subscribe` subscription and the requests made alongside it. I did not measure this myself: the dedicated `muse-probe concurrent` mode (subscription plus `session/list` three in a row and three at once through the shipped gateway) was built and then dropped by the lead, and its one attempt got a 502 because the VM was asleep. The mode is in the probe and has never completed a run.
+- **Consequence:** `MuseSessions` uses one connection for both, as designed. The two-connection fallback is not built.
+
+### `chat.stream` as a subscription
+
+- **Confirmed on loopback only, not against Muse:** `MuseGateway.SubscribeAsync(ChatStream)` yields the reply's JSON as one record when the server ends the body, can be cancelled by the caller after the first record when the server does not end it, and throws `MuseGatewayException` on a non-2xx. That proves the client side. Whether the real server ends the body of a `chat.stream` reply is not measured.
+
+### Refused upgrades on macOS
+
+- **Confirmed:** a refused TCP connect arrives as `WebSocketException` → `HttpRequestException` → `SocketException`, not a `WebSocketException` whose own inner exception is the `SocketException`. A refused upgrade carries its HTTP status only when `ClientWebSocketOptions.CollectHttpResponseDetails` is on.
+- **Assumed, not seen:** that Windows' SChannel refusal has no `SocketException` anywhere in its chain, so it is classified as a refusal. Nothing was run on Windows.
+
+### The unit of `next_run_at_utc` and `scheduled_for_utc`
+
+- **Still not measured.** The one read that would settle it, `GET /tasks`, was attempted once on 2026-11-28 with the probe's digit-count output (10 digits means seconds, 13 milliseconds; the value is never printed) and the upgrade was refused with 502, a sleeping VM. No wake was sent. `MuseSessions.FromEpoch` therefore keeps its guess: above 1e11 is milliseconds, anything else seconds.

@@ -424,6 +424,10 @@ static string Shape(byte[] json)
         JsonValueKind.Object => "{" + string.Join(",", e.EnumerateObject().Select(p => p.Name + ":" + Describe(p.Value, depth + 1))) + "}",
         JsonValueKind.Array => $"[{e.GetArrayLength()}" + (e.GetArrayLength() > 0 ? " x " + Describe(e[0], depth + 1) : "") + "]",
         JsonValueKind.String => "str",
+        // MUSE_PROBE_DIGITS=1 says how many digits a number has (10 is epoch seconds,
+        // 13 milliseconds) without printing the number.
+        JsonValueKind.Number when Environment.GetEnvironmentVariable("MUSE_PROBE_DIGITS") == "1" =>
+            $"num({e.GetRawText().TrimStart('-').Split('.')[0].Length}d)",
         JsonValueKind.Number => "num",
         JsonValueKind.True or JsonValueKind.False => "bool",
         _ => "null",

@@ -47,6 +47,8 @@ public sealed class MuseSessionsTests : IDisposable
         public Exception? FailWith;
         public Exception? DisposeFails;
         public int Disposals, Subscriptions;
+        // When set, a subscription that is cancelled does not finish until this completes.
+        public TaskCompletionSource? HoldSubscriptionEnd;
         public event Action<Exception?>? Closed;
 
         public static MuseReply Ok(string result) =>
@@ -70,7 +72,14 @@ public sealed class MuseSessionsTests : IDisposable
         public async IAsyncEnumerable<JsonElement> SubscribeAsync(MuseRequest request, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
         {
             Interlocked.Increment(ref Subscriptions);
-            await foreach (var r in Records.Reader.ReadAllAsync(ct)) yield return r;
+            try
+            {
+                await foreach (var r in Records.Reader.ReadAllAsync(ct)) yield return r;
+            }
+            finally
+            {
+                if (HoldSubscriptionEnd is { } hold) await hold.Task;
+            }
         }
 
         public ValueTask DisposeAsync()
@@ -596,6 +605,34 @@ public sealed class MuseSessionsTests : IDisposable
 
         MuseSessions.Stop();
         await loop.WaitAsync(Wait);
+    }
+
+    [Fact]
+    public async Task A_restarted_loop_still_finishing_does_not_clear_the_new_loops_gateway()
+    {
+        var first = new FakeGateway { HoldSubscriptionEnd = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var second = new FakeGateway();
+        var gateways = new Queue<FakeGateway>([first, second]);
+        MuseSessions.RuntimeFactory = () => Runtime(() => true, _ => Task.FromResult<(IMuseGateway?, MuseLinkState)>((gateways.Dequeue(), MuseLinkState.Connected)));
+
+        var one = MuseSessions.Restart();
+        await Until(() => ReferenceEquals(MuseSessions.CurrentGateway, first) && first.Subscriptions == 1);
+
+        // The second loop publishes while the first is held in its finally.
+        var two = MuseSessions.Restart();
+        await Until(() => ReferenceEquals(MuseSessions.CurrentGateway, second));
+        Assert.False(one.IsCompleted);
+
+        first.HoldSubscriptionEnd.SetResult();
+        await one.WaitAsync(Wait);
+
+        // The old loop's cleanup ran after the new loop's publish and left it alone.
+        Assert.Same(second, MuseSessions.CurrentGateway);
+        Assert.Equal(1, first.Disposals);
+
+        MuseSessions.Stop();
+        await two.WaitAsync(Wait);
+        Assert.Null(MuseSessions.CurrentGateway);
     }
 
     [Fact]

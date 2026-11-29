@@ -29,16 +29,33 @@ namespace Orbweaver
             return (uri, ct) => ConnectAsync(uri, timeout, log, ct);
         }
 
-        // True when a socket-level failure sits anywhere in the chain: nothing reached
-        // the server. On macOS a refused connect arrives as a WebSocketException
-        // wrapping an HttpRequestException wrapping the SocketException, so looking
-        // only at the first inner exception would call it a refused upgrade.
-        // Windows' refusal has no SocketException in it at all (a Win32Exception
-        // from SChannel), which is what keeps it on the refusal side.
+        // The socket errors that mean no server was reached: no such host, no
+        // route, a refused or unanswered connect. Anything else (a reset or an
+        // abort mid-upgrade, a TLS failure) means something answered and then
+        // refused, which is a refused upgrade.
+        private static readonly IReadOnlySet<System.Net.Sockets.SocketError> NothingReached = new HashSet<System.Net.Sockets.SocketError>
+        {
+            System.Net.Sockets.SocketError.HostNotFound,
+            System.Net.Sockets.SocketError.TryAgain,
+            System.Net.Sockets.SocketError.NoData,
+            System.Net.Sockets.SocketError.HostUnreachable,
+            System.Net.Sockets.SocketError.HostDown,
+            System.Net.Sockets.SocketError.NetworkUnreachable,
+            System.Net.Sockets.SocketError.NetworkDown,
+            System.Net.Sockets.SocketError.ConnectionRefused,
+            System.Net.Sockets.SocketError.TimedOut,
+            System.Net.Sockets.SocketError.AddressNotAvailable,
+        };
+
+        // True when one of those sits anywhere in the chain. On macOS a refused
+        // connect arrives as a WebSocketException wrapping an HttpRequestException
+        // wrapping the SocketException, so the first inner exception alone would
+        // call a dead port a refused upgrade. Windows' refusal has no SocketException
+        // in it at all (a Win32Exception from SChannel), which keeps it a refusal.
         internal static bool ReachedNothing(Exception e)
         {
             for (var x = e.InnerException; x != null; x = x.InnerException)
-                if (x is System.Net.Sockets.SocketException) return true;
+                if (x is System.Net.Sockets.SocketException s && NothingReached.Contains(s.SocketErrorCode)) return true;
             return false;
         }
 

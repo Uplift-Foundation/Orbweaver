@@ -37,6 +37,8 @@ internal sealed class MuseLoopbackGateway : IAsyncDisposable
     public int FragmentBytes { get; set; }
     // Accept the TCP connection and then say nothing, as a stalled gateway does.
     public bool HangUpgrade { get; set; }
+    // Accept the upgrade and then never answer message 1 of the handshake.
+    public bool SilentAfterUpgrade { get; set; }
     // Answer message 1 with a WebSocket text message, which the protocol never sends.
     public bool TextInsteadOfMessage2 { get; set; }
     // The hatch token to accept; anything else gets 403.
@@ -197,6 +199,7 @@ internal sealed class MuseLoopbackGateway : IAsyncDisposable
                 await _ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "bye", ct);
                 return;
             }
+            if (owner.SilentAfterUpgrade) await Task.Delay(Timeout.Infinite, ct);
             if (owner.TextInsteadOfMessage2)
             {
                 await _ws.SendAsync(Encoding.UTF8.GetBytes("hello"), WebSocketMessageType.Text, true, ct);

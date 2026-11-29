@@ -68,6 +68,7 @@ namespace Orbweaver
             var live = new MuseLiveState();
             CancellationTokenSource? subscriptionCts = null;
             Task? subscription = null;
+            IMuseGateway? published = null;   // the one this loop last handed to CurrentGateway
 
             async Task StopSubscription()
             {
@@ -99,7 +100,8 @@ namespace Orbweaver
                     if (st.GatewayChanged || (st.Gateway != null && (subscription == null || subscription.IsCompleted)))
                     {
                         await StopSubscription().ConfigureAwait(false);
-                        _currentGateway = st.Gateway;
+                        Publish(st.Gateway);
+                        published = st.Gateway;
                         if (st.Gateway is { } gateway)
                         {
                             subscriptionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -121,9 +123,16 @@ namespace Orbweaver
             finally
             {
                 await StopSubscription().ConfigureAwait(false);
-                _currentGateway = null;
+                // Restart does not wait for the loop it cancels, so by now a newer
+                // loop may have published its own gateway: clear only our own.
+                lock (LoopGate) { if (ReferenceEquals(_currentGateway, published)) _currentGateway = null; }
                 await Drop(st).ConfigureAwait(false);
             }
+        }
+
+        private static void Publish(IMuseGateway? gateway)
+        {
+            lock (LoopGate) _currentGateway = gateway;
         }
 
         private static string? PrimaryId() => Snapshot().Chats.FirstOrDefault(c => c.IsPrimary)?.SessionId;
