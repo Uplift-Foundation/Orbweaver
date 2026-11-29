@@ -244,9 +244,6 @@ public class RelayV21VectorTests
     private static readonly byte[] Key = Convert.FromHexString(Str(SealedIn, "session_key_epoch0"));
     private static readonly byte[] CkKey = Convert.FromHexString(Str(SealedIn, "ck_key"));
 
-    // Boxes whose ck the vectors state differently from what the desk sends; reported to the contract's owners.
-    private static readonly HashSet<string> KnownDeviations = ["roster.active", "delta.detail"];
-
     [Fact]
     public void Every_sealed_box_opens_and_is_written_again_by_the_desk_and_each_ck_is_the_one_the_desk_uses()
     {
@@ -275,15 +272,7 @@ public class RelayV21VectorTests
                 "prefs" or "watch" or "input" or "chat_image" => "",
                 _ => Opt(p, "session_id") is { } sid ? Ck(CkKey, sid) : "",
             };
-            if (KnownDeviations.Contains(name))
-            {
-                // The vector seals both under Ck("roster"). The desk sends a roster under the empty ck (CB-314 addendum 6, which
-                // RelayLinkTests asserts) and a delta under its session's ck (RelayLink's delta loop). Pinned both ways so it
-                // fails the day the vector is corrected.
-                Assert.NotEqual(expected, Str(box, "ck"));
-                Assert.Equal(Ck(CkKey, "roster"), Str(box, "ck"));
-            }
-            else Assert.True(expected == Str(box, "ck"), $"{name}: ck");
+            Assert.True(expected == Str(box, "ck"), $"{name}: ck");
             if (t == "ok") Assert.Equal(plaintext, RelayReplies.Ok(Str(p, "ref"), Str(p, "code"), Str(p, "session_id")));
             else if (t == "err") Assert.Equal(plaintext, RelayReplies.Err(Str(p, "ref"), Str(p, "code"), Opt(p, "session_id"), Opt(p, "why")));
             else if (t == "caps") Assert.Contains(plaintext, V.GetProperty("caps").GetProperty("plaintexts").EnumerateObject().Select(o => o.Value.GetString()));

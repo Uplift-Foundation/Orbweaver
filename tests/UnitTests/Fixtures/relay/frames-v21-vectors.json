@@ -1226,13 +1226,29 @@
       },
       {
         "caps": [
+          "muse_chat"
+        ],
+        "online": false,
+        "dim": false,
+        "kind": null,
+        "shows": "offline-copy"
+      },
+      {
+        "caps": [],
+        "online": false,
+        "dim": false,
+        "kind": null,
+        "shows": "offline-copy"
+      },
+      {
+        "caps": [
           "muse_chat",
           "muse_send"
         ],
         "online": false,
         "dim": false,
         "kind": null,
-        "shows": "off-copy"
+        "shows": "offline-copy"
       },
       {
         "caps": [
@@ -1245,6 +1261,7 @@
         "shows": "dimmed-main"
       }
     ],
+    "offline_copy": "Studio Mac is offline. You can reply from here when it is back.",
     "dimmed_main_lines": [
       "Muse sign-in expired. Sign in again in Settings",
       "Sign in on Studio Mac."
@@ -1301,8 +1318,8 @@
         "to": "ph_a1b2c3d4e5f60718",
         "class": "state",
         "push": "none",
-        "ck": "2--D5kvibRskW3cnwVSKXA",
-        "ck_name": "roster",
+        "ck": "",
+        "ck_name": null,
         "plaintext": "{\"t\":\"roster\",\"seq\":1,\"sessions\":[{\"session_id\":\"8a6f0c1e-2b3d-4e5f-9a8b-7c6d5e4f3a2b\",\"cli\":\"claude\",\"title\":\"CB-521 muse orbs\",\"cwd\":\"/Users/someone/Source/Orbweaver\",\"state\":\"idle\",\"since\":1794124800},{\"session_id\":\"muse:main\",\"cli\":\"muse\",\"title\":\"Orla\",\"cwd\":\"\",\"state\":\"generating\",\"since\":1794124810,\"persona\":{\"name\":\"Orla\",\"initials\":\"Or\",\"id\":\"23dfee5510c565a3\",\"image_hash\":\"3fcdea61edd8d27773449cf1a2e4928ecdf984a1f2825ec349158ff668b0111a\",\"clips\":{\"waking\":\"9de8550e348b1d2e8f904b51e3d25533b0151684da110a1b258200d657c5dd36\",\"working\":\"d3ca56a29c82dc9f5b83fbaf670555203b3e95802b6e9d920d05b528b0e405ff\"},\"tint\":\"#8a5cf6\"},\"detail\":\"Revenue is up 12%.\"},{\"session_id\":\"muse:7c1e4a90\",\"cli\":\"muse\",\"title\":\"Quarterly numbers\",\"cwd\":\"\",\"state\":\"idle\",\"since\":1794124820,\"parent_session_id\":\"muse:main\",\"persona\":{\"name\":\"Orla\",\"initials\":\"Or\",\"id\":\"23dfee5510c565a3\",\"image_hash\":\"3fcdea61edd8d27773449cf1a2e4928ecdf984a1f2825ec349158ff668b0111a\",\"clips\":{\"waking\":\"9de8550e348b1d2e8f904b51e3d25533b0151684da110a1b258200d657c5dd36\",\"working\":\"d3ca56a29c82dc9f5b83fbaf670555203b3e95802b6e9d920d05b528b0e405ff\"},\"tint\":\"#8a5cf6\"}},{\"session_id\":\"muse:task:d41f\",\"cli\":\"muse\",\"title\":\"Morning digest\",\"cwd\":\"\",\"state\":\"idle\",\"since\":1794124830,\"kind\":\"cron\",\"detail\":\"Every day at 07:00\",\"next_run\":1794128400,\"last_run\":1794042000,\"last_status\":\"ok\",\"last_summary\":\"Sent 3 emails and filed 2 tickets.\"},{\"session_id\":\"muse:task:hb01\",\"cli\":\"muse\",\"title\":\"Heartbeat\",\"cwd\":\"\",\"state\":\"idle\",\"since\":1794124840,\"kind\":\"heartbeat\",\"detail\":\"Every 30 minutes\",\"next_run\":1794126600}]}",
         "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
         "nonce": "0000000000000000000003ad",
@@ -1314,8 +1331,8 @@
         "to": "ph_a1b2c3d4e5f60718",
         "class": "state",
         "push": "none",
-        "ck": "2--D5kvibRskW3cnwVSKXA",
-        "ck_name": "roster",
+        "ck": "G34DcaDs6C0rwAR0g-gQfw",
+        "ck_name": "muse:main",
         "plaintext": "{\"t\":\"delta\",\"seq\":2,\"session_id\":\"muse:main\",\"detail\":\"Working on it.\"}",
         "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
         "nonce": "0000000000000000000003ae",
