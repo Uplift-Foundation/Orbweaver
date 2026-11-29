@@ -1592,7 +1592,7 @@ public class RelayClientTests : IAsyncLifetime
             send.SetException(new ObjectDisposedException("ws"));            // the stuck send faults after the timeout
             await Task.Delay(100);
             for (var i = 0; i < 3; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
-            lock (unobserved) Assert.DoesNotContain(unobserved, e => e is ObjectDisposedException);
+            lock (unobserved) Assert.DoesNotContain(unobserved, e => e is ObjectDisposedException { ObjectName: "ws" });   // ours; other tests' stubs may report their own
         }
         finally { TaskScheduler.UnobservedTaskException -= OnUnobserved; }
     }
