@@ -3639,12 +3639,6 @@ namespace Orbweaver
                 // per dead session is a handle leak measured in days.
                 if (_chats.Remove(id, out var chat)) chat.Dispose();
                 if (_paperclipChats.Remove(id, out var gonePaperclip)) gonePaperclip.PanelClosed();
-                if (_museChats.Remove(id, out var goneMuse))
-                {
-                    goneMuse.Cancel();
-                    (goneMuse as IRemoteChatPanelLifetime)?.PanelClosed();
-                }
-
                 // And the Muse panel: a side chat archived or deleted on the VM, or a
                 // task removed, would otherwise keep its history and its history
                 // reads for as long as the app runs, as the Paperclip panel above would.
