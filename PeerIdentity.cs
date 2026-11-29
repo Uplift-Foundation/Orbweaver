@@ -37,7 +37,7 @@ namespace Orbweaver
         // that vanished on reboot would ask the user to re-pair every machine
         // every time, which is the one part of this that cannot be automatic.
         private static string Path_ =>
-            System.IO.Path.Combine(OrbweaverSettings.Directory, "peer-identity.json");
+            System.IO.Path.Combine(OrbweaverSettings.Directory, SecretFiles.PeerIdentity);
 
         private static readonly object Gate = new();
         private static Stored? _cached;

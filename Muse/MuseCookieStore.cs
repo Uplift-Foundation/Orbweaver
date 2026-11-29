@@ -62,7 +62,7 @@ namespace Orbweaver
 
         internal MuseCookieStore(string directory, IMuseSecretWrap wrap, Func<DateTime> utcNow)
         {
-            _path = Path.Combine(directory, "muse-signin.json");
+            _path = Path.Combine(directory, SecretFiles.MuseSignIn);
             _wrap = wrap;
             _utcNow = utcNow;
         }

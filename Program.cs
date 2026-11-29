@@ -88,7 +88,12 @@ namespace Orbweaver
                 // Move the user's data and logs from the legacy folder name to
                 // the new one (CB-255). Only the instance that holds both
                 // claims gets here, and nothing has read settings yet.
-                migrateUserData: DataDirMigration.Run,
+                migrateUserData: () =>
+                {
+                    DataDirMigration.Run();
+                    // CB-423: files written before they were owner-only.
+                    SecretFiles.TightenExisting(OrbweaverSettings.Directory);
+                },
 
                 // Claim Avalonia's UI thread for this thread while it is
                 // certain to be free, which is the only moment it is:
