@@ -33,6 +33,8 @@
     <Content Include="Fixtures\update\*" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-512: a real Claude Code transcript tail after an Escape interrupt. -->
     <Content Include="Fixtures\interrupt\*" CopyToOutputDirectory="PreserveNewest" />
+    <!-- CB-515: a real Claude Code transcript tail after a refused prompt. -->
+    <Content Include="Fixtures\refusal\*" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-404: run-controls parser fixtures, captured 2026-11-21. -->
     <Content Include="Fixtures\run\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\paperclip\**\*" Link="PaperclipFixtures\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
