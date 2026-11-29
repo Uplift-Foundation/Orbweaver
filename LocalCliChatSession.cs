@@ -808,7 +808,7 @@ namespace Orbweaver
                     // already: how to switch Remote Control on.
                     Note(_status.IsDesktopHosted && channel == SlashChannel.PeerSocket
                         ? "Not sent: " + ComposerHint
-                        : SlashRouting.RefusalNote(cmd.Name, route.Reason!));
+                        : SlashRouting.RefusalNote(cmd.Name, route.Reason!, null, SessionPresence.CanEndSession(_status), endHint: true));
                     return ChatSendOutcome.Failed;
 
                 case SlashRouteKind.Control:
