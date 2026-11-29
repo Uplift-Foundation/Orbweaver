@@ -253,7 +253,7 @@ public class MuseAvatarTests : IDisposable
             MotionPolicy.ReduceMotionProbe = () => true;
             Assert.False(MuseAvatars.ForState(id, "idle")!.IsAnimated);
         }
-        finally { MotionPolicy.ReduceMotionProbe = null; MuseAvatars.Clips = saved; }
+        finally { MotionPolicy.ReduceMotionProbe = () => false; MuseAvatars.Clips = saved; }
     }
 
     [AvaloniaFact]
