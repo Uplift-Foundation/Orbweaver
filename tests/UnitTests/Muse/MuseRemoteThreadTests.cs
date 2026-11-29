@@ -851,6 +851,26 @@ public class MuseRemoteThreadTests
         await w.Thread.Waiting!.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    // The reply wait is cancelled while it is inside its own 2 s delay: both the safety loop's wait and the reply
+    // wait are registered before the hold is released, so the cancel can only land on the reply wait's delay.
+    [Fact]
+    public async Task A_cancel_that_lands_inside_the_reply_waits_own_delay_ends_it_quietly()
+    {
+        var w = new World(2);
+        await w.HoldAndLoadAsync();
+        await w.Thread.SendAsync("hello");
+        var waiting = w.Thread.Waiting!;
+        await World.WaitAsync(() => { lock (w.Clock.Waits) return w.Clock.Waits.Count >= 2; });   // safety loop and reply wait
+        TaskCompletionSource[] waits;
+        lock (w.Clock.Waits) waits = w.Clock.Waits.ToArray();
+
+        w.Thread.Release();
+
+        await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(waiting.IsFaulted);
+        Assert.All(waits, t => Assert.True(t.Task.IsCanceled));
+    }
+
     private sealed class Dummy : IDisposable { public void Dispose() { } }
 }
 
