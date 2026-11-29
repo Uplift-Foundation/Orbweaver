@@ -126,7 +126,9 @@ public sealed class MuseWebSocketTests
         var e = await Assert.ThrowsAsync<MuseUpgradeRefusedException>(() =>
             MuseWebSocket.Connector(log.Add)(UriFor(server), CancellationToken.None).WaitAsync(Wait));
 
-        Assert.True(e.Status is null || e.Status == status, $"status was {e.Status}");
+        // Windows' SChannel reports no status; everywhere else the status is read.
+        if (OperatingSystem.IsWindows()) Assert.True(e.Status is null || e.Status == status, $"status was {e.Status}");
+        else Assert.Equal(status, e.Status);
         Assert.Contains(log, l => l.Contains("refused the upgrade"));
     }
 

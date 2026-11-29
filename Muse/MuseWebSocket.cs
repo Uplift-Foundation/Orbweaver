@@ -47,6 +47,9 @@ namespace Orbweaver
             var ws = new ClientWebSocket();
             try
             {
+                // Without this .NET never fills in HttpStatusCode, and the refusal's
+                // status (for the log only) would always read as absent.
+                ws.Options.CollectHttpResponseDetails = true;
                 ws.Options.SetRequestHeader("Origin", Origin);
                 ws.Options.SetRequestHeader("User-Agent", UserAgent);
 
