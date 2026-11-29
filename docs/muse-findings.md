@@ -224,10 +224,36 @@ Over the newest 40 events: `event_name` was `message.assistant` (23) or `message
 - CDP `Storage.getCookies` against a Chromium started with a debug port returns `hatch_sess` with no keychain prompt. (Measured by the lead.)
 - The everyday Edge profile's on-disk cookie database (`~/Library/Application Support/Microsoft Edge/Default/Cookies`; there is no `Network/Cookies`) holds `datr`, `dpr`, `theme`, `wd`, `__Host-hatch_one_tap` and `hatch_native_auth_*` for muse.ai and **no `hatch_sess`**, although that browser is logged in. muse-cli's own Edge export fails the same way. (Measured by the lead.)
 
+### One real send (2026-11-28, the lead's single clearance)
+
+One message, `Orbweaver CB-521 test: reply with the single word ok`, into the main chat, from `tools/muse-probe capture`. Subscription, history reads and the send all shared **one** connection, so this is also the answer to "can one connection carry both": **yes**, nothing was refused or misrouted. Timings are from the probe's own clock, in ms after the connection opened, and the server's `ts_ms` agrees with them to within a second.
+
+| t (ms) | Where | What |
+| --- | --- | --- |
+| 0 to 260 | subscribe | the snapshot: `model_lock.updated`, `agent.status` (`online`), `task.status` (`pending_init`), `approvals.snapshot` (56.7 KB) |
+| 4325 | send | `POST /chat/stream` `{items:[{type:"text",text}], node_id:<16 hex>, capabilities:{}}`, no `session_id` |
+| 5224 | send | status 200 with a four-key body `{channel:"main", is_thread:false, message_id, reply_to_message_id, session_id}`. The stream carried only that. `reply_to_message_id` here equalled the body's own `message_id`, which is the sent user message's id |
+| 5244 | subscribe | `task.status` `running` (twice, 30 ms apart) |
+| 5277 | subscribe | `message.user` (the echo) |
+| 5290 | subscribe | `agent.status` `working` |
+| 10717 | subscribe | `agent.status` `responding`, then `working` again 3 ms later |
+| 10732 to 10735 | subscribe | `delta.message_start`, then `delta.text_append` |
+| 11516 | subscribe | `agent.status` `online` |
+| 11556 | subscribe | `delta.message_done` (`status: completed`) |
+| 11561 | subscribe | `task.status` `completed` |
+
+- **Working, in words:** `agent.status.activity_code` is `online` when idle and `working` or `responding` while a run is on; `task.status.status` is `pending_init` before, `running` during and `completed` after. The run took about 6.3 s from the first `running` to `completed`. `agent.status` went idle 45 ms before `task.status` completed, so the two are tracked separately and a session counts as generating while either says so.
+- **The delta records carry `session_id`** in their payload (the primary session's, here), plus `message_id`, `message_seq` (equal to the history event's `seq`) and their own `seq` (1, 2, 3 within the message). `delta.message_start` exists and muse-cli's notes do not mention it.
+- **Reply versus push.** The assistant reply in `chat.history` had `reply_to_message_id` **empty**, and so did the user message. It is a new event with `seq` above the baseline (30011 after 29996), `event_name` `message.assistant`, `payload.status` `completed`, and it appeared in history 7.2 s after the send. Its `payload.metadata.root_message_execution_id` equals the `message_id` the live `agent.status` records carried, which links a run to its reply. An empty `reply_to_message_id` therefore does **not** distinguish a reply from anything else (34 of 40 older events had it empty), so the rule the app uses is: a reply is the first `message.assistant` after the send with a `seq` above the baseline read taken before sending.
+- The history event appears once, already `completed`; no in-progress copy was seen in the polls (a poll every 2 s, so a copy shorter than that would be missed).
+- `sessions.updated` did **not** arrive during this exchange. The main chat's own activity did not produce one.
+
+What this capture did not do, against the architect's brief: it used one connection, not two; it did not poll `/api/session/list` during the run, so whether that list's `status` ever leaves `completed` is still unmeasured; it kept the listener up about 12 s after the reply, not 120 s, so a late media or follow-up event would be missed; and it saved no raw ndjson, only the scrubbed log (structure and enum words, ids as ordinals, text as a length), which is what the fixtures under `tests/UnitTests/Fixtures/muse/` are cut from.
+
 ## Open questions
 
 - **Why the logged-in Edge profile has no `hatch_sess` on disk.** Unknown. It is recorded as a fact about one profile, and no cause is assumed. It is the reason reading a browser's cookie database is best-effort and importing a cookies file or a pasted cookie line is the path that has to work.
-- **What a working, failed or waiting session, task and run look like.** Every status word observed was an idle or successful one.
+- **What a failed, cancelled or waiting session, task and run look like**, and whether `/api/session/list` ever reports a session as anything but `completed`. The working words for the main chat are now known (see "One real send"); nothing else is.
 - **Whether the gateway keeps an idle socket open, and for how long.** The longest connection held was 15 s.
 - **Whether an open subscription keeps the VM awake.** If it does, Orbweaver running would hold a VM up all day; if it does not, a long-lived socket will be dropped when the VM sleeps. Both sleeps happened with no connection open.
 
@@ -235,9 +261,8 @@ Over the newest 40 events: `event_name` was `message.assistant` (23) or `message
 
 From muse-cli's notes, not run here:
 
-- Sending is `POST /chat/stream` with `{items:[{type:"text",text}], node_id, capabilities:{}, session_id?}`, where `node_id` is a random 16-hex-digit string the client makes up once and keeps. The stream carries only the send echo and then ends. **No message has been sent by anything in this repository.**
-- A genuine assistant reply has an empty `reply_to_message_id`; anything else is a proactive push.
-- `delta.text_append` and `delta.message_done` arrive on `chat.subscribe` for main-chat traffic only, and a side chat's activity shows there only as `sessions.updated`.
+- Sending a message into a **side** chat (`session_id` in the body), and `node_id` being kept across sends rather than made fresh each time. Sending to the main chat was run once (see "One real send").
+- A side chat's activity shows on `chat.subscribe` only as `sessions.updated`. Main-chat `delta.*` records were seen (see "One real send"); side chats were not.
 - Generated media arrives as a separate assistant event some seconds after the text, as `delta.presentation` with `payload.kind` of `image`, `file`, `external_link`, `internal_link_action_card`, `space_build_completed`, `browser_task`, `html` or `voice_options`, and is fetched with `GET /media/raw/workspace/<path>` as a raw-path daemon request over the tunnel.
 - A reply larger than 65535 bytes is split across transport frames sharing a `chunk_id`. `MuseChunkAssembler` implements and unit-tests this, but **no chunked frame was seen live**: the largest reply here was 56.7 KB and every frame had `total_chunks = 1`.
 - `session.start`, `session.rename`, `session.pin` and the rest of the route table's 402 methods.

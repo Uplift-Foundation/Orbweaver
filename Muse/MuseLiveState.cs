@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 
 namespace Orbweaver
@@ -8,37 +9,49 @@ namespace Orbweaver
     // Muse sessions are working right now. A background task owns the
     // subscription and calls PollNow when Apply says something changed.
     //
-    // What is known and what is not. `delta.text_append`, `delta.message_done`
-    // and `sessions.updated` are from muse-cli's notes and have not been
-    // watched live here. `agent.status` and `task.status` were measured, but
-    // only their idle values (`online`, `pending_init`), so the set of values
-    // that mean "working" is EMPTY until a real exchange has been captured, and
-    // an unknown value is idle. The worst case is therefore an orb that does not
-    // animate, never one stuck generating; a generating state with no further
-    // record for GeneratingTimeout falls back to idle as a second guard.
+    // Measured 2026-11-28 on one real exchange (one message into the main chat,
+    // see docs/muse-findings.md): agent.status went online -> working ->
+    // responding -> working -> online; task.status pending_init -> running ->
+    // completed; delta.message_start, delta.text_append and delta.message_done
+    // arrived in that order with the session's id in the payload. So a session is
+    // generating while ANY of three sources says so: its agent status is
+    // working or responding, its task status is running, or a delta message has
+    // started and not finished. Each source is tracked on its own because they
+    // overlap and finish at different instants (agent.status went idle 45 ms
+    // before task.status completed).
+    //
+    // What is still assumed: those words came from one run of one account, and
+    // a failed, cancelled or waiting run has never been seen. An unknown value
+    // is idle, so the worst case is an orb that does not animate, never one
+    // stuck generating; a source with no record for GeneratingTimeout falls back
+    // to idle as a second guard.
     internal sealed class MuseLiveState
     {
-        // Filled from the capture of a real exchange (the lead clears the one
-        // send that needs). Instances take their own set so the working path is
-        // tested without guessing the production values.
-        internal static readonly IReadOnlySet<string> KnownWorkingCodes = new HashSet<string>(StringComparer.Ordinal);
+        internal static readonly IReadOnlySet<string> AgentWorking =
+            new HashSet<string>(StringComparer.Ordinal) { "working", "responding" };
+
+        internal static readonly IReadOnlySet<string> TaskWorking =
+            new HashSet<string>(StringComparer.Ordinal) { "running" };
 
         internal static readonly TimeSpan GeneratingTimeout = TimeSpan.FromSeconds(120);
 
-        private readonly IReadOnlySet<string> _working;
-        private readonly Dictionary<string, DateTime> _generatingSince = new(StringComparer.Ordinal);
+        private readonly IReadOnlySet<string> _agentWorking;
+        private readonly IReadOnlySet<string> _taskWorking;
+        private readonly Dictionary<(string Session, string Source), DateTime> _since = new();
         private readonly object _gate = new();
 
         // True once sessions.updated has been seen and not yet consumed.
         private bool _refreshWanted;
 
-        internal MuseLiveState(IReadOnlySet<string>? workingCodes = null) =>
-            _working = workingCodes ?? KnownWorkingCodes;
+        internal MuseLiveState(IReadOnlySet<string>? agentWorking = null, IReadOnlySet<string>? taskWorking = null)
+        {
+            _agentWorking = agentWorking ?? AgentWorking;
+            _taskWorking = taskWorking ?? TaskWorking;
+        }
 
-        // Folds one record in. `primarySessionId` is the main chat's id, which
-        // the delta records belong to (they carry no session of their own in
-        // muse-cli's notes). Returns whether anything an orb draws, or the
-        // session list, changed.
+        // Folds one record in. `primarySessionId` is the main chat's id, used
+        // when a delta record carries no session of its own. Returns whether
+        // anything an orb draws, or the session list, changed.
         internal bool Apply(JsonElement record, DateTime now, string? primarySessionId)
         {
             if (record.ValueKind != JsonValueKind.Object) return false;
@@ -49,17 +62,18 @@ namespace Orbweaver
             {
                 switch (ev.GetString())
                 {
+                    case "delta.message_start":
                     case "delta.text_append":
-                        return primarySessionId != null && Set(primarySessionId, true, now);
+                        return Delta(payload, primarySessionId, true, now);
                     case "delta.message_done":
-                        return primarySessionId != null && Set(primarySessionId, false, now);
+                        return Delta(payload, primarySessionId, false, now);
                     case "sessions.updated":
                         _refreshWanted = true;
                         return true;
                     case "agent.status":
-                        return Status(payload, "activity_code", now);
+                        return Status(payload, "activity_code", "agent", _agentWorking, now);
                     case "task.status":
-                        return Status(payload, "status", now);
+                        return Status(payload, "status", "task", _taskWorking, now);
                     default:
                         return false;
                 }
@@ -72,34 +86,48 @@ namespace Orbweaver
             lock (_gate) { var w = _refreshWanted; _refreshWanted = false; return w; }
         }
 
-        // Generating as of `now`: a session with no record for GeneratingTimeout
-        // is idle, whatever it last said.
+        // Generating as of `now`: a source with no record for GeneratingTimeout
+        // no longer counts, whatever it last said.
         internal bool IsGenerating(string sessionId, DateTime now)
         {
             lock (_gate)
             {
-                if (!_generatingSince.TryGetValue(sessionId, out var since)) return false;
-                if (now - since <= GeneratingTimeout) return true;
-                _generatingSince.Remove(sessionId);
-                return false;
+                var live = false;
+                foreach (var key in _since.Keys.Where(k => k.Session == sessionId).ToList())
+                {
+                    if (now - _since[key] <= GeneratingTimeout) live = true;
+                    else _since.Remove(key);
+                }
+                return live;
             }
         }
 
-        private bool Status(JsonElement payload, string codeKey, DateTime now)
+        private bool Delta(JsonElement payload, string? primary, bool generating, DateTime now)
         {
-            if (payload.ValueKind != JsonValueKind.Object
-                || !payload.TryGetProperty("session_id", out var sid) || sid.ValueKind != JsonValueKind.String
-                || string.IsNullOrEmpty(sid.GetString())
-                || !payload.TryGetProperty(codeKey, out var code) || code.ValueKind != JsonValueKind.String)
-                return false;
-            return Set(sid.GetString()!, _working.Contains(code.GetString()!), now);
+            var session = SessionOf(payload) ?? primary;
+            return session != null && Set(session, "delta", generating, now);
         }
 
-        private bool Set(string sessionId, bool generating, DateTime now)
+        private bool Status(JsonElement payload, string codeKey, string source, IReadOnlySet<string> working, DateTime now)
         {
-            var was = _generatingSince.ContainsKey(sessionId);
-            if (generating) _generatingSince[sessionId] = now;
-            else _generatingSince.Remove(sessionId);
+            var session = SessionOf(payload);
+            if (session == null
+                || !payload.TryGetProperty(codeKey, out var code) || code.ValueKind != JsonValueKind.String)
+                return false;
+            return Set(session, source, working.Contains(code.GetString()!), now);
+        }
+
+        private static string? SessionOf(JsonElement payload) =>
+            payload.ValueKind == JsonValueKind.Object
+            && payload.TryGetProperty("session_id", out var sid) && sid.ValueKind == JsonValueKind.String
+            && !string.IsNullOrEmpty(sid.GetString()) ? sid.GetString() : null;
+
+        private bool Set(string session, string source, bool generating, DateTime now)
+        {
+            var key = (session, source);
+            var was = _since.ContainsKey(key);
+            if (generating) _since[key] = now;
+            else _since.Remove(key);
             return was != generating;
         }
     }

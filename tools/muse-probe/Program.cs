@@ -121,6 +121,23 @@ switch (command)
         return 0;
     }
 
+    // The one-message capture (see MuseCapture). Sends the lead-approved text
+    // once, and only with the explicit switch and an unused marker.
+    case "capture":
+    {
+        var marker = args.Length > 1 ? args[1] + ".sent" : "muse-capture.sent";
+        if (Environment.GetEnvironmentVariable("MUSE_PROBE_ALLOW_WRITE") != "1"
+            || args.Length < 3 || args[2] != MuseCapture.ApprovedText || File.Exists(marker))
+        {
+            Console.Error.WriteLine("capture <logPath> \"<the approved text>\" with MUSE_PROBE_ALLOW_WRITE=1, once. Refusing.");
+            return 1;
+        }
+
+        File.WriteAllText(marker, DateTime.UtcNow.ToString("o"));
+        var ok = await Chain(Transport("plain"), cookies, null, capture: (args[1], args[2]));
+        return ok ? 0 : 2;
+    }
+
     default:
         Console.Error.WriteLine($"Unknown command '{command}'.");
         return 1;
@@ -197,7 +214,7 @@ static async Task<T?> Hop<T>(string name, Func<Task<(T? Value, string Detail)>> 
     }
 }
 
-static async Task<bool> Chain(ITransport transport, string cookies, (string Verb, string Path, string? Body)? call, int watchSeconds = 0)
+static async Task<bool> Chain(ITransport transport, string cookies, (string Verb, string Path, string? Body)? call, int watchSeconds = 0, (string LogPath, string Text)? capture = null)
 {
     Console.WriteLine($"== transport: {transport.Name}");
     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -267,6 +284,16 @@ static async Task<bool> Chain(ITransport transport, string cookies, (string Verb
         return (pair, detail);
     });
     if (tunnel is null) return false;
+
+    if (capture is { } cap)
+    {
+        using var capCts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        var code = await MuseCapture.RunAsync(
+            async m => await socket.SendAsync(m, WebSocketMessageType.Binary, true, capCts.Token),
+            t => Receive(socket, t), tunnel.Value.Send, tunnel.Value.Receive, cap.Text, cap.LogPath, capCts.Token);
+        try { await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None); } catch { }
+        return code == 0;
+    }
 
     var (verb, path, bodyJson) = call ?? ("GET", "/chat/history?limit=1", null);
 

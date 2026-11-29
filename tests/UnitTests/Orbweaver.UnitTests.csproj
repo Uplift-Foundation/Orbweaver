@@ -26,6 +26,8 @@
   </ItemGroup>
   <ItemGroup>
     <!-- CB-270: scrubbed real chat.history pages, read at test time. -->
+    <!-- CB-521: the scrubbed chat.subscribe records of the one real Muse send. -->
+    <Content Include="Fixtures\muse\*" Link="MuseFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\pages\*.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-308: the real GitHub releases API responses and SHA256SUMS.txt, captured 2026-11-06. -->
     <Content Include="Fixtures\update\*" CopyToOutputDirectory="PreserveNewest" />
