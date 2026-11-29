@@ -316,22 +316,36 @@ namespace Orbweaver
         // retry on a later read.
         private async Task ResolvePicturesAsync(List<(MuseMessage Message, string Uri)> pending, CancellationToken ct)
         {
-            foreach (var (message, uri) in pending)
+            var landed = false;
+            try
             {
-                string? hash = null;
-                try { hash = await _s.Picture(message, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { return; }
-                catch (Exception) { /* a failed offer is a failure like any other */ }
+                foreach (var (message, uri) in pending)
+                {
+                    string? hash = null;
+                    try { hash = await _s.Picture(message, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return; }
+                    catch (Exception) { /* a failed offer is a failure like any other */ }
+                    lock (_gate)
+                    {
+                        _inFlight.Remove(uri);
+                        var failures = _pictures.TryGetValue(uri, out var old) ? old.Failures : 0;
+                        _pictures[uri] = hash is null ? new PictureState(null, _s.Now(), failures + 1) : new PictureState(hash, default, 0);
+                        if (hash is null) continue;
+                        if (_pinned.Add(hash)) _s.Pin?.Invoke(hash);
+                        // Every row that names this picture, since two messages can point at one file.
+                        _rows = _rows.Select(r => !r.Local && r.Uri == uri ? r with { Line = r.Line with { Img = hash } } : r).ToList();
+                        landed = true;
+                    }
+                }
+            }
+            finally
+            {
+                // One new version for the whole batch, not one per picture: the tail restates from the first changed row to
+                // the end, so a page of pictures at the top of a long chat would otherwise send every row after it once each.
                 lock (_gate)
                 {
-                    _inFlight.Remove(uri);
-                    var failures = _pictures.TryGetValue(uri, out var old) ? old.Failures : 0;
-                    _pictures[uri] = hash is null ? new PictureState(null, _s.Now(), failures + 1) : new PictureState(hash, default, 0);
-                    if (hash is null) continue;
-                    if (_pinned.Add(hash)) _s.Pin?.Invoke(hash);
-                    // Every row that names this picture, since two messages can point at one file.
-                    _rows = _rows.Select(r => !r.Local && r.Uri == uri ? r with { Line = r.Line with { Img = hash } } : r).ToList();
-                    _version++;
+                    foreach (var (_, uri) in pending) _inFlight.Remove(uri);    // a cancelled batch must not leave its pictures unfetchable
+                    if (landed) _version++;
                 }
             }
         }

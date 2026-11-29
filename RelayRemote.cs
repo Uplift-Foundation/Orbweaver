@@ -708,9 +708,8 @@ namespace Orbweaver
                 Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, 0);
                 return;
             }
-            // The first holder of a chat has nothing yet: the total it states is the one its backfill carries, so wait for the
-            // read (a later holder finds the thread already loaded and does not wait).
-            await thread.WaitFirstReadAsync(MuseFirstReadWait).ConfigureAwait(false);
+            // Registered before the wait, so an unwatch (or a second watch) that arrives meanwhile finds it and ends it, instead
+            // of the wait finishing afterwards and holding the thread for a phone that is no longer looking.
             var watcher = new MuseRelayWatcher(phoneId, w.SessionId, thread);
             MuseRelayWatcher? replaced;
             lock (_gate)
@@ -719,6 +718,12 @@ namespace Orbweaver
                 _museWatches[key] = watcher;
             }
             replaced?.Release();
+            // The first holder of a chat has nothing yet: the total it states is the one its backfill carries, so wait for the
+            // read (a later holder finds the thread already loaded and does not wait).
+            await thread.WaitFirstReadAsync(MuseFirstReadWait).ConfigureAwait(false);
+            bool current;
+            lock (_gate) current = _museWatches.TryGetValue(key, out var now) && ReferenceEquals(now, watcher);
+            if (!current) { watcher.Release(); return; }   // unwatched, or watched again, while it waited: nothing to answer
             var (total, windows) = watcher.Start();
             Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, total);
             foreach (var window in windows) _send.Window(phoneId, w.SessionId, window);

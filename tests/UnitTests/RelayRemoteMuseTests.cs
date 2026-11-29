@@ -35,7 +35,7 @@ public class RelayRemoteMuseTests
         {
             Muse = new MuseWorld(events, id);
             Host = new MuseRemoteThreads(() => Available, () => Muse.Reply, _ => new MuseRemoteThread.Seams(
-                () => Muse.Gw, () => Muse.Reply, () => "0123456789abcdef", () => Muse.Signal,
+                () => Muse.Override ?? Muse.Gw, () => Muse.Reply, () => "0123456789abcdef", () => Muse.Signal,
                 on => { Muse.Changed = on; return new Off(Muse); }, () => Muse.Clock.Now, Muse.Clock.Delay,
                 (_, _) => Task.FromResult<string?>(null), TimeSpan.FromSeconds(30)));
             Remote = new RelayRemote(new RelayRemote.Seams(
@@ -61,6 +61,19 @@ public class RelayRemoteMuseTests
         public bool Available => true;
         public bool SendEnabled => true;
         public MuseRemoteThread? Acquire(string key) => null;
+    }
+
+    // A gateway whose reads really are asynchronous: they wait on a gate, as a socket does, instead of blocking the caller.
+    private sealed class GatedGateway(Task gate, Func<MuseRequest, MuseReply> answer) : IMuseGateway
+    {
+        public async Task<MuseReply> RequestAsync(MuseRequest request, CancellationToken ct)
+        {
+            await gate.WaitAsync(ct);
+            return answer(request);
+        }
+        public IAsyncEnumerable<JsonElement> SubscribeAsync(MuseRequest request, CancellationToken ct) => throw new NotSupportedException();
+        public event Action<Exception?>? Closed { add { } remove { } }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private static async Task WaitFor(Func<bool> c) => await MuseWorld.WaitAsync(c);
@@ -237,6 +250,42 @@ public class RelayRemoteMuseTests
         hold.SetResult();   // the thread's own read was queued behind the load: it lands right after the page does
         await WaitFor(() => w.Sent.Windows.Count >= 2);
         await WaitFor(() => { w.Tick(); return w.Sent.Windows.Any(x => x.Body.GetProperty("live").GetBoolean() && x.Body.GetProperty("lines")[0].GetProperty("text").GetString() == "arrived during the load"); });
+    }
+
+    // The phone leaves the screen while its first watch still waits for the chat's first read: the unwatch finds the watch and
+    // ends it, and the wait finishing afterwards neither answers nor holds the thread.
+    [Fact]
+    public async Task An_unwatch_that_arrives_while_the_first_read_is_awaited_ends_the_watch_for_good()
+    {
+        var w = new World(3);
+        var gate = new TaskCompletionSource();
+        w.Muse.Override = new GatedGateway(gate.Task, r => w.Muse.Convo.History(r));
+        var watch = w.Remote.HandleAsync("ph", [], new WatchRequest("r1", Chat, null));
+        await WaitFor(() => w.Remote.WatchCount == 1);                    // registered before it waits
+        await w.Remote.HandleAsync("ph", [], new UnwatchRequest("r2", Chat));
+        Assert.Equal(("unwatched", 0), (w.Code(0), w.Remote.WatchCount));
+        gate.SetResult();
+        await watch;
+        Assert.Single(w.Sent.Replies);                                    // the watch answered nothing
+        Assert.Empty(w.Sent.Windows);
+        Assert.Equal((0, 0), (w.Remote.WatchCount, w.Host.Count));        // and holds nothing
+    }
+
+    [Fact]
+    public async Task A_second_watch_during_the_wait_supersedes_the_first_which_answers_nothing()
+    {
+        var w = new World(3);
+        var gate = new TaskCompletionSource();
+        w.Muse.Override = new GatedGateway(gate.Task, r => w.Muse.Convo.History(r));
+        var first = w.Remote.HandleAsync("ph", [], new WatchRequest("r1", Chat, null));
+        await WaitFor(() => w.Remote.WatchCount == 1);
+        var second = w.Remote.HandleAsync("ph", [], new WatchRequest("r2", Chat, null));
+        await Task.Delay(30);
+        gate.SetResult();
+        await Task.WhenAll(first, second);
+        var oks = w.Sent.Replies.Where(r => r.Body.GetProperty("code").GetString() == "watching").ToList();
+        Assert.Equal(["r2"], oks.Select(r => r.Body.GetProperty("ref").GetString()));
+        Assert.Equal((1, 1), (w.Remote.WatchCount, w.Host.Count));
     }
 
     [Fact]

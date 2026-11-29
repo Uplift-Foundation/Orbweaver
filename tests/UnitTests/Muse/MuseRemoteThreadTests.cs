@@ -72,6 +72,8 @@ public class MuseRemoteThreadTests
         public readonly Convo Convo;
         public readonly Clock Clock = new();
         public ScriptedMuseGateway? Gw;
+        // A gateway whose reads are really asynchronous, in place of Gw, for a test that holds a read open.
+        public IMuseGateway? Override;
         public bool Reply = true;
         public string? Signal = "s0";
         public Action? Changed;
@@ -91,7 +93,7 @@ public class MuseRemoteThreadTests
                 : r.Path.StartsWith("/tasks/runs") ? (tasks?.Invoke(r) ?? Ok("{\"runs\":[]}"))
                 : Stream?.Invoke(r) ?? Ok("{}"));
             Thread = new MuseRemoteThread(key, new MuseRemoteThread.Seams(
-                () => Gw, () => Reply, () => "0123456789abcdef", () => Signal,
+                () => Override ?? Gw, () => Reply, () => "0123456789abcdef", () => Signal,
                 on => { Changed = on; Subscribed++; return new Off(this); },
                 () => Clock.Now, Clock.Delay, (m, ct) => PictureAsync?.Invoke(m, ct) ?? Task.FromResult(Picture(m)), TimeSpan.FromSeconds(30),
                 h => Pin?.Invoke(h), h => Unpin?.Invoke(h)),
@@ -323,6 +325,46 @@ public class MuseRemoteThreadTests
     }
 
     [Fact]
+    public async Task A_batch_of_pictures_is_one_new_version_not_one_each()
+    {
+        var w = new World(0);
+        w.Convo.Extra = Image;
+        w.Convo.Say("message.assistant", "one");
+        w.Convo.Events.Add(Ev("message.assistant", w.Convo.NextSeq++, "b", "two", "", ",\"resources\":[{\"kind\":\"image\",\"label\":\"b\",\"mime_type\":\"image/png\",\"uri\":\"sandbox://workspace/b.png\"}]"));
+        w.Convo.Events.Add(Ev("message.assistant", w.Convo.NextSeq++, "c", "three", "", ",\"resources\":[{\"kind\":\"image\",\"label\":\"c\",\"mime_type\":\"image/png\",\"uri\":\"sandbox://workspace/c.png\"}]"));
+        var gate = new TaskCompletionSource<string?>();
+        var n = 0;
+        w.PictureAsync = async (m, ct) => { await gate.Task.WaitAsync(ct); return new string((char)('a' + Interlocked.Increment(ref n)), 64).Replace('{', 'f'); };
+        w.Thread.Hold();
+        await World.WaitAsync(() => w.Thread.Current().Lines.Count == 3);
+        var published = w.Thread.Current().Version;
+        gate.SetResult(null);
+        await World.WaitAsync(() => w.Thread.Current().Lines.All(l => l.Img is not null));
+        Assert.Equal(published + 1, w.Thread.Current().Version);          // three pictures, one restate
+        w.Thread.Release();
+    }
+
+    [Fact]
+    public async Task A_picture_batch_cancelled_by_the_last_release_does_not_leave_its_pictures_unfetchable()
+    {
+        var w = new World(0);
+        w.Convo.Extra = Image;
+        w.Convo.Say("message.assistant", "a cat");
+        var asked = 0;
+        var gate = new TaskCompletionSource<string?>();
+        w.PictureAsync = async (m, ct) => { Interlocked.Increment(ref asked); return await gate.Task.WaitAsync(ct); };
+        w.Thread.Hold();
+        await World.WaitAsync(() => asked == 1);
+        w.Thread.Release();                                               // cancels the batch mid-fetch
+        await Task.Delay(30);
+        w.PictureAsync = (m, ct) => { Interlocked.Increment(ref asked); return Task.FromResult<string?>(new string('f', 64)); };
+        w.Thread.Hold();                                                  // held again: the picture is asked for again
+        await World.WaitAsync(() => w.Thread.Current().Lines.Count == 1 && w.Thread.Current().Lines[0].Img is not null);
+        Assert.Equal(2, asked);
+        w.Thread.Release();
+    }
+
+    [Fact]
     public async Task A_failed_picture_is_tried_again_after_a_minute_a_few_times_and_then_left_alone()
     {
         var w = new World(0);
@@ -548,6 +590,8 @@ public class MuseRemoteThreadTests
         var w = new World(400);
         var snap = await w.HoldAndLoadAsync();
         var watcher = new MuseRelayWatcher("ph", "muse:S1", w.Thread);
+        Assert.Empty(watcher.Poll());                                 // registered but not yet answered: no window before the ok
+        Assert.Empty(await watcher.OlderAsync(100000, default));
         w.Thread.Hold();   // the watch's own share
         var (total, _) = watcher.Start();
         Assert.Equal(100050L, total);
@@ -653,3 +697,4 @@ public class MuseRemoteThreadTests
 
     private sealed class Dummy : IDisposable { public void Dispose() { } }
 }
+

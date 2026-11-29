@@ -20,6 +20,7 @@ namespace Orbweaver
         private bool _backfilled;
         private bool _released;
         private bool _loading;
+        private bool _started;
         private readonly object _lock = new();
 
         internal MuseRelayWatcher(string phoneId, string sessionId, MuseRemoteThread thread)
@@ -40,6 +41,7 @@ namespace Orbweaver
         {
             lock (_lock)
             {
+                _started = true;
                 var snap = _thread.Current();
                 _version = snap.Version;
                 if (snap.Lines.Count == 0) return (0, Array.Empty<string>());
@@ -58,7 +60,8 @@ namespace Orbweaver
             {
                 // Another call of this watch is loading older rows: it will say what it sent. Leave the version
                 // unread so the next tick judges the thread afresh.
-                if (_loading) return Array.Empty<string>();
+                // Registered but not yet answered (the first read is awaited): the `ok watching` goes before any window.
+                if (_loading || !_started) return Array.Empty<string>();
                 var snap = _thread.Current();
                 if (snap.Version == _version) return Array.Empty<string>();
                 _version = snap.Version;
@@ -85,7 +88,11 @@ namespace Orbweaver
         // a reset run from 0 instead. Nothing older, or a `before` at or below the first row: no window.
         internal async Task<IReadOnlyList<string>> OlderAsync(long before, CancellationToken ct)
         {
-            lock (_lock) _loading = true;
+            lock (_lock)
+            {
+                if (!_started) return Array.Empty<string>();
+                _loading = true;
+            }
             try
             {
                 var was = _thread.Current();
