@@ -68,7 +68,7 @@ namespace Orbweaver
                     already = _closedDone;
                     if (!already) _closedHandlers += value;
                 }
-                if (already) Invoke(value, Volatile.Read(ref _closeReason));
+                if (already) Invoke(value!, Volatile.Read(ref _closeReason));
             }
             remove
             {
