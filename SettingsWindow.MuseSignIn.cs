@@ -35,7 +35,7 @@ namespace Orbweaver
         // the real sign-in store and the real transport; nothing is sent until a
         // button is pressed) and how a cookies file is chosen (a native dialog).
         internal static Func<Action, MuseSignInController> MuseSignInFactory = onSignedIn =>
-            new MuseSignInController(new MuseHttp(), MuseCookieStore.Default(), () => DateTime.UtcNow, onSignedIn,
+            new MuseSignInController(new MuseHttp(), SessionManager.MuseStoreFactory(), () => DateTime.UtcNow, onSignedIn,
                 post: a => Dispatcher.UIThread.Post(a));
 
         internal static Func<Control, Task<string?>> MuseFilePicker = PickMuseCookiesFileAsync;
@@ -83,6 +83,8 @@ namespace Orbweaver
         internal Control[] MuseSignInRows()
         {
             var c = MuseSignIn();
+            // The first row is the summary line. MuseRows() leaves it out, because its own
+            // status line says the same with the link state, so it relies on this order.
             var rows = new List<Control>
             {
                 NoteRow(Note(MuseSignInSummary(c.Store.Load()))),

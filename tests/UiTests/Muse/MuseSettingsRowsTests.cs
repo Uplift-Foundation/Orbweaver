@@ -126,6 +126,14 @@ public class MuseSettingsRowsTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void TheSummaryIsTheFirstRow_BecauseMuseRowsSkipsIt()
+    {
+        var rows = Rows(NewWindow());
+        Assert.Contains("Not signed in to Muse.", Text(new[] { rows[0] }));
+        Assert.DoesNotContain("Not signed in to Muse.", Text(rows.Skip(1).ToArray()));
+    }
+
+    [AvaloniaFact]
     public void AlreadySignedIn_SaysSoAndWhenItExpires()
     {
         _store.Value = new MuseSignIn(Value, new DateTime(2027, 1, 15, 12, 0, 0, DateTimeKind.Utc), "email code", Now);
