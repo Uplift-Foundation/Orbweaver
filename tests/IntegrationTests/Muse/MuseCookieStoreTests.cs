@@ -239,4 +239,30 @@ public sealed class MuseCookieStoreTests : IDisposable
         Directory.CreateDirectory(FilePath);
         Assert.False(Store().HasSignIn());
     }
+
+    [Fact]
+    public void Peek_ReturnsExpiryImportAndSource_NeverTheValue_AndDoesNotUnwrap()
+    {
+        var exp = Now.AddDays(30);
+        Store().Save(new MuseSignIn(Secret, exp, "email code", Now));
+        var unwraps = 0;
+        var counting = new FakeWrap("plain", p => p, w => { unwraps++; return w; });
+        var info = Store(counting).Peek()!;
+        Assert.Equal(new MuseSignInInfo(exp, Now, "email code"), info);
+        Assert.DoesNotContain(Secret, info.ToString());
+        Assert.Equal(0, unwraps);
+    }
+
+    [Fact]
+    public void Peek_NullWhenNothingStoredOrUnreadableOrFromAnotherWrap()
+    {
+        Assert.Null(Store().Peek());
+        Store().Save(SignIn());
+        Assert.Null(Store(new FakeWrap("other", p => p, w => w)).Peek());
+        File.WriteAllText(FilePath, "{not json");
+        Assert.Null(Store().Peek());
+        File.Delete(FilePath);
+        Directory.CreateDirectory(FilePath);
+        Assert.Null(Store().Peek());
+    }
 }

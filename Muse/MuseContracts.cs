@@ -148,6 +148,9 @@ namespace Orbweaver
         public IReadOnlyList<string> SetCookies { get; init; } = Array.Empty<string>();
     }
 
+    // Everything about a stored sign-in except the secret.
+    internal sealed record MuseSignInInfo(DateTime? ExpiresUtc, DateTime ImportedUtc, string Source);
+
     internal sealed record MuseSignIn(string HatchSess, DateTime? ExpiresUtc, string Source, DateTime ImportedUtc);
 
     internal enum MuseSaveOutcome { Saved, RefusedExpired, RefusedEmpty, RefusedUnwritable }
@@ -161,6 +164,10 @@ namespace Orbweaver
         // True when a sign-in is stored. A store that can answer without unwrapping the
         // secret (DPAPI) overrides this; the scan calls it on every pass.
         bool HasSignIn() => Load() is not null;
+
+        // The stored sign-in's expiry, import time and source, never its value. For callers
+        // that run every tick: a store that must decrypt the secret to load it overrides this.
+        MuseSignInInfo? Peek() => Load() is { } s ? new MuseSignInInfo(s.ExpiresUtc, s.ImportedUtc, s.Source) : null;
     }
 
     internal sealed record MuseTicket(string VmId, string HatchToken, DateTime IssuedUtc);

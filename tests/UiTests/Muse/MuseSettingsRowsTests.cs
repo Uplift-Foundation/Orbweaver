@@ -126,11 +126,16 @@ public class MuseSettingsRowsTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void TheSummaryIsTheFirstRow_BecauseMuseRowsSkipsIt()
+    public void TheSummaryCanBeLeftOut_WithoutLosingAnyControl()
     {
-        var rows = Rows(NewWindow());
-        Assert.Contains("Not signed in to Muse.", Text(new[] { rows[0] }));
-        Assert.DoesNotContain("Not signed in to Muse.", Text(rows.Skip(1).ToArray()));
+        var w = NewWindow();
+        var with = w.MuseSignInRows();
+        var without = w.MuseSignInRows(withSummary: false);
+        Assert.Contains("Not signed in to Muse.", Text(with));
+        Assert.DoesNotContain("Not signed in to Muse.", Text(without));
+        Assert.Equal(with.Length - 1, without.Length);
+        Assert.Equal(All<Control>(with).Count(c => AutomationProperties.GetName(c) is { Length: > 0 }),
+            All<Control>(without).Count(c => AutomationProperties.GetName(c) is { Length: > 0 }));
     }
 
     [AvaloniaFact]

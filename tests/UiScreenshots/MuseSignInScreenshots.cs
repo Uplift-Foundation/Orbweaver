@@ -28,9 +28,13 @@ public class MuseSignInScreenshots : IDisposable
     private sealed class FakeHttp : IMuseHttp
     {
         public string RestartState = "started";
+        public bool RefuseContact;
         public Task<MuseHttpResponse> SendAsync(HttpMethod m, string path, string cookie, string? bearer, byte[]? body,
             CancellationToken ct, IReadOnlyDictionary<string, string>? extra = null)
         {
+            if (RefuseContact && path == "/api/auth/native/send-otp")
+                return Task.FromResult(new MuseHttpResponse(400,
+                    Encoding.UTF8.GetBytes("{\"type\":\"invalidContactPoint\",\"detail\":\"Enter a valid email address.\"}")));
             var json = path switch
             {
                 "/api/auth/native/restart" => "{\"flow_state\":\"" + RestartState + "\",\"csrf_token\":\"tok\"}",
@@ -129,5 +133,15 @@ public class MuseSignInScreenshots : IDisposable
         header.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
         Assert.True(Shown(Named<TextBox>(w, SettingsWindow.MusePasteName)));
         Capture(w, "settings-muse-signin-needs-browser.png");
+    }
+
+    [AvaloniaFact]
+    public async Task InvalidContact_SaysMuseDidNotAcceptIt_WithTheServersWords()
+    {
+        _http.RefuseContact = true;
+        var w = Open();
+        Named<TextBox>(w, SettingsWindow.MuseContactName).Text = "not-an-email";
+        await w.OnMuseSendCodeAsync();
+        Capture(w, "settings-muse-signin-invalid-contact.png");
     }
 }

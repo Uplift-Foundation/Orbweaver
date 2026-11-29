@@ -284,5 +284,17 @@ namespace Orbweaver.UnitTests.Muse
             Assert.All(results, r => Assert.Equal(MuseAuthFailure.None, r.Item2));
             Assert.Equal(3, http.Calls.Count);
         }
+
+        [Fact]
+        public void TheDefaultPeekAndHasSignIn_FallBackToLoad_AndNeverCarryTheValue()
+        {
+            IMuseCookieStore store = new FakeStore();
+            Assert.Null(store.Peek());
+            Assert.False(store.HasSignIn());
+            ((FakeStore)store).Value = new MuseSignIn("SECRET", T0.AddDays(1), "paste", T0);
+            Assert.Equal(new MuseSignInInfo(T0.AddDays(1), T0, "paste"), store.Peek());
+            Assert.DoesNotContain("SECRET", store.Peek()!.ToString());
+            Assert.True(store.HasSignIn());
+        }
     }
 }

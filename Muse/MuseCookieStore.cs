@@ -92,6 +92,15 @@ namespace Orbweaver
             }
         }
 
+        public MuseSignInInfo? Peek()
+        {
+            lock (_gate)
+            {
+                try { return Read() is { } s ? new MuseSignInInfo(s.ExpiresUtc, s.ImportedUtc, s.Source) : null; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+            }
+        }
+
         public MuseSignIn? Load()
         {
             lock (_gate)
