@@ -101,6 +101,14 @@ medic resumed the company within the last six hours and it is paused again,
      blocked passes itself, so `noop` it. Do not `escalate` it as needing a
      person unless the warden's log shows three failed enables ("ESCALATED:
      router plugin ... would not re-enable");
+   - a run that failed `native_session_cleanup_quarantined: prior session
+     cleanup requires operator recovery`, leaving its agent in status `error`
+     and its task blocked (CB-509): the warden clears the agent itself every
+     cycle (after checking that no process carries its id), wakes the blocked
+     task or cancels it when the ticket was re-issued. `noop` it. Do not
+     `escalate` it as needing a person unless the warden's log shows
+     "ESCALATED:" for that agent (quarantined again within an hour, or three
+     failed clears);
    - an approval waiting on a person: `escalate`.
 4. **`no_heartbeat` with the company active and nothing blocked:** you cannot
    fix the scheduler; `escalate`.

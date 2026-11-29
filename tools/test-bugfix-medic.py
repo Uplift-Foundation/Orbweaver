@@ -1125,6 +1125,13 @@ echo '{{"is_error": false, "structured_output": {{"diagnosis": "d", "actions": [
             self.assertIn(needle, text, needle)
 
 
+    def test_runbook_tells_the_medic_the_warden_clears_quarantined_agents(self):
+        text = " ".join(read(os.path.join(ROOT, "host/medic-runbook.md")).split())
+        for needle in ("native_session_cleanup_quarantined", "the warden clears the agent itself",
+                       "no process carries its id", "quarantined again within an hour"):
+            self.assertIn(needle, text, needle)
+
+
 # ---------------------------------------------------------------- finished tasks (CB-487)
 
 QA = "3ff55211-f355-4f16-a2e7-68e74bb90bc1"

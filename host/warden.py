@@ -1284,6 +1284,53 @@ def router_wake_plan(issues, newest_comment):
         cancel.extend(rows[1:])
     return wake, cancel
 
+# CB-509: a run that fails with `native_session_cleanup_quarantined: ...` puts
+# its agent in status `error` and blocks its task, and Paperclip never recovers
+# either. A person cleared it twice by checking that no process carried the
+# agent's id and POSTing /api/agents/<id>/clear-error; the warden does that.
+QUARANTINE_PREFIX = "native_session_cleanup_quarantined"
+QUARANTINE_REPEAT = 3600
+QUARANTINE_CLEAR_FAILURES = 3
+QUARANTINE_LIVE = ("backlog", "todo", "in_progress", "in_review", "blocked")
+
+
+def ticket_line(issue):
+    """The `Ticket: CB-n` key a task's description opens with, or None."""
+    m = TICKET_RE.match((issue or {}).get("description") or "")
+    return m.group(1) if m else None
+
+
+def quarantine_failed(run):
+    """A run that failed with the quarantine error."""
+    return run.get("status") == "failed" and QUARANTINE_PREFIX in (
+        f"{run.get('errorCode') or ''} {run.get('error') or ''}")
+
+
+def quarantine_wake_plan(agent_id, issues, runs):
+    """([task to wake], [stale task to cancel]) for the task a quarantined
+    agent's failed run blocked: its blocked tasks with no children whose
+    newest run by that agent failed with the quarantine error. A blocked task
+    with no such run (blocked for another reason) is never touched. A task
+    whose ticket the lead already re-issued (another live task, newer, with
+    the same first line) is stale and cancelled, never woken."""
+    parents = {i.get("parentId") for i in issues}
+    newest = {}
+    for r in runs:
+        if r.get("agentId") == agent_id and r.get("issueId"):
+            if r["issueId"] not in newest or (ts(r.get("createdAt")) or 0) > (ts(newest[r["issueId"]].get("createdAt")) or 0):
+                newest[r["issueId"]] = r
+    wake, cancel = [], []
+    for i in issues:
+        if (i.get("status") != "blocked" or i.get("assigneeAgentId") != agent_id
+                or i["id"] in parents or not quarantine_failed(newest.get(i["id"], {}))):
+            continue
+        key = ticket_line(i)
+        newer = key and any(
+            o["id"] != i["id"] and ticket_line(o) == key and o.get("status") in QUARANTINE_LIVE
+            and (ts(o.get("createdAt")) or 0) > (ts(i.get("createdAt")) or 0) for o in issues)
+        (cancel if newer else wake).append(i)
+    return wake, cancel
+
 
 class Warden:
     def __init__(self, cfg, github, minter, paperclip, state, now, log):
@@ -1774,6 +1821,7 @@ class Warden:
         if paused:
             self.stop_work()
         self.router_ready = self.watch_router_plugin()
+        self.watch_quarantined_agents(paused)
         self.unstick(paused)
         self.clean_worktrees()
         return paused
@@ -1935,6 +1983,85 @@ class Warden:
                 self.log(f"router plugin escalation failed: {type(e).__name__} "
                          f"{getattr(e, 'code', '')}".rstrip())
         return False
+
+    def watch_quarantined_agents(self, paused):
+        """Clear agents a failed run left in `error` with a quarantine
+        lastError (CB-509), in the bug-fix and triage companies. Never raises:
+        an unreadable company is one log line and the cycle goes on. An agent
+        with a live process is left alone and never killed. A quarantine within
+        an hour of the last clear, or three failed clears in a row, escalate
+        once."""
+        st = self.state.setdefault("quarantine", {})
+        main = self.cfg.get("company_id")
+        companies = [main] + [c for c in [self.triage_company()] if c and c != main]
+        for co in companies:
+            try:
+                if paused if co == main else self.pc.is_paused(co):
+                    continue
+                agents = [a for a in self.pc.company_agents(co) if a.get("status") == "error"]
+                for a in agents:
+                    err = str((self.pc.agent_runtime_state(a["id"]) or {}).get("lastError") or "")
+                    if err.startswith(QUARANTINE_PREFIX):
+                        self.clear_quarantined(co, a, st)
+            except Exception as e:
+                self.log(f"quarantine check failed for company {str(co)[:8]}: {type(e).__name__} "
+                         f"{getattr(e, 'code', '')}".rstrip())
+
+    def clear_quarantined(self, co, agent, st):
+        aid, name = agent["id"], agent.get("name") or agent["id"][:8]
+        rec = st.setdefault(aid, {})
+        alive = self.pc.agent_processes(aid)
+        if alive:
+            self.log(f"quarantined agent {name} has {len(alive)} live process(es): not clearing")
+            return
+        if rec.get("cleared_at") and self.now - rec["cleared_at"] < QUARANTINE_REPEAT:
+            if not rec.get("repeat_escalated"):
+                self.escalate_quarantine(rec, "repeat_escalated", self.now,
+                                         f"agent {name} was quarantined again within an hour of a clear")
+        else:
+            rec.pop("repeat_escalated", None)
+        status = None
+        try:
+            self.pc.clear_agent_error(aid)
+            status = (self.pc.get_agent(aid) or {}).get("status")
+        except Exception as e:
+            self.log(f"quarantine clear failed for {name}: {type(e).__name__} "
+                     f"{getattr(e, 'code', '')}".rstrip())
+        if status and status != "error":
+            self.log(f"quarantined agent {name} cleared: now {status}")
+            rec["cleared_at"] = self.now
+            rec.pop("failures", None)
+            rec.pop("clear_escalated", None)
+            self.wake_quarantine_blocked(co, aid)
+            return
+        if status:
+            self.log(f"quarantined agent {name} clear: still {status}")
+        rec["failures"] = rec.get("failures", 0) + 1
+        if rec["failures"] >= QUARANTINE_CLEAR_FAILURES and not rec.get("clear_escalated"):
+            self.escalate_quarantine(rec, "clear_escalated", self.now,
+                                     f"agent {name} would not clear on {rec['failures']} cycles in a row")
+
+    def escalate_quarantine(self, rec, key, mark, line):
+        try:
+            self.pc.escalate(line, ROUTER_ESCALATION_SOURCE)
+            rec[key] = mark
+            self.log("ESCALATED: " + line)
+        except Exception as e:
+            self.log(f"quarantine escalation failed: {type(e).__name__} "
+                     f"{getattr(e, 'code', '')}".rstrip())
+
+    def wake_quarantine_blocked(self, co, agent_id):
+        """After a clear: wake the task the failed run blocked with a bare PATCH
+        (a comment would change its state), or cancel it when re-issued."""
+        try:
+            wake, cancel = quarantine_wake_plan(agent_id, self.pc.all_issues(co), self.pc.company_runs(co))
+            for i, status in [(i, "todo") for i in wake] + [(i, "cancelled") for i in cancel]:
+                self.pc.set_issue_status(i["id"], status)
+                self.log(f"quarantine wake: {i.get('identifier')} set to {status}"
+                         + (" (ticket re-issued)" if status == "cancelled" else ""))
+        except Exception as e:
+            self.log(f"quarantine wake failed for company {str(co)[:8]}: {type(e).__name__} "
+                     f"{getattr(e, 'code', '')}".rstrip())
 
     def wake_router_blocked(self, co, issues):
         """Wake the passes the router outage blocked in one company (CB-501),
@@ -2416,6 +2543,25 @@ class PaperclipHttp:
     def issue_comments(self, issue_id):
         rows = self.call("GET", f"/api/issues/{issue_id}/comments") or []
         return rows if isinstance(rows, list) else rows.get("comments", [])
+
+    def company_agents(self, company):
+        rows = self.call("GET", f"/api/companies/{company}/agents") or []
+        return rows if isinstance(rows, list) else rows.get("agents", [])
+
+    def agent_runtime_state(self, agent_id):
+        return self.call("GET", f"/api/agents/{agent_id}/runtime-state")
+
+    def get_agent(self, agent_id):
+        return self.call("GET", f"/api/agents/{agent_id}")
+
+    def clear_agent_error(self, agent_id):
+        self.call("POST", f"/api/agents/{agent_id}/clear-error", {})
+
+    def agent_processes(self, agent_id):
+        """Process lines on this host that carry the agent's id on the command
+        line or, with `e`, in the environment (never this one's own `ps`)."""
+        out = _run(["ps", "-axeww", "-o", "pid=,command="])
+        return [l for l in out.splitlines() if agent_id in l]
 
     def plugins(self):
         return self.call("GET", "/api/plugins")
