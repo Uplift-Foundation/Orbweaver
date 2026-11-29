@@ -193,6 +193,32 @@ public class MuseSettingsRowsTests : IDisposable
         await WaitFor(() => _http.Paths.Contains("/api/auth/native/send-otp"));
     }
 
+    [AvaloniaTheory]
+    [InlineData("12 34-56", "123456")]
+    [InlineData("abc", "")]
+    [InlineData("4a8b2", "482")]
+    [InlineData(" 482913\n", "482913")]
+    [InlineData("\u0661\u0662", "")]   // Arabic-Indic digits are not what the server's code uses
+    public async Task TheCodeBox_TakesDigitsOnly(string typed, string expected)
+    {
+        var w = NewWindow();
+        Enter(Named<TextBox>(Rows(w), SettingsWindow.MuseContactName), "someone@example.org");
+        await w.OnMuseSendCodeAsync();
+        var box = Named<TextBox>(Rows(w), SettingsWindow.MuseCodeName);
+        box.Text = typed;
+        Assert.Equal(expected, box.Text);
+        Assert.Equal(expected, Named<TextBox>(Rows(w), SettingsWindow.MuseCodeName).Text);
+        if (expected.Length > 0)
+        {
+            await w.OnMuseConfirmAsync();
+            Assert.Contains($"\"otp_code\":\"{expected}\"", _http.Bodies[2]);
+        }
+    }
+
+    [Fact]
+    public void MuseDigitsOnly_NullAndEmpty() =>
+        Assert.Equal("", SettingsWindow.MuseDigitsOnly(null));
+
     [AvaloniaFact]
     public async Task TypedText_SurvivesARebuild()
     {

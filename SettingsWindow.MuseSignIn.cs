@@ -73,6 +73,9 @@ namespace Orbweaver
             _ => "Signed in to Muse (expiry unknown).",
         };
 
+        internal static string MuseDigitsOnly(string? text) =>
+            string.Concat((text ?? "").Where(char.IsAsciiDigit));
+
         private static Button MuseButton(string content, string automationName)
         {
             var b = new Button { Content = content, HorizontalAlignment = HorizontalAlignment.Left };
@@ -102,7 +105,14 @@ namespace Orbweaver
             {
                 var code = new TextBox { Text = _museCode, Watermark = "123456", Width = 120, IsEnabled = !c.Busy };
                 AutomationProperties.SetName(code, MuseCodeName);
-                code.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) _museCode = code.Text ?? ""; };
+                code.PropertyChanged += (_, e) =>
+                {
+                    if (e.Property != TextBox.TextProperty) return;
+                    // Digits only, as the plan says: a pasted "12 34-56" lands as 123456.
+                    var digits = MuseDigitsOnly(code.Text);
+                    _museCode = digits;
+                    if (code.Text != digits) code.Text = digits;
+                };
                 rows.Add(Row("Code", code));
 
                 var signIn = MuseButton("Sign in", MuseSignInName);
