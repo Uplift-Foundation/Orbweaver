@@ -52,7 +52,8 @@ namespace Orbweaver
         // whether to trust the folder. None never reads the pane (nor does a
         // caller with no trust seams). On Windows the "pane" is the console
         // the launch started (WindowsConsolePane, CB-476). Report says so and leaves the
-        // pane for the desk (the phone). Ask hands the question to the
+        // pane for the desk (the phone) when it is the trust question, which a
+        // person there can answer; a named first-run dialog (CB-516) is closed. Ask hands the question to the
         // launching desktop. Close is Ask for a desktop that cannot ask: it
         // says so and closes the pane.
         internal enum TrustPolicy { None, Report, Ask, Close }
@@ -139,7 +140,12 @@ namespace Orbweaver
             // requester is not told a trust question is open.
             var dialog = prompt.Dialog;
             if (policy == TrustPolicy.Report && dialog is not null)
-                return new(RelayReplies.LaunchFailed, name + " is waiting for an answer to \"" + dialog + "\" on that machine. Answer it on the desk.", null);
+            {
+                // CB-516: nobody answers this one from the phone (Orbweaver never does, CB-477),
+                // so the pane is closed rather than left waiting on a headless desk.
+                await CloseIfStillAskingAsync(f.Cwd, cli, pane!, prompt.Kind).ConfigureAwait(false);
+                return new(RelayReplies.LaunchFailed, name + " is waiting for an answer to \"" + dialog + "\" on that machine. Open that folder once on the desk to answer it.", null);
+            }
             if (policy == TrustPolicy.Report)
                 return new(RelayReplies.LaunchFailed, name + " is asking whether to trust that folder. Answer it on the desk.", null);
 
