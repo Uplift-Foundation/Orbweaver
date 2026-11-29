@@ -67,9 +67,13 @@ public class MuseOverPeerPanelTests : IDisposable
             r =>
             {
                 if (!r.Path.StartsWith("/chat/history")) return Ok("{}");
-                // Muse answers the newest `limit` events and says whether there are more.
-                var limit = int.Parse(System.Web.HttpUtility.ParseQueryString(r.Path[(r.Path.IndexOf('?') + 1)..])["limit"]!);
-                return Ok(History(_events.Count > limit, _events.Skip(Math.Max(0, _events.Count - limit)).ToArray()));
+                // Muse answers the newest `limit` events below `before_seq` (all, when there is none) and says
+                // whether anything older remains. An event's seq is its position in the chat, counted from 1.
+                var query = System.Web.HttpUtility.ParseQueryString(r.Path[(r.Path.IndexOf('?') + 1)..]);
+                var limit = int.Parse(query["limit"]!);
+                var before = query["before_seq"] is { } b ? long.Parse(b) : long.MaxValue;
+                var below = _events.Where((_, i) => i + 1 < before).ToList();
+                return Ok(History(below.Count > limit, below.Skip(Math.Max(0, below.Count - limit)).ToArray()));
             },
             (_, _) => { Interlocked.Increment(ref _streams); return One("{\"ok\":true}"); });
 

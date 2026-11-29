@@ -885,10 +885,20 @@ namespace Orbweaver
                 null, TimeSpan.FromSeconds(MirrorProtocol.FetchTimeoutSeconds))
                 .ConfigureAwait(false);
 
-            if (!reply.Ok || reply.Payload is null) return null;
+            // Every way an older page comes back empty-handed says why, so a chat that stops paging is not a
+            // mystery: the far desktop refused or did not answer, or the answer would not decode.
+            if (!reply.Ok || reply.Payload is null)
+            {
+                Log("older-failed", $"n={name} to={to} ok={reply.Ok} err={reply.ErrCode ?? "none"} unsent={reply.Unsent}");
+                return null;
+            }
 
             var turns = MirrorProtocol.DecodeTurns(reply.Payload);
-            if (turns is null) return null;
+            if (turns is null)
+            {
+                Log("older-failed", $"n={name} to={to} undecodable payload bytes={reply.Payload.Length}");
+                return null;
+            }
 
             // CB-521: a Muse load that reached the start renumbers every row, so the far side answers
             // with the whole chat under a new generation. Prepending that would show everything twice;
@@ -900,6 +910,7 @@ namespace Orbweaver
                 lock (_gate) renumbered = _feeds.TryGetValue(name, out var held) && held.Gen != farGen;
                 if (renumbered)
                 {
+                    Log("older-renumbered", $"n={name} far-gen={farGen} reopening the tail");
                     _ = OpenAsync(name);
                     return null;
                 }
@@ -918,6 +929,7 @@ namespace Orbweaver
                     // from the same place rather than conclude, from a page with nothing in it, that there is nothing older.
                     var moreBeyond = IsMuseRoute(name) && reply.Fields.TryGetValue("more", out var moreField) && moreField == "1";
                     feed.BacklogFrom = aligned >= to ? (moreBeyond ? to : 0) : aligned;
+                    Log("older", $"n={name} asked-to={to} got={turns.Count} now-from={feed.BacklogFrom} more={moreBeyond}");
                 }
             }
 

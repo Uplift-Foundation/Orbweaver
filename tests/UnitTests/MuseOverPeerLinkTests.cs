@@ -409,4 +409,51 @@ public class MuseOverPeerLinkTests
         Assert.Contains("send outcome=muse-send-off", printed);
         Assert.Contains("entry kind=chat send=off parked=no", printed);
     }
+
+    // QA saw paging stop at random on a real chat: a page of Muse's history can be made of events that are not
+    // messages, and an empty answer for it read to the near side as the start of the chat. The thread looks past
+    // such pages now (and the far side says `more` when an answer is empty with more behind it); this walks the
+    // shape end to end with the real client. Oldest 10 messages, then 120 other events, then the newest 60.
+    [Fact]
+    public async Task APageOfHistoryWithNoMessageInItIsLookedPastNotAnsweredAsTheStart()
+    {
+        var link = new Link(0);
+        for (var i = 0; i < 10; i++) link.Muse.Convo.Say(i % 2 == 0 ? "message.user" : "message.assistant", "old" + i);
+        for (var i = 0; i < 120; i++) link.Muse.Convo.Say("tool.progress", "t" + i);
+        for (var i = 0; i < 60; i++) link.Muse.Convo.Say(i % 2 == 0 ? "message.user" : "message.assistant", "new" + i);
+        var log = new List<string>();
+        link.Client.Log = (what, detail) => log.Add(what);
+        await link.OpenAsync();
+        Assert.Equal(50, link.Windows.Single().Turns.Count);
+
+        var pages = new List<int>();
+        for (var guard = 0; guard < 10 && link.Client.HasMore(Chat); guard++)
+        {
+            var page = await link.Client.LoadOlderAsync(Chat);
+            if (page is null) break;
+            Assert.NotEmpty(page);   // never an empty page while there is more behind it
+            pages.Add(page.Count);
+        }
+
+        await MuseWorld.WaitAsync(() => link.Windows.Count == 2);   // the last page reached the start: renumbered
+        Assert.Equal(70, link.Windows[1].Turns.Count);               // every message of the chat, none lost behind the gap
+        Assert.Equal("old0", link.Windows[1].Turns[0].Text);
+        Assert.Contains("older-renumbered", log);
+    }
+
+    [Fact]
+    public async Task AnOlderLoadThatTheFarDesktopNeverAnswersSaysWhyInTheLog()
+    {
+        var link = new Link(120);
+        var log = new List<(string What, string Detail)>();
+        link.Client.Log = (what, detail) => log.Add((what, detail));
+        await link.OpenAsync();
+        link.Client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(200);
+        link.DropReplies = true;
+
+        Assert.Null(await link.Client.LoadOlderAsync(Chat));
+
+        var failure = Assert.Single(log, l => l.What == "older-failed");
+        Assert.Contains("ok=False", failure.Detail);
+    }
 }

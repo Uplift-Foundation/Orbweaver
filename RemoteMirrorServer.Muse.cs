@@ -147,7 +147,9 @@ namespace Orbweaver
             // would also make another holder's earlier load cost this peer a read for nothing.
             if (!tail && (askedTo <= 0 || askedTo <= snap.Base))
             {
-                // Below the held range: load one more page of older rows, then answer what is in range.
+                // Below the held range: load one more page of older rows, then answer what is in range. The
+                // thread itself looks past pages of history that hold no message, so an empty answer here means
+                // the chat has no more.
                 await hold.Thread.LoadOlderAsync(CancellationToken.None).ConfigureAwait(false);
                 snap = hold.Thread.Current();
                 renumbered = snap.Epoch != hold.Epoch;
