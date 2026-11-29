@@ -66,6 +66,64 @@ namespace Orbweaver.Tests
             Assert.Contains("orbweaver", script);
         }
 
+        private static (string? Pane, bool? Term) Resolve(
+            TerminalScripts.NewChatRoute route, string? own, string? desk, bool attach, bool bare, List<string> calls) =>
+            TerminalScripts.ResolveNewChat(route,
+                () => { calls.Add("own"); return own; },
+                () => { calls.Add("desk"); return desk; },
+                p => { calls.Add("attach:" + p); return attach; },
+                () => { calls.Add("bare"); return bare; });
+
+        [Fact]
+        public void AnAttachedClientsOwnWindowWinsAndNothingElseRuns()
+        {
+            var calls = new List<string>();
+            Assert.Equal(("%1", (bool?)null), Resolve(TerminalScripts.NewChatRoute.OwnTmuxWindow, "%1", "d", true, true, calls));
+            Assert.Equal(new[] { "own" }, calls);
+        }
+
+        [Fact]
+        public void AnAttachedPlacementThatFailsFallsThroughToTheDesksServer()
+        {
+            var calls = new List<string>();
+            Assert.Equal(("d", (bool?)null), Resolve(TerminalScripts.NewChatRoute.OwnTmuxWindow, null, "d", true, true, calls));
+            Assert.Equal(new[] { "own", "desk", "attach:d" }, calls);
+        }
+
+        [Fact]
+        public void NoClientGoesStraightToTheDesksServerWithoutTryingAnOwnWindow()
+        {
+            var calls = new List<string>();
+            Assert.Equal(("d", (bool?)null), Resolve(TerminalScripts.NewChatRoute.DeskServerAttached, "%1", "d", true, true, calls));
+            Assert.Equal(new[] { "desk", "attach:d" }, calls);
+        }
+
+        [Fact]
+        public void ADeskChatWhoseTerminalWillNotOpenIsAFailureAndOpensNoSecondCopy()
+        {
+            var calls = new List<string>();
+            Assert.Equal((null, (bool?)false), Resolve(TerminalScripts.NewChatRoute.DeskServerAttached, null, "d", false, true, calls));
+            Assert.DoesNotContain("bare", calls);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void ADeskServerThatWillNotStartFallsBackToTheBareTerminal(bool opened)
+        {
+            var calls = new List<string>();
+            Assert.Equal((null, (bool?)opened), Resolve(TerminalScripts.NewChatRoute.DeskServerAttached, null, null, true, opened, calls));
+            Assert.Equal(new[] { "desk", "bare" }, calls);
+        }
+
+        [Fact]
+        public void NoTmuxIsTheBareTerminalAndTouchesNoTmux()
+        {
+            var calls = new List<string>();
+            Assert.Equal((null, (bool?)true), Resolve(TerminalScripts.NewChatRoute.BareTerminal, "%1", "d", true, true, calls));
+            Assert.Equal(new[] { "bare" }, calls);
+        }
+
         [Fact]
         public void TheDeskAttachAcceptsAPlainPaneIdToo()
         {

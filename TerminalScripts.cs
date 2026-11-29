@@ -508,6 +508,24 @@ namespace Orbweaver
             : clientAttached ? NewChatRoute.OwnTmuxWindow
             : NewChatRoute.DeskServerAttached;
 
+        // The order PlaceNewChat tries things in, with each attempt passed in so every
+        // fall-through is a test rather than a trip to a machine. Own window (attached
+        // client only) -> the desk's server with a terminal attached -> a bare terminal.
+        // A chat running on the desk's server whose attaching terminal fails to open is
+        // (null, false): it must read as a failed click, never as started, and must not
+        // also open a second, bare copy.
+        internal static (string? Pane, bool? TerminalLaunched) ResolveNewChat(
+            NewChatRoute route, Func<string?> ownWindow, Func<string?> deskServer,
+            Func<string, bool> attachTerminal, Func<bool> bareTerminal)
+        {
+            if (route == NewChatRoute.OwnTmuxWindow && ownWindow() is { } own) return (own, null);
+
+            if (route != NewChatRoute.BareTerminal && deskServer() is { } desk)
+                return attachTerminal(desk) ? (desk, null) : (null, false);
+
+            return (null, bareTerminal());
+        }
+
         // The command a terminal window runs to show the desk's window `deskPane` (a
         // DeskTmuxPane spelling, or a plain "%N"). The window is selected first so the attach
         // lands on the new chat even when the desk's session already holds other windows.

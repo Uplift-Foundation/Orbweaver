@@ -184,19 +184,12 @@ namespace Orbweaver
             var tmux = ResolveTmux();
             var route = TerminalScripts.NewChatRouteFor(tmux is not null, tmux is not null && AttachedClients(tmux, "").Count > 0);
 
-            if (route == TerminalScripts.NewChatRoute.OwnTmuxWindow && PlaceInOwnTmuxWindow(command, cwd) is { } own)
-                return (own, null);
-
-            if (tmux is not null && StartOnDeskServer(tmux, command, cwd).Pane is { } desk)
-            {
-                if (LaunchInTerminal(TerminalApp(), cwd, TerminalScripts.DeskAttachCommand(tmux, desk)))
-                    return (desk, null);
-                // The chat is running on the desk's server but no window shows it: a click
-                // that opened nothing. Say so rather than report it started.
-                return (null, false);
-            }
-
-            return (null, LaunchInTerminal(TerminalApp(), cwd, command));
+            return TerminalScripts.ResolveNewChat(
+                route,
+                () => PlaceInOwnTmuxWindow(command, cwd),
+                () => StartOnDeskServer(tmux!, command, cwd).Pane,
+                desk => LaunchInTerminal(TerminalApp(), cwd, TerminalScripts.DeskAttachCommand(tmux!, desk)),
+                () => LaunchInTerminal(TerminalApp(), cwd, command));
         }
 
         // CB-316: a phone's launch on Windows — its own conhost through
