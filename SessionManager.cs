@@ -4140,9 +4140,18 @@ namespace Orbweaver
         // from "expired". A seam so a test does not read the real store.
         internal static Func<bool> MuseSignedInProvider { get; set; } = () =>
         {
-            try { return MuseCookieStore.Default().Load() != null; }
+            try { return MuseStoreFactory().Load() != null; }
             catch (Exception) { return false; }
         };
+
+        // The sign-in store, for Settings and the scan; a seam for the UI suite.
+        internal static Func<IMuseCookieStore> MuseStoreFactory { get; set; } = () => MuseCookieStore.Default();
+
+        // museReplyEnabled flipped: every open Muse panel re-reads whether it is read-only.
+        internal void MuseReplySettingChanged()
+        {
+            foreach (var chat in _museChats.Values.OfType<MuseChatSession>()) chat.ReplySettingChanged();
+        }
 
         internal static string MuseMediaDir => System.IO.Path.Combine(OrbweaverSettings.Directory, "muse-media");
 
