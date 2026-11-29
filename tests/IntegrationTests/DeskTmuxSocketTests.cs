@@ -242,6 +242,60 @@ public class DeskTmuxSocketTests : IDisposable
         }
     }
 
+    // Rafaela's #6 / the lead's #6: PlaceForPhone's own glue, with a client ATTACHED to a default
+    // server. Whether the attached path or the desk's server is right depends on whether that
+    // server can reach the keychain, which here depends on how the test's server was started
+    // (a developer's ssh shell cannot, a GUI session or a CI runner may), so the claim is that
+    // the launch agrees with the same probe run directly: unreachable means a pane on
+    // `-L orbweaver` and NO new window on the default server; reachable means the attached
+    // client's own session gets the window.
+    [Fact]
+    public void A_launch_with_a_client_attached_follows_the_probe_of_that_server()
+    {
+        if (!OperatingSystem.IsMacOS() || Tmux() is not { } tmux || !File.Exists("/usr/bin/script")) return;
+        Assert.Equal(0, Run(tmux, "-f", "/dev/null", "new-session", "-d", "-s", "anchor", "sleep 60").Code);
+
+        var psi = new ProcessStartInfo("/usr/bin/script") { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        if (string.IsNullOrEmpty(psi.Environment.TryGetValue("TERM", out var term) ? term : null)) psi.Environment["TERM"] = "xterm-256color";   // a headless runner may have none
+        foreach (var a in new[] { "-q", "/dev/null", tmux, "attach", "-t", "anchor" }) psi.ArgumentList.Add(a);
+        using var client = Process.Start(psi)!;
+        client.OutputDataReceived += (_, _) => { };
+        client.BeginOutputReadLine();
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (Run(tmux, "list-clients", "-F", "#{client_session}").Out.Trim() != "anchor")
+            {
+                Assert.True(DateTime.UtcNow < deadline, "the tmux client never attached");
+                Thread.Sleep(100);
+            }
+
+            var served = Run(tmux, "run-shell", AttachedPlacement.ProbeScript).Out;
+            var canReach = AttachedPlacement.Read(true, served) == AttachedPlacement.Keychain.Reachable;
+
+            var (pane, why) = TerminalLauncher.PlaceForPhone("sleep 60", _tmp);
+            Assert.Null(why);
+            Assert.NotNull(pane);
+
+            var defaultWindows = Run(tmux, "list-windows", "-t", "anchor:").Out.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+            if (canReach)
+            {
+                Assert.False(pane!.StartsWith(DeskTmuxPane.Prefix));   // the attached client's session
+                Assert.Equal(2, defaultWindows);
+            }
+            else
+            {
+                Assert.StartsWith(DeskTmuxPane.Prefix, pane);          // the desk's own server
+                Assert.Equal(1, defaultWindows);                      // no new window on the default server
+                Assert.Equal("orbweaver", Run(tmux, "-L", "orbweaver", "list-sessions", "-F", "#{session_name}").Out.Trim());
+            }
+        }
+        finally
+        {
+            try { client.Kill(true); } catch { }
+        }
+    }
+
     // The negative control: the arguments this replaced put the session on the default server,
     // which is the bug. If this stopped holding the test above would prove nothing about the
     // default server being avoided.
@@ -266,11 +320,20 @@ public class AttachedPlacementProbeTests : IDisposable
 {
     private readonly string _tmp = Path.Combine("/tmp", "cb514p-" + Guid.NewGuid().ToString("N")[..8]);
 
-    public AttachedPlacementProbeTests() => Directory.CreateDirectory(_tmp);
+    private readonly string? _savedTmuxTmpdir = Environment.GetEnvironmentVariable("TMUX_TMPDIR");
+
+    // TerminalFocuser.TryRun starts tmux as this process's child, so the scratch directory is
+    // this process's environment too (serialised by the collection, restored in Dispose).
+    public AttachedPlacementProbeTests()
+    {
+        Directory.CreateDirectory(_tmp);
+        Environment.SetEnvironmentVariable("TMUX_TMPDIR", _tmp);
+    }
 
     public void Dispose()
     {
         if (Tmux() is { } tmux) Run(tmux, 10_000, "kill-server");
+        Environment.SetEnvironmentVariable("TMUX_TMPDIR", _savedTmuxTmpdir);
         try { Directory.Delete(_tmp, recursive: true); } catch { }
     }
 
@@ -309,16 +372,19 @@ public class AttachedPlacementProbeTests : IDisposable
         Assert.Equal(expected, AttachedPlacement.Read(ran, stdout));
     }
 
-    // A hung probe: run-shell waits for its command, so the caller's time box is what ends
-    // it. Under the bound the verdict is the safe one. (The server's job is a short sleep.)
+    // A hung probe, through production code: TerminalFocuser.TryRun is what the launch calls,
+    // with AttachedPlacement.ProbeTimeoutMs. run-shell waits for its command, so the time box
+    // is what ends it; under the bound the verdict is the safe one. Killing the tmux CLIENT
+    // does not kill the server's own run-shell job (named in the PR): a truly hung
+    // `security` would linger in the server; here the job is a short sleep.
     [Fact]
-    public void A_probe_that_hangs_is_ended_by_the_time_box_and_reads_as_no()
+    public void A_probe_that_hangs_is_ended_by_the_production_time_box_and_reads_as_no()
     {
         if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
         Assert.True(Run(tmux, 10_000, "-f", "/dev/null", "new-session", "-d", "-s", "a", "sleep 60").Ok);
 
         var clock = Stopwatch.StartNew();
-        var (ran, stdout) = Run(tmux, 600, "run-shell", "sleep 8; echo probe-rc=0");
+        var ran = TerminalFocuser.TryRun(tmux, 600, out var stdout, "run-shell", "sleep 8; echo probe-rc=0");
         clock.Stop();
 
         Assert.False(ran);
