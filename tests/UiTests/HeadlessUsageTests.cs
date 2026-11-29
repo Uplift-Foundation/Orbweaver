@@ -718,4 +718,30 @@ public class HeadlessUsageTests : IDisposable
         Assert.Equal(0, Heard("ok 01JCE0REFRESH0000000000007"));
         Assert.Equal(0, _client.UsageResends);
     }
+
+    // Measured on the mini (CB-505 proof): HeadlessTick holds the headless lock across a whole session scan, and a
+    // refresh_usage that asked it for the pump was answered 49 s after it arrived, past the phone's 10 s. The scan is
+    // held here for as long as the test likes, and a refresh must still be answered, and make its read, meanwhile.
+    [AvaloniaFact]
+    public void A_refresh_is_answered_while_the_roster_scan_is_still_running()
+    {
+        OrbweaverSettings.RelayEnabled = true;
+        UsageOn();
+        _source.Readings = [Usage("/acct/a")];
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        RelayService.HeadlessScan = () => { entered.Set(); release.Wait(TimeSpan.FromSeconds(30)); return []; };
+        try
+        {
+            RelayService.ServeEarly();
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "the headless tick is inside its scan, holding the lock");
+
+            Assert.True(Task.Run(() => RelayService.CurrentUsagePump).Wait(TimeSpan.FromSeconds(5)), "the pump is reachable during the scan");
+            Assert.True(_client!.Remote.HandleAsync("ph_0", [], new RefreshUsageRequest("01JCE0REFRESH0000000000008")).Wait(TimeSpan.FromSeconds(5)),
+                "the refresh is answered during the scan");
+            Assert.Equal(1, Heard("ok 01JCE0REFRESH0000000000008 refreshing"));
+            Assert.Equal(1, _source.Reads);                          // and it made its read
+        }
+        finally { release.Set(); }
+    }
 }

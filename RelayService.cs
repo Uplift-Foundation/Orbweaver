@@ -146,7 +146,12 @@ namespace Orbweaver
         // handed over) after. Null before Attach.
         private static SessionManager? _sessions;
 
-        internal static UsagePump? CurrentUsagePump { get { lock (HeadlessGate) return _sessions?.UsagePump ?? _usage?.Pump; } }
+        // NOT under HeadlessGate: HeadlessTick holds it across a whole session scan, which took tens of seconds on a
+        // loaded Mac mini, and a refresh asked for its answer through here sat behind that scan past the phone's 10 s
+        // (measured: the request at 23:47:49 was answered at 23:48:38). Both fields are single references written
+        // under the gate, so a plain volatile read sees either the old owner or the new one, and they are the same
+        // pump object across the handoff.
+        internal static UsagePump? CurrentUsagePump => Volatile.Read(ref _sessions)?.UsagePump ?? Volatile.Read(ref _usage)?.Pump;
 
         // Make the next usage read due now, and start it if none is running: the pump's own flag keeps a read
         // already in flight from being joined by a second, and that read serves the request.
