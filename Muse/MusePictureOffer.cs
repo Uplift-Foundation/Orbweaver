@@ -176,21 +176,25 @@ namespace Orbweaver
         internal const string Ck = "cimg:";
         internal static string CkFor(string hash) => Ck + hash;
 
+        // Greedy and maximal, as v5's window chunker is: each window takes as many bytes as keep its whole JSON, with its
+        // own from_byte and bytes_total at their real widths, within the budget, so every window but the last is full.
         internal static IReadOnlyList<string> Windows(string hash, string mime, byte[] bytes)
         {
-            var header = new CanonicalJson().Str("t", "chat_image").Str("hash", hash).Str("mime", mime)
-                .Num("bytes_total", long.MaxValue).Num("from_byte", long.MaxValue).Str("data", "").ToString();
-            // base64url of n bytes is ceil(4n/3) characters; leave the header's own bytes out of the budget.
-            var room = TranscriptWatch.MaxWindowBytes - System.Text.Encoding.UTF8.GetByteCount(header);
-            var chunk = Math.Max(1, room / 4 * 3);
             var windows = new List<string>();
-            for (var from = 0; from < bytes.Length || windows.Count == 0; from += chunk)
+            var from = 0;
+            do
             {
-                var take = Math.Min(chunk, bytes.Length - from);
+                var empty = new CanonicalJson().Str("t", "chat_image").Str("hash", hash).Str("mime", mime)
+                    .Num("bytes_total", bytes.Length).Num("from_byte", from).Str("data", "").ToString();
+                // Characters of data that fit; n bytes encode to 4 * (n / 3) + (0, 2 or 3) characters unpadded.
+                var room = TranscriptWatch.MaxWindowBytes - System.Text.Encoding.UTF8.GetByteCount(empty);
+                var fit = room / 4 * 3 + (room % 4) switch { 2 => 1, 3 => 2, _ => 0 };
+                var take = Math.Min(Math.Max(1, fit), bytes.Length - from);
                 windows.Add(new CanonicalJson().Str("t", "chat_image").Str("hash", hash).Str("mime", mime)
                     .Num("bytes_total", bytes.Length).Num("from_byte", from)
                     .Str("data", Base64Url(bytes.AsSpan(from, take))).ToString());
-            }
+                from += take;
+            } while (from < bytes.Length);
             return windows;
         }
 

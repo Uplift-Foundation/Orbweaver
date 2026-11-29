@@ -162,6 +162,8 @@ public class MusePictureOfferTests
             assembled.AddRange(raw);
             expectedFrom += raw.Length;
         }
+        // Maximal, as v5's chunker is: every window but the last is within one base64 group of the budget.
+        Assert.All(windows.Take(windows.Count - 1), j => Assert.True(System.Text.Encoding.UTF8.GetByteCount(j) > TranscriptWatch.MaxWindowBytes - 4));
         Assert.Equal(bytes, assembled.ToArray());
         Assert.Equal(hash, MusePictureOffer.HashOf(assembled.ToArray()));
         Assert.Equal("cimg:" + hash, MusePictureFrames.CkFor(hash));

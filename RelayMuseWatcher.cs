@@ -74,13 +74,9 @@ namespace Orbweaver
                     Hold(snap);
                     return Backfill(snap, reset: true);
                 }
-                var first = -1;
-                for (var i = 0; i < _held.Count; i++)
-                    if (!Same(_held[i], snap.Lines[offset + i])) { first = i; break; }
-                var from = first >= 0 ? first : offset + _held.Count < snap.Lines.Count ? _held.Count : -1;
+                var windows = TailWindows(SessionId, _base, _held, snap.Lines.Skip(offset).ToList(), snap.Base + snap.Lines.Count);
                 _held = snap.Lines.Skip(offset).ToList();
-                return from < 0 ? Array.Empty<string>()
-                    : TranscriptWatch.Chunk(SessionId, _base + from, snap.Base + snap.Lines.Count, live: true, Slice(snap.Lines, offset + from, snap.Lines.Count));
+                return windows;
             }
         }
 
@@ -154,6 +150,27 @@ namespace Orbweaver
 
         private static List<TranscriptWatch.WireLine> Slice(IReadOnlyList<TranscriptWatch.WireLine> all, int from, int to) =>
             all.Skip(from).Take(to - from).ToList();
+
+        // The live tail the rule gives, pure: `held` is what was sent, starting at index `firstIndex`; `now` is the same
+        // range as it reads now (it may have grown). Rows are compared by role, text, error and img (never `at`) and the
+        // tail runs from the first that differs, or from the first new row, to the end; nothing differs and nothing is new:
+        // no windows. `total` is the index one past the last row.
+        internal static IReadOnlyList<string> TailWindows(string sessionId, int firstIndex,
+            IReadOnlyList<TranscriptWatch.WireLine> held, IReadOnlyList<TranscriptWatch.WireLine> now, long total)
+        {
+            // Rows that went missing: the phone replaces everything by index, from the start of what it is sent.
+            if (now.Count < held.Count)
+            {
+                var start = Math.Max(0, now.Count - TranscriptWatch.BackfillLines);
+                return TranscriptWatch.Chunk(sessionId, firstIndex + start, total, live: false, Slice(now, start, now.Count), reset: true);
+            }
+            var first = -1;
+            for (var i = 0; i < held.Count; i++)
+                if (!Same(held[i], now[i])) { first = i; break; }
+            var from = first >= 0 ? first : held.Count < now.Count ? held.Count : -1;
+            return from < 0 ? Array.Empty<string>()
+                : TranscriptWatch.Chunk(sessionId, firstIndex + from, total, live: true, Slice(now, from, now.Count));
+        }
 
         internal static bool Same(TranscriptWatch.WireLine a, TranscriptWatch.WireLine b) =>
             a.Role == b.Role && a.Text == b.Text && a.Error == b.Error && a.Img == b.Img;
