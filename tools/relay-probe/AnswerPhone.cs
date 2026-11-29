@@ -51,6 +51,9 @@ using static Orbweaver.RelayCrypto;
 //                                            named keys are sent true. A desk admits Muse rows to a phone only
 //                                            after muse_rows:true, so send it, then `roster`. `prefs` alone is the
 //                                            negative control (the roster must lose its Muse rows again)
+//   images [n]                               fetch the first n (default 3) picture hashes seen on chat lines as
+//                                            chat_image requests; the transfer is reassembled and its SHA-256
+//                                            checked against the hash
 //   unchat <session_id>                      stop the watch
 //   persona <hash>                           send a persona_image request (the animated avatar frames)
 //   sendtext <session_id> <text>             a frames-v4 input frame. NEVER aimed at a real Muse account without
@@ -265,6 +268,18 @@ internal static class AnswerPhone
                     Console.WriteLine($"{Now()} sent {frame}");
                     break;
                 }
+                case "images":
+                {
+                    string[] hs; lock (ImgHashes) hs = ImgHashes.Distinct().ToArray();
+                    Console.WriteLine($"{Now()} {hs.Length} picture hash(es) seen on lines");
+                    foreach (var imgHash in hs.Take(words.Count > 1 ? int.Parse(words[1]) : 3))
+                    {
+                        var frame = $"{{\"t\":\"chat_image\",\"hash\":\"{imgHash}\"}}";
+                        await SendSealed(frame);
+                        Console.WriteLine($"{Now()} sent chat_image request {imgHash[..12]}…");
+                    }
+                    break;
+                }
                 case "persona":
                 {
                     var frame = $"{{\"t\":\"persona_image\",\"hash\":\"{words[1]}\"}}";
@@ -340,6 +355,10 @@ internal static class AnswerPhone
         return 0;
     }
 
+    private static readonly HashSet<string> SeenLines = new();
+    private static readonly List<string> ImgHashes = new();
+    private static readonly Dictionary<string, (string Mime, long Total, SortedDictionary<long, byte[]> Parts)> Transfers = new();
+
     private static bool IsMuse(JsonElement row) =>
         (row.TryGetProperty("cli", out var c) && c.ValueKind == JsonValueKind.String && c.GetString()!.Contains("muse", StringComparison.OrdinalIgnoreCase))
         || (row.TryGetProperty("session_id", out var i) && i.ValueKind == JsonValueKind.String && i.GetString()!.StartsWith("muse", StringComparison.OrdinalIgnoreCase));
@@ -349,7 +368,16 @@ internal static class AnswerPhone
         string S(string n) => row.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
         var persona = row.TryGetProperty("persona", out var p) && p.ValueKind == JsonValueKind.Object
             ? $" persona={(p.TryGetProperty("name", out var pn) ? pn.GetString() : "?")} image_hash={(p.TryGetProperty("image_hash", out var ih) ? ih.GetString()![..Math.Min(8, ih.GetString()!.Length)] + "…" : "none")}" : "";
-        Console.WriteLine($"{Now()}   {(IsMuse(row) ? "*" : " ")} {S("session_id")} cli={S("cli")} state={S("state")} title=\"{S("title")}\"{persona}");
+        // CB-521: the v21 row keys, when present.
+        var extra = "";
+        foreach (var k in new[] { "parent_session_id", "kind", "dim", "clip", "detail" })
+            if (row.TryGetProperty(k, out var kv)) extra += $" {k}={(kv.ValueKind == JsonValueKind.String ? "\"" + kv.GetString() + "\"" : kv.ToString())}";
+        if (row.TryGetProperty("persona", out var pp) && pp.ValueKind == JsonValueKind.Object)
+        {
+            if (pp.TryGetProperty("clips", out var cl)) extra += $" clips={cl.GetRawText().Length}b[{string.Join(",", cl.EnumerateObject().Select(o => o.Name))}]";
+            if (pp.TryGetProperty("tint", out var tn)) extra += $" tint={tn}";
+        }
+        Console.WriteLine($"{Now()}   {(IsMuse(row) ? "*" : " ")} {S("session_id")} cli={S("cli")} state={S("state")} title=\"{S("title")}\"{persona}{extra}");
     }
 
     // A roster/delta/personas/chat-window frame in a line each; a picture's bytes and a chat line's text are
@@ -368,6 +396,20 @@ internal static class AnswerPhone
                     foreach (var row in roster.Values) PrintRow(row);
                 }
                 break;
+            case "chat_image":
+            {
+                var hash = msg.GetProperty("hash").GetString()!;
+                var from = msg.GetProperty("from_byte").GetInt64();
+                var part = FromBase64Url(msg.GetProperty("data").GetString())!;
+                var total = msg.GetProperty("bytes_total").GetInt64();
+                var mime = msg.GetProperty("mime").GetString() ?? "?";
+                if (!Transfers.TryGetValue(hash, out var tr)) Transfers[hash] = tr = (mime, total, new SortedDictionary<long, byte[]>());
+                tr.Parts[from] = part;
+                var have = tr.Parts.Values.Sum(b => (long)b.Length);
+                var done = have >= total ? $" COMPLETE sha256 {(Hex(System.Security.Cryptography.SHA256.HashData(tr.Parts.Values.SelectMany(b => b).ToArray())) == hash ? "MATCHES the hash" : "DOES NOT MATCH")}" : "";
+                Console.WriteLine($"{Now()} chat chat_image {hash[..12]}… {mime} window from_byte={from} {have}/{total}{done}");
+                break;
+            }
             case "delta":
                 Console.WriteLine($"{Now()} {cls} delta {Encoding.UTF8.GetString(plain)}");
                 break;
@@ -376,7 +418,23 @@ internal static class AnswerPhone
                 var raw = Encoding.UTF8.GetString(plain);
                 var lines = msg.TryGetProperty("lines", out var l) && l.ValueKind == JsonValueKind.Array ? $" lines={l.GetArrayLength()}" : "";
                 var pics = System.Text.RegularExpressions.Regex.Matches(raw, "(?i)(image|picture|media|\\.png|\\.jpe?g|\\.gif|\\.webp)").Count;
-                Console.WriteLine($"{Now()} {cls} {t}{lines} bytes={plain.Length} picture-ish-mentions={pics} :: {(raw.Length > 300 ? raw[..300] + "…" : raw)}");
+                // A chat window's numbers, never its words: from_line, total, live, reset, how many lines carry an img
+                // hash, and how many of its lines (by hash of role+text+at) this run has already seen, so a page of
+                // "older" that repeats the newest page shows up as dup>0.
+                var win = "";
+                if (t == "window" && msg.TryGetProperty("lines", out var wl) && wl.ValueKind == JsonValueKind.Array)
+                {
+                    int imgs = 0, dups = 0;
+                    foreach (var ln in wl.EnumerateArray())
+                    {
+                        if (ln.TryGetProperty("img", out var ih) && ih.ValueKind == JsonValueKind.String) { imgs++; lock (ImgHashes) ImgHashes.Add(ih.GetString()!); }
+                        var key = Hex(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(ln.GetRawText())))[..12];
+                        if (!SeenLines.Add(key)) dups++;
+                    }
+                    long N(string n) => msg.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : -1;
+                    win = $" from_line={N("from_line")} total={N("total")} live={(msg.TryGetProperty("live", out var lv) ? lv.ToString() : "?")} reset={(msg.TryGetProperty("reset", out var rs) ? rs.ToString() : "no")} img={imgs} dup={dups}";
+                }
+                Console.WriteLine($"{Now()} {cls} {t}{lines}{win} bytes={plain.Length} picture-ish-mentions={pics}" + (win.Length > 0 ? "" : $" :: {(raw.Length > 300 ? raw[..300] + "…" : raw)}"));
                 break;
             }
         }
