@@ -6,14 +6,14 @@ namespace Orbweaver.UnitTests;
 public class MuseOverPeerNearTests
 {
     [Theory]
-    [InlineData(MuseLinkState.Off, true)]
-    [InlineData(MuseLinkState.Connecting, false)]
-    [InlineData(MuseLinkState.Connected, false)]
-    [InlineData(MuseLinkState.Waking, false)]
-    [InlineData(MuseLinkState.SignInExpired, false)]
-    [InlineData(MuseLinkState.Unreachable, false)]
-    public void APeersMuseOrbsAreDrawnOnlyWhileThisDesktopsOwnLinkIsOff(MuseLinkState link, bool draws) =>
-        Assert.Equal(draws, MuseOverPeer.ShouldDraw(link));
+    [InlineData((int)MuseLinkState.Off, true)]
+    [InlineData((int)MuseLinkState.Connecting, false)]
+    [InlineData((int)MuseLinkState.Connected, false)]
+    [InlineData((int)MuseLinkState.Waking, false)]
+    [InlineData((int)MuseLinkState.SignInExpired, false)]
+    [InlineData((int)MuseLinkState.Unreachable, false)]
+    public void APeersMuseOrbsAreDrawnOnlyWhileThisDesktopsOwnLinkIsOff(int link, bool draws) =>
+        Assert.Equal(draws, MuseOverPeer.ShouldDraw((MuseLinkState)link));
 
     [Theory]
     [InlineData("cron", SessionKind.Cron)]
