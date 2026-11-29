@@ -22,6 +22,7 @@ public class MuseOverPeerLinkTests
         public readonly List<RemoteMirrorClient.MirrorRows> Windows = new();
         public readonly List<RemoteMirrorClient.MirrorRows> Deltas = new();
         public bool DropReplies;
+        public Action? OnClock;   // called each time the far server reads its clock
         public DateTime Now = new(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
 
         // The picture the far desk serves for the hash its rows name (null: the desk has none, or forgot it).
@@ -31,7 +32,8 @@ public class MuseOverPeerLinkTests
         // Held shut, the pictures resolve only when a test opens it: rows go out first, as they do for real.
         public readonly TaskCompletionSource PictureGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Link(int events = 3, string key = Chat, bool sendOn = true, bool withPicture = false, bool gatePictures = false, string? title = null)
+        public Link(int events = 3, string key = Chat, bool sendOn = true, bool withPicture = false, bool gatePictures = false, string? title = null,
+            Func<IMuseRemoteHost, IMuseRemoteHost>? wrapHost = null)
         {
             if (!gatePictures) PictureGate.SetResult();
             Muse = new MuseWorld(events, key) { Reply = sendOn };
@@ -43,7 +45,7 @@ public class MuseOverPeerLinkTests
                 for (var i = 0; i < events; i++) Muse.Convo.Say(i % 2 == 0 ? "message.user" : "message.assistant", "m" + i);
             }
             var host = Host = new MuseRemoteThreads(() => true, () => Muse.Reply, _ => new MuseRemoteThread.Seams(
-                () => Muse.Gw, () => Muse.Reply, () => "0123456789abcdef", () => Muse.Signal,
+                () => Muse.Override ?? Muse.Gw, () => Muse.Reply, () => "0123456789abcdef", () => Muse.Signal,
                 on => { Muse.Changed = on; return new Off(Muse); }, () => Muse.Clock.Now, Muse.Clock.Delay,
                 async (_, _) => { await PictureGate.Task; return withPicture ? PictureHash : null; }, TimeSpan.FromSeconds(30)),
                 hash => hash == PictureHash && PictureBytes is { } bytes ? new MusePictureOffer.Offered(hash, "image/jpeg", bytes) : null);
@@ -58,8 +60,8 @@ public class MuseOverPeerLinkTests
                 () => new List<(string, SessionStatus)>(), () => new List<AgentRoster.Entry>(),
                 _ => true, _ => true, (_, _) => Task.FromResult(true),
                 PeerAllowed: _ => true, UserConfigDirs: () => Array.Empty<string>(),
-                MuseSessions: () => new List<(string, SessionStatus)> { (key, status) }, MuseHost: host))
-            { Now = () => Now };
+                MuseSessions: () => new List<(string, SessionStatus)> { (key, status) }, MuseHost: wrapHost is null ? host : wrapHost(host)))
+            { Now = () => { OnClock?.Invoke(); return Now; } };
             Client = new RemoteMirrorClient("acct", new RemoteMirrorClient.Seams((peer, line) =>
             {
                 var frame = MirrorProtocol.TryParseFrame(line)!;
@@ -444,6 +446,85 @@ public class MuseOverPeerLinkTests
         var quiet = await PeerProbeMuse.RunAsync(link.Client, new PeerProbeMuse.Request(Chat, null), _ => { }, _ => { });
         Assert.Equal(0, quiet);
         Assert.Equal(1, link.Inputs());   // no send without the text
+    }
+
+    [Fact]
+    public async Task TheProbeSaysSoWhenTheFarDesktopNeverAnswersTheOpen()
+    {
+        var link = new Link(2);
+        await link.Client.AskWhatTheyHaveAsync(new[] { Far });
+        link.Client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(200);
+        link.DropReplies = true;
+        var failed = new List<string>();
+
+        Assert.Equal(1, await PeerProbeMuse.RunAsync(link.Client, new PeerProbeMuse.Request(Chat, null), _ => { }, failed.Add));
+        Assert.StartsWith($"no live view of {Chat} after ", failed.Single());
+    }
+
+    // Two requests for the same chat from one peer, both past the "nothing held yet" check before either has
+    // stored its hold: the second to store finds the first's and gives its own share of the thread back.
+    private sealed class BarrierHost(IMuseRemoteHost inner) : IMuseRemoteHost
+    {
+        public Barrier? Armed;
+        public bool Available => inner.Available;
+        public bool SendEnabled => inner.SendEnabled;
+        public byte[]? Picture(string hash) => inner.Picture(hash);
+        public MuseRemoteThread? Acquire(string key)
+        {
+            Armed?.SignalAndWait(TimeSpan.FromSeconds(10));
+            return inner.Acquire(key);
+        }
+    }
+
+    [Fact]
+    public async Task TwoRequestsRacingForTheSameHoldLeaveOneHoldAndNoLeakedShare()
+    {
+        BarrierHost? barrier = null;
+        var link = new Link(2, wrapHost: h => barrier = new BarrierHost(h));
+        await link.OpenAsync();
+        MirrorProtocol.MirrorFrame fetch;
+        lock (link.ToServer) fetch = link.ToServer.First(f => f.Type == MirrorProtocol.Fetch);
+        barrier!.Armed = new Barrier(2);
+
+        await Task.WhenAll(
+            Task.Run(() => link.Server.HandleAsync("peerB", fetch)),
+            Task.Run(() => link.Server.HandleAsync("peerB", fetch)));
+
+        var thread = link.Host.Acquire(Chat)!;
+        Assert.Equal(3, thread.Holders);   // near's hold, peerB's one hold, and this probe: the raced share was given back
+        thread.Release();
+    }
+
+    // The far server waits for a chat's first read rather than answering an empty one. The read is held open
+    // until the server has looked at its clock for the third time since the read began, which it can only have
+    // done by going round the wait loop, so the order is forced and no sleep is involved.
+    private sealed class HeldGateway(IMuseGateway inner, Task gate, Action entered) : IMuseGateway
+    {
+        public async Task<MuseReply> RequestAsync(MuseRequest request, CancellationToken ct)
+        {
+            entered();
+            await gate.WaitAsync(ct);
+            return await inner.RequestAsync(request, ct);
+        }
+        public IAsyncEnumerable<System.Text.Json.JsonElement> SubscribeAsync(MuseRequest request, CancellationToken ct) => inner.SubscribeAsync(request, ct);
+        public event Action<Exception?>? Closed { add { } remove { } }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public async Task TheFarServerWaitsForTheFirstReadAndThenAnswersWithTheRows()
+    {
+        var link = new Link(3);
+        await link.Client.AskWhatTheyHaveAsync(new[] { Far });
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = 0;
+        var clocks = 0;
+        link.Muse.Override = new HeldGateway(link.Muse.Gw!, gate.Task, () => Interlocked.Increment(ref read));
+        link.OnClock = () => { if (Volatile.Read(ref read) > 0 && Interlocked.Increment(ref clocks) == 3) gate.TrySetResult(); };
+
+        Assert.True(await link.Client.OpenAsync(Chat));
+
+        Assert.Equal(["m0", "m1", "m2"], link.Windows.Single().Turns.Select(t => t.Text));
     }
 
     [Fact]
