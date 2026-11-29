@@ -18,6 +18,12 @@ namespace Orbweaver
         // The thread for a chat or task key (muse:main, muse:<id>, muse:task:<id>), held until the caller calls
         // Release() on it. Null when unavailable or when the key is not a Muse row.
         MuseRemoteThread? Acquire(string key);
+
+        // The one served form of a chat picture, by the hash a row's img named: MusePictureOffer's JPEG (longest
+        // side at most 1280 px, at most 600,000 bytes), hashed once, so a phone and a near Buddy are sent the same
+        // bytes from one store. Null for a hash never offered on a row or since forgotten. A default so a host
+        // that predates it offers nothing.
+        byte[]? Picture(string hash) => null;
     }
 }
 
@@ -36,12 +42,18 @@ namespace Orbweaver
         private readonly object _gate = new();
         private readonly Dictionary<string, MuseRemoteThread> _threads = new(StringComparer.Ordinal);
 
-        internal MuseRemoteThreads(Func<bool> available, Func<bool> sendEnabled, Func<string, MuseRemoteThread.Seams> seams)
+        private readonly Func<string, MusePictureOffer.Offered?> _picture;
+
+        internal MuseRemoteThreads(Func<bool> available, Func<bool> sendEnabled, Func<string, MuseRemoteThread.Seams> seams,
+            Func<string, MusePictureOffer.Offered?>? picture = null)
         {
             _available = available;
             _sendEnabled = sendEnabled;
             _seams = seams;
+            _picture = picture ?? (_ => null);
         }
+
+        public byte[]? Picture(string hash) => _picture(hash)?.Bytes;
 
         // The desk's own: the live gateway, snapshot and settings. Excluded from coverage: one line into each of
         // the statics the constructor's seams stand for.
@@ -59,7 +71,9 @@ namespace Orbweaver
                 () => DateTime.UtcNow,
                 (t, ct) => Task.Delay(t, ct),
                 LivePictureAsync,
-                MuseChatSession.SendConfirmWithin));
+                MuseChatSession.SendConfirmWithin,
+                MusePictureOffer.Shared.Pin, MusePictureOffer.Shared.Unpin),
+            MusePictureOffer.Shared.ByHash);
 
         // The hash of the picture a message carries, once it has been fetched into the media cache and re-encoded
         // for the wire (MusePictureOffer). Null when there is no gateway, the fetch failed or it cannot be offered.

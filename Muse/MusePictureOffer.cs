@@ -98,6 +98,7 @@ namespace Orbweaver
         private readonly object _gate = new();
         private readonly Dictionary<string, Offered> _byHash = new(StringComparer.Ordinal);
         private readonly LinkedList<string> _age = new();
+        private readonly Dictionary<string, int> _pins = new(StringComparer.Ordinal);
         private readonly int _capacity;
 
         internal MusePictureOffer(int capacity = Capacity) { _capacity = capacity; }
@@ -123,12 +124,29 @@ namespace Orbweaver
                 if (_byHash.ContainsKey(offered.Hash)) { Touch(offered.Hash); return; }
                 _byHash[offered.Hash] = offered;
                 _age.AddLast(offered.Hash);
-                while (_byHash.Count > _capacity)
+                // The oldest unpinned goes first. A picture a held chat's line still names is pinned, so a long chat
+                // full of pictures is not answered unknown_image for its own lines; what bounds that is the chat itself.
+                while (_byHash.Count > _capacity && _age.FirstOrDefault(h => !_pins.ContainsKey(h)) is { } oldest)
                 {
-                    var oldest = _age.First!.Value;
-                    _age.RemoveFirst();
+                    _age.Remove(oldest);
                     _byHash.Remove(oldest);
                 }
+            }
+        }
+
+        // Held against eviction until as many Unpin calls as Pin calls. A thread pins what its rows name and unpins on
+        // its last release.
+        internal void Pin(string hash)
+        {
+            lock (_gate) _pins[hash] = _pins.GetValueOrDefault(hash) + 1;
+        }
+
+        internal void Unpin(string hash)
+        {
+            lock (_gate)
+            {
+                if (!_pins.TryGetValue(hash, out var n)) return;
+                if (n <= 1) _pins.Remove(hash); else _pins[hash] = n - 1;
             }
         }
 

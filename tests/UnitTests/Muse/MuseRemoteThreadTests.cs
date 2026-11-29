@@ -67,6 +67,8 @@ public class MuseRemoteThreadTests
         public Action? Changed;
         public int Subscribed, Unsubscribed;
         public Func<MuseMessage, string?> Picture = _ => null;
+        public Func<MuseMessage, CancellationToken, Task<string?>>? PictureAsync;
+        public Action<string>? Pin, Unpin;
         public Func<MuseRequest, MuseReply>? Stream;
         public MuseRemoteThread Thread;
         public int Empties;
@@ -81,7 +83,8 @@ public class MuseRemoteThreadTests
             Thread = new MuseRemoteThread(key, new MuseRemoteThread.Seams(
                 () => Gw, () => Reply, () => "0123456789abcdef", () => Signal,
                 on => { Changed = on; Subscribed++; return new Off(this); },
-                () => Clock.Now, Clock.Delay, (m, _) => Task.FromResult(Picture(m)), TimeSpan.FromSeconds(30)),
+                () => Clock.Now, Clock.Delay, (m, ct) => PictureAsync?.Invoke(m, ct) ?? Task.FromResult(Picture(m)), TimeSpan.FromSeconds(30),
+                h => Pin?.Invoke(h), h => Unpin?.Invoke(h)),
                 _ => Empties++);
         }
 
@@ -222,33 +225,119 @@ public class MuseRemoteThreadTests
         w.Thread.Release();
     }
 
+    private const string Image = ",\"resources\":[{\"kind\":\"image\",\"label\":\"cat\",\"mime_type\":\"image/png\",\"uri\":\"sandbox://workspace/a.png\"}]";
+
     [Fact]
-    public async Task A_message_with_a_picture_carries_its_hash_and_a_picture_only_message_is_a_row()
+    public async Task A_message_with_a_picture_gets_its_hash_when_the_picture_lands_and_a_picture_only_message_is_a_row_from_the_start()
     {
         var w = new World(0);
-        var image = ",\"resources\":[{\"kind\":\"image\",\"label\":\"cat\",\"mime_type\":\"image/png\",\"uri\":\"sandbox://workspace/a.png\"}]";
-        w.Convo.Extra = image;
+        w.Convo.Extra = Image;
         w.Convo.Say("message.assistant", "a cat");
         w.Convo.Say("message.assistant", "");
         w.Picture = _ => new string('a', 64);
-        var snap = await w.HoldAndLoadAsync();
-        Assert.Equal([new string('a', 64), new string('a', 64)], snap.Lines.Select(l => l.Img));
-        Assert.Equal(["a cat", ""], snap.Lines.Select(l => l.Text));
-        // The offer is asked once per resource, however many reads.
+        w.Thread.Hold();
+        await World.WaitAsync(() => w.Thread.Current().Lines.Count == 2 && w.Thread.Current().Lines.All(l => l.Img is not null));
+        var snap = w.Thread.Current();
+        Assert.Equal(["a cat", "cat"], snap.Lines.Select(l => l.Text));   // the empty one says what the picture is
+        Assert.All(snap.Lines, l => Assert.Equal(new string('a', 64), l.Img));
+        // The offer is asked once per resource, however many reads name it.
         var asked = 0;
         w.Picture = _ => { asked++; return null; };
         w.Convo.Say("message.assistant", "again");
         await w.ChangeAsync("s1", () => w.Thread.Current().Lines.Count == 3);
         Assert.Equal(0, asked);
         w.Thread.Release();
+    }
 
+    [Fact]
+    public async Task Text_reaches_the_holder_before_a_slow_picture_does()
+    {
+        var w = new World(0);
+        w.Convo.Extra = Image;
+        w.Convo.Say("message.assistant", "a cat");
+        var gate = new TaskCompletionSource<string?>();
+        w.PictureAsync = (_, ct) => gate.Task.WaitAsync(ct);
+        w.Thread.Hold();
+        await World.WaitAsync(() => w.Thread.Current().Lines.Count == 1);
+        Assert.Null(w.Thread.Current().Lines[0].Img);                 // the row is out, the picture is not
+        var before = w.Thread.Current().Version;
+        gate.SetResult(new string('c', 64));
+        await World.WaitAsync(() => w.Thread.Current().Lines[0].Img is not null);
+        Assert.True(w.Thread.Current().Version > before);             // so a watch restates that row
+        w.Thread.Release();
+    }
+
+    [Fact]
+    public async Task A_failed_picture_is_tried_again_after_a_minute_a_few_times_and_then_left_alone()
+    {
+        var w = new World(0);
+        w.Convo.Extra = Image;
+        w.Convo.Say("message.assistant", "a cat");
+        var asked = 0;
+        w.Picture = _ => { asked++; return asked < 3 ? null : null; };   // always failing
+        w.Thread.Hold();
+        await World.WaitAsync(() => asked == 1);
+        await w.Thread.ReadAsync(default);
+        await Task.Delay(30);
+        Assert.Equal(1, asked);                                       // not before the minute is up
+        for (var attempt = 2; attempt <= MuseRemoteThread.PictureAttempts + 2; attempt++)
+        {
+            w.Clock.Now += MuseRemoteThread.PictureRetryAfter + TimeSpan.FromSeconds(1);
+            await w.Thread.ReadAsync(default);
+            await Task.Delay(30);
+        }
+        Assert.Equal(MuseRemoteThread.PictureAttempts, asked);        // and then no loop for a picture that never comes
+        // A picture that comes on the retry is on its line.
+        var w2 = new World(0);
+        w2.Convo.Extra = Image;
+        w2.Convo.Say("message.assistant", "a cat");
+        var tries = 0;
+        w2.Picture = _ => ++tries == 1 ? null : new string('d', 64);
+        w2.Thread.Hold();
+        await World.WaitAsync(() => tries == 1);
+        w2.Clock.Now += MuseRemoteThread.PictureRetryAfter + TimeSpan.FromSeconds(1);
+        await w2.Thread.ReadAsync(default);
+        await World.WaitAsync(() => w2.Thread.Current().Lines[0].Img == new string('d', 64));
+        w.Thread.Release();
+        w2.Thread.Release();
+    }
+
+    [Fact]
+    public async Task A_thread_pins_the_pictures_its_rows_name_and_lets_them_go_at_its_last_release()
+    {
+        var pins = new List<string>();
+        var unpins = new List<string>();
+        var w = new World(0);
+        w.Pin = pins.Add;
+        w.Unpin = unpins.Add;
+        w.Convo.Extra = Image;
+        w.Convo.Say("message.assistant", "a cat");
+        w.Picture = _ => new string('e', 64);
+        w.Thread.Hold();
+        await World.WaitAsync(() => w.Thread.Current().Lines.Count == 1 && w.Thread.Current().Lines[0].Img is not null);
+        w.Thread.Hold();
+        Assert.Equal([new string('e', 64)], pins);
+        w.Thread.Release();
+        Assert.Empty(unpins);
+        w.Thread.Release();
+        Assert.Equal([new string('e', 64)], unpins);
+    }
+
+    [Fact]
+    public async Task A_message_whose_picture_is_never_offered_is_a_text_row_with_no_img()
+    {
         var none = new World(0);
-        none.Convo.Extra = image;
-        none.Convo.Say("message.assistant", "");   // no words and no offer: not a row
+        none.Convo.Extra = Image;
+        none.Convo.Say("message.assistant", "");
         none.Convo.Say("message.assistant", "words");
         var s2 = await none.HoldAndLoadAsync();
-        Assert.Equal(["words"], s2.Lines.Select(l => l.Text));
+        Assert.Equal(["cat", "words"], s2.Lines.Select(l => l.Text));
         Assert.All(s2.Lines, l => Assert.Null(l.Img));
+        none.Convo.Events.Clear();
+        none.Convo.Extra = null;
+        none.Convo.Say("message.assistant", "");   // no words and no picture at all: not a row
+        await none.ChangeAsync("s9", () => none.Thread.Current().Lines.Count == 2);
+        none.Thread.Release();
     }
 
     [Fact]
@@ -452,6 +541,26 @@ public class MuseRemoteThreadTests
         Assert.Null(new MuseRemoteThreads(() => false, () => false, _ => throw new InvalidOperationException()).Acquire("muse:main"));
         Assert.False(new MuseRemoteThreads(() => false, () => false, _ => throw new InvalidOperationException()).SendEnabled);
         await Task.CompletedTask;
+    }
+
+    [Fact]
+    public void The_host_serves_a_picture_only_by_a_hash_that_was_offered_and_a_host_that_predates_it_serves_none()
+    {
+        var offered = new MusePictureOffer.Offered(new string('a', 64), "image/jpeg", [1, 2, 3]);
+        var host = new MuseRemoteThreads(() => true, () => true, _ => throw new InvalidOperationException(),
+            h => h == offered.Hash ? offered : null);
+        Assert.Equal(new byte[] { 1, 2, 3 }, host.Picture(offered.Hash));
+        Assert.Null(host.Picture(new string('b', 64)));
+        Assert.Null(new MuseRemoteThreads(() => true, () => true, _ => throw new InvalidOperationException()).Picture(offered.Hash));
+        IMuseRemoteHost old = new OldHost();
+        Assert.Null(old.Picture(offered.Hash));
+    }
+
+    private sealed class OldHost : IMuseRemoteHost
+    {
+        public bool Available => true;
+        public bool SendEnabled => true;
+        public MuseRemoteThread? Acquire(string key) => null;
     }
 
     private static MuseRemoteThread.Seams SeamsOf(World w, string key) => new(
