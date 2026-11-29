@@ -16,27 +16,40 @@ namespace Orbweaver
         internal const string KeyPrefix = "muse:";
         internal const string TaskKeyPrefix = "muse:task:";
 
+        // The main chat's orb is keyed by a fixed name, not by its session id: the
+        // id is only known once a list has been read, and an expired, sleeping or
+        // unreachable first connect has none. ChatHistory(null) and ChatStream(null)
+        // already mean "the main chat", so the panel needs no id either.
+        internal const string MainKey = "muse:main";
+
         internal static string KeyFor(string sessionId) => KeyPrefix + sessionId;
         internal static string TaskKeyFor(string taskId) => TaskKeyPrefix + taskId;
 
         internal const string ExpiredLine = "Muse sign-in expired. Re-import in Settings";
+        internal const string NotSignedInLine = "Not signed in. Sign in from Settings";
         internal const string WakingLine = "Waking your Muse…";
 
         // The scan's rows for one pass. `sideChats` and `cronMode` are the
         // museSideChats and museCronMode settings.
         internal static IReadOnlyList<SessionManager.ScanEntry> Entries(
-            MuseSnapshot snapshot, bool sideChats, ClusterMode cronMode, DateTime now)
+            MuseSnapshot snapshot, bool sideChats, ClusterMode cronMode, DateTime now, bool signedIn = true)
         {
             var expired = snapshot.Link == MuseLinkState.SignInExpired;
             var main = snapshot.Chats.FirstOrDefault(c => c.IsPrimary);
             var rows = new List<SessionManager.ScanEntry>();
 
+            // With no list read yet (a cold start that met a dead, sleeping or
+            // unreachable link) the main orb is still drawn, from a stand-in, so the
+            // user sees why there is nothing else. Off draws nothing at all.
+            if (main == null && snapshot.Link != MuseLinkState.Off)
+                main = new MuseChat("", "Muse", true, false, false, "idle", "", 0, DateTime.MinValue);
+
             if (main != null)
             {
-                var status = Chat(main, parked: expired, lead: "", snapshot.Link, now);
+                var status = Chat(main, parked: expired, lead: "", snapshot.Link, now, signedIn);
                 status.KeptRegardlessOfAge = true;
                 if (string.IsNullOrWhiteSpace(main.Title)) status.Title = "Muse";
-                rows.Add(new SessionManager.ScanEntry(KeyFor(main.SessionId), status, main.LastActivityUtc));
+                rows.Add(new SessionManager.ScanEntry(MainKey, status, main.LastActivityUtc));
             }
 
             // A dead sign-in leaves the main orb, dimmed and saying why, and
@@ -46,10 +59,10 @@ namespace Orbweaver
 
             if (sideChats)
             {
-                var lead = main != null ? KeyFor(main.SessionId) : "";
+                var lead = main != null ? MainKey : "";
                 foreach (var chat in snapshot.Chats.Where(c => !c.IsPrimary && !c.Archived))
                 {
-                    var status = Chat(chat, parked: false, lead, snapshot.Link, now);
+                    var status = Chat(chat, parked: false, lead, snapshot.Link, now, signedIn);
                     status.KeptRegardlessOfAge = chat.Pinned;
                     rows.Add(new SessionManager.ScanEntry(KeyFor(chat.SessionId), status, chat.LastActivityUtc));
                 }
@@ -69,6 +82,9 @@ namespace Orbweaver
                         Cwd = "",
                         Presence = OrbPresence.Present,
                         HoverLines = TaskLines(task, now),
+                        // A schedule is durable: a daily or monthly task whose last run is
+                        // older than "Keep orbs for", or one that has never run, is not a husk.
+                        KeptRegardlessOfAge = true,
                     };
                     status.StatusDetail = status.HoverLines.Count > 0 ? status.HoverLines[0] : null;
                     rows.Add(new SessionManager.ScanEntry(
@@ -78,10 +94,12 @@ namespace Orbweaver
             return rows;
         }
 
-        private static SessionStatus Chat(MuseChat c, bool parked, string lead, MuseLinkState link, DateTime now)
+        private static SessionStatus Chat(MuseChat c, bool parked, string lead, MuseLinkState link, DateTime now, bool signedIn)
         {
             var lines = new List<string>();
-            if (parked) lines.Add(ExpiredLine);
+            // An empty store and a lapsed sign-in both arrive as SignInExpired; the
+            // store is what tells them apart, and "expired" is wrong for one never made.
+            if (parked) lines.Add(signedIn ? ExpiredLine : NotSignedInLine);
             else if (link == MuseLinkState.Waking && c.IsPrimary) lines.Add(WakingLine);
             else if (!string.IsNullOrWhiteSpace(c.Snippet)) lines.Add(c.Snippet);
 
@@ -100,12 +118,26 @@ namespace Orbweaver
             return status;
         }
 
+        // The cadence word as a user reads it; one this app does not know is shown as sent.
+        internal static string CadenceWords(string kind) => kind.ToLowerInvariant() switch
+        {
+            "runonce" => "runs once",
+            "interval" => "repeats on an interval",
+            "cron" => "on a schedule",
+            _ => kind,
+        };
+
+        // The line Settings shows: the snapshot's own text, except that an empty
+        // sign-in store is "Not signed in" whatever the link last said.
+        internal static string StatusLine(MuseSnapshot snapshot, bool signedIn) =>
+            !signedIn ? "Not signed in" : snapshot.StatusText;
+
         // Cadence, next run, then the last run's status and summary; each line
         // omitted when there is nothing to say.
         internal static IReadOnlyList<string> TaskLines(MuseTask t, DateTime now)
         {
             var lines = new List<string>();
-            if (!string.IsNullOrEmpty(t.CadenceKind)) lines.Add(t.CadenceKind);
+            if (!string.IsNullOrEmpty(t.CadenceKind)) lines.Add(CadenceWords(t.CadenceKind));
             if (t.NextRunUtc is { } next)
                 lines.Add(next > now ? "next run in " + PaperclipHover.Span(next - now) : "next run due");
             if (!string.IsNullOrEmpty(t.LastRunStatus))

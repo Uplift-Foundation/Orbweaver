@@ -30,7 +30,7 @@ namespace Orbweaver
     internal static class MuseHistory
     {
         // The Unicode bidirectional isolates Muse wraps names in (U+2066 to U+2069).
-        private static bool IsIsolate(char c) => c is >= '⁦' and <= '⁩';
+        private static bool IsIsolate(char c) => c is >= '\u2066' and <= '\u2069';
 
         internal static string CleanText(string? s) =>
             string.IsNullOrEmpty(s) ? "" : new string(s.Where(c => !IsIsolate(c)).ToArray());
@@ -45,13 +45,16 @@ namespace Orbweaver
                 || !result.TryGetProperty("chat_events", out var events) || events.ValueKind != JsonValueKind.Array)
                 return Array.Empty<MuseMessage>();
 
-            var byId = new Dictionary<string, MuseMessage>(StringComparer.Ordinal);
+            // Keyed on the event name as well as the id: a presentation event may
+            // share its message_id with the assistant text it belongs to, and the
+            // two are different turns.
+            var byId = new Dictionary<(string, string), MuseMessage>();
             var anonymous = new List<MuseMessage>();
             foreach (var e in events.EnumerateArray())
             {
                 if (ReadEvent(e) is not { } m) continue;
                 if (m.MessageId.Length == 0) anonymous.Add(m);
-                else if (!byId.TryGetValue(m.MessageId, out var old) || m.Seq >= old.Seq) byId[m.MessageId] = m;
+                else if (!byId.TryGetValue((m.EventName, m.MessageId), out var old) || m.Seq >= old.Seq) byId[(m.EventName, m.MessageId)] = m;
             }
             return byId.Values.Concat(anonymous).OrderBy(m => m.Seq).ToList();
         }

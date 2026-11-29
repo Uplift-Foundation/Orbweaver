@@ -174,7 +174,7 @@ namespace Orbweaver
         // that its click opens a panel it would fall through to that and type into whichever pane
         // matched, so it is named here.
         internal static bool DictationOpensPanel(SessionStatus? status) =>
-            status?.Source is SessionSource.OpenClaw or SessionSource.Paperclip;
+            status?.Source is SessionSource.OpenClaw or SessionSource.Paperclip or SessionSource.Muse;
 
         // Whether "take me to this session" means bringing Claude Desktop forward.
         //

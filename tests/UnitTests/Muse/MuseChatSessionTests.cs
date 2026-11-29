@@ -414,4 +414,18 @@ public class MuseChatSessionTests : IDisposable
         Assert.True(posted >= 2);   // state changes and the replaced signal
         Assert.Equal("S1", s.SessionId);
     }
+
+    [Fact]
+    public async Task The_fixed_main_key_reads_and_sends_with_no_session_id()
+    {
+        var script = new Script { AfterSend = [Ev("message.assistant", 3, "a2", "pong")] };
+        var gw = script.Gateway;
+        var s = Session(gw, key: MuseScan.MainKey);
+        await s.LoadInitialAsync(CancellationToken.None);
+        await s.SendAsync("ping");
+        await s.Waiting!;
+        Assert.All(gw.Requests, r => Assert.DoesNotContain("session_id", r.Path));
+        var body = JsonDocument.Parse(gw.Requests.Single(r => r.Path == "/chat/stream").Body!).RootElement;
+        Assert.False(body.TryGetProperty("session_id", out _));
+    }
 }

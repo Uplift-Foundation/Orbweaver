@@ -1748,6 +1748,11 @@ namespace Orbweaver
                 // flag, not a clock — CB-182's argument above, for the same
                 // reason. OpenClawRetention says which sessions qualify.
                 && !(status.Source == SessionSource.OpenClaw && status.KeptRegardlessOfAge)
+
+                // CB-521: the main Muse chat, a pinned side chat and every enabled task
+                // are durable (MuseScan sets the flag); an unpinned side chat is not, and
+                // the user's "Keep orbs for" decides it.
+                && !(status.Source == SessionSource.Muse && status.KeptRegardlessOfAge)
                 && now - written > staleAfter)
             {
                 return ScanVerdict.Expired;
@@ -3129,7 +3134,7 @@ namespace Orbweaver
             if (OrbweaverSettings.MuseEnabled)
                 found.AddRange(MuseScan.Entries(
                     MuseSessions.Snapshot(), OrbweaverSettings.MuseSideChats,
-                    OrbweaverSettings.MuseCronMode, DateTime.UtcNow));
+                    OrbweaverSettings.MuseCronMode, DateTime.UtcNow, MuseSignedInProvider()));
 
             // Before InheritTerminalInfo, so this describes the files as the
             // hooks wrote them. It happens to be immune to the donation — pid and
@@ -4130,6 +4135,14 @@ namespace Orbweaver
         // where the loop is built at app start; panels read it per call so a
         // reconnect is picked up without rebuilding them.
         internal static Func<IMuseGateway?> MuseGatewayProvider { get; set; } = () => null;
+
+        // Whether the sign-in store holds a sign-in, which is what tells "Not signed in"
+        // from "expired". A seam so a test does not read the real store.
+        internal static Func<bool> MuseSignedInProvider { get; set; } = () =>
+        {
+            try { return MuseCookieStore.Default().Load() != null; }
+            catch (Exception) { return false; }
+        };
 
         internal static string MuseMediaDir => System.IO.Path.Combine(OrbweaverSettings.Directory, "muse-media");
 

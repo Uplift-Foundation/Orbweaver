@@ -837,6 +837,8 @@ namespace Orbweaver
             SessionSource.Codex => CliCodex,
             SessionSource.Grok => CliGrok,
             SessionSource.Paperclip => CliPaperclip,
+            // Muse is deliberately not mapped: RelayRoster keeps Muse orbs off the relay
+            // (CB-521, v1), so no Muse row reaches here, and the default is not a claim.
             _ => CliClaudeCode
         };
 

@@ -149,4 +149,13 @@ public class MuseHistoryTests
         Assert.Equal("id17", MuseHistory.FindReply(m, 29996)!.MessageId);
         Assert.Null(MuseHistory.FindReply(m, 30011));
     }
+
+    [Fact]
+    public void A_presentation_sharing_a_message_id_with_the_assistant_text_is_kept_as_its_own_message()
+    {
+        var m = MuseHistory.Parse(Result(
+            Ev("message.assistant", 5, "x", "the words"),
+            Ev("delta.presentation", 6, "x", "a card", extra: ",\"payload\":{\"fallback_text\":\"a card\"}")), out _);
+        Assert.Equal(["message.assistant", "delta.presentation"], m.Select(x => x.EventName));
+    }
 }

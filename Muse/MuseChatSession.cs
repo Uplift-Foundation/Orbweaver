@@ -26,7 +26,7 @@ namespace Orbweaver
         internal static readonly TimeSpan WaitFor = TimeSpan.FromSeconds(120);
         internal static readonly TimeSpan ExtendBy = TimeSpan.FromSeconds(20);
 
-        private readonly string _muse;                       // the session id Muse knows
+        private readonly string? _muse;                      // the session id Muse knows; null is the main chat
         private readonly Func<IMuseGateway?> _gateway;
         private readonly Func<bool> _replyEnabled;
         private readonly Func<string> _nodeId;
@@ -49,8 +49,9 @@ namespace Orbweaver
             Action<Action>? post = null)
         {
             SessionId = sessionKey;
-            _muse = sessionKey.StartsWith(MuseScan.KeyPrefix, StringComparison.Ordinal)
-                ? sessionKey[MuseScan.KeyPrefix.Length..] : sessionKey;
+            _muse = sessionKey == MuseScan.MainKey ? null
+                : sessionKey.StartsWith(MuseScan.KeyPrefix, StringComparison.Ordinal)
+                    ? sessionKey[MuseScan.KeyPrefix.Length..] : sessionKey;
             DisplayName = title;
             _gateway = gateway;
             _replyEnabled = replyEnabled;
