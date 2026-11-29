@@ -451,6 +451,44 @@ public class MuseGatewayTests
     }
 
     [Fact]
+    public async Task A_Closed_handler_attached_after_the_close_is_called_at_once_with_the_reason()
+    {
+        var (gw, far, _) = await Open();
+        await using var _gw = gw;
+
+        var early = new List<Exception?>();
+        gw.Closed += r => { lock (early) early.Add(r); };
+        far.Close();
+        await Until(() => { lock (early) return early.Count == 1; });
+
+        // The race: the close landed before this handler was attached.
+        var late = new List<Exception?>();
+        gw.Closed += r => late.Add(r);
+        Assert.IsType<MuseSocketClosedException>(Assert.Single(late));
+
+        // A handler that throws is contained and logged.
+        gw.Closed += _ => throw new InvalidOperationException("boom");
+    }
+
+    [Fact]
+    public async Task A_removed_Closed_handler_is_not_called()
+    {
+        var (gw, far, _) = await Open();
+        await using var _gw = gw;
+
+        var calls = 0;
+        Action<Exception?> removed = _ => calls++;
+        var kept = new TaskCompletionSource();
+        gw.Closed += removed;
+        gw.Closed += _ => kept.TrySetResult();
+        gw.Closed -= removed;
+        far.Close();
+
+        await kept.Task.WaitAsync(Wait);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
     public async Task A_message_that_does_not_decrypt_ends_the_connection()
     {
         var (gw, far, _) = await Open();

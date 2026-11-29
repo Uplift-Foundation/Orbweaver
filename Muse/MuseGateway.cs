@@ -49,7 +49,32 @@ namespace Orbweaver
         private int _unparseableRecords;
         private int _disposed;
 
-        public event Action<Exception?>? Closed;
+        // A handler attached after the connection has already finished is
+        // called at once, with the reason: OpenAsync returns a gateway whose
+        // pump is already running, so a close can land before the caller has
+        // had a chance to subscribe, and an event that only fires "later"
+        // would lose it.
+        private readonly object _closedLock = new();
+        private Action<Exception?>? _closedHandlers;
+        private bool _closedDone;
+
+        public event Action<Exception?>? Closed
+        {
+            add
+            {
+                bool already;
+                lock (_closedLock)
+                {
+                    already = _closedDone;
+                    if (!already) _closedHandlers += value;
+                }
+                if (already) Invoke(value, Volatile.Read(ref _closeReason));
+            }
+            remove
+            {
+                lock (_closedLock) _closedHandlers -= value;
+            }
+        }
 
         // A ceiling on one reply's body or one subscription record, so a
         // server that never ends a body costs a refused request rather than
@@ -373,9 +398,21 @@ namespace Orbweaver
             if (Interlocked.CompareExchange(ref _finished, 1, 0) != 0) return;
             Volatile.Write(ref _closeReason, reason);
             foreach (var channel in _streams.Values) channel.Writer.TryComplete();
+            Action<Exception?>? handlers;
+            lock (_closedLock)
+            {
+                _closedDone = true;
+                handlers = _closedHandlers;
+                _closedHandlers = null;
+            }
+            if (handlers != null) Invoke(handlers, reason);
+        }
+
+        private void Invoke(Action<Exception?> handler, Exception? reason)
+        {
             try
             {
-                Closed?.Invoke(reason);
+                handler(reason);
             }
             catch (Exception e)
             {
