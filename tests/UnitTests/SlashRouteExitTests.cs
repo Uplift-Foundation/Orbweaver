@@ -23,7 +23,7 @@ public class SlashRouteExitTests
     [InlineData("/EXIT")]
     public void TheNoteForExitSaysHowToEndTheSession(string name)
     {
-        var note = SlashRouting.RefusalNote(name, SlashRouting.PeerMessageReason);
+        var note = SlashRouting.RefusalNote(name, SlashRouting.PeerMessageReason, endHint: true);
 
         Assert.StartsWith($"Not sent: {name} can't run from here — {SlashRouting.PeerMessageReason}.", note);
         Assert.Contains("To end the session", note);
@@ -33,7 +33,7 @@ public class SlashRouteExitTests
     [Fact]
     public void TheNoteNamesTheMachineWhenTheRowHasOne()
     {
-        var note = SlashRouting.RefusalNote("/exit", SlashRouting.PeerMessageReason, machine: "the Mac mini");
+        var note = SlashRouting.RefusalNote("/exit", SlashRouting.PeerMessageReason, machine: "the Mac mini", endHint: true);
 
         Assert.Contains("on the Mac mini", note);
         Assert.DoesNotContain("on the machine that runs it", note);
@@ -42,7 +42,7 @@ public class SlashRouteExitTests
     [Fact]
     public void TheNotePointsToTheOrbMenuWhenItOffersEndThisSession()
     {
-        var note = SlashRouting.RefusalNote("/quit", SlashRouting.PeerMessageReason, canEndFromOrb: true);
+        var note = SlashRouting.RefusalNote("/quit", SlashRouting.PeerMessageReason, canEndFromOrb: true, endHint: true);
 
         Assert.Contains("End this session", note);
         Assert.Contains("orb's menu", note);
@@ -57,6 +57,18 @@ public class SlashRouteExitTests
 
         Assert.Equal(plain, SlashRouting.RefusalNote(name, SlashRouting.PeerMessageReason));
         Assert.Equal(plain, SlashRouting.RefusalNote(name, SlashRouting.PeerMessageReason, "the Mac mini", true));
+    }
+
+    // The Cloud and OpenClaw sessions call RefusalNote without the opt-in.
+    [Theory]
+    [InlineData("/exit")]
+    [InlineData("/quit")]
+    public void ACallWithoutTheOptInGetsExactlyThePlainNote(string name)
+    {
+        var plain = $"Not sent: {name} can't run from here — {SlashRouting.PeerMessageReason}.";
+
+        Assert.Equal(plain, SlashRouting.RefusalNote(name, SlashRouting.PeerMessageReason));
+        Assert.Equal(plain, SlashRouting.RefusalNote(name, SlashRouting.PeerMessageReason, null, true));
     }
 
     [Fact]

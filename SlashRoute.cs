@@ -303,10 +303,13 @@ namespace Orbweaver
         // because the refusal alone left nothing to do. `canEndFromOrb` is the
         // orb menu's own gate (SessionPresence.CanEndSession) for a session on
         // this machine; `machine` is the far machine's name when the row has one.
-        public static string RefusalNote(string name, string reason, string? machine = null, bool canEndFromOrb = false)
+        // The hint is opt-in (`endHint`): only a session that is a terminal's mirror,
+        // LocalCli and RemoteControl, asks for it. A Cloud or OpenClaw session has
+        // no terminal or process of ours to stop, so it keeps the plain note.
+        public static string RefusalNote(string name, string reason, string? machine = null, bool canEndFromOrb = false, bool endHint = false)
         {
             var note = $"Not sent: {name} can't run from here — {reason}.";
-            if (!IsEndCommand(name)) return note;
+            if (!endHint || !IsEndCommand(name)) return note;
 
             return canEndFromOrb
                 ? note + " To end the session, choose End this session from its orb's menu."
