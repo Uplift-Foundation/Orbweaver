@@ -309,7 +309,7 @@ namespace Orbweaver
 
         // A Cancel after the request went out cannot say whether Muse got it, so it does not claim
         // the message was never sent.
-        internal const string CancelledNote = "Cancelled. Muse may already have received it, so check the conversation before sending it again.";
+        internal const string CancelledNote = "Cancelled. It may already have been sent, check before resending.";
 
         internal const string UnconfirmedNote = "Muse did not confirm it got that message. Check the conversation before sending it again.";
 

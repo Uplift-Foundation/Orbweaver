@@ -618,4 +618,11 @@ public class MuseChatSessionTests : IDisposable
         Assert.Equal("look", s.History[0].Text);
         Assert.False(Directory.Exists(_dir));
     }
+
+    [Fact]
+    public void The_cancel_wording_does_not_claim_the_message_was_never_sent()
+    {
+        Assert.Equal("Cancelled. It may already have been sent, check before resending.", MuseChatSession.CancelledNote);
+        Assert.DoesNotContain("never", MuseChatSession.CancelledNote);
+    }
 }
