@@ -847,17 +847,6 @@ namespace Orbweaver
                 }
             }
 
-            // CB-521: this desktop's Muse orbs, on the complete roster only (as Codex and Grok
-            // are). They come from the Muse scan, not HeadlessSnapshot.
-            // Only to an asker that said it can draw them (mu=1), so an older Buddy's roster is
-            // byte for byte what it was.
-            if (everything && frame.Get(MirrorProtocol.MuseField) == "1" && _seams.MuseSessions is { } muse)
-            {
-                var museRows = muse().Where(m => m.Status.Source == SessionSource.Muse).ToList();
-                foreach (var (museId, museStatus) in museRows)
-                    entries.Add(MuseEntry(museId, museStatus, museRows.Any(m => m.SessionId == MuseScan.MainKey)));
-            }
-
             // CB-307: the one case where a quiet session is still left out — a
             // parked copy beside a live copy of the same name, which is two
             // identical labels with the dim one meaning nothing. Before the
@@ -908,6 +897,19 @@ namespace Orbweaver
             // cluster settings to judge.
             entries = WithOpenClawFields(entries, sessions,
                 OpenClawSessions.OwnerIndexSnapshot().AgentWorkspaces.Values.ToList());
+
+            // CB-521: this desktop's Muse orbs, on the complete roster only (as Codex and Grok
+            // are). They come from the Muse scan, not HeadlessSnapshot. Added after the passes
+            // above and below that were written for sessions with status files (quiet duplicates,
+            // team members, team fields), which match by name or route and must not meet a Muse orb.
+            // Only to an asker that said it can draw them (mu=1), so an older Buddy's roster is
+            // byte for byte what it was.
+            if (everything && frame.Get(MirrorProtocol.MuseField) == "1" && _seams.MuseSessions is { } muse)
+            {
+                var museRows = muse().Where(m => m.Status.Source == SessionSource.Muse).ToList();
+                foreach (var (museId, museStatus) in museRows)
+                    entries.Add(MuseEntry(museId, museStatus, museRows.Any(m => m.SessionId == MuseScan.MainKey)));
+            }
 
             // CB-300: a live session the roster never named leaves no trace in
             // the loops above — it is not in `wanted`, so it is never looked up,
@@ -1433,12 +1435,17 @@ namespace Orbweaver
         // lead when that orb is in the same roster.
         internal MirrorProtocol.MirrorRosterEntry MuseEntry(string sessionId, SessionStatus status, bool mainOffered)
         {
-            var send = _seams.MuseHost?.SendEnabled ?? false;
             var isTask = status.Kind == SessionKind.Cron;
+            // A scheduled task is never sent to, so it never says it can be.
+            var send = !isTask && (_seams.MuseHost?.SendEnabled ?? false);
+            var parked = status.Presence == OrbPresence.Parked;
             var muse = new MirrorProtocol.PeerMuse(
                 isTask ? (status.Heartbeat ? MirrorProtocol.MuseKindHeartbeat : MirrorProtocol.MuseKindCron)
                        : MirrorProtocol.MuseKindChat,
-                MuseDetail(status.StatusDetail),
+                // Only a dimmed orb says why. A live chat's first line is its last message and a
+                // task's carries a countdown, so either would change the roster's bytes (and its
+                // hash) on every message and every minute.
+                parked ? MuseDetail(status.StatusDetail) : null,
                 send ? true : null,
                 ClipOverride(status),
                 isTask ? null : MuseTint());
@@ -1453,7 +1460,7 @@ namespace Orbweaver
                 CanDeliver: send,
                 Route: sessionId,
                 Lead: !isTask && sessionId != MuseScan.MainKey && mainOffered ? MuseScan.MainKey : null,
-                Parked: status.Presence == OrbPresence.Parked ? true : null,
+                Parked: parked ? true : null,
                 Muse: muse);
         }
 
@@ -1464,7 +1471,8 @@ namespace Orbweaver
             if (Encoding.UTF8.GetByteCount(line) <= 200) return line;
             var cut = line;
             while (Encoding.UTF8.GetByteCount(cut) > 200) cut = cut[..^1];
-            return cut;
+            // Never end on the first half of a surrogate pair.
+            return cut.Length > 0 && char.IsHighSurrogate(cut[^1]) ? cut[..^1] : cut;
         }
 
         // Written only when the clip being played is not the one the row's state implies

@@ -130,7 +130,10 @@ public partial class MirrorRoundTripTests
         Assert.Equal("waiting_for_subagents", by["Aria"].Muse!.Clip);
         Assert.Equal("waking", by["Waker"].Muse!.Clip);
         Assert.Null(by["Side"].Muse!.Clip);
-        Assert.Equal("Waking your Muse…", by["Aria"].Muse!.Detail);
+        Assert.Null(by["Aria"].Muse!.Detail);  // a live orb carries no detail: it would churn the roster
+        Assert.True(by["Side"].Muse!.Send ?? false);
+        Assert.Null(by["Digest"].Muse!.Send);   // a task is never sent to
+        Assert.False(by["Digest"].CanDeliver);
     }
 
     [Fact]
@@ -155,5 +158,49 @@ public partial class MirrorRoundTripTests
         var entry = harness.Client.Known().Single().Entry;
         Assert.False(entry.CanDeliver);
         Assert.Null(entry.Muse!.Send);
+    }
+
+    private static List<string> RosterHashesOf(Harness harness) =>
+        harness.ToClient.Select(l => System.Text.RegularExpressions.Regex.Match(l, ";" + MirrorProtocol.RosterHashField + "=([0-9a-f]{64})"))
+            .Where(m => m.Success).Select(m => m.Groups[1].Value).ToList();
+
+    [Fact]
+    public async Task AnAskWithoutMuGetsTheSameRosterBytesWhetherOrNotMuseOrbsExist()
+    {
+        // The negative control for the gate, on one server so the session ids match: an older near
+        // Buddy's roster hash must not move when Muse orbs appear on the far desktop.
+        var harness = new Harness(_dir) { NearPredatesMuse = true };
+        harness.AddSession("job", WriteTranscript("g1.jsonl", Conversation(2)));
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+        var before = RosterHashesOf(harness);
+        Assert.NotEmpty(before);
+
+        harness.MuseRows.Add((MuseScan.MainKey, MuseStatus("Aria")));
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+        Assert.All(RosterHashesOf(harness), h => Assert.Equal(before[0], h));
+
+        // The positive control: an asker that does say mu=1 is offered the orb, and the hash moves.
+        harness.NearPredatesMuse = false;
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+        Assert.Contains(RosterHashesOf(harness), h => h != before[0]);
+        Assert.Contains(harness.Client.Known(), k => k.Entry.Cli == MirrorProtocol.CliMuse);
+    }
+
+    [Fact]
+    public async Task ADimmedMuseOrbSaysWhyAndIsNotDroppedAsAQuietDuplicate()
+    {
+        var harness = new Harness(_dir);
+        harness.AddSession("Muse", WriteTranscript("dup.jsonl", Conversation(2)));
+        var dimmed = MuseStatus("Muse", dimmed: true);
+        dimmed.StatusDetail = "Muse sign-in expired. Sign in again in Settings";
+        harness.MuseRows.Add((MuseScan.MainKey, dimmed));
+
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+
+        var known = harness.Client.Known().Select(k => k.Entry).ToList();
+        Assert.Equal(2, known.Count);
+        var muse = known.Single(e => e.Cli == MirrorProtocol.CliMuse);
+        Assert.Equal("Muse sign-in expired. Sign in again in Settings", muse.Muse!.Detail);
+        Assert.True(muse.Parked);
     }
 }
