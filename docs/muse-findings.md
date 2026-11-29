@@ -347,7 +347,6 @@ Read-only, on the one signed-in account on a MacBook, with `tools/muse-probe cli
 
 **Not measured:** any other account; the app's own decoder on these files (the frame count and pixels are the ffmpeg approximation); 144 px frames through the relay's builder (at four times the pixels the bundles are expected to be about four times larger, so under 600 KB, but that is an estimate and not a measurement); a clip on a second machine, a phone or Windows.
 
-||||||| parent of 1e90b6f5e (Page Muse history by before_seq, since a read never returns more than 200 events (CB-521 round 2))
 
 ## History reads are capped at 200 events, and `before_seq` is the cursor (QA, real account, 2026-11-29)
 

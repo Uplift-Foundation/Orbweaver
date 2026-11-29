@@ -202,10 +202,41 @@ public class MuseRemoteThreadTests
         for (var i = 0; i < 50; i++) w.Convo.Say("message.assistant", "new" + i);
         var snap = await w.HoldAndLoadAsync();
         Assert.Equal((50, true), (snap.Lines.Count, snap.HasMore));
-        Assert.Equal(0, await w.Thread.LoadOlderAsync(default));     // the page is all noise: nothing to show yet
-        Assert.True(w.Thread.Current().HasMore);                      // but it is not the start of the chat
-        Assert.Equal(30, await w.Thread.LoadOlderAsync(default));     // the next page reaches the 30 old messages
+        // The page below is all noise, but one request pages on through it to the 30 old messages: a screenful, not a blank.
+        Assert.Equal(30, await w.Thread.LoadOlderAsync(default));
         Assert.Equal("old0", w.Thread.Current().Lines[0].Text);
+        w.Thread.Release();
+    }
+
+    [Fact]
+    public async Task A_request_gives_up_after_a_bounded_number_of_pages_of_noise_and_the_next_one_carries_on()
+    {
+        var w = new World(0);
+        for (var i = 0; i < 30; i++) w.Convo.Say("message.user", "old" + i);
+        for (var i = 0; i < MuseRemoteThread.MaxPagesPerRequest * 50 + 100; i++) w.Convo.Events.Add(Ev("delta.noise", w.Convo.NextSeq++, "n" + i, "x"));
+        for (var i = 0; i < 50; i++) w.Convo.Say("message.assistant", "new" + i);
+        await w.HoldAndLoadAsync();
+        var before = w.Convo.Queries.Count;
+        Assert.Equal(0, await w.Thread.LoadOlderAsync(default));       // all noise for the pages it may read
+        Assert.Equal(MuseRemoteThread.MaxPagesPerRequest, w.Convo.Queries.Count - before);
+        Assert.True(w.Thread.Current().HasMore);                        // and it says there is more, not that this is the start
+        Assert.Equal(30, await w.Thread.LoadOlderAsync(default));       // the next request carries on from where this one stopped
+        w.Thread.Release();
+    }
+
+    // The first read has the same shape: the newest page of events can hold a handful of messages.
+    [Fact]
+    public async Task The_first_read_keeps_paging_back_until_it_has_a_screenful()
+    {
+        var w = new World(0);
+        for (var i = 0; i < 40; i++) w.Convo.Say("message.user", "old" + i);
+        for (var i = 0; i < 45; i++) w.Convo.Events.Add(Ev("delta.noise", w.Convo.NextSeq++, "n" + i, "x"));
+        for (var i = 0; i < 5; i++) w.Convo.Say("message.assistant", "new" + i);    // the newest 50 events hold only 5 messages
+        var snap = await w.HoldAndLoadAsync();
+        Assert.True(snap.Lines.Count >= MuseRemoteThread.ScreenfulRows, $"{snap.Lines.Count} rows");
+        Assert.Equal("new4", snap.Lines[^1].Text);
+        Assert.True(w.Convo.Queries.Count >= 2);                         // the first page alone was not a screenful
+        Assert.Equal(snap.Lines.Select(l => l.Text).Distinct().Count(), snap.Lines.Count);   // none doubled
         w.Thread.Release();
     }
 

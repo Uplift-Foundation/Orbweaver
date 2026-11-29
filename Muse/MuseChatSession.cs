@@ -161,16 +161,32 @@ namespace Orbweaver
 
         // One chat.history read as turns, remembering has_more, the newest seq
         // and which message ids are on screen.
+        internal const int ScreenfulRows = 20, MaxPagesPerRequest = 8;
+
         private async Task<List<ChatTurn>> ReadTurnsAsync(IMuseGateway gw, long? beforeSeq, CancellationToken ct)
         {
-            var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, PageSize, beforeSeq), ct)).Result();
-            var messages = MuseHistory.Parse(result, out var more);
-            var rawOldest = MuseHistory.OldestSeq(result);
-            // A page with no event at all is the start of the chat, whatever has_more says.
-            _hasMore = more && rawOldest != long.MaxValue;
+            var firstPage = beforeSeq is null;
+            // A page is 50 events, not 50 messages: keep paging back until a screenful of messages is gathered, the start of the
+            // chat is reached, or MaxPagesPerRequest pages have been read (the next call carries on from where this one stopped).
+            var messages = new List<MuseMessage>();
+            var more = true;
+            var rawOldest = long.MaxValue;
+            for (var pages = 0; pages < MaxPagesPerRequest && more && messages.Count < ScreenfulRows; pages++)
+            {
+                var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, PageSize, beforeSeq), ct)).Result();
+                var page = MuseHistory.Parse(result, out var pageMore);
+                var pageOldest = MuseHistory.OldestSeq(result);
+                // A page with no event at all is the start of the chat, whatever has_more says.
+                if (pageOldest == long.MaxValue) { more = false; break; }
+                messages.InsertRange(0, page);
+                beforeSeq = pageOldest;
+                rawOldest = Math.Min(rawOldest, pageOldest);
+                more = pageMore;
+            }
+            _hasMore = more;
             _oldestRaw = Math.Min(_oldestRaw, rawOldest);
             _newest = Math.Max(_newest, MuseHistory.NewestSeq(messages));
-            if (beforeSeq is null) _shown.Clear();
+            if (firstPage) _shown.Clear();
             foreach (var m in messages) if (m.MessageId.Length > 0) _shown.Add(m.MessageId);
             var turns = new List<ChatTurn>();
             foreach (var m in messages)

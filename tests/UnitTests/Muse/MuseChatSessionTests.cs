@@ -78,26 +78,25 @@ public class MuseChatSessionTests : IDisposable
     [Fact]
     public async Task Load_older_pages_back_from_the_oldest_seq_held_and_prepends_only_that_page()
     {
-        var calls = 0;
-        var gw = new ScriptedMuseGateway(r =>
-        {
-            calls++;
-            return calls == 1
-                ? Ok(History(true, Ev("message.user", 5, "e", "newest")))
-                : Ok(History(false, Ev("message.user", 3, "c", "older")));   // only what is below the cursor
-        });
+        // A screenful (20 messages) on the first read, so it stops at one page; the older page is what is below its cursor.
+        var newest = Enumerable.Range(6, 20).Select(i => Ev("message.user", i, "e" + i, "new" + i)).ToArray();
+        var gw = new ScriptedMuseGateway(r => r.Path.Contains("before_seq")
+            ? Ok(History(false, Ev("message.user", 3, "c", "older")))   // only what is below the cursor
+            : Ok(History(true, newest)));
         var s = Session(gw);
         var prepended = 0;
         s.HistoryPrepended += n => prepended = n;
         await s.LoadInitialAsync(CancellationToken.None);
         Assert.True(s.HasMore);
+        Assert.Equal(20, s.History.Count);
 
         Assert.True(await s.LoadOlderAsync(CancellationToken.None));
 
-        Assert.Equal(["older", "newest"], s.History.Select(t => t.Text));
+        Assert.Equal("older", s.History[0].Text);
+        Assert.Equal(21, s.History.Count);
         Assert.Equal(1, prepended);
         Assert.False(s.HasMore);
-        Assert.Contains("before_seq=5", gw.Requests[1].Path);   // the cursor, not a longer read
+        Assert.Contains("before_seq=6", gw.Requests[1].Path);   // the cursor, not a longer read
         Assert.Contains("limit=50", gw.Requests[1].Path);
         Assert.False(await s.LoadOlderAsync(CancellationToken.None));   // nothing more
     }

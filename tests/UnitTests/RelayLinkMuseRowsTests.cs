@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Xunit;
 
@@ -112,5 +113,26 @@ public partial class RelayLinkTests
         RosterIn(phone, link.OnScan([Row("c1"), MuseDetailRow("one")]));
         _now += RelaySessionBook.DetailEvery;
         Assert.Empty(StateFrames(phone, link.OnScan([Row("c1"), MuseDetailRow("two")])));
+    }
+
+    // Contract 2.18: the bound stays 48,000. A maximal chat_image window must still get through the real sealing path under
+    // the relay's 65,536-byte frame limit, with the bytes it will really carry (base64url, so + and / are not in it).
+    [Fact]
+    public void A_maximal_chat_image_window_sealed_and_enveloped_by_the_link_is_under_the_relays_frame_limit()
+    {
+        var (link, _, phone, _, _) = Paired();
+        var bytes = new byte[600_000];
+        new Random(21).NextBytes(bytes);                    // random bytes: the worst base64url text, every character in use
+        var hash = MusePictureOffer.HashOf(bytes);
+        var windows = MusePictureFrames.Windows(hash, "image/jpeg", bytes);
+        Assert.True(Encoding.UTF8.GetByteCount(windows[0]) > TranscriptWatch.MaxWindowBytes - 4);   // it is a maximal one
+        var biggest = 0;
+        foreach (var window in windows)
+        {
+            var envelope = Assert.Single(link.SendChatImageWindow(phone.Id, hash, window));
+            biggest = Math.Max(biggest, Encoding.UTF8.GetByteCount(envelope));
+            Assert.Equal("chat_image", phone.OpenFromDesktop(envelope).GetProperty("t").GetString());
+        }
+        Assert.True(biggest < RelayLink.MaxFrameBytes, $"{biggest} bytes against a limit of {RelayLink.MaxFrameBytes}");
     }
 }

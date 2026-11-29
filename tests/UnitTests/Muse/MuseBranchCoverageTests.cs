@@ -40,14 +40,14 @@ public class MuseBranchCoverageTests : IDisposable
     [Fact]
     public async Task Prepending_older_history_with_nobody_listening_is_fine()
     {
-        var n = 0;
-        var gw = new ScriptedMuseGateway(r => ++n == 1
-            ? Ok(History(true, Ev("message.user", 5, "e", "newest")))
-            : Ok(History(false, Ev("message.user", 3, "c", "older"))));
+        var newest = Enumerable.Range(6, 20).Select(i => Ev("message.user", i, "e" + i, "new" + i)).ToArray();
+        var gw = new ScriptedMuseGateway(r => r.Path.Contains("before_seq")
+            ? Ok(History(false, Ev("message.user", 3, "c", "older")))
+            : Ok(History(true, newest)));
         var s = Session(gw);
         await s.LoadInitialAsync(CancellationToken.None);   // no subscribers on any event
         Assert.True(await s.LoadOlderAsync(CancellationToken.None));
-        Assert.Equal(2, s.History.Count);
+        Assert.Equal(21, s.History.Count);
     }
 
     [Fact]
