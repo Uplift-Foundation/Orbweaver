@@ -81,7 +81,11 @@ namespace Orbweaver
                         DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var parsed))
                     at = parsed;
 
-                isInterrupt = type == "user" && StartsWithRow(root);
+                // CB-515: a refusal Claude Code writes itself (not logged in, and by the same path any API error) is a
+                // synthetic assistant row flagged `isApiErrorMessage`, with no API call and no Stop hook after it. It ends
+                // the turn the way the interrupted row does. Keyed on the flag, not the text.
+                isInterrupt = type == "user" ? StartsWithRow(root)
+                    : type == "assistant" && root.TryGetProperty("isApiErrorMessage", out var apiErr) && apiErr.ValueKind == JsonValueKind.True;
                 return true;
             }
             catch (JsonException)
