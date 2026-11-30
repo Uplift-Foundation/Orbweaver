@@ -1898,15 +1898,16 @@ public class PromptPipelineTests
         await _p.OnScannedAsync([("s1", new SessionStatus { State = "waiting", Source = SessionSource.ClaudeCode, Title = "orbweaver", TranscriptPath = Cb429Captures.PathOf(file) })]);
         var preview = JsonDocument.Parse(Assert.Single(_sent.Prompts).Prompt).RootElement.GetProperty("preview").GetString()!;
         // The real plan is 8641 chars and the phone frame's preview is bounded (PromptFrames.MaxPreview),
-        // so the plan leads and the frame cuts it with an ellipsis; the opening of the plan is what is checked.
+        // so the question leads, the frame cuts the plan's tail with an ellipsis, and the opening of the
+        // plan is what is checked.
         var opening = Cb429Captures.Plan()[..1000];
         Assert.Equal(carriesPlan, preview.Contains(opening));
-        if (!carriesPlan) Assert.Contains("Would you like to proceed?", preview);
-        else
+        Assert.StartsWith(preview.Substring(0, preview.IndexOf("Would you like to proceed?", StringComparison.Ordinal)), preview);
+        Assert.Contains("Would you like to proceed?", preview);
+        if (carriesPlan)
         {
-            // Known: led by an 8641-char plan, the question itself falls past the cut (reported on the PR).
-            Assert.DoesNotContain("Would you like to proceed?", preview);
-            Assert.StartsWith(opening, preview);
+            // Led by the question, a long plan loses its own tail and the card still asks.
+            Assert.True(preview.IndexOf("Would you like to proceed?", StringComparison.Ordinal) < preview.IndexOf(opening, StringComparison.Ordinal));
             Assert.Equal(PromptFrames.MaxPreview, preview.Length);
             Assert.EndsWith("…", preview);
         }

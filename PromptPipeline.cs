@@ -284,9 +284,11 @@ namespace Orbweaver
                 : fp.Overlay ? OverlayPreview(fp.Preview) : string.Join("\n", fp.Preview);
             var tool = login is not null ? LoginTool : form is null && !fp.Overlay ? ToolOf(fp.Preview) : "";
             // CB-429: a plan-approval dialog names no tool and shows the phone only its
-            // question; the plan is what is being approved, so it leads the preview.
+            // question; the plan is what is being approved, so it goes in the preview. The
+            // question comes first: the frame cuts the preview at MaxPreview, and a long
+            // plan must lose its own tail, not the question.
             if (kind == "permission" && tool.Length == 0 && PlanOf(status.TranscriptPath) is { } plan)
-                preview = plan + "\n\n" + preview;
+                preview = preview + "\n\n" + plan;
             // frames-v7-questions: what else the question takes, from the screen,
             // so the phone never has to guess. Neither on a question that went
             // out with nothing to answer.
