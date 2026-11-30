@@ -187,12 +187,12 @@ class PureTests(unittest.TestCase):
 
     def test_every_spelling_of_the_interpreter_the_mini_can_show(self):
         xcode = "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
-        got = self.ticks("  50 1 /usr/bin/python3 /r/host/warden.py run-once\n"
-                         f"  51 1 {xcode} /r/host/medic.py check\n"
-                         "  52 1 /opt/homebrew/bin/python3.14 /r/host/pool_usage.py run-once\n"
-                         "  53 1 /bin/zsh -c /usr/bin/python3 /r/host/warden.py run-once\n"
-                         "  54 1 /bin/sh /r/host/warden.py run-once\n")
-        self.assertEqual(got, ["50", "51", "52"], "the script and verb decide; the shell wrappers still do not match")
+        got = self.ticks("  70 1 /usr/bin/python3 /r/host/warden.py run-once\n"
+                         f"  71 1 {xcode} /r/host/medic.py check\n"
+                         "  72 1 /opt/homebrew/bin/python3.14 /r/host/pool_usage.py run-once\n"
+                         "  73 1 /bin/zsh -c /usr/bin/python3 /r/host/warden.py run-once\n"
+                         "  74 1 /bin/sh /r/host/warden.py run-once\n")
+        self.assertEqual(got, ["70", "71", "72"], "the script and verb decide; the shell wrappers still do not match")
 
     def test_a_shell_wrapper_or_ssh_or_editor_that_only_mentions_a_tick_does_not_match(self):
         got = self.ticks("  20 1 /bin/zsh -c source snap && host/warden.py run-once\n"
