@@ -1898,6 +1898,15 @@ public class PromptPipelineTests
         await _p.OnScannedAsync([("s1", new SessionStatus { State = "waiting", Source = SessionSource.ClaudeCode, Title = "orbweaver", TranscriptPath = Cb429Captures.PathOf(file) })]);
         var preview = JsonDocument.Parse(Assert.Single(_sent.Prompts).Prompt).RootElement.GetProperty("preview").GetString()!;
         Assert.Contains("Would you like to proceed?", preview);
-        Assert.Equal(carriesPlan, preview.Contains(Cb429Captures.Plan()));
+        // The real plan is 8641 chars and the phone frame's preview is bounded (PromptFrames.MaxPreview),
+        // so the plan leads and the frame cuts it with an ellipsis; the opening of the plan is what is checked.
+        var opening = Cb429Captures.Plan()[..1000];
+        Assert.Equal(carriesPlan, preview.Contains(opening));
+        if (carriesPlan)
+        {
+            Assert.StartsWith(opening, preview);
+            Assert.Equal(PromptFrames.MaxPreview, preview.Length);
+            Assert.EndsWith("…", preview);
+        }
     }
 }
