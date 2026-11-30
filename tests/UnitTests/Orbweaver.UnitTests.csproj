@@ -26,11 +26,15 @@
   </ItemGroup>
   <ItemGroup>
     <!-- CB-270: scrubbed real chat.history pages, read at test time. -->
+    <!-- CB-521: the scrubbed chat.subscribe records of the one real Muse send. -->
+    <Content Include="Fixtures\muse\*" Link="MuseFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\pages\*.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-308: the real GitHub releases API responses and SHA256SUMS.txt, captured 2026-11-06. -->
     <Content Include="Fixtures\update\*" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-512: a real Claude Code transcript tail after an Escape interrupt. -->
     <Content Include="Fixtures\interrupt\*" CopyToOutputDirectory="PreserveNewest" />
+    <!-- CB-515: a real Claude Code transcript tail after a refused prompt. -->
+    <Content Include="Fixtures\refusal\*" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-404: run-controls parser fixtures, captured 2026-11-21. -->
     <Content Include="Fixtures\run\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\paperclip\**\*" Link="PaperclipFixtures\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

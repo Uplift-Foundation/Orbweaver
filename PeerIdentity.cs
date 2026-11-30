@@ -37,7 +37,7 @@ namespace Orbweaver
         // that vanished on reboot would ask the user to re-pair every machine
         // every time, which is the one part of this that cannot be automatic.
         private static string Path_ =>
-            System.IO.Path.Combine(OrbweaverSettings.Directory, "peer-identity.json");
+            System.IO.Path.Combine(OrbweaverSettings.Directory, SecretFiles.PeerIdentity);
 
         private static readonly object Gate = new();
         private static Stored? _cached;
@@ -305,19 +305,42 @@ namespace Orbweaver
 
         // --- pairing --------------------------------------------------------------
 
-        // A short code a person reads off one screen and types into another.
+        // A code a person reads off one screen and types into another.
         //
-        // Six digits, from a cryptographic source rather than Random: it is
-        // short-lived and low-entropy by design, so the entropy it does have
-        // should at least be real. Digits only because it is read aloud across a
-        // room as often as it is copied.
+        // Sixteen symbols from a 32-symbol alphabet: 80 bits (CB-346). The
+        // proofs of a pairing are keyed hashes of values both ends hold, so a
+        // party in one exchange can test any guess against the transcript with
+        // no further contact. Nothing but the size of the code space then
+        // limits that search, and six digits fell in a moment. At 2^80 it is
+        // out of reach of any attacker for a code that lives five minutes.
+        //
+        // The alphabet leaves out 0, 1, I, O and the other look-alikes, so a
+        // code read aloud or copied by eye is unambiguous. Shown in groups of
+        // four; the groups and the case are for the eye, and every comparison
+        // goes through NormalizeCode.
+        internal const string CodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        internal const int CodeLength = 16;
+
         internal static string NewPairingCode()
         {
-            Span<byte> bytes = stackalloc byte[4];
-            RandomNumberGenerator.Fill(bytes);
+            var chars = new char[CodeLength];
+            for (var i = 0; i < CodeLength; i++)
+                chars[i] = CodeAlphabet[RandomNumberGenerator.GetInt32(CodeAlphabet.Length)];
 
-            return (BitConverter.ToUInt32(bytes) % 1_000_000).ToString("D6");
+            var code = new string(chars);
+            return string.Join('-', Enumerable.Range(0, CodeLength / 4).Select(g => code.Substring(g * 4, 4)));
         }
+
+        // The form a code is held and proved in: no spaces or dashes, upper case.
+        // Null for nothing.
+        internal static string? NormalizeCode(string? code) =>
+            code is null
+                ? null
+                : new string(code.Where(c => !char.IsWhiteSpace(c) && c != '-').ToArray()).ToUpperInvariant();
+
+        // Whether text is a full code, as typed or as shown.
+        internal static bool IsPairingCode(string? code) =>
+            NormalizeCode(code) is { Length: CodeLength } n && n.All(c => CodeAlphabet.Contains(c));
 
         // Compared without leaking how much of it matched.
         //
@@ -355,7 +378,7 @@ namespace Orbweaver
                 "orbweaver-pair-v2", role, clientNonce, serverNonce,
                 serverPin.ToLowerInvariant(), clientPin.ToLowerInvariant()));
 
-            using var mac = new HMACSHA256(Encoding.UTF8.GetBytes(code));
+            using var mac = new HMACSHA256(Encoding.UTF8.GetBytes(NormalizeCode(code)!));
             return Convert.ToHexString(mac.ComputeHash(data)).ToLowerInvariant();
         }
 

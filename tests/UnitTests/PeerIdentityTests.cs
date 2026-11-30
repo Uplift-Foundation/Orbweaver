@@ -103,29 +103,44 @@ public class PeerIdentityTests
     // --- the pairing code --------------------------------------------------------
 
     [Fact]
-    public void APairingCodeIsSixDigits()
+    public void APairingCodeIsEightyBitsFromTheAlphabet()
     {
         for (var i = 0; i < 50; i++)
         {
             var code = PeerIdentity.NewPairingCode();
+            var plain = PeerIdentity.NormalizeCode(code)!;
 
-            Assert.Equal(6, code.Length);
-            Assert.All(code, c => Assert.True(char.IsAsciiDigit(c)));
+            Assert.Equal(PeerIdentity.CodeLength, plain.Length);
+            Assert.All(plain, c => Assert.Contains(c, PeerIdentity.CodeAlphabet));
+            Assert.True(PeerIdentity.IsPairingCode(code));
         }
+
+        Assert.Equal(32, PeerIdentity.CodeAlphabet.Length);
+        Assert.Equal(32, PeerIdentity.CodeAlphabet.Distinct().Count());
+        Assert.True(PeerIdentity.CodeLength * Math.Log2(PeerIdentity.CodeAlphabet.Length) >= 80);
     }
 
-    // Leading zeros are kept. A code formatted as a number rather than a string
-    // would show "1234" for 001234, and the two machines would then disagree
-    // about a code a person read correctly.
     [Fact]
-    public void CodesKeepTheirLeadingZeros()
+    public void CodesVary()
     {
         var codes = Enumerable.Range(0, 500).Select(_ => PeerIdentity.NewPairingCode()).ToList();
 
-        Assert.All(codes, c => Assert.Equal(6, c.Length));
-        Assert.True(codes.Distinct(StringComparer.Ordinal).Count() > 100,
-            "codes should vary; a constant would pass every other assertion here");
+        Assert.Equal(500, codes.Distinct(StringComparer.Ordinal).Count());
     }
+
+    [Fact]
+    public void NormalizingDropsGroupingAndCase()
+    {
+        Assert.Equal("ABCDEFGHJKLMNPQR", PeerIdentity.NormalizeCode(" abcd-efgh jklm-npqr\n"));
+        Assert.Null(PeerIdentity.NormalizeCode(null));
+        Assert.False(PeerIdentity.IsPairingCode(null));
+    }
+
+    [Fact]
+    public void AProofDoesNotDependOnHowTheCodeWasWritten() =>
+        Assert.Equal(
+            PeerIdentity.PairingProof("ABCD-EFGH-JKLM-NPQR", PeerIdentity.ServerRole, "a", "b", "c", "d"),
+            PeerIdentity.PairingProof("abcdefghjklmnpqr", PeerIdentity.ServerRole, "a", "b", "c", "d"));
 
     [Fact]
     public void TheRightCodeMatches() =>

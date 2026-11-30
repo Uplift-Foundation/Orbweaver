@@ -2012,11 +2012,13 @@ Two situations need a different route in, and both have one.
 
 **A machine with no screen** — a Mac mini serving its sessions unattended — has
 no button to press. Write the code into a file instead, and it opens the same
-window for the same five minutes:
+window for the same five minutes. The code is sixteen letters and digits
+(80 bits, from `A-Z` and `2-9` without `I`, `O`), so make it random, for
+example `LC_ALL=C tr -dc 'A-HJ-NP-Z2-9' </dev/urandom | head -c 16`:
 
 ```bash
 ssh your-mini
-echo 123456 > "$HOME/Library/Application Support/Orbweaver/pair-open"
+echo ABCD-EFGH-JKLM-NPQR > "$HOME/Library/Application Support/Orbweaver/pair-open"
 ```
 
 Then pair from the machine that does have a screen, typing that code. The file
@@ -2103,6 +2105,35 @@ If you run a [Paperclip](https://github.com/paperclipai/paperclip) company, Orbw
 - The board key is stored in `paperclip-credentials.json` beside the settings file (owner-only: mode 0600 on macOS, and on Windows an explicit ACL with inheritance off and one rule, your own account with full control, so it does not inherit the profile folder's access list), never in `settings.json`.
 
 Two things to know that are not Orbweaver's to fix, measured on a Mac mini: on a Homebrew Mac the Paperclip launchd service's `PATH` excludes Homebrew, so agents that call `node` or `claude` can fail to start; and Paperclip's Claude sign-in could not parse Claude Code 2.1.330's output (2.1.286 worked). What was measured and what is assumed is in [`docs/paperclip-findings.md`](docs/paperclip-findings.md); `tools/paperclip-probe` is a read-only way to see what Orbweaver sees.
+
+## Muse agent (off by default)
+
+If you use [Muse](https://muse.ai), Orbweaver can draw your Muse agent as orbs next to your terminal sessions: **Settings, Muse agent**, then **Show my Muse agent**. Your main Muse chat is one orb, each side chat can be its own orb (**Show side chats as orbs**), and its scheduled tasks sit beside them or are hidden (**Scheduled tasks**). A click opens the chat panel. **Allow replying from Orbweaver** is a second, separate switch and is off by default: with it off the panel only shows your conversation, and with it on a message you type is sent to your Muse and answered on your account like any other message you send. With the main switch down the app opens no connection and makes no request.
+
+**Signing in.** Muse has no API key, so Orbweaver uses the same sign-in the muse.ai web app uses, and Settings offers three ways to get one:
+
+- **An emailed code (the usual way).** Type your email or phone number, press **Send code**, then type the code Muse sends you and press **Sign in**. **Resend** asks for a new code. No password is asked for or kept.
+- **Paste.** Under **Other ways to sign in**, paste the value of the `hatch_sess` cookie from muse.ai (open developer tools on muse.ai, Application, Cookies), a cookie line that contains it, or the contents of a cookies file, and press **Import**.
+- **A cookies file.** Under the same heading, **Choose cookies file...** reads a Netscape `cookies.txt` or a JSON cookie export and takes only the `hatch_sess` cookie for muse.ai from it.
+
+Paste and file are what to use when the code flow answers **Muse needs you to finish signing in in a browser** (two-factor, a security checkpoint, a new device check): sign in at muse.ai in a browser, then paste. Orbweaver never opens a checkpoint page itself and never asks for a password. Whichever way you use, the result is proved with one request to muse.ai before it is kept, so a wrong paste never replaces a sign-in that works.
+
+- **The sign-in lasts about 30 days.** Settings shows the days left, turns amber in the last three, and says when it has expired; sign in again the same way. A new sign-in replaces the old one.
+- **It is stored on this machine only**, in `muse-signin.json` beside the settings file: owner-only (mode 0600) on macOS, and wrapped with the Windows data-protection API for your account on Windows. Only the one cookie is kept. Tokens made from it live in memory and are not written anywhere.
+- **Sign out deletes the local copy and stops Muse's orbs. It does not end the session on muse.ai's side**; that session otherwise lasts about 30 days.
+- **This is the web app's own sign-in, not an official integration, and it may stop working** whenever muse.ai changes it. When it does, the orbs go and Settings says why; nothing else in Orbweaver is affected. What was measured, and what is only assumed, is in [`docs/muse-findings.md`](docs/muse-findings.md); the email-code flow was run end to end once, on one account, and a second account, two-factor and a wrong code were not.
+
+### Your Muse agent on your phone and on another machine
+
+The orbs, the chat and the animated picture also reach two other places, and in both the sign-in stays on the one desktop that holds it.
+
+**On a paired phone** (it needs the phone app version that ships with this; an older build does not ask for these rows), the Muse chat, each side chat and each scheduled task are rows with the orchid Muse badge, dimmed when the sign-in has expired, with a clock on a scheduled task and a heartbeat mark on a heartbeat. The face is the same animated one; with the phone's reduced-motion setting on (Reduce Motion on iOS, Remove animations on Android), the phone shows its first frame. A chat opens with its history, pictures included, and loads older messages as you scroll. The pictures are kept in memory only, so after the app is relaunched they are fetched again. A task's schedule (when it runs next, how its last run went and how long ago, its last summary) is text in the chat header, refreshed each minute. A message you type there is sent by your desktop, through the same **Allow replying from Orbweaver** switch, so with that switch off the phone's box is replaced by a note saying so. The box is also replaced when the desktop is offline ("<desk> is offline. You can reply from here when it is back.") and on a dimmed main chat (signed out or expired), which shows the desktop's own detail line and "Sign in on <desk>." once, in place of the box and the thread. The switch-off note applies only to an online desktop that has replying off. A scheduled task never takes a message from the phone, and its page has no box. A send your desktop could not confirm reads "Muse did not confirm it got that message. Check the conversation before sending it again." on the phone exactly as on the desktop. The same sentence appears when the phone loses its connection before the desktop answers, or when 45 seconds pass with no reply. A message is never sent twice, so a phone that reconnects quickly can still say it did not confirm a message the desktop did get: check the conversation before sending it again.
+
+**On another desktop of yours** (a machine paired under Settings, Other machines), a Muse agent signed in on machine B shows on machine A: the same orbs, the same history and pictures, and the same animated face (with this machine's reduced-motion setting on, its first frame). Machine A draws them only while it has no Muse link of its own, so the same account signed in on both never draws every orb twice. A message typed on A is sent by B, under B's switch: replying is allowed or not by the machine that holds the sign-in, and A's own switch is not consulted. While B's switch is off, A's message box is replaced by a note saying so, and a scheduled task never takes a message.
+
+**Signing in stays on the desktop, and that is a stated exception to "works on every machine".** The cookie that proves your Muse login is a full account credential. It never leaves the desktop that stores it: it is not sent to a paired phone, not sent to another desktop, and not sent through the relay, which sees only sealed boxes it cannot read. A phone or another desktop is shown only what the desktop already renders: the rows, the words, the pictures and the frames of the agent's clips. To sign in, or to sign out, use Settings on the desktop. A desktop that is signed out simply stops offering the orbs.
+
+The animated picture crosses as still frames, never as the video, so no machine runs a video decoder on bytes from another. A clip that does not fit the budget is left out and the still picture stays. What was measured for the sizes is in [`docs/muse-findings.md`](docs/muse-findings.md).
 
 ## Adding a persona from a paired phone (CB-506)
 

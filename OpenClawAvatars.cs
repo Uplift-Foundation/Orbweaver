@@ -36,6 +36,10 @@ namespace Orbweaver
         // A still image is one frame with no duration.
         public sealed record Avatar(IReadOnlyList<Bitmap> Frames, IReadOnlyList<int> DelaysMs)
         {
+            // CB-521 round 2: a video clip's frames as they were decoded (144 px), kept beside the 72 px bitmaps the orb draws,
+            // so the relay and the peer link can offer a phone the sharper ones. Null for anything that did not come from a clip.
+            internal VideoFrames? Source { get; init; }
+
             public bool IsAnimated => Frames.Count > 1;
 
             public int TotalMs => DelaysMs.Sum();
@@ -422,6 +426,22 @@ namespace Orbweaver
 
                 return frames.Count == 0 ? null : new Avatar(frames, delays);
             }
+        }
+
+        // A decoded video clip (CB-521) as the same frame list a GIF becomes, so the orb's
+        // timer and the panel header step through it with no code of their own.
+        internal static Avatar? FromVideo(VideoFrames clip)
+        {
+            if (clip.Bgra.Count == 0) return null;
+            var frames = new List<Bitmap>(clip.Bgra.Count);
+            var info = new SKImageInfo(clip.Width, clip.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+            foreach (var pixels in clip.Bgra)
+            {
+                using var bitmap = new SKBitmap(info);
+                System.Runtime.InteropServices.Marshal.Copy(pixels, 0, bitmap.GetPixels(), Math.Min(pixels.Length, info.BytesSize));
+                frames.Add(ToBitmap(bitmap));
+            }
+            return new Avatar(frames, Enumerable.Repeat(Math.Max(20, clip.DelayMs), frames.Count).ToList()) { Source = clip };
         }
 
         // Scaled down on the way in, so what is retained is 72x72 rather than

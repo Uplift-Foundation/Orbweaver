@@ -22,7 +22,10 @@ namespace Orbweaver
         // every other line, and every pinned vector, is byte for byte what it was.
         internal readonly record struct WireLine(
             string Role, string Text, long At, bool Error, bool Cut,
-            string? Kind = null, string? Body = null, bool BodyCut = false);
+            string? Kind = null, string? Body = null, bool BodyCut = false,
+            // CB-521 round 2 (frames-v21): the SHA-256 of the chat picture the desk will serve for this line, 64 lowercase
+            // hex, written only on a Muse line that has one, so every other line is byte for byte what it was.
+            string? Img = null);
 
         internal const string CompactionKind = "compaction";
 
@@ -59,11 +62,14 @@ namespace Orbweaver
         // a scalar boundary of at most 7,997 bytes, plus U+2026 (3 bytes).
         // Bytes, not chars: C# counts UTF-16 units and Swift grapheme
         // clusters, and the two disagree on exactly the text that matters.
-        internal static (string Text, bool Cut) CutText(string text)
+        internal static (string Text, bool Cut) CutText(string text) => CutText(text, MaxLineBytes);
+
+        // The same cut at another limit, which is how a Muse row's `detail` is held to 200 bytes (frames-v21).
+        internal static (string Text, bool Cut) CutText(string text, int maxBytes)
         {
             var bytes = Encoding.UTF8.GetBytes(text);
-            if (bytes.Length <= MaxLineBytes) return (text, false);
-            var keep = MaxLineBytes - Encoding.UTF8.GetByteCount(Ellipsis);
+            if (bytes.Length <= maxBytes) return (text, false);
+            var keep = maxBytes - Encoding.UTF8.GetByteCount(Ellipsis);
             // Back to a scalar boundary. A .NET string encodes to valid UTF-8,
             // so at most three continuation bytes precede a lead byte; no floor
             // is needed below 7,997.
@@ -75,6 +81,7 @@ namespace Orbweaver
         {
             var json = new CanonicalJson().Str("role", l.Role).Str("text", l.Text).Num("at", l.At)
                 .Flag("error", l.Error).Flag("cut", l.Cut);
+            if (l.Img is { } img) json = json.Str("img", img);
             if (l.Kind is { } kind) json = json.Str("kind", kind);
             if (l.Body is { } body) json = json.Str("body", body).Flag("body_cut", l.BodyCut);
             return json.ToString();

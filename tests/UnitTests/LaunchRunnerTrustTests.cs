@@ -523,4 +523,28 @@ public class LaunchRunnerTrustTests
             Assert.Empty(d.Presses);
         }
     }
+
+    // CB-516: under Report a named first-run dialog is one nobody answers from the phone,
+    // so its pane is closed rather than left waiting; the plain trust question stays open for the desk.
+    [Theory]
+    [InlineData("tmux-claude-importdialog")]
+    [InlineData("wt-claude-importdialog")]
+    public async Task Report_closes_the_pane_on_the_imports_dialog_and_says_to_open_the_folder_on_the_desk(string fixture)
+    {
+        var d = Pane(Screens(fixture));
+        var outcome = await d.Runner().RunAsync(F(), LaunchRunner.TrustPolicy.Report);
+        Assert.Equal(new LaunchRunner.Outcome(RelayReplies.LaunchFailed,
+            "Claude Code is waiting for an answer to \"Allow external CLAUDE.md file imports?\" on that machine. Open that folder once on the desk to answer it.", null), outcome);
+        Assert.Equal(["%1"], d.Closed);
+    }
+
+    [Fact]
+    public async Task Report_still_leaves_the_pane_open_on_the_plain_trust_question()
+    {
+        var d = Pane(OnNo);
+        var outcome = await d.Runner().RunAsync(F(), LaunchRunner.TrustPolicy.Report);
+        Assert.Equal(RelayReplies.LaunchFailed, outcome.Code);
+        Assert.Contains("asking whether to trust that folder", outcome.Why);
+        Assert.Empty(d.Closed);
+    }
 }

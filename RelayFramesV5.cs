@@ -167,6 +167,9 @@ namespace Orbweaver
     // A phone asking for one picture by the hash a roster or personas frame
     // named (frames-v5 persona_image_request).
     internal sealed record PersonaImageRequest(string Ref, string Hash) : RelayRequest(Ref);
+
+    // CB-521 round 2 (frames-v21): a phone asking for one chat picture by the hash a Muse line named.
+    internal sealed record ChatImageRequest(string Ref, string Hash) : RelayRequest(Ref);
 }
 
 namespace Orbweaver
@@ -213,7 +216,7 @@ namespace Orbweaver
             IEnumerable<RelaySession> sessions, LocalPersona.Persona? defaultPersona, Func<string, string?> offer)
         {
             var byId = new Dictionary<string, PersonaFrames.Row>(StringComparer.Ordinal);
-            foreach (var p in sessions.Where(s => s.Cli != "paperclip").Select(s => s.Persona).OfType<RelayPersona>())
+            foreach (var p in sessions.Where(s => s.Cli is not ("paperclip" or "muse")).Select(s => s.Persona).OfType<RelayPersona>())
                 if (p.Id is { } id && !byId.ContainsKey(id))
                     byId[id] = new PersonaFrames.Row(id, p.Name, p.Initials, false, p.ImageHash);
 

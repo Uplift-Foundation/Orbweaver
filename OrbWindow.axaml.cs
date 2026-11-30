@@ -384,7 +384,11 @@ namespace Orbweaver
                 ? CloudTipDetail(status.StatusDetail, status.RecentAction)
                 : status.Source == SessionSource.Paperclip
                     ? PaperclipOrb.TipBody(WithPaperclipNote(status.HoverLines), status.FoldedCount, status.FoldedNames)
-                    : string.IsNullOrEmpty(status.Cwd) ? null : status.Cwd;
+                    // CB-521: a Muse orb has no folder; what it says is MuseScan's hover lines
+                    // (why it is dimmed, when a task runs next), one per line, or nothing.
+                    : status.Source == SessionSource.Muse || status.Source == SessionSource.RemoteControl && status.HoverLines.Count > 0
+                        ? (status.HoverLines.Count == 0 ? null : string.Join("\n", status.HoverLines))
+                        : string.IsNullOrEmpty(status.Cwd) ? null : status.Cwd;
 
             // UpdateFrom runs on every session poll, but SetTip always builds
             // a fresh Border. Doing that while the pointer is resting on the
@@ -1065,7 +1069,9 @@ namespace Orbweaver
                 source = string.Equals(remoteCli, MirrorProtocol.CliGrok, StringComparison.OrdinalIgnoreCase)
                     ? SessionSource.Grok
                     : string.Equals(remoteCli, MirrorProtocol.CliCodex, StringComparison.OrdinalIgnoreCase)
-                        ? SessionSource.Codex : SessionSource.ClaudeCode;
+                        ? SessionSource.Codex
+                        : string.Equals(remoteCli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase)
+                            ? SessionSource.Muse : SessionSource.ClaudeCode;
             }
             var mark = CliMark.For(source);
             if (mark is null)
@@ -1445,6 +1451,10 @@ namespace Orbweaver
             // letters, which is what it did before any of this.
             if (status.Source == SessionSource.RemoteControl)
             {
+                // CB-521: another desktop's Muse agent plays the clip its desktop is playing, once the
+                // bundle has arrived; until then, and when it does not fit, it wears the still.
+                if (PeerMuseClips.For(status.PeerMuse, status.State, MotionPolicy.ReduceMotion) is { } clip) return clip;
+
                 var persona = PeerPersonas.For(SessionId);
                 return persona?.Avatar is null
                     ? null
@@ -1454,6 +1464,11 @@ namespace Orbweaver
             // CB-445: a Paperclip agent wears the picture Paperclip holds for it, once fetched.
             if (status.Source == SessionSource.Paperclip)
                 return PaperclipAvatars.For(status.PaperclipAvatarFile);
+
+            // CB-521: the Muse agent's own picture on its main orb; side chats and tasks carry none.
+            if (status.Source == SessionSource.Muse)
+                return status.Kind == SessionKind.Cron ? null
+                    : MuseAvatars.ForState(MuseSessions.Snapshot().Identity, status.MuseClipState ?? "idle");
 
             if (!status.IsLocalCli) return null;
 

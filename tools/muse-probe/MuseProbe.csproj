@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RollForward>LatestMajor</RollForward>
+    <AssemblyName>MuseProbe</AssemblyName>
+    <RootNamespace>Orbweaver</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The shipped Noise, envelope and reassembly code, compiled in rather
+         than reimplemented, by the same rule as tools/openclaw-probe: a probe
+         that spoke the protocol its own way could pass where the app fails.
+         All three are pure, so the closure is just these files. -->
+    <Compile Include="../../Muse/MuseNoise.cs" />
+    <Compile Include="../../Muse/MuseProto.cs" />
+    <Compile Include="../../Muse/MuseFraming.cs" />
+    <!-- The shipped transport, for `concurrent`: the question is whether the
+         gateway the app will run can share one connection, so it is the
+         gateway that is measured. -->
+    <Compile Include="../../Muse/MuseContracts.cs" />
+    <Compile Include="../../Muse/MuseGateway.cs" />
+    <Compile Include="../../Muse/MuseRoutes.cs" />
+    <Compile Include="../../Muse/MuseWebSocket.cs" />
+  </ItemGroup>
+
+</Project>

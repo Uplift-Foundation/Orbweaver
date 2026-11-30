@@ -18,7 +18,7 @@ public class WindowsAttachLaunchTests
 
         Assert.NotNull(start);
         Assert.Equal("wt.exe", start.FileName);
-        Assert.True(start.UseShellExecute);
+        Assert.False(start.UseShellExecute); // CB-525
         Assert.Equal(@"C:\work\with spaces", start.WorkingDirectory);
         Assert.Equal(new[]
         {

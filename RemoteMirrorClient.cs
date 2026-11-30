@@ -268,6 +268,7 @@ namespace Orbweaver
                 {
                     ["pv"] = "1",
                     [MirrorProtocol.AvatarsByIdField] = "1",
+                    [MirrorProtocol.MuseField] = "1",
                 };
                 lock (_gate)
                 {
@@ -531,7 +532,81 @@ namespace Orbweaver
                 filled.Add(entry with { Persona = persona with { Avatar = bytes } });
             }
 
+            // CB-521: a Muse agent's animated clips, each a bundle of still frames fetched once by id.
+            foreach (var clipId in filled.SelectMany(e => e.Muse?.Clips?.Values ?? Enumerable.Empty<string>()).Distinct())
+                if (!PeerMuseClips.Has(clipId) && !await FetchMediaAsync(peer, clipId).ConfigureAwait(false)) all = false;
+
             return (filled, all);
+        }
+
+        // CB-521: the picture a far Muse turn carries, by its id, asked of the machine serving that chat. Kept
+        // in the same bounded cache as persona pictures, and only when the bytes are the ones the id names.
+        public Task<byte[]?> FetchMuseMediaAsync(string name, string id)
+        {
+            Task<byte[]?> fetch;
+            lock (_gate)
+            {
+                if (_pictures.Get(id) is { } held) return Task.FromResult<byte[]?>(held);
+                // The same picture asked for twice while the first ask is still out (a row's picture announced
+                // again, or a page that carries a picture a Replace already named) is one request, not two.
+                if (_mediaInFlight.TryGetValue(id, out var running)) return running;
+                fetch = _mediaInFlight[id] = FetchMuseMediaCoreAsync(name, id);
+            }
+
+            return fetch;
+        }
+
+        private readonly Dictionary<string, Task<byte[]?>> _mediaInFlight = new(StringComparer.Ordinal);
+
+        private async Task<byte[]?> FetchMuseMediaCoreAsync(string name, string id)
+        {
+            try
+            {
+                // Off the caller's lock and thread, so the in-flight entry is in place before the request goes out.
+                await Task.Yield();
+
+                var relay = RelayFor(name);
+                if (relay is null) return null;
+
+                var reply = await RequestAsync(
+                    relay, MirrorProtocol.Media,
+                    new Dictionary<string, string> { [MirrorProtocol.AvatarIdField] = id },
+                    payload: null, TimeSpan.FromSeconds(60))
+                    .ConfigureAwait(false);
+
+                if (!reply.Ok || !MirrorProtocol.AvatarMatches(id, reply.Payload))
+                {
+                    MirrorLog.Say("media-missed", $"n={name} id={id} ok={reply.Ok}");
+                    return null;
+                }
+
+                lock (_gate) _pictures.Add(id, reply.Payload!);
+                return reply.Payload;
+            }
+            finally
+            {
+                lock (_gate) _mediaInFlight.Remove(id);
+            }
+        }
+
+        // One clip bundle, by the id the roster named it with. Kept only when the bytes are the ones the id
+        // names, so a corrupt or substituted bundle is never shown.
+        private async Task<bool> FetchMediaAsync(string peer, string id)
+        {
+            var reply = await RequestAsync(
+                peer, MirrorProtocol.Media,
+                new Dictionary<string, string> { [MirrorProtocol.AvatarIdField] = id },
+                payload: null, TimeSpan.FromSeconds(60))
+                .ConfigureAwait(false);
+
+            if (!reply.Ok || !MirrorProtocol.AvatarMatches(id, reply.Payload))
+            {
+                MirrorLog.Say("media-missed", $"from={peer} id={id} ok={reply.Ok}");
+                return false;
+            }
+
+            PeerMuseClips.Add(id, reply.Payload!);
+            return true;
         }
 
         private async Task<byte[]?> FetchPictureAsync(string peer, string id)
@@ -562,12 +637,17 @@ namespace Orbweaver
             Window,
 
             // Appended since.
-            Delta
+            Delta,
+
+            // CB-521: rows already held, now carrying more (a Muse picture that resolved after its row was
+            // sent). They replace the rows at From.. in place, under the same generation, so nothing the
+            // panel holds is thrown away.
+            Replace
         }
 
         internal readonly record struct MirrorRows(
             string Name, MirrorDelivery Mode,
-            IReadOnlyList<MirrorProtocol.MirrorTurn> Turns, string Cli, long Gen);
+            IReadOnlyList<MirrorProtocol.MirrorTurn> Turns, string Cli, long Gen, long From = 0);
 
         // Verified rows, ready to be parsed by the same parsers a local panel
         // uses. Raised on a background thread; the chat session marshals.
@@ -665,8 +745,13 @@ namespace Orbweaver
         // A roster entry is worth drawing when there is something to read or
         // somewhere to type: a transcript, or a pane. A running session that
         // has not been spoken to yet has only the pane.
+        // CB-521: a Muse orb has neither (its history is read through the far desktop's own
+        // gateway, not from a file or a pane), and is drawn all the same.
         internal static bool Shows(MirrorProtocol.MirrorRosterEntry entry) =>
-            entry.HasTranscript || entry.HasPane;
+            entry.HasTranscript || entry.HasPane
+            || string.Equals(entry.Cli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase);
+
+        internal static bool IsMuseRoute(string? name) => RemoteMirrorServer.IsMuseRoute(name);
 
         // Narrow on purpose: only when the roster itself said there was no
         // transcript. If it said there was one and the server cannot read it,
@@ -767,7 +852,7 @@ namespace Orbweaver
                 }
             }
 
-            Deliver(new MirrorRows(name, MirrorDelivery.Window, turns, cli, gen));
+            Deliver(new MirrorRows(name, MirrorDelivery.Window, turns, cli, gen, Num(reply.Fields, "wfrom")));
 
             await RenewWatchAsync(name).ConfigureAwait(false);
 
@@ -822,10 +907,36 @@ namespace Orbweaver
                 null, TimeSpan.FromSeconds(MirrorProtocol.FetchTimeoutSeconds))
                 .ConfigureAwait(false);
 
-            if (!reply.Ok || reply.Payload is null) return null;
+            // Every way an older page comes back empty-handed says why, so a chat that stops paging is not a
+            // mystery: the far desktop refused or did not answer, or the answer would not decode.
+            if (!reply.Ok || reply.Payload is null)
+            {
+                Log("older-failed", $"n={name} to={to} ok={reply.Ok} err={reply.ErrCode ?? "none"} unsent={reply.Unsent}");
+                return null;
+            }
 
             var turns = MirrorProtocol.DecodeTurns(reply.Payload);
-            if (turns is null) return null;
+            if (turns is null)
+            {
+                Log("older-failed", $"n={name} to={to} undecodable payload bytes={reply.Payload.Length}");
+                return null;
+            }
+
+            // CB-521: a Muse load that reached the start renumbers every row, so the far side answers
+            // with the whole chat under a new generation. Prepending that would show everything twice;
+            // the held rows are thrown away and the tail refetched, as for a replaced transcript.
+            if (IsMuseRoute(name))
+            {
+                var farGen = Num(reply.Fields, "gen");
+                bool renumbered;
+                lock (_gate) renumbered = _feeds.TryGetValue(name, out var held) && held.Gen != farGen;
+                if (renumbered)
+                {
+                    Log("older-renumbered", $"n={name} far-gen={farGen} reopening the tail");
+                    _ = OpenAsync(name);
+                    return null;
+                }
+            }
 
             lock (_gate)
             {
@@ -836,7 +947,11 @@ namespace Orbweaver
                     // which steps over it rather than reading it forever — see
                     // RemoteMirrorServer.ReadWindow.
                     var aligned = Num(reply.Fields, "wfrom", from);
-                    feed.BacklogFrom = aligned >= to ? 0 : aligned;
+                    // A Muse far side that says there is more beyond an empty answer has not reached the start: keep asking
+                    // from the same place rather than conclude, from a page with nothing in it, that there is nothing older.
+                    var moreBeyond = IsMuseRoute(name) && reply.Fields.TryGetValue("more", out var moreField) && moreField == "1";
+                    feed.BacklogFrom = aligned >= to ? (moreBeyond ? to : 0) : aligned;
+                    Log("older", $"n={name} asked-to={to} got={turns.Count} now-from={feed.BacklogFrom} more={moreBeyond}");
                 }
             }
 
@@ -1645,13 +1760,22 @@ namespace Orbweaver
                 return;
             }
 
-            Deliver(new MirrorRows(name, MirrorDelivery.Delta, turns, cli, gen));
+            var from = Num(frame.Fields, "wfrom");
+            var replace = string.Equals(frame.Get("rep"), "1", StringComparison.Ordinal);
+            Deliver(new MirrorRows(name, replace ? MirrorDelivery.Replace : MirrorDelivery.Delta, turns, cli, gen, from));
         }
 
-        private void Deliver(MirrorRows rows)
+        // Where the oldest row this feed holds sits in the far chat's numbering (a Muse chat is numbered by
+        // row, not by byte), so a panel can tell which of its rows an update names.
+        internal long BacklogOf(string name)
+        {
+            lock (_gate) return _feeds.TryGetValue(name, out var feed) ? feed.BacklogFrom : 0;
+        }
+
+        internal void Deliver(MirrorRows rows)
         {
             Log("delivered",
-                $"n={rows.Name} mode={(rows.Mode == MirrorDelivery.Window ? "window" : "delta")} turns={rows.Turns.Count}");
+                $"n={rows.Name} mode={(rows.Mode == MirrorDelivery.Window ? "window" : rows.Mode == MirrorDelivery.Replace ? "replace" : "delta")} turns={rows.Turns.Count}");
             Delivered?.Invoke(rows);
         }
 

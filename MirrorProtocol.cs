@@ -62,6 +62,7 @@ namespace Orbweaver
         public const string Input = "INPUT";       // client → server: type this into that session
         public const string Resend = "RESEND";     // client → server: that piece failed its hash
         public const string Avatar = "AVATAR";     // client → server: a persona picture, by its id (CB-216)
+        public const string Media = "MEDIA";       // client → server: a Muse picture or clip bundle, by its id (CB-521)
         public const string Prompt = "PROMPT";     // client → server: what is that session waiting on? (CB-307 item 3)
         public const string Answer = "ANSWER";     // client → server: take this option of it (CB-307 item 3)
         public const string ReadFile = "FILE";       // client → server: the bytes of one file a chat linked to (CB-363)
@@ -109,6 +110,12 @@ namespace Orbweaver
 
         public const string ErrReplyOff = "reply-off";
         public const string ErrBadHash = "bad-hash";
+
+        // CB-521: a Muse send the far desktop did not make, or could not confirm. The far desktop's
+        // own sentence rides as the detail; the near side words its panel from the desktop's constants.
+        public const string ErrMuseSendOff = "muse-send-off";
+        public const string ErrMuseRefused = "muse-refused";
+        public const string ErrMuseUnconfirmed = "muse-unconfirmed";
         public const string ErrUnsupported = "unsupported";
 
         // Never on the wire: made here when a request got no reply at all (nothing came back
@@ -681,7 +688,42 @@ namespace Orbweaver
             // Buddy knows the far one understands the `run` INPUT flag. Null for
             // a session that has no run controls there, and then omitted, so an
             // ordinary roster keeps its CB-216 hash.
-            [property: JsonPropertyName("run")] PeerRun? Run = null);
+            [property: JsonPropertyName("run")] PeerRun? Run = null,
+
+            // CB-521: set only on a Muse orb. Trailing and optional like every member since
+            // Status, so an ordinary entry serialises exactly as before and keeps its CB-216 hash.
+            [property: JsonPropertyName("muse")] PeerMuse? Muse = null);
+
+        // CB-521: what a near Buddy needs to draw another desktop's Muse orb: whether it is a
+        // chat, a scheduled task or a heartbeat; the orb's first hover line (which carries "sign-in
+        // expired" when it is dimmed); whether that desktop's send switch is on; and which clip it
+        // is playing when that is not the one its state implies. Nothing here is a credential.
+        public sealed record PeerMuse(
+            [property: JsonPropertyName("kind")] string Kind,
+            [property: JsonPropertyName("detail")] string? Detail = null,
+            [property: JsonPropertyName("send")] bool? Send = null,
+            [property: JsonPropertyName("clip")] string? Clip = null,
+            [property: JsonPropertyName("tint")] string? Tint = null,
+            // A task's schedule as numbers, worded against the near clock (2.14): Unix seconds of the next
+            // and last run, Muse's word for the last run's status (40 bytes) and its summary (200 bytes).
+            // Omitted when null, so a chat entry's bytes do not change, and changing only when a run
+            // happens or the schedule is edited, so the roster hash does not move with the clock.
+            [property: JsonPropertyName("nextRun")] long? NextRun = null,
+            [property: JsonPropertyName("lastRun")] long? LastRun = null,
+            [property: JsonPropertyName("lastStatus")] string? LastStatus = null,
+            [property: JsonPropertyName("lastSummary")] string? LastSummary = null,
+            // The animated clips this agent has, by state (idle, working, waking), each an id MEDIA serves a
+            // bundle of still frames for. Sorted by key so the roster bytes are canonical. Absent when the
+            // clips are not ready or do not fit, and the persona's still stands.
+            [property: JsonPropertyName("clips")] IReadOnlyDictionary<string, string>? Clips = null);
+
+        public const string MuseKindChat = "chat";
+        public const string MuseKindCron = "cron";
+        public const string MuseKindHeartbeat = "heartbeat";
+
+        // CB-521: the asker says it can draw Muse entries. An older Buddy never sends it and is
+        // offered today's roster byte for byte, so its roster hash does not move.
+        public const string MuseField = "mu";
 
         // The portable part of LocalPersona.Persona. Avatar is the already
         // bounded image bytes, never AvatarPath: the latter has meaning only
@@ -719,6 +761,8 @@ namespace Orbweaver
         public const string CliCodex = "codex";
         public const string CliGrok = "grok";
         public const string CliPaperclip = "paperclip";
+        // CB-521 round 2: a Muse (muse.ai) agent row. Provisional until the contract names it.
+        public const string CliMuse = "muse";
 
         private static readonly JsonSerializerOptions RosterJson = new()
         {
@@ -837,6 +881,7 @@ namespace Orbweaver
             SessionSource.Codex => CliCodex,
             SessionSource.Grok => CliGrok,
             SessionSource.Paperclip => CliPaperclip,
+            SessionSource.Muse => CliMuse,
             _ => CliClaudeCode
         };
 
@@ -880,7 +925,10 @@ namespace Orbweaver
             [property: JsonPropertyName("u")] string? Uuid = null,
             [property: JsonPropertyName("a")] long At = 0,
             [property: JsonPropertyName("k")] MirrorRelay? Relay = null,
-            [property: JsonPropertyName("c")] MirrorCompaction? Compaction = null);
+            [property: JsonPropertyName("c")] MirrorCompaction? Compaction = null,
+            // CB-521: the id (hash:length, the AvatarIdOf form) of the picture a Muse turn carries, which the
+            // near side fetches with MEDIA. Omitted when null, so every other turn is byte for byte as before.
+            [property: JsonPropertyName("i")] string? Picture = null);
 
         // CB-356: a CompactionNote, with short names like the rest of the frame.
         // A new key rather than a new relay kind on purpose: MirrorRelay.ToRelayed
@@ -938,14 +986,14 @@ namespace Orbweaver
         // of the same row in the same frame: one transcript row can map to
         // several turns (a row with several tags does), and keying by uuid alone
         // would keep the first and drop the rest.
-        public sealed record MirroredRow(string? Key, ChatTurn Turn);
+        public sealed record MirroredRow(string? Key, ChatTurn Turn, string? Picture = null);
 
         public static List<MirroredRow> AdoptTurns(IEnumerable<MirrorTurn> turns)
         {
             var result = new List<MirroredRow>();
             var perUuid = new Dictionary<string, int>(StringComparer.Ordinal);
 
-            void Add(string? uuid, ChatTurn turn)
+            void Add(string? uuid, ChatTurn turn, string? picture = null)
             {
                 var key = uuid;
                 if (uuid is not null)
@@ -955,7 +1003,7 @@ namespace Orbweaver
                     if (n > 0) key = uuid + "#" + n;
                 }
 
-                result.Add(new MirroredRow(key, turn));
+                result.Add(new MirroredRow(key, turn, picture));
             }
 
             foreach (var t in turns)
@@ -1003,7 +1051,7 @@ namespace Orbweaver
                     continue;
                 }
 
-                Add(t.Uuid, new ChatTurn { Role = role, Text = t.Text, IsComplete = true, At = at });
+                Add(t.Uuid, new ChatTurn { Role = role, Text = t.Text, IsComplete = true, At = at }, t.Picture);
             }
 
             return result;

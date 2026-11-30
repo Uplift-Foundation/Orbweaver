@@ -69,7 +69,8 @@ namespace Orbweaver
             if (OperatingSystem.IsWindows())
             {
                 var started = TerminalLauncher.StartWindowsProcess(useWindowsTerminal =>
-                    NewChatCommand.WindowsProcessStartInfo(cli, binary, directory, useWindowsTerminal, configDir));
+                    NewChatCommand.WindowsProcessStartInfo(cli, binary, directory, useWindowsTerminal, configDir),
+                    WindowsStartNote);
 
                 return Decide(name, binary, directory, NewChatPlatform.Windows, started, null, null);
             }
@@ -96,14 +97,9 @@ namespace Orbweaver
             // stays null rather than false on the path that never runs it —
             // Decide treats "never tried" and "tried and failed" as the same
             // failure, but RealLaunch itself still only opens one window.
-            var tmuxPane = TerminalLauncher.PlaceInOwnTmuxWindow(command, directory);
-            bool? terminalLaunched = null;
-
-            if (string.IsNullOrEmpty(tmuxPane))
-            {
-                terminalLaunched = TerminalLauncher.LaunchInTerminal(
-                    TerminalLauncher.TerminalApp(), directory, command);
-            }
+            // CB-521: with no client attached the chat still starts in tmux (the desk's own
+            // server) and the terminal opens attached to it; see TerminalLauncher.PlaceNewChat.
+            var (tmuxPane, terminalLaunched) = TerminalLauncher.PlaceNewChat(command, directory);
 
             return Decide(name, binary, directory, NewChatPlatform.MacOS, null, tmuxPane, terminalLaunched);
         }
@@ -225,7 +221,8 @@ namespace Orbweaver
             if (OperatingSystem.IsWindows())
             {
                 var started = TerminalLauncher.StartWindowsProcess(useWindowsTerminal =>
-                    NewChatCommand.WindowsProcessStartInfo(cli, binary, directory, useWindowsTerminal, configDir, args));
+                    NewChatCommand.WindowsProcessStartInfo(cli, binary, directory, useWindowsTerminal, configDir, args),
+                    WindowsStartNote);
                 return Decide(name, binary, directory, NewChatPlatform.Windows, started, null, null, "resumed");
             }
 
@@ -233,13 +230,14 @@ namespace Orbweaver
                 return Decide(name, binary, directory, NewChatPlatform.Other, null, null, null, "resumed");
 
             var command = NewChatCommand.ExecLine(cli, binary!, configDir, args);
-            var tmuxPane = TerminalLauncher.PlaceInOwnTmuxWindow(command, directory);
-            bool? terminalLaunched = null;
-            if (string.IsNullOrEmpty(tmuxPane))
-                terminalLaunched = TerminalLauncher.LaunchInTerminal(TerminalLauncher.TerminalApp(), directory, command);
+            var (tmuxPane, terminalLaunched) = TerminalLauncher.PlaceNewChat(command, directory);
 
             return Decide(name, binary, directory, NewChatPlatform.MacOS, null, tmuxPane, terminalLaunched, "resumed");
         }
+
+        // CB-525: why a local Windows start failed, in diagnostics.log. The exception text only;
+        // never the folder or the account path.
+        internal static void WindowsStartNote(string text) => DiagnosticsLog.Write("new chat: windows start failed: " + text);
 
         private static LaunchResult SpawnFailed(string displayName) =>
             new(LaunchOutcome.SpawnFailed, "Couldn't open a terminal for " + displayName + ".");

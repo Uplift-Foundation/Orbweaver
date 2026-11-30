@@ -41,6 +41,22 @@ using static Orbweaver.RelayCrypto;
 //   list_dir <path> [hidden]                 CB-339: send a frames-v11 list_dir (empty path = the top level;
 //                                            quote a path with spaces) and print each dir/err reply with the
 //                                            milliseconds since the request, so a timeout or a stall shows
+//   roster                                   CB-521: reprint the latest roster the desktop sent (the state-class
+//                                            roster and every delta are also printed as they arrive; a row whose
+//                                            cli or id says muse is starred)
+//   chat <session_id> [before=N]             CB-521: send a watch request for one session (a Muse chat is
+//                                            "muse:<id>") and print every chat window that comes back — line
+//                                            count, first/last line number, any picture refs; before=N pages older
+//   unchat <session_id>                      stop the watch
+//   persona <hash>                           send a persona_image request (the animated avatar frames)
+//   sendtext <session_id> <text>             a frames-v4 input frame. NEVER aimed at a real Muse account without
+//                                            the lead's go: it is what the desktop's send switch gates, and the
+//                                            printed ok/err is the thing to read
+//   launch <cwd> [account=NAME] [cli=claude] [msg=TEXT]
+//                                            CB-525: a correctly signed `launch` (LaunchGate, orbweaver-launch-v1).
+//                                            No account= is the phone's default (the field is absent and unsigned);
+//                                            quote a cwd with spaces. The desktop's reply prints as any action frame,
+//                                            with the milliseconds since the request.
 //   unlink                                   unlink from the phone side and exit
 //   quit                                     exit without unlinking
 //
@@ -129,6 +145,7 @@ internal static class AnswerPhone
                 ct = Seal(EpochKey(basis, 0), Nonce(PhoneToDesktop, 0, sent++), Encoding.UTF8.GetBytes(plaintext), Aad(phoneId, desktopId, cls)) });
             return id;
         }
+        var roster = new Dictionary<string, JsonElement>(StringComparer.Ordinal);   // session_id -> latest row
         var listDirSentAt = new System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset>();   // request id -> when it went
 
         // Reader: print every frame; remember the last prompt.
@@ -157,10 +174,13 @@ internal static class AnswerPhone
                     Console.WriteLine($"{Now()} pair {Encoding.UTF8.GetString(plain)}");
                     continue;
                 }
-                if (cls != "action") continue;   // rosters and deltas: not this tool's business
+                // CB-521: rosters, deltas, personas and chat windows, summarised, so one run shows
+                // whether a Muse orb reached the phone and what its chat sends back.
+                if (cls is "state" or "chat") { Summarise(cls, msg, plain, roster); continue; }
+                if (cls != "action") continue;
                 var push = f.TryGetProperty("push", out var p) ? p.GetString() : "?";
                 var took = msg.TryGetProperty("ref", out var refEl) && refEl.ValueKind == JsonValueKind.String && listDirSentAt.TryGetValue(refEl.GetString()!, out var at0)
-                    ? $" (+{(DateTimeOffset.UtcNow - at0).TotalMilliseconds:F0} ms since list_dir)" : "";
+                    ? $" (+{(DateTimeOffset.UtcNow - at0).TotalMilliseconds:F0} ms since the request)" : "";
                 Console.WriteLine($"{Now()} {cls} push={push} id={f.GetProperty("id").GetString()} {Encoding.UTF8.GetString(plain)}{took}");
                 if (f.TryGetProperty("e", out var ee))
                 {
@@ -224,6 +244,45 @@ internal static class AnswerPhone
                     listDirSentAt[ldId] = ldSentAt;
                     Console.WriteLine($"{Now()} sent list_dir id={ldId} {ldText}");
                     break;
+                case "roster":
+                    lock (roster) foreach (var row in roster.Values) PrintRow(row);
+                    Console.WriteLine($"{Now()} roster: {roster.Count} row(s)");
+                    break;
+                case "chat":
+                case "unchat":
+                {
+                    var before = words.FirstOrDefault(w => w.StartsWith("before=")) is { } bw ? $",\"before\":{long.Parse(bw[7..])}" : "";
+                    var ct0 = words[0] == "chat" ? "watch" : "unwatch";
+                    var frame = $"{{\"t\":\"{ct0}\",\"session_id\":{JsonSerializer.Serialize(words[1], Relaxed)}{(words[0] == "chat" ? before : "")}}}";
+                    var id = await SendSealed(frame);
+                    Console.WriteLine($"{Now()} sent {frame} id={id}");
+                    break;
+                }
+                case "persona":
+                {
+                    var frame = $"{{\"t\":\"persona_image\",\"hash\":\"{words[1]}\"}}";
+                    await SendSealed(frame);
+                    Console.WriteLine($"{Now()} sent {frame}");
+                    break;
+                }
+                case "sendtext":
+                {
+                    var frame = $"{{\"t\":\"input\",\"session_id\":{JsonSerializer.Serialize(words[1], Relaxed)},\"text\":{JsonSerializer.Serialize(string.Join(' ', words.Skip(2)), Relaxed)}}}";
+                    var id = await SendSealed(frame);
+                    Console.WriteLine($"{Now()} sent {frame} id={id}");
+                    break;
+                }
+                case "launch":
+                {
+                    var lCwd = words.Count > 1 ? words[1] : "";
+                    string Opt(string key, string dflt) => words.Skip(2).FirstOrDefault(w => w.StartsWith(key + "=")) is { } w ? w[(key.Length + 1)..] : dflt;
+                    var lText = LaunchFrame(phId, lCwd, Opt("cli", "claude"), Opt("msg", ""), Opt("account", ""));
+                    var lAt = DateTimeOffset.UtcNow;
+                    var lId = await SendSealed(lText);
+                    listDirSentAt[lId] = lAt;
+                    Console.WriteLine($"{Now()} sent launch id={lId} {lText}");
+                    break;
+                }
                 case "replay":
                     if (lastAnswer is null) { Console.WriteLine("no answer to replay"); break; }
                     await SendSealed(JsonSerializer.Serialize(lastAnswer));
@@ -283,6 +342,64 @@ internal static class AnswerPhone
         done.Cancel();
         await Task.WhenAny(reader, Task.Delay(100));
         return 0;
+    }
+
+    private static bool IsMuse(JsonElement row) =>
+        (row.TryGetProperty("cli", out var c) && c.ValueKind == JsonValueKind.String && c.GetString()!.Contains("muse", StringComparison.OrdinalIgnoreCase))
+        || (row.TryGetProperty("session_id", out var i) && i.ValueKind == JsonValueKind.String && i.GetString()!.StartsWith("muse", StringComparison.OrdinalIgnoreCase));
+
+    private static void PrintRow(JsonElement row)
+    {
+        string S(string n) => row.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
+        var persona = row.TryGetProperty("persona", out var p) && p.ValueKind == JsonValueKind.Object
+            ? $" persona={(p.TryGetProperty("name", out var pn) ? pn.GetString() : "?")} image_hash={(p.TryGetProperty("image_hash", out var ih) ? ih.GetString()![..Math.Min(8, ih.GetString()!.Length)] + "…" : "none")}" : "";
+        Console.WriteLine($"{Now()}   {(IsMuse(row) ? "*" : " ")} {S("session_id")} cli={S("cli")} state={S("state")} title=\"{S("title")}\"{persona}");
+    }
+
+    // A roster/delta/personas/chat-window frame in a line each; a picture's bytes and a chat line's text are
+    // truncated to 300 chars (a chat line can be a person's words, a frame a 48 kB window).
+    private static void Summarise(string cls, JsonElement msg, byte[] plain, Dictionary<string, JsonElement> roster)
+    {
+        var t = msg.TryGetProperty("t", out var te) ? te.GetString() : "?";
+        switch (t)
+        {
+            case "roster":
+                lock (roster)
+                {
+                    roster.Clear();
+                    foreach (var row in msg.GetProperty("sessions").EnumerateArray()) roster[row.GetProperty("session_id").GetString()!] = row.Clone();
+                    Console.WriteLine($"{Now()} {cls} roster seq={msg.GetProperty("seq").GetInt64()} rows={roster.Count} muse={roster.Values.Count(IsMuse)}");
+                    foreach (var row in roster.Values) PrintRow(row);
+                }
+                break;
+            case "delta":
+                Console.WriteLine($"{Now()} {cls} delta {Encoding.UTF8.GetString(plain)}");
+                break;
+            default:
+            {
+                var raw = Encoding.UTF8.GetString(plain);
+                var lines = msg.TryGetProperty("lines", out var l) && l.ValueKind == JsonValueKind.Array ? $" lines={l.GetArrayLength()}" : "";
+                var pics = System.Text.RegularExpressions.Regex.Matches(raw, "(?i)(image|picture|media|\\.png|\\.jpe?g|\\.gif|\\.webp)").Count;
+                Console.WriteLine($"{Now()} {cls} {t}{lines} bytes={plain.Length} picture-ish-mentions={pics} :: {(raw.Length > 300 ? raw[..300] + "…" : raw)}");
+                break;
+            }
+        }
+    }
+
+    // The signed `launch` plaintext, built the way the phone builds it. Its own function so a harness can feed
+    // exactly these bytes to LaunchGate without a desk (CB-525).
+    internal static string LaunchFrame(KeyPair phoneId, string cwd, string cli, string message, string account)
+    {
+        var lf = new LaunchFields(cwd, cli, "", "", "", message,
+            Base64Url(RandomNumberGenerator.GetBytes(16)), DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 120, account);
+        var body = new Dictionary<string, object>
+        {
+            ["t"] = "launch", ["cwd"] = lf.Cwd, ["cli"] = lf.Cli, ["persona"] = "", ["model"] = "",
+            ["first_message"] = lf.FirstMessage, ["nonce"] = lf.Nonce, ["expires_at"] = lf.ExpiresAt,
+        };
+        if (lf.Account.Length > 0) body["account"] = lf.Account;
+        body["sig"] = Base64Url(Sign(phoneId, LaunchGate.Message(LaunchGate.Body(lf))));
+        return JsonSerializer.Serialize(body, Relaxed);
     }
 
     private static readonly JsonSerializerOptions Relaxed = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };

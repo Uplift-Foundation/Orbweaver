@@ -39,6 +39,11 @@ namespace Orbweaver
             // A WebSocket connect has no timeout of its own, so one that hangs
             // (a SYN into the void) would stall the loop with nothing logged.
             internal TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(20);
+            // CB-336: how long a finished connection waits for its writer and
+            // pinger to wind down before moving on. They end on cancellation,
+            // but a send that never observes its token must not hold the
+            // reconnect loop, StopAsync or Dispose.
+            internal TimeSpan WinddownTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
             // On in every real build. Off only for tools/relay-probe's burst
             // test of the relay's own limiter (--no-pacer).
@@ -230,6 +235,9 @@ namespace Orbweaver
             public bool ImageWindow(string phoneId, string hash, string plaintext) =>
                 client.Dispatch(() => client._link.SendImageWindow(phoneId, hash, plaintext));
 
+            public bool ChatImageWindow(string phoneId, string hash, string plaintext) =>
+                client.Dispatch(() => client._link.SendChatImageWindow(phoneId, hash, plaintext));
+
             public void Run(string phoneId, string sessionId, string plaintext) =>
                 client.Dispatch(() => client._link.SendRun(phoneId, sessionId, plaintext));
         }
@@ -239,6 +247,8 @@ namespace Orbweaver
         // fresh CLI locate New Chat uses, tmux on the Mac and conhost on
         // Windows. Excluded: each is one line into something that runs real
         // processes; RelayRemote, RelayInput and LaunchGate are tested.
+        private static void RelayLog(string line) => MirrorLog.Say("relay", line);
+
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
         internal static RelayRemote.Seams DefaultRemoteSeams(Func<DateTimeOffset> now) => new(
             now,
@@ -250,11 +260,11 @@ namespace Orbweaver
                 TerminalFocuser.SendTextAndSubmit,
                 Task.Delay,
                 TerminalFocuser.TmuxPaneHolds)),
-            LaunchRunner.DefaultLaunchSeams(),
-            line => MirrorLog.Say("relay", line))
+            LaunchRunner.DefaultLaunchSeams(RelayLog),
+            RelayLog)
         {
             // CB-321: pictures are answered only from a finished bundle.
-            Images = hash => PersonaImageStore.Find(hash, PersonaImageStore.Shared, PersonaImageStore.Accounts),
+            Images = hash => PersonaImageStore.Find(hash, PersonaImageStore.Shared, PersonaImageStore.Accounts, PersonaImageStore.Muse),
             Accounts = new RelayRemote.AccountSeams(RelayAccounts.Choices, OrbweaverSettings.PhoneLaunchProfileFor),
             Summarize = RelayAccounts.Summarize,
             Settle = () => Task.Delay(500),
@@ -266,6 +276,9 @@ namespace Orbweaver
             Resume = LaunchRunner.DefaultResumeSeams(),
             // CB-447: a phone's watch and input on a Paperclip row, while the desk is connected to Paperclip.
             Paperclip = PaperclipPhoneThreads.Live,
+            // CB-521 round 2: a phone's watch and input on a Muse row, through the desktop's own Muse session.
+            Muse = MuseRemoteThreads.Live,
+            ChatImages = MusePictureOffer.Shared.ByHash,
             // CB-505 (frames-v19): Escape through the same press the prompt answers use, and a usage read made
             // due through whichever side owns the pump.
             Interrupt = new RelayRemote.InterruptSeams(
@@ -565,7 +578,10 @@ namespace Orbweaver
                 Remote.Disconnected();
                 outbox.Writer.TryComplete();
                 connection.Cancel();
-                await Task.WhenAll(Quietly(writer), Quietly(pinger)).ConfigureAwait(false);
+                // CB-336: bounded; a writer stuck in a send that ignores its
+                // token is left to finish (or fault) on its own.
+                try { await Task.WhenAll(Quietly(writer), Quietly(pinger)).WaitAsync(_options.WinddownTimeout).ConfigureAwait(false); }
+                catch (TimeoutException) { MirrorLog.Say("relay", "writer did not wind down in time; moving on"); }
                 RunDeferred();
                 Raise(() => PhonesChanged());
             }
@@ -574,7 +590,7 @@ namespace Orbweaver
         private static async Task Quietly(Task t)
         {
             try { await t.ConfigureAwait(false); }
-            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or ChannelClosedException) { }
+            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or ChannelClosedException or ObjectDisposedException) { }
         }
 
         // One writer per connection, in order, paced under the relay's frame
@@ -889,8 +905,10 @@ namespace Orbweaver
         internal static async Task CloseBounded(Func<CancellationToken, Task> close, TimeSpan timeout)
         {
             using var cts = new CancellationTokenSource(timeout);
-            try { await close(cts.Token).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException
+            // CB-336: the token alone is a bound only if the close observes it;
+            // WaitAsync makes the bound hold for one that does not.
+            try { await close(cts.Token).WaitAsync(timeout).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or TimeoutException
                                        || (ex is OperationCanceledException && cts.IsCancellationRequested)) { }
         }
 

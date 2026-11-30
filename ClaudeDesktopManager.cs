@@ -1514,7 +1514,12 @@ namespace Orbweaver
                 // parseable config, taking its oauth token cache with it.
                 // UTF-8 without a BOM, matching what the app itself writes.
                 var temporary = path + $".{Brand.Slug}.tmp";
-                File.WriteAllText(temporary, root.ToJsonString(), new UTF8Encoding(false));
+                // Created owner-only (CB-423): it holds the login cache, and the
+                // renamed file keeps the access list of the file it was.
+                if (File.Exists(temporary)) File.Delete(temporary);
+                using (var fs = OwnerOnlyFile.Create(temporary))
+                using (var w = new StreamWriter(fs, new UTF8Encoding(false)))
+                    w.Write(root.ToJsonString());
 
                 // This file holds the profile's login. Prove the rewrite kept
                 // every key before letting it replace the original, and throw

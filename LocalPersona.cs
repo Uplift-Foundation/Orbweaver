@@ -241,7 +241,9 @@ namespace Orbweaver
                 // CB-421: a Paperclip agent has no folder on this disk (its cwd is
                 // empty), so the walk would climb from nowhere to the root and hand
                 // whatever it found to somebody else's agent.
-                or SessionSource.Paperclip) return files;
+                // CB-521: likewise a Muse chat or task, which has no cwd either.
+                or SessionSource.Paperclip
+                or SessionSource.Muse) return files;
 
             // OrdinalIgnoreCase for the reason BackgroundJobs.ExtraAccountDirs
             // is: Windows paths are, and one file reached under two

@@ -33,6 +33,20 @@ public class CliMarkTests
     }
 
     [Fact]
+    public void MuseWearsItsOwnVioletMark()
+    {
+        var muse = CliMark.For(SessionSource.Muse);
+        Assert.NotNull(muse);
+        Assert.Equal("muse", muse!.Value.Name);
+        foreach (var other in new[] { SessionSource.ClaudeCode, SessionSource.Codex, SessionSource.Grok,
+                     SessionSource.OpenClaw, SessionSource.Paperclip })
+        {
+            Assert.NotEqual(CliMark.For(other)!.Value.FillHex, muse.Value.FillHex);
+            Assert.NotEqual(CliMark.For(other)!.Value.GlyphPath, muse.Value.GlyphPath);
+        }
+    }
+
+    [Fact]
     public void RemoteControlCarriesNoMark()
     {
         Assert.Null(CliMark.For(SessionSource.RemoteControl));

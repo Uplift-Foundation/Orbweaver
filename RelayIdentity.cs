@@ -21,7 +21,7 @@ namespace Orbweaver
     // the UI thread — RelayClient loads it on its own task.
     internal sealed class RelayIdentity
     {
-        internal const string FileName = "relay-identity.json";
+        internal const string FileName = SecretFiles.RelayIdentity;
 
         internal sealed record Phone(
             string PhoneId,
@@ -67,6 +67,8 @@ namespace Orbweaver
             // CB-447: absent until a prefs frame carrying either key is accepted (absent reads false).
             [JsonPropertyName("paperclip_personas")] public bool? PaperclipPersonas { get; set; }
             [JsonPropertyName("paperclip_unreachable")] public bool? PaperclipUnreachable { get; set; }
+            // CB-521 (frames-v21): absent until a prefs frame is accepted (absent reads false).
+            [JsonPropertyName("muse_rows")] public bool? MuseRows { get; set; }
         }
 
         private sealed class Stored
@@ -289,6 +291,7 @@ namespace Orbweaver
                 p.BrokeAlerts = prefs.BrokeAlerts;
                 p.PaperclipPersonas = prefs.PaperclipPersonas;
                 p.PaperclipUnreachable = prefs.PaperclipUnreachable;
+                p.MuseRows = prefs.MuseRows;
                 return Save();
             }
         }
@@ -373,7 +376,7 @@ namespace Orbweaver
             // watch-signed answer is then bad_signature, which fails closed.
             RelayCrypto.FromHex(p.WatchPublic) is { } w && RelayCrypto.IsValidPublicKey(w) ? w : null,
             p.WatchAt,
-            AlertPrefs.FromStored(p.DoneAlerts, p.AmberMembers, p.BrokeAlerts, p.PaperclipPersonas, p.PaperclipUnreachable));
+            AlertPrefs.FromStored(p.DoneAlerts, p.AmberMembers, p.BrokeAlerts, p.PaperclipPersonas, p.PaperclipUnreachable, p.MuseRows));
 
         private void EnsureLoaded()
         {

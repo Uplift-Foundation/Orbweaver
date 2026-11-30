@@ -21,6 +21,10 @@ namespace Orbweaver
         // (the phone is offline or the link is down), which ends the transfer.
         bool ImageWindow(string phoneId, string hash, string plaintext);
 
+        // CB-521 (frames-v21): one chat_image window, class chat, ck Ck("cimg:" + hash). A default so a sender that
+        // predates it (a test's) simply produces nothing.
+        bool ChatImageWindow(string phoneId, string hash, string plaintext) => false;
+
         // CB-404: a frames-v13 run state frame to a phone watching the session.
         void Run(string phoneId, string sessionId, string plaintext);
     }
@@ -93,6 +97,15 @@ namespace Orbweaver
             // no window, input is untypeable) and the desk does not advertise paperclip_chat.
             internal IPaperclipPhoneHost? Paperclip { get; init; }
 
+            // CB-521 round 2: what a phone's watch and input on a Muse row are served from. Null, or not
+            // Available, answers a Muse row as a Paperclip row without its cap is answered: watching succeeds
+            // with nothing in it, and input is untypeable.
+            internal IMuseRemoteHost? Muse { get; init; }
+
+            // CB-521 (frames-v21): the picture offered under a hash a Muse line named. Null answers every chat_image
+            // unknown_image.
+            internal Func<string, MusePictureOffer.Offered?>? ChatImages { get; init; }
+
             // CB-505 (frames-v19): what an `interrupt` presses through, and what a `refresh_usage` makes due.
             // Null means this desk does neither: an interrupt is untypeable, a refresh unavailable.
             internal InterruptSeams? Interrupt { get; init; }
@@ -119,6 +132,9 @@ namespace Orbweaver
         // CB-447: a phone's watch on a Paperclip row. Held apart from the transcript watches, which read a file;
         // each holds a share of the agent's thread, released when the watch ends.
         private readonly Dictionary<(string Phone, string Session), PaperclipPhoneWatcher> _paperclipWatches = new();
+        // CB-521: a phone's watch on a Muse row, held apart as the Paperclip ones are: each holds a share of the
+        // chat's headless session, released when the watch ends.
+        private readonly Dictionary<(string Phone, string Session), MuseRelayWatcher> _museWatches = new();
         private IReadOnlyList<(string SessionId, SessionStatus Status)> _snapshot = [];
 
         // CB-404: the run frame each watch was last sent, so one goes only when
@@ -134,7 +150,7 @@ namespace Orbweaver
         // CB-321: one picture per phone at a time, later requests queued, and a
         // generation per phone that going offline bumps, so a transfer in
         // flight notices it was abandoned at its next window.
-        private readonly Dictionary<string, Queue<PersonaImageRequest>> _imageQueues = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Queue<RelayRequest>> _imageQueues = new(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _imageGeneration = new(StringComparer.Ordinal);
 
         internal RelayRemote(Seams seams, IRemoteSender send, NonceWindow nonces)
@@ -144,11 +160,12 @@ namespace Orbweaver
             _nonces = nonces;
         }
 
-        internal int WatchCount { get { lock (_gate) return _watches.Count + _paperclipWatches.Count; } }
+        internal int WatchCount { get { lock (_gate) return _watches.Count + _paperclipWatches.Count + _museWatches.Count; } }
 
         internal bool IsWatching(string phoneId, string sessionId)
         {
-            lock (_gate) return _watches.ContainsKey((phoneId, sessionId)) || _paperclipWatches.ContainsKey((phoneId, sessionId));
+            lock (_gate) return _watches.ContainsKey((phoneId, sessionId)) || _paperclipWatches.ContainsKey((phoneId, sessionId))
+                || _museWatches.ContainsKey((phoneId, sessionId));
         }
 
         // ---- the desk's sessions -----------------------------------------------
@@ -159,6 +176,7 @@ namespace Orbweaver
         internal void OnStatuses(IReadOnlyList<(string SessionId, SessionStatus Status)> snapshot)
         {
             List<PaperclipPhoneWatcher> gone;
+            List<MuseRelayWatcher> goneMuse;
             lock (_gate)
             {
                 _snapshot = snapshot;
@@ -167,8 +185,10 @@ namespace Orbweaver
                 // A Paperclip agent that left the roster ends its watch, as a local session does: the roster
                 // removal is the phone's signal, so no final window is sent.
                 gone = _paperclipWatches.Keys.Where(k => !Listed(k.Session)).Select(TakePaperclip).ToList();
+                goneMuse = _museWatches.Keys.Where(k => !IsMuse(k.Session)).Select(TakeMuse).ToList();
             }
             foreach (var w in gone) w.Release();
+            foreach (var w in goneMuse) w.Release();
         }
 
         // A local CLI session this desktop's book holds — never an OpenClaw
@@ -189,7 +209,16 @@ namespace Orbweaver
         {
             lock (_gate)
                 foreach (var (sid, status) in _snapshot)
-                    if (sid == sessionId && status.Source == SessionSource.Paperclip) return true;
+                    if (sid == sessionId && status.Source is SessionSource.Paperclip or SessionSource.Muse) return true;
+            return false;
+        }
+
+        // CB-521: the listed row is a Muse chat or task. Paperclip's paths are for the other kind of listed row.
+        internal bool IsMuse(string sessionId)
+        {
+            lock (_gate)
+                foreach (var (sid, status) in _snapshot)
+                    if (sid == sessionId && status.Source == SessionSource.Muse) return true;
             return false;
         }
 
@@ -236,14 +265,24 @@ namespace Orbweaver
         internal void PhoneOffline(string phoneId)
         {
             List<PaperclipPhoneWatcher> gone;
+            List<MuseRelayWatcher> goneMuse;
             lock (_gate)
             {
                 foreach (var key in _watches.Keys.Where(k => k.Phone == phoneId).ToList()) Drop(key);
                 gone = _paperclipWatches.Keys.Where(k => k.Phone == phoneId).Select(TakePaperclip).ToList();
+                goneMuse = _museWatches.Keys.Where(k => k.Phone == phoneId).Select(TakeMuse).ToList();
                 AbandonImages(phoneId);
                 _refreshServed.Remove(phoneId);
             }
             foreach (var w in gone) w.Release();
+            foreach (var w in goneMuse) w.Release();
+        }
+
+        private MuseRelayWatcher TakeMuse((string Phone, string Session) key)
+        {
+            var watcher = _museWatches[key];
+            _museWatches.Remove(key);
+            return watcher;
         }
 
         // Under _gate: the watch leaves the table; the caller releases it after the lock, since releasing the
@@ -281,15 +320,19 @@ namespace Orbweaver
         internal void Disconnected()
         {
             List<PaperclipPhoneWatcher> gone;
+            List<MuseRelayWatcher> goneMuse;
             lock (_gate)
             {
                 _watches.Clear();
                 gone = _paperclipWatches.Values.ToList();
                 _paperclipWatches.Clear();
+                goneMuse = _museWatches.Values.ToList();
+                _museWatches.Clear();
                 _runSent.Clear();
                 foreach (var phone in _imageQueues.Keys.ToList()) AbandonImages(phone);
             }
             foreach (var w in gone) w.Release();
+            foreach (var w in goneMuse) w.Release();
         }
 
         // One tick of every watch: what each owes its phone.
@@ -297,11 +340,16 @@ namespace Orbweaver
         {
             List<TranscriptWatcher> watchers;
             List<PaperclipPhoneWatcher> paperclip;
+            List<MuseRelayWatcher> muse;
             lock (_gate)
             {
                 watchers = _watches.Values.ToList();
                 paperclip = _paperclipWatches.Values.ToList();
+                muse = _museWatches.Values.ToList();
             }
+            // CB-521: a Muse chat is held in memory by its headless session, so a tick is a version compare too.
+            foreach (var w in muse)
+                foreach (var window in w.Poll()) _send.Window(w.PhoneId, w.SessionId, window);
             // CB-447: a Paperclip thread is in memory, so each tick is a version compare and a diff.
             foreach (var w in paperclip)
                 foreach (var window in w.Poll()) _send.Window(w.PhoneId, w.SessionId, window);
@@ -367,6 +415,8 @@ namespace Orbweaver
 
         internal Task HandleAsync(string phoneId, byte[] phoneIdPublic, RelayRequest request) => request switch
         {
+            // CB-521: a Muse row's answer waits for its first read, so it is async; every other watch is as it was.
+            WatchRequest w when IsMuse(w.SessionId) => Task.Run(() => WatchMuseAsync(phoneId, w)),
             WatchRequest w => Task.Run(() => Watch(phoneId, w)),
             UnwatchRequest u => Task.Run(() => Unwatch(phoneId, u)),
             InputRequest i => InputAsync(phoneId, i),
@@ -374,6 +424,8 @@ namespace Orbweaver
             // Off the event pump: chunking a picture is milliseconds, but the
             // pump is the one place CB-322 says must never wait on a picture.
             PersonaImageRequest p => Task.Run(() => ImageAsync(phoneId, p)),
+            // CB-521: a chat picture goes the same way, queued behind any picture already going to this phone.
+            ChatImageRequest c => Task.Run(() => ImageAsync(phoneId, c)),
             // CB-339: a folder listing, built off the pump with its own clock on the read.
             ListDirRequest d => ListDirAsync(phoneId, d),
             // CB-434: a past-sessions page, off the pump: it reads transcript heads.
@@ -523,15 +575,17 @@ namespace Orbweaver
         // unknown_session one included, since the request named it.
         private void RunErr(string phoneId, SetRunRequest r, string code, string? why = null)
         {
-            _seams.Log($"err {RelayLink.Safe(r.Ref)} {code}");
+            _seams.Log($"err {RelayLink.Safe(r.Ref)} {code}{LogText.Why(why)}");
             _send.Reply(phoneId, r.SessionId, RelayReplies.Err(r.Ref, code, r.SessionId, why));
         }
 
         internal const string NoRunControlsWhy = "This desk can't change that session's model or effort.";
 
-        private void Err(string phoneId, string reference, string code, string? sessionId = null, string? why = null)
+        // logWhy is the launch path's alone (CB-525). Other replies carry a sentence the log has
+        // never held, and RelayInterruptRefreshTests pins that the usage sentence stays out of it.
+        private void Err(string phoneId, string reference, string code, string? sessionId = null, string? why = null, bool logWhy = false)
         {
-            _seams.Log($"err {RelayLink.Safe(reference)} {code}");
+            _seams.Log($"err {RelayLink.Safe(reference)} {code}{(logWhy ? LogText.Why(why) : "")}");
             _send.Reply(phoneId, sessionId is not null && (Local(sessionId) is not null || Listed(sessionId)) ? sessionId : null,
                 RelayReplies.Err(reference, code, sessionId, why));
         }
@@ -616,6 +670,67 @@ namespace Orbweaver
             foreach (var window in windows) _send.Window(phoneId, w.SessionId, window);
         }
 
+        // CB-521. With a Muse host available the row has a chat: `ok watching` with its turn count, the backfill,
+        // then tails as it changes. Without one (signed out, no gateway) watching succeeds with nothing in it,
+        // so a phone that opens a dim Muse orb shows an empty conversation instead of "That session is gone".
+        // A watch with `before` asks for older turns: the session loads another page, and the rows it prepends
+        // reach the phone as a reset backfill on the next tick.
+        // How long a first watch waits for the chat's first read before answering with what it has.
+        internal static readonly TimeSpan MuseFirstReadWait = TimeSpan.FromSeconds(8);
+
+        private async Task WatchMuseAsync(string phoneId, WatchRequest w)
+        {
+            var key = (phoneId, w.SessionId);
+            if (_seams.Muse is not { Available: true } host)
+            {
+                Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, 0);
+                return;
+            }
+            if (w.Before is not null)
+            {
+                MuseRelayWatcher? held;
+                lock (_gate) _museWatches.TryGetValue(key, out held);
+                if (held is null)
+                {
+                    Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, 0);
+                    return;
+                }
+                // The load is awaited off the relay's tick, and the answer goes out when it lands.
+                _ = Task.Run(async () =>
+                {
+                    var windows = await held.OlderAsync(w.Before!.Value, CancellationToken.None).ConfigureAwait(false);
+                    Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, held.Total);
+                    foreach (var window in windows) _send.Window(phoneId, w.SessionId, window);
+                });
+                return;
+            }
+            var thread = host.Acquire(w.SessionId);
+            if (thread is null)
+            {
+                Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, 0);
+                return;
+            }
+            // Registered before the wait, so an unwatch (or a second watch) that arrives meanwhile finds it and ends it, instead
+            // of the wait finishing afterwards and holding the thread for a phone that is no longer looking.
+            var watcher = new MuseRelayWatcher(phoneId, w.SessionId, thread);
+            MuseRelayWatcher? replaced;
+            lock (_gate)
+            {
+                _museWatches.TryGetValue(key, out replaced);
+                _museWatches[key] = watcher;
+            }
+            replaced?.Release();
+            // The first holder of a chat has nothing yet: the total it states is the one its backfill carries, so wait for the
+            // read (a later holder finds the thread already loaded and does not wait).
+            await thread.WaitFirstReadAsync(MuseFirstReadWait).ConfigureAwait(false);
+            bool current;
+            lock (_gate) current = _museWatches.TryGetValue(key, out var now) && ReferenceEquals(now, watcher);
+            if (!current) { watcher.Release(); return; }   // unwatched, or watched again, while it waited: nothing to answer
+            var (total, windows) = watcher.Start();
+            Ok(phoneId, w.Ref, RelayReplies.Watching, w.SessionId, total);
+            foreach (var window in windows) _send.Window(phoneId, w.SessionId, window);
+        }
+
         private string TitleOf(string sessionId)
         {
             lock (_gate)
@@ -639,6 +754,15 @@ namespace Orbweaver
 
         private void Unwatch(string phoneId, UnwatchRequest u)
         {
+            if (IsMuse(u.SessionId))
+            {
+                MuseRelayWatcher? endedMuse = null;
+                lock (_gate)
+                    if (_museWatches.ContainsKey((phoneId, u.SessionId))) endedMuse = TakeMuse((phoneId, u.SessionId));
+                endedMuse?.Release();
+                Ok(phoneId, u.Ref, RelayReplies.Unwatched, u.SessionId);
+                return;
+            }
             if (Listed(u.SessionId))
             {
                 PaperclipPhoneWatcher? ended = null;
@@ -659,6 +783,11 @@ namespace Orbweaver
 
         private async Task InputAsync(string phoneId, InputRequest i)
         {
+            if (IsMuse(i.SessionId))
+            {
+                await InputMuseAsync(phoneId, i).ConfigureAwait(false);
+                return;
+            }
             if (Listed(i.SessionId))
             {
                 await InputPaperclipAsync(phoneId, i).ConfigureAwait(false);
@@ -709,6 +838,66 @@ namespace Orbweaver
             }
         }
 
+        // CB-521 (frames-v21 input). The text goes through the shared Muse send rule under the desk's one send
+        // gate, asked now. `ok typed` when Muse took it; `send_failed` with the desk's own sentence when nothing
+        // was sent (switch off, not connected, baseline unread, refused, too long, another send still waiting);
+        // `send_unconfirmed` with the unconfirmed sentence when the write may have landed. A task row is
+        // untypeable. Each input ref is remembered for 10 minutes and a repeat is answered with the reply already
+        // given, so a resend by the phone or the relay never sends twice.
+        internal static readonly TimeSpan MuseInputMemory = TimeSpan.FromMinutes(10);
+        private readonly Dictionary<(string Phone, string Ref), (DateTimeOffset Until, bool Ok, string Code, string? Why)> _museInputs = new();
+
+        private async Task InputMuseAsync(string phoneId, InputRequest i)
+        {
+            var now = _seams.Now();
+            (DateTimeOffset Until, bool Ok, string Code, string? Why) given;
+            lock (_gate)
+            {
+                foreach (var stale in _museInputs.Where(e => e.Value.Until <= now).Select(e => e.Key).ToList()) _museInputs.Remove(stale);
+                if (!_museInputs.TryGetValue((phoneId, i.Ref), out given)) given = default;
+            }
+            if (given.Code is not null)
+            {
+                if (given.Ok) Ok(phoneId, i.Ref, given.Code, i.SessionId);
+                else Err(phoneId, i.Ref, given.Code, i.SessionId, given.Why);
+                return;
+            }
+            // Refused before anything is asked of Muse, and not remembered: nothing was sent and a repeat is the
+            // same refusal.
+            if (_seams.Muse is not { Available: true } host || host.Acquire(i.SessionId) is not { } thread)
+            {
+                Err(phoneId, i.Ref, RelayReplies.Untypeable, i.SessionId);
+                return;
+            }
+            MuseRelayWatcher? watching;
+            lock (_gate) _museWatches.TryGetValue((phoneId, i.SessionId), out watching);
+            try
+            {
+                if (thread.IsTask)
+                {
+                    Err(phoneId, i.Ref, RelayReplies.Untypeable, i.SessionId);
+                    return;
+                }
+                var r = await thread.SendAsync(i.Text).ConfigureAwait(false);
+                var (ok, code, why) = r.Outcome switch
+                {
+                    MuseSend.Kind.Sent => (true, RelayReplies.Typed, (string?)null),
+                    MuseSend.Kind.Unconfirmed => (false, RelayReplies.SendUnconfirmed, MuseSend.UnconfirmedNote),
+                    _ => (false, RelayReplies.SendFailed, Clip(r.Note ?? MuseSend.NotConnectedNote)),
+                };
+                // A reply is remembered once the message is out of our hands. A refusal that was only "still
+                // sending the last one" is not, since that one is about the moment, not the message.
+                if (r.Note != MuseRemoteThread.StillSendingNote)
+                    lock (_gate) _museInputs[(phoneId, i.Ref)] = (now + MuseInputMemory, ok, code, why);
+                if (ok) Ok(phoneId, i.Ref, code, i.SessionId);
+                else Err(phoneId, i.Ref, code, i.SessionId, why);
+            }
+            finally
+            {
+                thread.Release();   // the share taken for this send; a watch holds its own
+            }
+        }
+
         // send_failed's `why` is at most 140 characters; a long agent name in "Reconnect to Paperclip to message
         // <name>." is what could pass it. Cut on a scalar boundary, with the ellipsis the other cuts use.
         internal static string Clip(string? why)
@@ -725,9 +914,15 @@ namespace Orbweaver
         // A hash this desktop does not hold is refused at once; one it does is
         // queued behind any picture already going to this phone, and the first
         // request to find the phone idle carries the queue.
-        private async Task ImageAsync(string phoneId, PersonaImageRequest r)
+        private static string HashOf(RelayRequest r) => r is ChatImageRequest c ? c.Hash : ((PersonaImageRequest)r).Hash;
+
+        private bool Offered(RelayRequest r) => r is ChatImageRequest c
+            ? _seams.ChatImages?.Invoke(c.Hash) is not null
+            : _seams.Images(HashOf(r)) is not null;
+
+        private async Task ImageAsync(string phoneId, RelayRequest r)
         {
-            if (_seams.Images(r.Hash) is null)
+            if (!Offered(r))
             {
                 UnknownImage(phoneId, r);
                 return;
@@ -739,10 +934,10 @@ namespace Orbweaver
                     queue.Enqueue(r);
                     return;
                 }
-                _imageQueues[phoneId] = new Queue<PersonaImageRequest>();
+                _imageQueues[phoneId] = new Queue<RelayRequest>();
             }
 
-            for (PersonaImageRequest? next = r; next is not null;)
+            for (RelayRequest? next = r; next is not null;)
             {
                 await SendImageAsync(phoneId, next).ConfigureAwait(false);
                 lock (_gate)
@@ -757,9 +952,9 @@ namespace Orbweaver
             }
         }
 
-        private void UnknownImage(string phoneId, PersonaImageRequest r)
+        private void UnknownImage(string phoneId, RelayRequest r)
         {
-            _seams.Log($"unknown_image {PersonaFrames.Short(r.Hash)}");
+            _seams.Log($"unknown_image {PersonaFrames.Short(HashOf(r))}");
             _send.Reply(phoneId, null, RelayReplies.Err(r.Ref, RelayReplies.UnknownImage));
         }
 
@@ -767,30 +962,44 @@ namespace Orbweaver
         // queued request can outlive the bundle's place in the bounded store.
         // Stops when the phone went offline (its generation moved) or the link
         // produced nothing for a window.
-        private async Task SendImageAsync(string phoneId, PersonaImageRequest r)
+        private async Task SendImageAsync(string phoneId, RelayRequest r)
         {
-            if (_seams.Images(r.Hash) is not { } bundle)
+            var hash = HashOf(r);
+            var chat = r is ChatImageRequest;
+            IReadOnlyList<(string Json, int From, int Count)> windows;
+            int frames;
+            if (chat)
             {
-                UnknownImage(phoneId, r);
-                return;
+                if (_seams.ChatImages?.Invoke(hash) is not { } picture) { UnknownImage(phoneId, r); return; }
+                var js = MusePictureFrames.Windows(hash, picture.Mime, picture.Bytes);
+                windows = js.Select((j, i) => (j, i, 1)).ToList();
+                frames = js.Count;
             }
+            else
+            {
+                if (_seams.Images(hash) is not { } bundle) { UnknownImage(phoneId, r); return; }
+                windows = bundle.Windows.Select(w => (w.Json, w.From, w.Count)).ToList();
+                frames = bundle.Frames.Count;
+            }
+            var kind = chat ? "chat_image" : "persona_image";
             int generation;
             lock (_gate) generation = _imageGeneration.GetValueOrDefault(phoneId);
-            foreach (var window in bundle.Windows)
+            foreach (var window in windows)
             {
                 if (window.From > 0) await _seams.Delay(ImageWindowEvery).ConfigureAwait(false);
                 lock (_gate)
                     if (_imageGeneration.GetValueOrDefault(phoneId) != generation)
                     {
-                        _seams.Log($"persona_image {PersonaFrames.Short(r.Hash)} abandoned at frame {window.From}: phone offline");
+                        _seams.Log($"{kind} {PersonaFrames.Short(hash)} abandoned at frame {window.From}: phone offline");
                         return;
                     }
-                if (!_send.ImageWindow(phoneId, r.Hash, window.Json))
+                var sent = chat ? _send.ChatImageWindow(phoneId, hash, window.Json) : _send.ImageWindow(phoneId, hash, window.Json);
+                if (!sent)
                 {
-                    _seams.Log($"persona_image {PersonaFrames.Short(r.Hash)} abandoned at frame {window.From}: not sent");
+                    _seams.Log($"{kind} {PersonaFrames.Short(hash)} abandoned at frame {window.From}: not sent");
                     return;
                 }
-                _seams.Log($"persona_image {PersonaFrames.Short(r.Hash)} frames {window.From}..{window.From + window.Count - 1}/{bundle.Frames.Count}");
+                _seams.Log($"{kind} {PersonaFrames.Short(hash)} frames {window.From}..{window.From + window.Count - 1}/{frames}");
             }
         }
 
@@ -802,6 +1011,10 @@ namespace Orbweaver
         {
             var f = r.Fields;
             var runner = Runner();
+            // CB-525: the shape of the request, never its folder or message: which CLI, the
+            // default account or a named one, a resume or not. "default vs named" is what the
+            // missing launch_failed reason needed.
+            _seams.Log($"launch {RelayLink.Safe(r.Ref)} {LogText.Shape(f)}");
             if (LaunchGate.Decide(r, phoneId, phoneIdPublic, _seams.Now(), _nonces, runner.Environment()) is { } refused)
             {
                 Err(phoneId, r.Ref, refused);
@@ -820,7 +1033,7 @@ namespace Orbweaver
             var outcome = await runner.RunAsync(f, LaunchRunner.TrustPolicy.Report).ConfigureAwait(false);
             if (outcome.SessionId is not { } sessionId)
             {
-                Err(phoneId, r.Ref, outcome.Code, why: outcome.Why);
+                Err(phoneId, r.Ref, outcome.Code, why: outcome.Why, logWhy: true);
                 return;
             }
             // launched, or CB-434's already_running and resume_started, each with the id.
@@ -841,7 +1054,7 @@ namespace Orbweaver
 
             var (typed, why) = await TypeFirstMessageAsync(sessionId, f.FirstMessage).ConfigureAwait(false);
             if (typed) Ok(phoneId, r.Ref, RelayReplies.Typed, sessionId);
-            else Err(phoneId, r.Ref, RelayReplies.NotAtPrompt, sessionId, why);
+            else Err(phoneId, r.Ref, RelayReplies.NotAtPrompt, sessionId, why, logWhy: true);
         }
 
         private LaunchRunner Runner() =>

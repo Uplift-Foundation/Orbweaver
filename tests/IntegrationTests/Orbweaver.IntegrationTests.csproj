@@ -47,5 +47,7 @@
     <Compile Include="..\UnitTests\OpenClawSlashFixtures.cs" Link="OpenClawSlashFixtures.cs" />
     <!-- CB-308: the real GitHub /releases/latest response, served back by UpdateDownloadTests. -->
     <Content Include="..\UnitTests\Fixtures\update\latest.json" Link="Fixtures\update\latest.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- CB-521: a 64x64, 12-frame, 1 s H.264 clip (ffmpeg testsrc, 2.9 KB), decoded by the real OS decoder. -->
+    <Content Include="..\UnitTests\Fixtures\video\tiny-h264.mp4" Link="VideoFixtures\tiny-h264.mp4" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
