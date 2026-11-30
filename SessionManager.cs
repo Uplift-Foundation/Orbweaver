@@ -2685,7 +2685,7 @@ namespace Orbweaver
                 // The apply runs on the UI thread, so a slow one is a frozen UI.
                 StartupTimeline.Default.Mark("apply begins");
                 Timed("apply", found.Count, () => { ScanAndUpdateCore(found, probes, now); return 0; });
-                StartupTimeline.Default.FirstApplyDone();
+                StartupTimeline.Default.ApplyDone();
             }
             finally
             {
@@ -3620,6 +3620,7 @@ namespace Orbweaver
                 var isNew = !_windows.TryGetValue(sessionId, out var window);
                 if (isNew)
                 {
+                    StartupTimeline.Default.Mark($"orb window creating (#{_windows.Count + 1})");
                     window = new OrbWindow(sessionId);
                     window.SizeRelayoutRequested += ReapplyOrbSizes;
                     _windows[sessionId] = window;
@@ -3655,7 +3656,7 @@ namespace Orbweaver
                 // After UpdateFrom, so the window is already showing something
                 // if the position turns out to be unusable. Before the reflow
                 // below, which steps over whatever this pins.
-                if (isNew) RestoreOrbPosition(window, status);
+                if (isNew) { RestoreOrbPosition(window, status); StartupTimeline.Default.Mark("orb positioned"); }
 
                 // After RestoreOrbPosition, which is what fills in
                 // window.PositionKey — the same key a pinned panel's saved

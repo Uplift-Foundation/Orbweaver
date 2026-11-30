@@ -93,7 +93,10 @@ namespace Orbweaver
         public async Task DiscoverAsync(CancellationToken ct)
         {
             var candidates = _candidates();
+            StartupTimeline.Default.Mark("paperclip probe begins");
             Found = await PaperclipDiscovery.FindAsync(candidates, u => _probeFor(u), ct).ConfigureAwait(false);
+
+            StartupTimeline.Default.Mark($"paperclip probe done ({Found.Count} found)");
 
             // A miss is the normal case for almost every user and is not a failure:
             // it is written only when something was found, or when the user has
