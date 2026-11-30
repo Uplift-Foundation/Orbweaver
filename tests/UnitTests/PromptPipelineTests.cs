@@ -1911,4 +1911,68 @@ public class PromptPipelineTests
             Assert.EndsWith("…", preview);
         }
     }
+
+    // ---- CB-508: a waiting session that gets no prompt says why in the log ---------
+
+    [Fact]
+    public async Task A_waiting_session_whose_pane_cannot_be_read_logs_why_once()
+    {
+        _pane.Screen = null;
+        await _p.OnScannedAsync(Snap());
+        await _p.OnScannedAsync(Snap());
+        Assert.Empty(_sent.Prompts);
+        Assert.Equal("no-prompt s1 no-screen pane=none", Assert.Single(_log, l => l.StartsWith("no-prompt")));
+    }
+
+    [Fact]
+    public async Task A_waiting_session_that_is_not_a_local_cli_logs_why()
+    {
+        await _p.OnScannedAsync([("s1", Status(source: SessionSource.Paperclip))]);
+        Assert.Empty(_sent.Prompts);
+        Assert.Equal("no-prompt s1 not-local-cli", Assert.Single(_log, l => l.StartsWith("no-prompt")));
+    }
+
+    [Fact]
+    public async Task A_waiting_session_with_no_dialog_on_screen_logs_the_transcript_reason()
+    {
+        _pane.Screen = Cleared;
+        await _p.OnScannedAsync(Snap());
+        Assert.Empty(_sent.Prompts);
+        Assert.Equal("no-prompt s1 no-dialog no-transcript-path", Assert.Single(_log, l => l.StartsWith("no-prompt")));
+    }
+
+    [Fact]
+    public async Task A_form_with_text_typed_in_its_free_text_field_logs_why_it_was_not_offered()
+    {
+        _pane.Screen = PaneFixtures.TeamLeadNarrowFreeTextTyped;
+        await _p.OnScannedAsync(Snap());
+        Assert.Empty(_sent.Prompts);
+        Assert.Equal("no-prompt s1 editing-free-text", Assert.Single(_log, l => l.StartsWith("no-prompt")));
+    }
+
+    [Fact]
+    public async Task A_scan_that_finds_another_still_running_logs_scan_busy_once()
+    {
+        _pane.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = _p.OnScannedAsync(Snap());
+        await _p.OnScannedAsync(Snap());
+        await _p.OnScannedAsync(Snap());
+        _pane.Hold.SetResult();
+        await first;
+        Assert.Equal("no-prompt - scan-busy", Assert.Single(_log, l => l.StartsWith("no-prompt")));
+    }
+
+    [Fact]
+    public async Task A_reason_is_logged_again_after_the_session_minted_a_prompt()
+    {
+        _pane.Screen = null;
+        await _p.OnScannedAsync(Snap());
+        _pane.Screen = PaneFixtures.MacColourQuestion;
+        await _p.OnScannedAsync(Snap());
+        Assert.Single(_sent.Prompts);
+        _pane.Screen = null;
+        await _p.OnScannedAsync(Snap("idle"));
+        await _p.OnScannedAsync(Snap());
+        Assert.Equal(2, _log.Count(l => l.StartsWith("no-prompt")));
+    }
 }
