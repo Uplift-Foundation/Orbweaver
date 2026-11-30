@@ -1886,4 +1886,18 @@ public class PromptPipelineTests
         }
         finally { File.Delete(path); }
     }
+
+    // The real ExitPlanMode row (Captures/cb429): pending, the phone's preview carries the plan;
+    // answered, it does not.
+    [Theory]
+    [InlineData("plan-pending.jsonl", true)]
+    [InlineData("plan-answered.jsonl", false)]
+    public async Task A_plan_approval_prompt_over_a_real_ExitPlanMode_row_carries_the_plan_only_while_pending(string file, bool carriesPlan)
+    {
+        _pane.Screen = PlanPane;
+        await _p.OnScannedAsync([("s1", new SessionStatus { State = "waiting", Source = SessionSource.ClaudeCode, Title = "orbweaver", TranscriptPath = Cb429Captures.PathOf(file) })]);
+        var preview = JsonDocument.Parse(Assert.Single(_sent.Prompts).Prompt).RootElement.GetProperty("preview").GetString()!;
+        Assert.Contains("Would you like to proceed?", preview);
+        Assert.Equal(carriesPlan, preview.Contains(Cb429Captures.Plan()));
+    }
 }

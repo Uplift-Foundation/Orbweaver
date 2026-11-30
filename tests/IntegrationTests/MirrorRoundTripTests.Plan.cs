@@ -5,9 +5,9 @@ namespace Orbweaver.Tests;
 
 // CB-429: a plan-approval dialog on the far machine reaches the peer's chat session with
 // the plan the far transcript's pending ExitPlanMode carries: the host's mirror server and
-// the peer's RemoteControlChatSession in one process. The pane and the row are written to
-// the shape the phone path's tests use; the captured pair from a real session replaces them
-// (draft PR says what is to be captured).
+// the peer's RemoteControlChatSession in one process. The transcript rows are a real
+// ExitPlanMode row (Captures/cb429, see Cb429Captures); the pane is still written to the
+// shape the phone path's tests use, as no live dialog could be captured.
 public partial class MirrorRoundTripTests
 {
     private const string PlanApprovalPane =
@@ -36,6 +36,29 @@ public partial class MirrorRoundTripTests
         session.ApplyReply(new RemoteControlChatSession.PromptReply(
             RemoteControlChatSession.PromptReplyKind.Prompt, AskFormView.FromWire(wire), wire.Fingerprint));
         return session;
+    }
+
+    // The real row, cut at the point the approval was pending: the peer gets its plan.
+    [Fact]
+    public async Task APeerSessionCarriesThePlanOfARealPendingExitPlanModeRow()
+    {
+        var session = await PlanPanelOver(PlanApprovalPane, Cb429Captures.Rows("plan-pending.jsonl"));
+
+        Assert.True(session.Prompt!.PlanApproval);
+        Assert.Equal(Cb429Captures.Plan(), session.Prompt.Plan);
+        Assert.StartsWith("# CB-409", session.Prompt.Plan);
+        Assert.Null(session.Prompt.PlanNote);
+    }
+
+    // Negative control: the same row followed by its tool_result is an answered approval,
+    // so a dialog is no longer waiting on it and there is no plan to show.
+    [Fact]
+    public async Task ARealExitPlanModeRowThatWasAnsweredGivesNoPlan()
+    {
+        var session = await PlanPanelOver(PlanApprovalPane, Cb429Captures.Rows("plan-answered.jsonl"));
+
+        Assert.Null(session.Prompt!.Plan);
+        Assert.StartsWith("Plan not available here; read it on ", session.Prompt.PlanNote);
     }
 
     [Fact]
