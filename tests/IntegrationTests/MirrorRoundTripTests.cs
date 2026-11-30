@@ -2100,6 +2100,22 @@ public partial class MirrorRoundTripTests : IDisposable
         Assert.Contains(log, l => l.Contains("-> ok") && l.EndsWith("call=yes"));
     }
 
+    // Negative control for the test above: the same session, status and transcript row, but the
+    // pane is the capture with its dialog rows removed, so the peer is answered no-prompt.
+    [Fact]
+    public async Task ASingleSelectSessionWithNoDialogOnScreenIsAnsweredNoPrompt()
+    {
+        var lines = Cb373Captures.Screen("askform-single-100x40").Split('\n');
+        var at = Array.FindIndex(lines, l => l.Contains("\u2610 Database"));
+        Assert.True(at > 0);
+        var harness = new Harness(_dir) { Screen = string.Join('\n', lines.Take(at - 1)) };
+        harness.AddSession("ask", Cb373Captures.PathOf("askform-single-pending.jsonl"), s => s.State = "waiting");
+        await harness.HandshakeAsync("ask");
+
+        Assert.Equal(new RemoteMirrorClient.PromptOutcome(null, MirrorProtocol.ErrNoPrompt),
+            await harness.Client.FetchPromptAsync("ask"));
+    }
+
     // CB-407: the prompt log line says whether a transcript call was found, and when not which
     // condition failed, as a fixed word and never any content, on the ok line and the err line.
     [Theory]
