@@ -751,9 +751,10 @@ python3 host/deploy.py --dry-run   # fetches, prints git log + diffstat of host/
 python3 host/deploy.py             # does it
 ```
 
-In order, stopping at the first failure: fetch `origin/develop`; wait (up to
-`--wait-seconds`, default 600) until no warden, medic or pool_usage tick is
-running; check develop out detached; install every shim in
+In order, stopping at the first failure: fetch `origin/develop`; take the
+exclusive `~/.config/orbweaver-bugfix/deploy.lock` (up to `--wait-seconds`,
+default 600) and wait for any tick that predates the lock to finish; check
+develop out detached; install every shim in
 `paperclip/bugfix-org/host/shims/` into `~/.paperclip/tools/bin/` (`dotnet`
 under `heavy-dotnet.lock`) and `cmp` each; run `host/check_host.py`; write the
 sha to `~/.config/orbweaver-bugfix/deployed-sha` and log `DEPLOYED <sha>` to
@@ -770,6 +771,12 @@ behind develop"). When a deploy catches up, the warden approves that approval
 itself, with a note; it never touches the medic's. A failure in this check is
 one `deploy check failed` log line and the tick goes on.
 
-If `launchd` starts a tick between the wait and the checkout, it reads a
-half-moved tree for a few seconds; the wait narrows that window, it does not
-close it. Deploy between ticks, not during an incident.
+**Ticks and the deploy never overlap (`host/ticklock.py`).** Each warden,
+medic and pool_usage tick holds a shared, non-blocking `flock` on `deploy.lock`
+for its whole run and skips its cycle when it cannot get it; the deploy holds
+the lock exclusively from before the checkout until after `check_host.py`, and
+releases it on every path, failures included. So a tick already running holds the
+deploy off, and a tick launchd starts mid-deploy skips (one log or stdout line)
+instead of reading a half-moved tree. Locks die with their process, so a crash
+cannot wedge it. Only the first deploy after this lands also needs the old
+`ps` wait, for ticks that predate the lock; it stays as a belt.

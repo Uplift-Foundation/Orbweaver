@@ -2776,6 +2776,16 @@ def write_token(d, filename, token):
 def run_once(config_path):
     cfg = json.load(open(config_path))
     d = cfg.get("dir", DEFAULT_DIR)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ticklock
+    with ticklock.tick(d) as free:
+        if not free:
+            print("a deploy holds deploy.lock; this tick skipped", flush=True)
+            return 0
+        return _run_once(cfg, d)
+
+
+def _run_once(cfg, d):
     state_path = os.path.join(d, "state.json")
     try:
         state = json.load(open(state_path))
@@ -2788,7 +2798,6 @@ def run_once(config_path):
         logf.flush()
 
     ghs = {r["key"]: GhCli(r["repo"], r["base"]) for r in repos_from(cfg)}
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import deploy
     w = Warden(cfg, ghs, AppMinter(d, api=cfg.get("github_api", "https://api.github.com")),
                PaperclipHttp(cfg["paperclip_login"], cfg["company_id"]),

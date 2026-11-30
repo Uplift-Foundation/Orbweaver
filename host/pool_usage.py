@@ -36,6 +36,7 @@ import sys
 import tempfile
 
 DEFAULT_CONFIG = "~/.config/orbweaver-bugfix/pool-accounts.json"
+DEFAULT_STATE_DIR = "~/.config/orbweaver-bugfix"  # where deploy.lock lives (CB-499)
 CONTROL_REQUEST = '{"type":"control_request","request_id":"cb-usage","request":{"subtype":"get_usage"}}\n'
 TIMEOUT = 25
 # The CLI's named windows. The two account-wide ones bind every model; the
@@ -154,7 +155,13 @@ def main(argv=None):
     a = ap.parse_args(argv)
     with open(os.path.expanduser(a.config)) as f:
         cfg = json.load(f)
-    doc = publish(cfg)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ticklock
+    with ticklock.tick(os.path.expanduser(cfg.get("dir") or DEFAULT_STATE_DIR)) as free:
+        if not free:
+            print("a deploy holds deploy.lock; this run skipped", flush=True)
+            return 0
+        doc = publish(cfg)
     print(f"{doc['writtenAt']} {summary(doc)}", flush=True)
     return 0
 

@@ -39,11 +39,12 @@ class FakeSeams:
     """Records every call. `ps_busy` is how many ps reads still show a tick."""
 
     def __init__(self, repo, tools_bin, deployed=SHA_A, target=SHA_B, ps_busy=0, run_rc=None, copy=True,
-                 check_rc=0, git_error=None):
+                 check_rc=0, git_error=None, lock_busy=0):
         self.repo, self.tools_bin = repo, tools_bin
         self.deployed, self.target, self.ps_busy = deployed, target, ps_busy
         self.run_rc, self.copy, self.check_rc, self.git_error = run_rc or {}, copy, check_rc, git_error
         self.calls, self.clock, self.sleeps = [], 1_000.0, []
+        self.lock_busy, self.locks, self.unlocks = lock_busy, [], []
 
     def git(self, *args):
         self.calls.append(("git",) + args)
@@ -67,6 +68,16 @@ class FakeSeams:
             os.makedirs(os.path.dirname(cmd[-1]), exist_ok=True)
             shutil.copyfile(cmd[-2], cmd[-1])
         return rc, "boom" if rc else ""
+
+    def try_lock(self, d):
+        self.locks.append(d)
+        if self.lock_busy > 0:
+            self.lock_busy -= 1
+            return None
+        return object()
+
+    def unlock(self, f):
+        self.unlocks.append(f)
 
     def ps(self):
         self.calls.append(("ps",))
@@ -229,6 +240,49 @@ class WaitTests(Base):
         self.assertFalse(os.path.exists(os.path.join(self.env.state, deploy.DEPLOYED_FILE)))
 
 
+class LockTests(Base):
+    def test_lock_is_held_across_checkout_and_released_on_success(self):
+        s = self.seams()
+        self.assertEqual(self.env.deployer(s).run(), 0)
+        self.assertEqual(s.locks, [self.env.state])
+        self.assertEqual(len(s.unlocks), 1)
+
+    def test_waits_for_a_running_tick_to_release_the_lock(self):
+        s = self.seams(lock_busy=2)
+        self.assertEqual(self.env.deployer(s).run(), 0)
+        self.assertEqual(s.sleeps, [5, 5])
+        self.assertEqual(len(s.locks), 3)
+        self.assertIn("waiting for a running tick to release deploy.lock", self.env.text())
+
+    def test_a_lock_that_never_frees_fails_with_nothing_changed_and_nothing_to_release(self):
+        s = self.seams(lock_busy=10_000)
+        self.assertEqual(self.env.deployer(s, wait_seconds=20).run(), 1)
+        self.assertIn("a tick still holds deploy.lock after 20s, nothing changed", self.env.text())
+        self.assertNotIn("git:checkout", self.kinds(s))
+        self.assertEqual(s.unlocks, [])
+
+    def test_the_lock_is_released_when_a_later_step_fails(self):
+        for kw in ({"check_rc": 1}, {"run_rc": {"gh": 1}}, {"ps_busy": 10_000}):
+            s = self.seams(**kw)
+            self.assertEqual(self.env.deployer(s, wait_seconds=10).run(), 1, kw)
+            self.assertEqual(len(s.unlocks), 1, kw)
+
+    def test_dry_run_takes_no_lock(self):
+        s = self.seams()
+        self.env.deployer(s).run(dry_run=True)
+        self.assertEqual((s.locks, s.unlocks), ([], []))
+        self.assertIn("deploy.lock", self.env.text())
+
+    def test_the_lock_is_taken_before_the_checkout(self):
+        s = self.seams()
+        order = []
+        real_lock, real_git = s.try_lock, s.git
+        s.try_lock = lambda d: (order.append("lock"), real_lock(d))[1]
+        s.git = lambda *a: (order.append(a[0]), real_git(*a))[1]
+        self.env.deployer(s).run()
+        self.assertLess(order.index("lock"), order.index("checkout"))
+
+
 # ---------------------------------------------------------------- the install
 
 class InstallTests(Base):
@@ -380,6 +434,105 @@ class RealSeamTests(unittest.TestCase):
         self.assertGreater(self.s.now(), 0)
         self.assertEqual(self.s.pid(), os.getpid())
         self.s.sleep(0)
+
+
+@unittest.skipIf(deploy.ticklock.fcntl is None, "flock is POSIX only")
+class TickLockTests(Base):
+    def test_ticks_share_the_lock_and_a_deploy_cannot_take_it_while_one_runs(self):
+        d = self.env.state
+        with deploy.ticklock.tick(d) as a, deploy.ticklock.tick(d) as b:
+            self.assertTrue(a and b)
+            self.assertIsNone(deploy.ticklock.try_lock(d, exclusive=True))
+        got = deploy.ticklock.try_lock(d, exclusive=True)
+        self.assertIsNotNone(got)
+        deploy.ticklock.release(got)
+
+    def test_a_tick_that_starts_during_a_deploy_is_told_to_skip(self):
+        d = self.env.state
+        held = deploy.ticklock.try_lock(d, exclusive=True)
+        with deploy.ticklock.tick(d) as free:
+            self.assertFalse(free)
+        deploy.ticklock.release(held)
+        with deploy.ticklock.tick(d) as free:
+            self.assertTrue(free, "the lock is free again once the deploy lets go")
+
+    def test_real_seams_take_the_exclusive_lock(self):
+        s = deploy.Seams(self.env.repo)
+        f = s.try_lock(self.env.state)
+        self.assertIsNone(s.try_lock(self.env.state))
+        s.unlock(f)
+        f = s.try_lock(self.env.state)
+        self.assertIsNotNone(f)
+        s.unlock(f)
+
+    def _hold(self):
+        held = deploy.ticklock.try_lock(self.env.state, exclusive=True)
+        self.addCleanup(deploy.ticklock.release, held)
+
+    def test_warden_run_once_skips_while_a_deploy_holds_the_lock_and_runs_without_it(self):
+        d = self.env.state
+        os.makedirs(d)
+        cfg = os.path.join(d, "warden.json")
+        with open(cfg, "w") as f:
+            json.dump({"company_id": "co1", "paperclip_login": "x", "spool": d, "dir": d}, f)
+        calls = []
+        real = warden._run_once
+        warden._run_once = lambda c, dd: (calls.append(dd), 0)[1]
+        try:
+            held = deploy.ticklock.try_lock(d, exclusive=True)
+            self.assertEqual(warden.run_once(cfg), 0)
+            self.assertEqual(calls, [], "skipped: the tick body never ran")
+            deploy.ticklock.release(held)
+            self.assertEqual(warden.run_once(cfg), 0)
+            self.assertEqual(calls, [d], "control: with the lock free the tick runs")
+        finally:
+            warden._run_once = real
+
+    def test_pool_usage_main_skips_under_the_lock_and_publishes_without_it(self):
+        pool = load("pool_usage_lock", "host/pool_usage.py")
+        d = self.env.state
+        cfg = os.path.join(self.env.tmp, "pool.json")
+        with open(cfg, "w") as f:
+            json.dump({"dir": d}, f)
+        seen = []
+        pool.publish = lambda c: (seen.append(1), {"writtenAt": 1, "accounts": {}})[1]
+        held = deploy.ticklock.try_lock(d, exclusive=True)
+        self.assertEqual(pool.main(["run-once", "--config", cfg]), 0)
+        self.assertEqual(seen, [])
+        deploy.ticklock.release(held)
+        self.assertEqual(pool.main(["run-once", "--config", cfg]), 0)
+        self.assertEqual(seen, [1], "control: runs when the lock is free")
+
+    def test_pool_usage_default_dir_is_the_wardens(self):
+        pool = load("pool_usage_dir", "host/pool_usage.py")
+        self.assertEqual(os.path.expanduser(pool.DEFAULT_STATE_DIR), warden.DEFAULT_DIR)
+
+    def test_medic_main_skips_under_the_lock_and_checks_without_it(self):
+        medic = load("medic_lock", "host/medic.py")
+        logs, checked = [], []
+
+        class M:
+            dir = self.env.state
+
+            def log(self, msg):
+                logs.append(msg)
+
+            def check(self):
+                checked.append(1)
+                return 0
+
+        class L:
+            def close(self):
+                pass
+
+        medic.build = lambda path: (M(), L())
+        held = deploy.ticklock.try_lock(self.env.state, exclusive=True)
+        self.assertEqual(medic.main(["check", "--config", "x"]), 0)
+        self.assertEqual(checked, [])
+        self.assertIn("a deploy holds deploy.lock; this cycle skipped", logs)
+        deploy.ticklock.release(held)
+        self.assertEqual(medic.main(["check", "--config", "x"]), 0)
+        self.assertEqual(checked, [1], "control: checks when the lock is free")
 
 
 class MainTests(Base):

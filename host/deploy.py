@@ -12,8 +12,11 @@ there is something to run it for (DeployWatch below).
 What it does, in order, stopping at the first failure:
   1. fetch origin develop; print `git log` and a diffstat of host/ and the
      shims folder since the deployed sha (HEAD of this checkout);
-  2. wait, bounded, until no warden / medic / pool_usage tick is running, so
-     the checkout does not move under one;
+  2. take the exclusive deploy.lock (host/ticklock.py; every tick holds it
+     shared while it runs and skips its cycle when it cannot), then wait,
+     bounded, for any tick that predates the lock to finish, so no tick ever
+     reads a half-moved checkout; the lock is held until the end, and
+     released on every path;
   3. check develop out, detached;
   4. install every shim the bug-fix org README lists (dotnet under the heavy
      lock) and cmp each against the repo's copy;
@@ -35,7 +38,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import check_host  # noqa: E402  (its SHIMS list is the one source of what gets installed)
+import check_host  # noqa: E402
+import ticklock  # noqa: E402  (its SHIMS list is the one source of what gets installed)
 
 REPO_DIR = os.path.dirname(HERE)
 DEFAULT_DIR = os.path.expanduser("~/.config/orbweaver-bugfix")
@@ -123,6 +127,12 @@ class Seams:
         return subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True,
                               check=True, timeout=30).stdout
 
+    def try_lock(self, d):
+        return ticklock.try_lock(d, exclusive=True)
+
+    def unlock(self, f):
+        ticklock.release(f)
+
     def sleep(self, s):
         time.sleep(s)
 
@@ -151,6 +161,18 @@ class Deployer:
         stat = self.s.git("diff", "--stat", deployed, target, "--", *self.paths()).strip()
         self.out(log or "(no commits touch host/ or the shims since the deployed sha)")
         self.out(stat or "(no diff)")
+
+    def acquire_lock(self):
+        """The exclusive deploy.lock, polled until wait_seconds. Raises DeployError at the limit."""
+        end = self.s.now() + self.wait_seconds
+        while True:
+            f = self.s.try_lock(self.state_dir)
+            if f is not None:
+                return f
+            if self.s.now() >= end:
+                raise DeployError(f"a tick still holds deploy.lock after {self.wait_seconds}s, nothing changed")
+            self.out("waiting for a running tick to release deploy.lock")
+            self.s.sleep(self.poll)
 
     def wait_idle(self):
         """Wait for every tick to finish, up to wait_seconds. Raises DeployError at the limit."""
@@ -184,8 +206,9 @@ class Deployer:
             f.write(f"{stamp} DEPLOYED {sha}\n")
 
     def plan(self, deployed, target):
-        steps = ["wait until no warden/medic/pool_usage tick is running "
-                 f"(up to {self.wait_seconds}s)",
+        steps = [f"take the exclusive {self.state_dir}/deploy.lock (running ticks hold it; new ones skip), "
+                 f"up to {self.wait_seconds}s",
+                 "wait for any tick that predates the lock to finish",
                  f"git checkout --detach {target[:9]}"]
         steps += [" ".join(s["cmd"]) for s in install_plan(self.s.repo, self.tools_bin, self.lock)]
         steps += ["python3 host/check_host.py", f"record {target[:9]} in {self.state_dir}/{DEPLOYED_FILE} and log DEPLOYED"]
@@ -193,6 +216,7 @@ class Deployer:
 
     def run(self, dry_run=False):
         """0 deployed (or planned), 1 a step failed."""
+        lock = None
         try:
             self.s.git("fetch", "-q", "origin", "develop")
             target = self.s.git("rev-parse", "origin/develop").strip()
@@ -203,6 +227,7 @@ class Deployer:
                 for i, step in enumerate(self.plan(deployed, target), 1):
                     self.out(f"  {i}. {step}")
                 return 0
+            lock = self.acquire_lock()
             self.wait_idle()
             self.s.git("checkout", "-q", "--detach", target)
             self.install_shims(self.s.repo)
@@ -220,6 +245,9 @@ class Deployer:
             self.out(f"DEPLOY FAILED: {type(e).__name__}: {str(e)[:300]}")
             self.out("The deployed sha was NOT recorded. Fix the above and run host/deploy.py again.")
             return 1
+        finally:
+            if lock is not None:
+                self.s.unlock(lock)
 
 
 # ------------------------------------------------------- the warden's side
