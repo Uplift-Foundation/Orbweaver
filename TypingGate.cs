@@ -70,7 +70,7 @@ namespace Orbweaver
             TeammateViewOpen + (string.IsNullOrEmpty(teammate) ? "a teammate" : teammate) + TeammateViewClose;
 
         internal const string TeammateViewWayBack =
-            "In the terminal, press ↓ until main is selected in the footer, then Enter";
+            "In the terminal, press ↑ or ↓ until main is selected in the footer, then Enter";
 
         internal static string DialogWhy(string title) => "it is showing a dialog: " + title;
 

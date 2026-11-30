@@ -74,7 +74,7 @@ public class TeammateViewRefusalTests
 
         Assert.Equal(
             "Not sent: this terminal is showing teammate sleep-one's view, not the lead. "
-            + "In the terminal, press ↓ until main is selected in the footer, then Enter, then send again. "
+            + "In the terminal, press ↑ or ↓ until main is selected in the footer, then Enter, then send again. "
             + "Your message is still in the box.", note);
     }
 
@@ -86,7 +86,7 @@ public class TeammateViewRefusalTests
 
         Assert.Equal(
             "mini's terminal is showing teammate sleep-one's view, not the lead. "
-            + "In the terminal, press ↓ until main is selected in the footer, then Enter there, then send again. Nothing was typed.",
+            + "In the terminal, press ↑ or ↓ until main is selected in the footer, then Enter there, then send again. Nothing was typed.",
             said);
     }
 

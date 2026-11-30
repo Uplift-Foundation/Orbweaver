@@ -1605,7 +1605,7 @@ public class LocalCliChatSessionTests : IDisposable
 
         var note = Assert.Single(session.History).Text;
         Assert.Contains("showing teammate sleep-one's view", note, StringComparison.Ordinal);
-        Assert.Contains("press ↓ until main is selected in the footer, then Enter", note, StringComparison.Ordinal);
+        Assert.Contains("press ↑ or ↓ until main is selected in the footer, then Enter", note, StringComparison.Ordinal);
         Assert.DoesNotContain("isn't at its prompt", note, StringComparison.Ordinal);
     }
 
