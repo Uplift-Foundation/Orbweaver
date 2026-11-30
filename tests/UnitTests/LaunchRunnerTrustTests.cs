@@ -651,7 +651,7 @@ public class LaunchRunnerTrustTests
         Assert.Equal("Couldn't select Yes on that machine.", outcome.Why);
 
         var moved = Pane(ImportsNo);
-        moved.Screen = n => n <= 1 ? ImportsNo : Idle;
+        moved.Screen = n => n == 0 ? ImportsNo : Idle;
         var changed = await moved.Runner().AnswerTrustAsync(F(), HeldImports(), yes: false);
         Assert.Equal("The imports question changed before it could be answered.", changed.Why);
     }
