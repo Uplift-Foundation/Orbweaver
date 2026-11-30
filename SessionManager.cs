@@ -111,6 +111,10 @@ namespace Orbweaver
         [JsonIgnore]
         public string PaperclipAgentUrl { get; set; } = "";
 
+        // CB-524: the machine Paperclip runs on, as PaperclipHost names it; null when unknown.
+        [JsonIgnore]
+        public string? PaperclipHost { get; set; }
+
         [JsonIgnore]
         internal IReadOnlyList<PaperclipNeed> Needs { get; set; } = Array.Empty<PaperclipNeed>();
 
@@ -1094,7 +1098,7 @@ namespace Orbweaver
 
         private IReadOnlyList<ScanEntry> PaperclipRows(out DateTime? changeSeen) => _paperclipScan.Entries(
             PaperclipSnapshotForScan(out changeSeen), PaperclipSessions.Link, PaperclipSessions.StatusText,
-            OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered);
+            OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered, PaperclipHost.Current());
 
         // UI thread. False when the set of Paperclip orbs differs from what is on
         // screen, which the full pass handles. Writes the same one line per state
@@ -1924,11 +1928,11 @@ namespace Orbweaver
         private static readonly PaperclipScan HeadlessPaperclipScan = new();
 
         internal static List<(string SessionId, SessionStatus Status)> HeadlessPaperclipRows(
-            List<(string SessionId, SessionStatus Status)> kept, DateTime now)
+            List<(string SessionId, SessionStatus Status)> kept, DateTime now, string? host = null)
         {
             foreach (var e in HeadlessPaperclipScan.Entries(
                          PaperclipSessions.Snapshot(), PaperclipSessions.Link, PaperclipSessions.StatusText,
-                         OrbweaverSettings.PaperclipSleeping, now, PaperclipSessions.Remembered))
+                         OrbweaverSettings.PaperclipSleeping, now, PaperclipSessions.Remembered, host ?? PaperclipHost.Current()))
                 kept.Add((e.SessionId, e.Status));
             return kept;
         }
@@ -3162,7 +3166,7 @@ namespace Orbweaver
             var paperclipSnapshot = PaperclipSnapshotForScan(out var paperclipChangeSeen);
             found.AddRange(_paperclipScan.Entries(
                 paperclipSnapshot, PaperclipSessions.Link, PaperclipSessions.StatusText,
-                OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered));
+                OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered, PaperclipHost.Current()));
 
             // Muse (CB-521): the main chat, side chats and scheduled tasks, from the
             // poll loop's snapshot. The loop publishes an empty one while museEnabled is
