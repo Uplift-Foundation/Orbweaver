@@ -2807,7 +2807,7 @@ public partial class MirrorRoundTripTests : IDisposable
     {
         var (session, _) = await SlashPanel(PaneFixtures.MacPromptAfterEsc);
 
-        await Task.Delay(RemoteControlChatSession.SlashWatchReads * 20 + 200);
+        await Task.Delay(400);
         Assert.Null(session.Prompt);
         session.PanelClosed();
     }
