@@ -39,7 +39,11 @@ public class HostWatchdogTests
     [Fact]
     public void AHungHostIsKilledAndNamesItsTest()
     {
-        var (exit, output, took) = RunNested("WatchdogSelfTestHang", hang: true, stallSeconds: 4, timeoutSeconds: 120);
+        var (exit, _, took, output) = RunNested("WatchdogSelfTestHang", hang: true, stallSeconds: 4, timeoutSeconds: 120);
+
+        // `output` is the report the host wrote to a file before it was killed,
+        // not what vstest relayed of its stderr: that stream is cut off when the
+        // host dies, and the listing is its last line (CB-382).
 
         Assert.NotEqual(0, exit);
         Assert.Contains("[host-watchdog] HUNG", output);
@@ -91,14 +95,14 @@ public class HostWatchdogTests
     [Fact]
     public void ANormalRunPrintsNothingFromTheWatchdog()
     {
-        var (exit, output, _) = RunNested("TestBootstrapTests", hang: false, stallSeconds: 4, timeoutSeconds: 120);
+        var (exit, output, _, _) = RunNested("TestBootstrapTests", hang: false, stallSeconds: 4, timeoutSeconds: 120);
 
         Assert.Equal(0, exit);
         Assert.DoesNotContain("host-watchdog", output);
         Assert.Contains("Passed!", output);
     }
 
-    static (int Exit, string Output, TimeSpan Took) RunNested(string filter, bool hang, int stallSeconds, int timeoutSeconds)
+    static (int Exit, string Output, TimeSpan Took, string Report) RunNested(string filter, bool hang, int stallSeconds, int timeoutSeconds)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         // .../tests/IntegrationTests/bin/<Configuration>/<tfm>/
@@ -114,6 +118,8 @@ public class HostWatchdogTests
         };
         psi.Environment[HostWatchdog.StallEnv] = stallSeconds.ToString();
         psi.Environment[HangEnv] = hang ? "1" : "0";
+        var reportFile = Path.Combine(Path.GetTempPath(), $"orbweaver-watchdog-{Guid.NewGuid():N}.txt");
+        psi.Environment[HostWatchdog.ReportEnv] = reportFile;
         var sw = Stopwatch.StartNew();
         using var p = Process.Start(psi)!;
         var o = p.StandardOutput.ReadToEndAsync();
@@ -124,6 +130,8 @@ public class HostWatchdogTests
             Assert.Fail("nested dotnet test did not end within the limit; the watchdog did not fire");
         }
         p.WaitForExit();
-        return (p.ExitCode, o.Result + e.Result, sw.Elapsed);
+        var report = "";
+        try { report = File.ReadAllText(reportFile); File.Delete(reportFile); } catch (FileNotFoundException) { }
+        return (p.ExitCode, o.Result + e.Result, sw.Elapsed, report);
     }
 }
