@@ -402,7 +402,7 @@ public class PaperclipRosterTests : IDisposable
         try
         {
             var store = new FileRosterStore(Path.Combine(blocker, "sub"));
-            store.Save(new RosterFile(Url, Co, "EX", Now, []));
+            Assert.False(store.Save(new RosterFile(Url, Co, "EX", Now, [])));
             Assert.Null(store.Load());
             store.Delete();
         }
@@ -413,7 +413,7 @@ public class PaperclipRosterTests : IDisposable
     public void TheNullStore_RemembersNothing()
     {
         var n = new NullRosterStore();
-        n.Save(new RosterFile(Url, Co, "EX", Now, []));
+        Assert.True(n.Save(new RosterFile(Url, Co, "EX", Now, [])));
         Assert.Null(n.Load());
         n.Delete();
     }
