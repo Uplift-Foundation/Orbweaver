@@ -179,6 +179,12 @@ class PureTests(unittest.TestCase):
                          "  13 1 /usr/bin/python3 /r/host/machines/remote.py run-once\n")
         self.assertEqual(got, ["10", "11", "12"], "the machines jobs live in their own checkout")
 
+    def test_macos_framework_python_is_matched_with_its_capital_P(self):
+        # what `ps` shows for a tick launched as /usr/bin/python3 on macOS (QA, live ps)
+        mac = "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+        self.assertEqual(self.ticks(f"  40 1 {mac} /r/host/warden.py run-once\n"), ["40"])
+        self.assertEqual(self.ticks(f"  42 1 {mac.replace('Python', 'Perl')} /r/host/warden.py run-once\n"), [])
+
     def test_a_shell_wrapper_or_ssh_or_editor_that_only_mentions_a_tick_does_not_match(self):
         got = self.ticks("  20 1 /bin/zsh -c source snap && host/warden.py run-once\n"
                          "  21 1 ssh mini cd /r && python3 /r/host/warden.py run-once\n"

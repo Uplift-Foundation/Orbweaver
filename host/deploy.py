@@ -137,7 +137,7 @@ def ticks_in(ps_text, own_pid, repo):
             argv = shlex.split(args)
         except ValueError:
             continue
-        if (pid not in skip and len(argv) == 3 and os.path.basename(argv[0]).startswith("python")
+        if (pid not in skip and len(argv) == 3 and os.path.basename(argv[0]).lower().startswith("python")
                 and want.get(os.path.normpath(argv[1])) == argv[2]):
             out.append(f"{pid} {args}")
     return out
