@@ -42,6 +42,14 @@ internal sealed class RelayStub : IAsyncDisposable
     // Run just before the listener is closed; only a test forcing a stuck Close sets it.
     internal Action? BeforeListenerClose { get; set; }
 
+    // Run just before a session is aborted; only a test forcing a stuck Abort sets it.
+    internal Action? BeforeAbort { get; set; }
+
+    // The synchronous aborts, off this thread and bounded, so a stuck one
+    // fails naming itself (CB-378).
+    private Task AbortBounded(string name, Action abort) =>
+        Task.Run(() => { BeforeAbort?.Invoke(); abort(); });
+
     // Deadlines that fired inside a session, where Handle's catch would
     // otherwise end the session silently and the test would fail later at a
     // bare timeout that never mentions the stub. DisposeAsync rethrows the first.
@@ -285,9 +293,8 @@ internal sealed class RelayStub : IAsyncDisposable
         // reconnect that lands between the abort and the clear keeps its own.
         if (Volatile.Read(ref _current) is { } me)
         {
-            me.Ws.Abort();
-            me.Ctx.Response.Abort();
             Interlocked.CompareExchange(ref _current, null, me);
+            await AbortBounded("DropConnection's abort", () => { me.Ws.Abort(); me.Ctx.Response.Abort(); });
         }
         await Task.Yield();
     }
@@ -319,7 +326,7 @@ internal sealed class RelayStub : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _stop.Cancel();
-        Volatile.Read(ref _current)?.Ws.Abort();
+        if (Volatile.Read(ref _current) is { } live) await AbortBounded("DisposeAsync's abort", live.Ws.Abort);
         // Close alone: QA's stack traces were on the Close() after a Stop(),
         // and Close already stops and releases the prefix.
         // Run off this thread and bounded: it is a synchronous call that can

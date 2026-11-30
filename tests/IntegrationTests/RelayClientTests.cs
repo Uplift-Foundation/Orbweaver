@@ -1625,6 +1625,63 @@ public class RelayClientTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_socket_dispose_that_never_returns_gives_up_within_its_bound()
+    {
+        // CB-378: ClientWebSocket.Dispose is synchronous.
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            await WebSocketRelayTransport.DisposeBounded(() => release.Wait(TimeSpan.FromSeconds(30)), TimeSpan.FromMilliseconds(100))
+                .WaitAsync(TimeSpan.FromSeconds(10));   // a hang fails here, not at the host
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task Disposing_a_client_whose_stop_never_finishes_throws_naming_it_within_its_bound()
+    {
+        // CB-378: Dispose's StopAsync wait. A send that ignores its token and a
+        // wind-down longer than the dispose bound keep StopAsync pending.
+        var options = new RelayClient.Options(_stub.Base, "mac", "9.9.9", "Test Mac")
+        {
+            PingInterval = TimeSpan.FromMinutes(5),
+            Silence = TimeSpan.FromMinutes(5),
+            WinddownTimeout = TimeSpan.FromSeconds(30),
+            DisposeTimeout = TimeSpan.FromMilliseconds(200),
+        };
+        var client = new RelayClient(Identity(), options, new SendIgnoresToken(new WebSocketRelayTransport()));
+        client.Start();
+        await Until(() => _stub.Connections >= 1);
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => Task.Run(client.Dispose).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Contains("RelayClient.Dispose", ex.Message);
+    }
+
+    [Fact]
+    public async Task A_stub_abort_that_never_returns_fails_naming_it()
+    {
+        // CB-378: the stub's synchronous Abort calls.
+        using var release = new ManualResetEventSlim();
+        var stub = new RelayStub { IoDeadline = TimeSpan.FromMilliseconds(200) };
+        try
+        {
+            var options = new RelayClient.Options(stub.Base, "mac", "9.9.9", "Test Mac") { PingInterval = TimeSpan.FromMinutes(5), Silence = TimeSpan.FromMinutes(5) };
+            await using var client = new ClientHolder(new RelayClient(Identity(), options, new WebSocketRelayTransport()));
+            client.Value.Start();
+            await stub.NextT("hello");
+            stub.BeforeAbort = () => release.Wait(TimeSpan.FromSeconds(30));
+            var ex = await Assert.ThrowsAsync<TimeoutException>(() => stub.DropConnection().WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Contains("DropConnection's abort", ex.Message);
+        }
+        finally { release.Set(); stub.BeforeAbort = null; try { await stub.DisposeAsync(); } catch (TimeoutException) { } }
+    }
+
+    private sealed class ClientHolder(RelayClient value) : IAsyncDisposable
+    {
+        public RelayClient Value { get; } = value;
+        public async ValueTask DisposeAsync() => await Value.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task A_relay_that_is_down_is_retried_with_backoff()
     {
         _stub.AcceptSockets = false;
