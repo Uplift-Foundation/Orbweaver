@@ -1333,8 +1333,10 @@ def quarantine_wake_plan(agent_id, issues, runs):
 
 
 class Warden:
-    def __init__(self, cfg, github, minter, paperclip, state, now, log):
-        """`github` is one seam for desktop, or a dict {repo key: seam}."""
+    def __init__(self, cfg, github, minter, paperclip, state, now, log, deploy_watch=None):
+        """`github` is one seam for desktop, or a dict {repo key: seam}.
+        `deploy_watch` (CB-499) is host/deploy.py's DeployWatch, or None."""
+        self.deploy_watch = deploy_watch
         self.ghs = github if isinstance(github, dict) else {"desktop": github}
         self.gh = self.ghs.get("desktop")
         self.cfg, self.minter, self.pc = cfg, minter, paperclip
@@ -1824,7 +1826,18 @@ class Warden:
         self.watch_quarantined_agents(paused)
         self.unstick(paused)
         self.clean_worktrees()
+        self.watch_deploy()
         return paused
+
+    def watch_deploy(self):
+        """CB-499: say when develop has host/ or shim changes this checkout has
+        not deployed. Never raises into the tick."""
+        if not self.deploy_watch:
+            return
+        try:
+            self.deploy_watch.check(self.state, self.pc, self.now, self.log)
+        except Exception as e:
+            self.log(f"deploy check failed: {type(e).__name__}")
 
     def clean_worktrees(self):
         """CB-499: remove bin/ and obj/ from the worktrees of settled tickets.
@@ -2763,6 +2776,16 @@ def write_token(d, filename, token):
 def run_once(config_path):
     cfg = json.load(open(config_path))
     d = cfg.get("dir", DEFAULT_DIR)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ticklock
+    with ticklock.tick(d) as free:
+        if not free:
+            print("a deploy holds deploy.lock; this tick skipped", flush=True)
+            return 0
+        return _run_once(cfg, d)
+
+
+def _run_once(cfg, d):
     state_path = os.path.join(d, "state.json")
     try:
         state = json.load(open(state_path))
@@ -2775,9 +2798,10 @@ def run_once(config_path):
         logf.flush()
 
     ghs = {r["key"]: GhCli(r["repo"], r["base"]) for r in repos_from(cfg)}
+    import deploy
     w = Warden(cfg, ghs, AppMinter(d, api=cfg.get("github_api", "https://api.github.com")),
                PaperclipHttp(cfg["paperclip_login"], cfg["company_id"]),
-               state, time.time(), log)
+               state, time.time(), log, deploy_watch=deploy.DeployWatch(deploy.RepoProbe(), cfg["company_id"]))
     try:
         paused = w.tick(read_spool(cfg["spool"], log))
     finally:

@@ -733,6 +733,71 @@ ticket, only where a `.csproj` sits beside them, and only when `worktrees_root`
 branch template cut short matches nothing and is left. Sources, the branch and
 `claude-home` are never touched. The `dotnet` shim points `NUGET_PACKAGES` and
 `NUGET_HTTP_CACHE_PATH` at `instances/default/nuget/` unless the caller set them,
-so runs share one package folder instead of restoring 2.7 GB each. Neither is
-deployed by merging: the mini needs the shim reinstalled and `worktrees_root`
-added by a person.
+so runs share one package folder instead of restoring 2.7 GB each. Neither
+takes effect by merging: run `host/deploy.py` on the mini (see
+[Deploying host changes](#deploying-host-changes-cb-499)) to reinstall the shim,
+and a person adds `worktrees_root` to `warden.json`.
+
+## Deploying host changes (CB-499)
+
+Merging to `develop` deploys nothing, on purpose: the org merges `host/` changes
+itself, and an auto-deploy would let it replace its own guard. The mini runs the
+detached checkout `~/Source/orbweaver-warden`, and the lead moves it forward.
+
+**One-time bootstrap (the first deploy after CB-499 merged).** The checkout has
+no `host/deploy.py` until it has been moved once, and the script only operates on
+the checkout it lives in, so do that move by hand:
+
+```bash
+ssh mini
+cd ~/Source/orbweaver-warden
+git fetch origin develop && git checkout --detach origin/develop
+python3 host/check_host.py                   # then reinstall the shims per the bug-fix org README, step 5
+```
+
+Every later deploy uses the script:
+
+```bash
+cd ~/Source/orbweaver-warden
+python3 host/deploy.py --dry-run   # fetches, prints git log + diffstat of host/ and the shims, then the plan; changes nothing
+python3 host/deploy.py             # does it
+```
+
+In order, stopping at the first failure: fetch `origin/develop`; take the
+exclusive `deploy.lock` in the warden's state dir (up to `--wait-seconds`,
+default 600) and wait for any tick that predates the lock to finish; check
+develop out detached; install every shim in
+`paperclip/bugfix-org/host/shims/` into `~/.paperclip/tools/bin/` (`dotnet`
+under `heavy-dotnet.lock`) and `cmp` each; run `host/check_host.py`; log
+`DEPLOYED <sha>` to `warden.log`. `--dir` defaults to the `dir` in
+`~/.config/orbweaver-bugfix/warden.json`, read the way the warden and medic read
+it. There is no separate record of the deployed sha: the checkout's HEAD is it,
+which is what the warden compares.
+
+**If a step fails after the checkout** (an install, a `cmp`, a `check_host.py`
+problem) the deploy checks the previous sha out again, reinstalls its shims under
+the same lock and prints `DEPLOY FAILED, rolled back to <sha>`, so HEAD, and with
+it the pending-deploy alert, stays honest. A shim with no source at the old sha is
+left as installed. If the rollback itself fails it prints `ROLLBACK FAILED` and
+names the mixed state to check by hand. A failure before the checkout (a lock or
+tick that never clears, a git error) changes nothing. Both exit 1.
+
+**How you find out one is due.** Each warden tick compares this checkout's HEAD
+with `origin/develop` (`git ls-remote`, and a fetch only when develop moved). If
+develop has commits touching `host/` or the shims folder that are not deployed,
+the warden logs `DEPLOY PENDING: <n> commit(s) since <sha>: <CB keys>` once per
+new develop sha and raises one pending board approval ("Bug-fix org host code is
+behind develop"). When a deploy catches up, the warden approves that approval
+itself, with a note; it never touches the medic's. A failure in this check is
+one `deploy check failed` log line and the tick goes on.
+
+**Ticks and the deploy never overlap (`host/ticklock.py`).** Each warden,
+medic and pool_usage tick holds a shared, non-blocking `flock` on `deploy.lock`
+for its whole run and skips its cycle when it cannot get it; the deploy holds
+the lock exclusively from before the checkout until after `check_host.py`, and
+releases it on every path, failures included. So a tick already running holds the
+deploy off, and a tick launchd starts mid-deploy skips (one log or stdout line)
+instead of reading a half-moved tree. Locks die with their process, so a crash
+cannot wedge it. The deploy also waits for a real tick that does not take the
+lock (one that predates it): argv exactly `[python, <checkout>/host/<script>, run-once|check]`, so a shell, ssh or
+editor that merely mentions a tick never holds it up. The `machines` remote and runner jobs run from their own checkout (`~/Source/orbweaver-machines`), which `deploy.py` does not touch.

@@ -1272,8 +1272,13 @@ def main(argv=None):
     except Exception as e:
         print(f"medic: cannot start: {type(e).__name__}", file=sys.stderr)
         return 1
+    import ticklock
     try:
-        return m.check()
+        with ticklock.tick(m.dir) as free:
+            if not free:
+                m.log("a deploy holds deploy.lock; this cycle skipped")
+                return 0
+            return m.check()
     finally:
         logf.close()
 
