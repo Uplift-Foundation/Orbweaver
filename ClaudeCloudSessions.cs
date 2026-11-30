@@ -688,7 +688,7 @@ namespace Orbweaver
         // account's orbs back by 3 s each (measured on the Windows PC: four accounts
         // published at +4.8 s, +7.8 s, +8.8 s and +9.8 s).
         internal static TimeSpan FirstPollStagger(int index, bool onWindows) =>
-            TimeSpan.FromSeconds(3 * index);
+            onWindows ? TimeSpan.Zero : TimeSpan.FromSeconds(3 * index);
 
         // Excluded from coverage: starts the poll loops that talk to the real
         // endpoint, and on macOS is the path that can raise a Keychain prompt.
