@@ -33,6 +33,11 @@ deploy = load("deploy", "host/deploy.py")
 SHA_A, SHA_B, SHA_C = "a" * 40, "b" * 40, "c" * 40
 
 
+def slurp(path):
+    with open(path) as f:
+        return f.read()
+
+
 # ------------------------------------------------------------------- fakes
 
 class FakeSeams:
@@ -184,6 +189,26 @@ class PureTests(unittest.TestCase):
         mac = "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
         self.assertEqual(self.ticks(f"  40 1 {mac} /r/host/warden.py run-once\n"), ["40"])
         self.assertEqual(self.ticks(f"  42 1 {mac.replace('Python', 'Perl')} /r/host/warden.py run-once\n"), [])
+
+    def test_windows_style_paths_match_too(self):
+        """CI's Windows leg builds the checkout path with backslashes and a
+        slash join; the logic must give the same answer there (ntpath swapped in
+        so every OS runs this)."""
+        import ntpath
+        import types
+        real = deploy.os
+        deploy.os = types.SimpleNamespace(path=ntpath)
+        try:
+            repo = r"C:\Users\x\repo"
+            ps = (f"  4242 1 python {repo}/host/deploy.py\n"
+                  f"  10 1 C:\\Python\\python.exe {repo}/host/warden.py run-once\n"
+                  f"  11 1 C:\\Python\\python.exe {repo}\\host\\medic.py check\n"
+                  f"  12 1 C:\\Python\\python.exe C:\\other\\host\\medic.py check\n"
+                  f"  13 1 cmd /c {repo}/host/warden.py run-once\n")
+            got = [t.split()[0] for t in deploy.ticks_in(ps, 4242, repo)]
+        finally:
+            deploy.os = real
+        self.assertEqual(got, ["10", "11"])
 
     def test_every_spelling_of_the_interpreter_the_mini_can_show(self):
         xcode = "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
@@ -368,7 +393,7 @@ class InstallTests(Base):
         self.assertEqual(runs["dotnet"][1], deploy.LOCKF)
         self.assertEqual(runs["gh"][1], "install")
         self.assertFalse(os.path.exists(os.path.join(self.env.state, "deployed-sha")), "HEAD is the record; no second one")
-        log = open(os.path.join(self.env.state, "warden.log")).read()
+        log = slurp(os.path.join(self.env.state, "warden.log"))
         self.assertEqual(log.count("DEPLOYED " + SHA_B), 1)
         self.assertIn(f"DEPLOYED {SHA_B}", self.env.text())
 
@@ -978,7 +1003,8 @@ class TickIntegrationTests(unittest.TestCase):
         spool = os.path.join(tmp, "spool")
         os.makedirs(spool)
         cfg = os.path.join(tmp, "warden.json")
-        json.dump({"company_id": "co1", "paperclip_login": "x", "spool": spool, "dir": tmp}, open(cfg, "w"))
+        with open(cfg, "w") as f:
+            json.dump({"company_id": "co1", "paperclip_login": "x", "spool": spool, "dir": tmp}, f)
         pc = self.PCWithCall()
         saved = (warden.GhCli, warden.AppMinter, warden.PaperclipHttp, deploy.RepoProbe)
         warden.GhCli = lambda repo, base: host_tests.FakeGH()
@@ -989,9 +1015,9 @@ class TickIntegrationTests(unittest.TestCase):
             warden.run_once(cfg)
         finally:
             warden.GhCli, warden.AppMinter, warden.PaperclipHttp, deploy.RepoProbe = saved
-        state = json.load(open(os.path.join(tmp, "state.json")))
+        state = json.loads(slurp(os.path.join(tmp, "state.json")))
         self.assertEqual(state["deploy_watch"]["approval_id"], "ap1")
-        self.assertIn("DEPLOY PENDING", open(os.path.join(tmp, "warden.log")).read())
+        self.assertIn("DEPLOY PENDING", slurp(os.path.join(tmp, "warden.log")))
 
 
 if __name__ == "__main__":

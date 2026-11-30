@@ -134,7 +134,9 @@ def ticks_in(ps_text, own_pid, repo):
     out = []
     for pid, args in rows:
         try:
-            argv = shlex.split(args)
+            # ps prints args unescaped, so a backslash is a literal one (a Windows
+            # path in the tests); doubled, shlex keeps it instead of eating it.
+            argv = shlex.split(args.replace("\\", "\\\\"))
         except ValueError:
             continue
         if (pid not in skip and len(argv) == 3 and os.path.basename(argv[0]).lower().startswith("python")
