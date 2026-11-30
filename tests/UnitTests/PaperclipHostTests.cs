@@ -30,6 +30,22 @@ public class PaperclipHostTests
         Assert.Equal(expected, PaperclipHost.Of(url, mine));
 
     [Fact]
+    public void Current_reads_the_configured_url_and_names_this_machine_for_a_loopback_one()
+    {
+        var saved = OrbweaverSettings.PaperclipUrl;
+        try
+        {
+            OrbweaverSettings.PaperclipUrl = "http://192.168.1.20:3100";
+            Assert.Equal("192.168.1.20", PaperclipHost.Current());
+            OrbweaverSettings.PaperclipUrl = "http://127.0.0.1:3100";
+            Assert.Equal(MachineNames.Mine(), PaperclipHost.Current());
+            OrbweaverSettings.PaperclipUrl = "";
+            Assert.Null(PaperclipHost.Current());
+        }
+        finally { OrbweaverSettings.PaperclipUrl = saved; }
+    }
+
+    [Fact]
     public void The_scan_row_carries_the_host_and_is_blank_without_one()
     {
         var with = new PaperclipScan().Entries([Agent("a")], PaperclipLink.Connected, "t", "fold", Now, host: "paperclip.lan")[0].Status;

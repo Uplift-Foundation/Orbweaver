@@ -113,7 +113,6 @@ namespace Orbweaver
             return string.IsNullOrWhiteSpace(name) ? null : name;
         }
 
-        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
         internal static string? Current() => Of(OrbweaverSettings.PaperclipUrl, MachineNames.Mine());
     }
 
