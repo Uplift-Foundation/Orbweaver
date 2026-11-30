@@ -368,7 +368,11 @@ public class PaperclipConnectorTests : IDisposable
         dir = Path.Combine(_dir, "diag");
         using (CrashLog.ScopeForTests(dir)) act().GetAwaiter().GetResult();
         var path = DiagnosticsLog.PathIn(dir);
-        return File.Exists(path) ? File.ReadAllText(path) : null;
+        if (!File.Exists(path)) return null;
+        // The startup timeline (CB-424) writes its own "startup:" lines to the same
+        // log; what these tests read is the discovery line.
+        var lines = File.ReadAllLines(path).Where(l => !l.Contains("startup: +")).ToList();
+        return lines.Count == 0 ? null : string.Join("\n", lines) + "\n";
     }
 
     [Fact]
