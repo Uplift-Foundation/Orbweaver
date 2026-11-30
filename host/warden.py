@@ -938,7 +938,7 @@ def pool_has_headroom(pool, threshold=POOL_HEADROOM):
 # parent settled. The medic's close-task checks the same thing (medic.py).
 
 ANSWER_PREFIX = "ANSWER"
-PR_IN_ANSWER = re.compile(r"\bPR\s*#?(\d{1,6})\b|\b(?:mobile|desktop)\s*#(\d{1,6})\b", re.I)
+PR_IN_ANSWER = re.compile(r"\bPR\s*#?(\d{1,6})\b|\b(?:mobile|desktop)\s*#(\d{1,6})\b|\borbweaver[-\s]mobile\s*#(\d{1,6})\b", re.I)
 
 
 def last_agent_answer(comments, agent_id):
@@ -984,7 +984,7 @@ def answer_target(answer, issue, repos):
     that names no repository either is desktop's, as it always was."""
     answer = answer or ""
     urls = PR_URL.findall(answer)
-    nums = {int(a or b) for a, b in PR_IN_ANSWER.findall(answer)} | {int(n) for _, n in urls}
+    nums = {int(a or b or c) for a, b, c in PR_IN_ANSWER.findall(answer)} | {int(n) for _, n in urls}
     if len(nums) != 1:
         return None, None, "its answer names no single PR"
     n = nums.pop()

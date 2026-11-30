@@ -4173,7 +4173,7 @@ class UnstickMobileAnswerTests(unittest.TestCase):
         self.assertEqual(key("ANSWER PR 168 merged; the desktop app is unaffected", "review mobile pr 168"), "mobile")
         self.assertEqual(key("ANSWER Orbweaver PR 168 merged; no mobile impact"), "desktop")
         # attached forms and the repo name, in any case or spacing
-        for a in ("ANSWER mobile PR 168 is merged", "ANSWER mobile pr #168", "ANSWER mobile #168",
+        for a in ("ANSWER mobile PR 168 is merged", "ANSWER mobile pr #168", "ANSWER mobile #168", "ANSWER Orbweaver-Mobile #168",
                   "ANSWER PR 168 in orbweaver-mobile", "ANSWER PR 168 in Orbweaver Mobile"):
             self.assertEqual(key(a), "mobile", a)
         self.assertEqual(key("ANSWER desktop PR 168 merged", "review mobile pr 168").startswith("its answer and the task"), True)
