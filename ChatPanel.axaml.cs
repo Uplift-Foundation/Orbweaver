@@ -3732,6 +3732,8 @@ namespace Orbweaver
                 PromptProgress.IsVisible = false;
                 PromptBody.Text = null;
                 PromptBodyCard.IsVisible = false;
+                PromptPlanCard.IsVisible = false;
+                _promptPlanOpen = false;
                 PromptBox.IsVisible = false;
                 PromptOptions.ItemsSource = null;
                 return;
@@ -3766,6 +3768,7 @@ namespace Orbweaver
             _promptBodyHasBlocks = body is not null && body.Any(IsBlockGlyph);
             ApplyPromptBodyLineHeight();
             PromptBodyCard.IsVisible = body is not null;
+            ApplyPromptPlan(prompt);
             PromptElsewhere.Text = prompt.ElsewhereLabel ?? "Answer in the terminal";
 
             // No options means the screen couldn't be read. The box still
@@ -3783,6 +3786,39 @@ namespace Orbweaver
             ApplyLoginEntry(prompt);
 
             PromptBox.IsVisible = true;
+        }
+
+        // CB-429: collapsed unless the reader opened it; a new question closes it again.
+        private bool _promptPlanOpen;
+
+        private void ApplyPromptPlan(ChatPrompt prompt)
+        {
+            var text = prompt.Plan ?? prompt.PlanNote;
+            if (text is null)
+            {
+                PromptPlanCard.IsVisible = false;
+                _promptPlanOpen = false;
+                return;
+            }
+
+            if (PromptPlan.Text != text && prompt.Plan is not null) _promptPlanOpen = false;
+            PromptPlan.Text = text;
+            PromptPlanCard.IsVisible = true;
+            PromptPlanToggle.IsVisible = prompt.Plan is not null;
+            ShowPlanOpen();
+        }
+
+        private void ShowPlanOpen()
+        {
+            PromptPlanScroll.MaxHeight = _promptPlanOpen ? double.PositiveInfinity : 72;
+            PromptPlanToggle.Text = _promptPlanOpen ? "Show less" : "Show full plan";
+        }
+
+        private void PromptPlanToggle_PointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
+        {
+            _promptPlanOpen = !_promptPlanOpen;
+            ShowPlanOpen();
+            e.Handled = true;
         }
 
         // CB-412: the URL step of /login. The link is the sign-in URL as a control the

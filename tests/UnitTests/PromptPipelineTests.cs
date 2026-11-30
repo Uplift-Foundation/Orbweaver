@@ -1886,4 +1886,29 @@ public class PromptPipelineTests
         }
         finally { File.Delete(path); }
     }
+
+    // The real ExitPlanMode row (Captures/cb429): pending, the phone's preview carries the plan;
+    // answered, it does not.
+    [Theory]
+    [InlineData("plan-pending.jsonl", true)]
+    [InlineData("plan-answered.jsonl", false)]
+    public async Task A_plan_approval_prompt_over_a_real_ExitPlanMode_row_carries_the_plan_only_while_pending(string file, bool carriesPlan)
+    {
+        _pane.Screen = PlanPane;
+        await _p.OnScannedAsync([("s1", new SessionStatus { State = "waiting", Source = SessionSource.ClaudeCode, Title = "orbweaver", TranscriptPath = Cb429Captures.PathOf(file) })]);
+        var preview = JsonDocument.Parse(Assert.Single(_sent.Prompts).Prompt).RootElement.GetProperty("preview").GetString()!;
+        // The real plan is 8641 chars and the phone frame's preview is bounded (PromptFrames.MaxPreview),
+        // so the question leads, the frame cuts the plan's tail with an ellipsis, and the opening of the
+        // plan is what is checked.
+        var opening = Cb429Captures.Plan()[..1000];
+        Assert.Equal(carriesPlan, preview.Contains(opening));
+        Assert.Contains("Would you like to proceed?", preview);
+        if (carriesPlan)
+        {
+            // Led by the question, a long plan loses its own tail and the card still asks.
+            Assert.True(preview.IndexOf("Would you like to proceed?", StringComparison.Ordinal) < preview.IndexOf(opening, StringComparison.Ordinal));
+            Assert.Equal(PromptFrames.MaxPreview, preview.Length);
+            Assert.EndsWith("…", preview);
+        }
+    }
 }

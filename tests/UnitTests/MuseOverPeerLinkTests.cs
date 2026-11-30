@@ -364,7 +364,9 @@ public class MuseOverPeerLinkTests
         // arrived in the second window or as a Replace under the second generation.
         IEnumerable<MirrorProtocol.MirrorTurn> Latest() => link.Windows.Skip(1).Concat(link.Deltas.Where(d => d.Gen == second.Gen)).SelectMany(x => x.Turns);
         await MuseWorld.WaitAsync(() => { link.Server.TickAsync().GetAwaiter().GetResult(); return Latest().Any(t => t.Text == "m2 edited" && t.Picture is not null); });
-        Assert.All(Latest().Where(t => t.Text == "m2 edited"), t => Assert.Equal(MirrorProtocol.AvatarIdOf(link.PictureBytes!), t.Picture));
+        // The latest copy of the row, not every copy: when the picture comes late the second window's own copy of
+        // the row is still pictureless, and the Replace that follows supersedes it.
+        Assert.Equal(MirrorProtocol.AvatarIdOf(link.PictureBytes!), Latest().Last(t => t.Text == "m2 edited").Picture);
     }
 
     // Nothing the chat says reaches a log. A title, a message, a picture label and a sent text go through the

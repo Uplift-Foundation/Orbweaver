@@ -882,7 +882,10 @@ namespace Orbweaver
         string? Link = null,
         // CB-412: draw a one-line code field and Send (the URL step on a route
         // that can be pressed silently). Answered through IRemoteChatLoginCode.
-        bool CodeEntry = false);
+        bool CodeEntry = false,
+        // CB-429: a plan-approval prompt, the plan it asks about (null when the far side
+        // had none to give), and the sentence the card shows in that case.
+        bool PlanApproval = false, string? Plan = null, string? PlanNote = null);
 
     // CB-412: the code the browser shows after sign-in, typed into `/login`'s
     // "Paste code here" field. Its own interface, like IRemoteChatFreeText, so a
