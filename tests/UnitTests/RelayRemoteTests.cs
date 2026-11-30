@@ -701,6 +701,15 @@ public class RelayRemoteTests
     public void A_malformed_answer_frame_is_bad_frame(string frame) =>
         Assert.IsType<BadFrameRequest>(LaunchQuestionFrames.Parse(J(frame), "R"));
 
+    // The phone's frame as the relay reads it: through the one parser every request goes through.
+    [Fact]
+    public void The_relay_parser_routes_launch_answer_to_the_question_reader()
+    {
+        Assert.Equal(new LaunchAnswerRequest("R", "L", false),
+            RelayRequests.Parse(J("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"no\"}"), "R"));
+        Assert.IsType<BadFrameRequest>(RelayRequests.Parse(J("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"y\"}"), "R"));
+    }
+
     [Fact]
     public void The_question_frame_is_canonical() =>
         Assert.Equal("{\"t\":\"launch_question\",\"ref\":\"L\",\"dialog\":\"Allow external CLAUDE.md file imports?\",\"yes\":\"Yes, allow external imports\",\"no\":\"No, disable external imports\"}",
