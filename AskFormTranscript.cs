@@ -116,8 +116,6 @@ namespace Orbweaver
         // the options are drawn; the tool_use row carries all of it as `input.plan`.
         internal static string? PendingPlan(IEnumerable<string> lines)
         {
-            return null; // THROWAWAY: develop's behaviour, no plan read
-#pragma warning disable CS0162
             string? id = null, plan = null;
             foreach (var line in lines)
             {
