@@ -209,8 +209,9 @@ namespace Orbweaver
             var file = PaperclipRoster.FromLive(cfg.BaseUrl, cfg.CompanyId, st.IssuePrefix, live, now);
             var signature = PaperclipRoster.Signature(file);
             if (signature == _lastRosterSignature) return;
-            _lastRosterSignature = signature;
-            store.Save(file);
+            // Taken only once the save landed: a write lost to an IO error is tried again at the
+            // next poll instead of being counted as written until some agent changes (CB-451).
+            if (store.Save(file)) _lastRosterSignature = signature;
         }
 
         // The picture to draw before the loop's first read, and the signature of what

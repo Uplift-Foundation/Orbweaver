@@ -36,7 +36,7 @@ namespace Orbweaver
             }
         }
 
-        public void Save(RosterFile roster)
+        public bool Save(RosterFile roster)
         {
             lock (_gate)
             {
@@ -49,6 +49,7 @@ namespace Orbweaver
                         using (var fs = PaperclipCredentials.CreatePrivate(tmp))
                         using (var w = new StreamWriter(fs)) w.Write(JsonSerializer.Serialize(roster));
                         File.Move(tmp, _path, overwrite: true);
+                        return true;
                     }
                     finally
                     {
@@ -57,7 +58,8 @@ namespace Orbweaver
                 }
                 catch
                 {
-                    // Nothing remembered is the worst outcome allowed.
+                    // Nothing remembered is the worst outcome allowed; the caller is told, and tries again.
+                    return false;
                 }
             }
         }

@@ -99,6 +99,7 @@ public class PaperclipRosterTests : IDisposable
         f.Gets["/api/companies"] = FakePaperclip.Status(PaperclipHttpKind.Unreachable, 0, "refused");
         f.Gets[$"/api/companies/{Co}/agents"] = FakePaperclip.Status(PaperclipHttpKind.Unreachable, 0, "refused");
         var step = await StepAsync(f, Cfg(), PollState.Initial, Now, default);
+        Assert.Equal(3, remembered.Count);   // the file the test wrote was read back; the next assert is about the publish
 
         PublishStep(step.Next, Cfg(), remembered, _store, Now);
 
@@ -260,7 +261,7 @@ public class PaperclipRosterTests : IDisposable
     {
         internal int Saves;
         public RosterFile? Load() => null;
-        public void Save(RosterFile roster) => Saves++;
+        public bool Save(RosterFile roster) { Saves++; return true; }
         public void Delete() { }
     }
 
@@ -287,10 +288,11 @@ public class PaperclipRosterTests : IDisposable
         internal bool FailNext;
         internal RosterFile? Held;
         public RosterFile? Load() => Held;
-        public void Save(RosterFile roster)
+        public bool Save(RosterFile roster)
         {
-            if (FailNext) { FailNext = false; return; }   // swallowed, as FileRosterStore does
+            if (FailNext) { FailNext = false; return false; }   // swallowed, as FileRosterStore does
             Held = roster;
+            return true;
         }
         public void Delete() => Held = null;
     }
@@ -347,7 +349,7 @@ public class PaperclipRosterTests : IDisposable
     private sealed class ThrowingStore : IRosterStore
     {
         public RosterFile? Load() => throw new IOException();
-        public void Save(RosterFile roster) => throw new IOException();
+        public bool Save(RosterFile roster) => throw new IOException();
         public void Delete() => throw new IOException();
     }
 
