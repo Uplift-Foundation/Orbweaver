@@ -1902,7 +1902,6 @@ public class PromptPipelineTests
         // plan is what is checked.
         var opening = Cb429Captures.Plan()[..1000];
         Assert.Equal(carriesPlan, preview.Contains(opening));
-        Assert.StartsWith(preview.Substring(0, preview.IndexOf("Would you like to proceed?", StringComparison.Ordinal)), preview);
         Assert.Contains("Would you like to proceed?", preview);
         if (carriesPlan)
         {
