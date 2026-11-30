@@ -1058,7 +1058,7 @@ namespace Orbweaver
         // twice.
         private async Task<ChatSendOutcome> SendTypedAsync(ChatTurn mine, string text)
         {
-            var client = RemoteControlSessions.MirrorClientFor(_account);
+            var client = Link();
             if (client is null)
             {
                 Note(NotConnectedNote);
