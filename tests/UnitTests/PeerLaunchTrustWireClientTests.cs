@@ -40,6 +40,19 @@ public class PeerLaunchTrustWireClientTests
         Assert.Equal(PeerLaunchCodes.TrustNeeded, back.Code);
     }
 
+    // CB-516: the dialog field names the imports question; any other value is not believed.
+    [Fact]
+    public void The_imports_dialog_round_trips_and_an_unknown_dialog_is_not_believed()
+    {
+        var imports = Question with { Dialog = TrustPrompt.ImportsDialogName };
+        var back = PeerLaunchWire.ParseResult(PeerLaunchWire.EncodeResult(
+            new PeerLaunchResult(false, PeerLaunchCodes.TrustNeeded, null, null, imports)))!;
+        Assert.Equal(imports, back.Trust);
+        Assert.Null(PeerLaunchWire.ParseResult(J("""{"ok":false,"code":"trust_needed","trust":{"token":"t","cli":"claude","cwd":"/w","expires_at":1,"dialog":"Format the disk?"}}""")));
+        Assert.Null(PeerLaunchWire.ParseResult(PeerLaunchWire.EncodeResult(
+            new PeerLaunchResult(false, PeerLaunchCodes.TrustNeeded, null, null, Question)))!.Trust!.Dialog);
+    }
+
     [Theory]
     [InlineData("""{"ok":false,"code":"trust_needed"}""")]
     [InlineData("""{"ok":false,"code":"trust_needed","trust":{"token":"","cli":"claude","cwd":"/w","expires_at":1}}""")]

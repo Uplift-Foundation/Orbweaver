@@ -1864,10 +1864,13 @@ namespace Orbweaver
             _trustMachine = machine;
             _trustCli = cli;
             _trustAnswering = false;
-            _trustTitle.Text = PeerLaunchCopy.TrustTitle(machine);
+            var imports = question.Dialog is not null;
+            _trustTitle.Text = imports ? PeerLaunchCopy.ImportsTitle(machine) : PeerLaunchCopy.TrustTitle(machine);
             _trustFolder.Text = question.Cwd;
             ToolTip.SetTip(_trustFolder, question.Cwd);
-            _trustWarning.Text = PeerLaunchCopy.TrustWarning(cli);
+            _trustWarning.Text = imports ? PeerLaunchCopy.ImportsWarning(cli) : PeerLaunchCopy.TrustWarning(cli);
+            _trustYes.Content = imports ? "Allow" : "Trust";
+            _trustNo.Content = imports ? "Don't allow" : "Cancel";
             _trustHooks.IsVisible = question.Hooks;
             _trustHooks.Text = question.Hooks ? PeerLaunchCopy.TrustHooks(machine) : null;
             _trustYes.IsEnabled = true;
@@ -1878,7 +1881,7 @@ namespace Orbweaver
             _folderSection.IsHitTestVisible = false;
             _folderSection.IsEnabled = false;   // and out of the tab order
             _trustPanel.IsVisible = true;
-            _statusLine.Text = PeerLaunchCopy.TrustAsking(cli, machine);
+            _statusLine.Text = imports ? PeerLaunchCopy.ImportsAsking(cli, machine) : PeerLaunchCopy.TrustAsking(cli, machine);
             _ = ExpireTrustAsync(question);
         }
 

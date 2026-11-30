@@ -46,7 +46,9 @@ namespace Orbweaver
         // is asking in and the roster as it was before the start.
         internal sealed record Outcome(string Code, string? Why, string? SessionId, HeldTrust? Held = null);
 
-        internal sealed record HeldTrust(string Pane, IReadOnlySet<string> Before, bool Hooks = false);
+        // CB-516: Dialog is TrustPrompt.ImportsDialogName when the question held is
+        // the imports dialog rather than the folder trust.
+        internal sealed record HeldTrust(string Pane, IReadOnlySet<string> Before, bool Hooks = false, string? Dialog = null);
 
         // CB-397: what to do when the pane the CLI was started in is asking
         // whether to trust the folder. None never reads the pane (nor does a
@@ -150,7 +152,7 @@ namespace Orbweaver
                 return new(RelayReplies.LaunchFailed, name + " is asking whether to trust that folder. Answer it on the desk.", null);
 
             if (prompt.Kind == TrustPrompt.Kind.Answerable && policy == TrustPolicy.Ask)
-                return new(PeerLaunchCodes.TrustNeeded, null, null, new HeldTrust(pane!, before, prompt.Hooks));
+                return new(PeerLaunchCodes.TrustNeeded, null, null, new HeldTrust(pane!, before, prompt.Hooks, prompt.Dialog));
 
             await CloseIfStillAskingAsync(f.Cwd, cli, pane!, prompt.Kind).ConfigureAwait(false);
             if (dialog is not null)
@@ -217,12 +219,23 @@ namespace Orbweaver
         // Answers Trust, never trusting where the cursor happens to be: Enter
         // is sent only after a fresh capture shows the marker on "Yes, I trust
         // this folder" for the launched folder.
-        internal async Task<Outcome> AnswerTrustAsync(LaunchFields f, HeldTrust held)
+        //
+        // CB-516: the same steps for the imports dialog (held.Dialog set), where
+        // `yes` picks "Yes, allow external imports" and no picks "No, disable
+        // external imports": a no starts the session without the imports, so
+        // it carries on to the check-in like a yes. A reading of the other
+        // question is never answered in place of the one held.
+        internal async Task<Outcome> AnswerTrustAsync(LaunchFields f, HeldTrust held, bool yes = true)
         {
             var trust = _seams.Launch.Trust!;
             var cli = LaunchGate.CliFor(f.Cli);
             var resolved = ResolveFolder(f.Cwd);
-            TrustPrompt.Reading Look(string? screen) => TrustPrompt.Read(screen, f.Cwd, cli, resolved);
+            var want = yes ? TrustPrompt.Option.Yes : TrustPrompt.Option.No;
+            var other = yes ? TrustPrompt.Option.No : TrustPrompt.Option.Yes;
+            var what = held.Dialog is null ? "trust" : "imports";
+            TrustPrompt.Reading Look(string? screen) =>
+                TrustPrompt.Read(screen, f.Cwd, cli, resolved) is { } r && r.Dialog == held.Dialog ? r : TrustPrompt.Reading.Nothing;
+            bool On(string? s, TrustPrompt.Option o) => Look(s) is { Kind: TrustPrompt.Kind.Answerable } r && r.Marker == o;
             static Outcome Failed(string why) => new(RelayReplies.LaunchFailed, why, null);
 
             var first = Look(await trust.ReadPane(held.Pane).ConfigureAwait(false));
@@ -231,31 +244,31 @@ namespace Orbweaver
                 // A read that merely failed also lands here, and the record is
                 // already taken: nothing else will ever close a pane still on the prompt.
                 await CloseIfStillAskingAsync(f.Cwd, cli, held.Pane).ConfigureAwait(false);
-                return Failed("The trust question was no longer on screen.");
+                return Failed("The " + what + " question was no longer on screen.");
             }
 
-            if (first.Marker == TrustPrompt.Option.No)
+            if (first.Marker == other)
             {
-                await trust.CaptureAndPress(held.Pane, "Down", s => Look(s) is { Kind: TrustPrompt.Kind.Answerable, Marker: TrustPrompt.Option.No }).ConfigureAwait(false);
+                await trust.CaptureAndPress(held.Pane, yes ? "Down" : "Up", s => On(s, other)).ConfigureAwait(false);
 
-                var onYes = false;
-                for (var i = 0; i < 20 && !onYes; i++)
+                var onWanted = false;
+                for (var i = 0; i < 20 && !onWanted; i++)
                 {
-                    onYes = Look(await trust.ReadPane(held.Pane).ConfigureAwait(false)) is { Kind: TrustPrompt.Kind.Answerable, Marker: TrustPrompt.Option.Yes };
-                    if (!onYes) await _seams.Delay(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
+                    onWanted = On(await trust.ReadPane(held.Pane).ConfigureAwait(false), want);
+                    if (!onWanted) await _seams.Delay(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
                 }
-                if (!onYes)
+                if (!onWanted)
                 {
                     await CloseIfStillAskingAsync(f.Cwd, cli, held.Pane).ConfigureAwait(false);
-                    return Failed("Couldn't select Yes on that machine.");
+                    return Failed("Couldn't select " + (yes ? "Yes" : "No") + " on that machine.");
                 }
             }
 
-            var (pressed, _) = await trust.CaptureAndPress(held.Pane, "Enter", s => Look(s) is { Kind: TrustPrompt.Kind.Answerable, Marker: TrustPrompt.Option.Yes }).ConfigureAwait(false);
+            var (pressed, _) = await trust.CaptureAndPress(held.Pane, "Enter", s => On(s, want)).ConfigureAwait(false);
             if (!pressed)
             {
                 await CloseIfStillAskingAsync(f.Cwd, cli, held.Pane).ConfigureAwait(false);
-                return Failed("The trust question changed before it could be answered.");
+                return Failed("The " + what + " question changed before it could be answered.");
             }
 
             // After Enter the pane is never closed by us: it is past the
