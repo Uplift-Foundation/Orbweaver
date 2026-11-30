@@ -18,7 +18,7 @@ public class McpAuthApprovalCaptureTests
     {
         var path = Path.Combine(Dir, name);
         Assert.True(File.Exists(path), $"CB-359 remote-auth capture missing: {name} (see Fixtures/mcp-auth-approval/README.md)");
-        return File.ReadAllText(path);
+        return File.ReadAllText(path).Replace("\r\n", "\n");
     }
 
     private static string RepoFile(params string[] parts)
