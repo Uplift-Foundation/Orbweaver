@@ -3952,7 +3952,9 @@ class AnswerHelperTests(unittest.TestCase):
         self.assertIsNone(warden.answer_pr("ANSWER: PR 427 merge; PR 428 still open"), "two PRs")
         self.assertEqual(warden.answer_pr("ANSWER: PR 427 merge, same as PR #427 above"), 427)
         self.assertIsNone(warden.answer_pr("ANSWER: Orbweaver-Mobile PR 12 merge"), "mobile")
-        self.assertIsNone(warden.answer_pr("ANSWER: the mobile relay PR 12 is fine"), "mobile")
+        # CB-513: a loose "mobile" names nothing; "mobile PR 12" / "Orbweaver-Mobile" do
+        self.assertEqual(warden.answer_pr("ANSWER: the mobile relay PR 12 is fine"), 12)
+        self.assertIsNone(warden.answer_pr("ANSWER: mobile PR 12 is fine"), "mobile")
 
     def test_a_board_comment_starting_answer_does_not_count(self):
         rows = [C(None, "ANSWER: closing this by hand", NOW, authorUserId="board")]
@@ -4161,19 +4163,22 @@ class UnstickMobileAnswerTests(unittest.TestCase):
         self.assertIn("both", warden.answer_target("ANSWER: Orbweaver PR 9, mobile PR 9", None, both)[2])
         self.assertIsNone(warden.answer_pr(ANSWER_MOBILE_168), "answer_pr stays desktop-only")
 
-    def test_answer_target_spellings_from_qa(self):
+    def test_a_repository_is_named_only_by_url_name_or_an_attached_pr_reference(self):
         both = [warden.DESKTOP, warden.MOBILE]
         key = lambda a, title="fix tray flicker": (lambda t: t[0] and t[0]["key"] or t[2])(
             warden.answer_target(a, {"title": title}, both))
-        # an incidental "mobile" is a refusal when the task does not name it, not a mobile read
-        self.assertIn("without saying which", key("ANSWER PR 168 merged; the mobile app is unaffected"))
-        self.assertEqual(key("ANSWER PR 168 merged; no mobile impact", "review mobile pr 168"), "mobile")
+        # a loose "mobile"/"desktop" names nothing: desktop by default, or the task decides
+        self.assertEqual(key("ANSWER PR 168 merged; the mobile app is unaffected"), "desktop")
+        self.assertEqual(key("ANSWER PR 168 merged; the mobile app is unaffected", "review mobile pr 168"), "mobile")
+        self.assertEqual(key("ANSWER PR 168 merged; the desktop app is unaffected", "review mobile pr 168"), "mobile")
         self.assertEqual(key("ANSWER Orbweaver PR 168 merged; no mobile impact"), "desktop")
-        self.assertEqual(key("ANSWER PR 168 in Orbweaver Mobile"), "mobile")
-        self.assertEqual(key("ANSWER PR 168 in orbweaver mobile"), "mobile")
-        self.assertTrue(key("ANSWER PR 168 (desktop)", "review mobile pr 168").startswith("its answer and the task"))
-        self.assertEqual(key("ANSWER mobile PR 168 is merged"), "mobile")
-        self.assertEqual(key("ANSWER PR 168 on the mobile repo"), "mobile")
+        # attached forms and the repo name, in any case or spacing
+        for a in ("ANSWER mobile PR 168 is merged", "ANSWER mobile pr #168", "ANSWER mobile #168",
+                  "ANSWER PR 168 in orbweaver-mobile", "ANSWER PR 168 in Orbweaver Mobile"):
+            self.assertEqual(key(a), "mobile", a)
+        self.assertEqual(key("ANSWER desktop PR 168 merged", "review mobile pr 168").startswith("its answer and the task"), True)
+        self.assertEqual(key("ANSWER PR 168 in orbweaver-mobile", "fix desktop pr 168"), "its answer and the task name different repositories")
+        self.assertEqual(key("ANSWER PR 168 ok", "review mobile pr 168 release compile in snapshot ci"), "mobile")
 
 
 @unittest.skipIf(os.name != "posix", "the token file needs O_NOFOLLOW, dir_fd and a uid; the host is a Mac")

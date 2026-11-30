@@ -938,7 +938,7 @@ def pool_has_headroom(pool, threshold=POOL_HEADROOM):
 # parent settled. The medic's close-task checks the same thing (medic.py).
 
 ANSWER_PREFIX = "ANSWER"
-PR_IN_ANSWER = re.compile(r"\bPR\s*#?(\d{1,6})\b")
+PR_IN_ANSWER = re.compile(r"\bPR\s*#?(\d{1,6})\b|\b(?:mobile|desktop)\s*#(\d{1,6})\b", re.I)
 
 
 def last_agent_answer(comments, agent_id):
@@ -956,19 +956,19 @@ def last_agent_answer(comments, agent_id):
     return body
 
 
-MOBILE_IN_ANSWER = re.compile(r"\bmobile\b", re.I)
 PR_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,6})\b", re.I)
-# What counts as an answer naming a repository. "mobile" next to nothing about a
-# PR is only a word ("no mobile impact"), so it is not a name (CB-513 QA).
-DESKTOP_IN_ANSWER = re.compile(r"Orbweaver(?![-\w]|\s+mobile)|\bdesktop\b", re.I)
-MOBILE_NAMED = re.compile(
-    r"orbweaver[-\s]mobile\b(?!-)"
-    r"|\bmobile\b\W{0,3}(?:repo\w*\W+)?(?:PR\b|pull\b|#\d)"
-    r"|\bPR\s*#?\d{1,6}\W+(?:in|on|of|for)\s+(?:the\s+)?mobile\b", re.I)
+# What counts as text naming a repository, in an answer and in a task alike
+# (CB-513): "Orbweaver-Mobile" or "Orbweaver" itself, or "mobile"/"desktop"
+# directly attached to the PR reference ("mobile PR 168", "mobile #168"). A
+# loose "mobile" elsewhere in the sentence ("the mobile app is unaffected")
+# names nothing.
+MOBILE_NAMED = re.compile(r"orbweaver[-\s]mobile\b(?!-)|\bmobile\s*(?:(?:PR|pull\s+request)\b|#\d)", re.I)
+DESKTOP_NAMED = re.compile(r"Orbweaver(?![-\w]|\s+mobile)|\bdesktop\s*(?:(?:PR|pull\s+request)\b|#\d)", re.I)
 
 
-def _names_mobile(text):
-    return bool(MOBILE_IN_ANSWER.search(text or "") or "orbweaver-mobile" in (text or "").lower())
+def _named(text):
+    """(mobile, desktop) flags for the repositories a text names."""
+    return bool(MOBILE_NAMED.search(text or "")), bool(DESKTOP_NAMED.search(text or ""))
 
 
 def answer_target(answer, issue, repos):
@@ -977,13 +977,14 @@ def answer_target(answer, issue, repos):
     (CB-513). PR numbers are per repository and the org has two, so a number
     alone is not an address: QAF-423 answered "PR 168" for Orbweaver-Mobile,
     and desktop PR 168 is a different pull request. The answer names its
-    repository by a pull URL, "Orbweaver-Mobile" or "mobile". Naming both, or
+    repository by a pull URL, "Orbweaver-Mobile", or "mobile PR n" / "mobile #n"
+    (a loose "mobile" elsewhere in the sentence names nothing). Naming both, or
     naming one that warden.json does not list, is a refusal. An answer that
     names none defers to the task's own title and description, and a task
     that names no repository either is desktop's, as it always was."""
     answer = answer or ""
     urls = PR_URL.findall(answer)
-    nums = {int(n) for n in PR_IN_ANSWER.findall(answer)} | {int(n) for _, n in urls}
+    nums = {int(a or b) for a, b in PR_IN_ANSWER.findall(answer)} | {int(n) for _, n in urls}
     if len(nums) != 1:
         return None, None, "its answer names no single PR"
     n = nums.pop()
@@ -992,15 +993,13 @@ def answer_target(answer, issue, repos):
     for name in named:
         if name not in listed:
             return None, n, f"its answer names {name}, which warden.json does not list"
-    mobile, desktop = bool(MOBILE_NAMED.search(answer)), bool(DESKTOP_IN_ANSWER.search(answer))
+    mobile, desktop = _named(answer)
     if named:
         mobile = mobile or any("-mobile" in x for x in named)
         desktop = desktop or any("-mobile" not in x for x in named)
     text = f"{(issue or {}).get('title') or ''} {(issue or {}).get('description') or ''}"
-    t_mobile, t_desktop = _names_mobile(text), bool(DESKTOP_IN_ANSWER.search(text))
+    t_mobile, t_desktop = _named(text)
     if not (mobile or desktop):
-        if _names_mobile(answer) and not t_mobile:
-            return None, n, "its answer mentions mobile without saying which repository holds the PR"
         # The answer is silent, so the task says: QAF-423's title is "review
         # mobile pr 168" and its answer only says "PR #168".
         mobile, desktop = t_mobile, t_desktop
