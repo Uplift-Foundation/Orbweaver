@@ -223,4 +223,17 @@ public class TrustPromptTests
         Assert.Null(Read(TrustScreens.OnNo).Dialog);
         Assert.Null(Read(Screens("tmux-grok-trustdialog"), cli: NewChatCli.Grok).Dialog);
     }
+
+    // CB-516: the real pane of a pending imports dialog, captured unedited on
+    // the mini by QA (tmux-claude-importdialog-live.txt, not yet committed).
+    // It must read as a question the requester can answer, with the marker on
+    // the option Claude Code draws it on.
+    [Fact]
+    public void The_live_imports_capture_reads_as_an_answerable_question()
+    {
+        var reading = Read(Screens("tmux-claude-importdialog-live"));
+        Assert.Equal(TrustPrompt.Kind.Answerable, reading.Kind);
+        Assert.Equal("Allow external CLAUDE.md file imports?", reading.Dialog);
+        Assert.NotEqual(TrustPrompt.Option.None, reading.Marker);
+    }
 }
