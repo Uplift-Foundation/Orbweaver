@@ -1014,6 +1014,7 @@ namespace Orbweaver
                     _pending = mine;
                     _pendingText = line.Trim();
                     _pendingAt = DateTimeOffset.Now;
+                    _ = WatchForDialogAfterSlashAsync();
                     return ChatSendOutcome.Sent;
             }
         }
@@ -1085,6 +1086,9 @@ namespace Orbweaver
                 // cross-session-message tag.
                 if (string.Equals(outcome.Via, MirrorProtocol.ViaMessage, StringComparison.Ordinal))
                     Note(DeliveredRemotelyNote(FarTitle, outcome.AgentStatus));
+
+                // CB-414: a slash command can open a menu that never sets "waiting".
+                if (text.TrimStart().StartsWith('/')) _ = WatchForDialogAfterSlashAsync();
 
                 return ChatSendOutcome.Sent;
             }
