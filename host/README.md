@@ -733,6 +733,43 @@ ticket, only where a `.csproj` sits beside them, and only when `worktrees_root`
 branch template cut short matches nothing and is left. Sources, the branch and
 `claude-home` are never touched. The `dotnet` shim points `NUGET_PACKAGES` and
 `NUGET_HTTP_CACHE_PATH` at `instances/default/nuget/` unless the caller set them,
-so runs share one package folder instead of restoring 2.7 GB each. Neither is
-deployed by merging: the mini needs the shim reinstalled and `worktrees_root`
-added by a person.
+so runs share one package folder instead of restoring 2.7 GB each. Neither
+takes effect by merging: run `host/deploy.py` on the mini (see
+[Deploying host changes](#deploying-host-changes-cb-499)) to reinstall the shim,
+and a person adds `worktrees_root` to `warden.json`.
+
+## Deploying host changes (CB-499)
+
+Merging to `develop` deploys nothing, on purpose: the org merges `host/` changes
+itself, and an auto-deploy would let it replace its own guard. The mini runs the
+detached checkout `~/Source/orbweaver-warden`, and the lead moves it forward:
+
+```bash
+ssh mini
+cd ~/Source/orbweaver-warden
+python3 host/deploy.py --dry-run   # fetches, prints git log + diffstat of host/ and the shims, then the plan; changes nothing
+python3 host/deploy.py             # does it
+```
+
+In order, stopping at the first failure: fetch `origin/develop`; wait (up to
+`--wait-seconds`, default 600) until no warden, medic or pool_usage tick is
+running; check develop out detached; install every shim in
+`paperclip/bugfix-org/host/shims/` into `~/.paperclip/tools/bin/` (`dotnet`
+under `heavy-dotnet.lock`) and `cmp` each; run `host/check_host.py`; write the
+sha to `~/.config/orbweaver-bugfix/deployed-sha` and log `DEPLOYED <sha>` to
+`warden.log`. A tick still running at the limit, a failed install or a
+`check_host.py` problem prints `DEPLOY FAILED`, exits 1 and records nothing. A
+failed check leaves the code checked out, so fix what it names and rerun.
+
+**How you find out one is due.** Each warden tick compares this checkout's HEAD
+with `origin/develop` (`git ls-remote`, and a fetch only when develop moved). If
+develop has commits touching `host/` or the shims folder that are not deployed,
+the warden logs `DEPLOY PENDING: <n> commit(s) since <sha>: <CB keys>` once per
+new develop sha and raises one pending board approval ("Bug-fix org host code is
+behind develop"). When a deploy catches up, the warden approves that approval
+itself, with a note; it never touches the medic's. A failure in this check is
+one `deploy check failed` log line and the tick goes on.
+
+If `launchd` starts a tick between the wait and the checkout, it reads a
+half-moved tree for a few seconds; the wait narrows that window, it does not
+close it. Deploy between ticks, not during an incident.
