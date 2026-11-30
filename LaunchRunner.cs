@@ -58,7 +58,10 @@ namespace Orbweaver
         // person there can answer; a named first-run dialog (CB-516) is closed. Ask hands the question to the
         // launching desktop. Close is Ask for a desktop that cannot ask: it
         // says so and closes the pane.
-        internal enum TrustPolicy { None, Report, Ask, Close }
+        // RelayDialog (CB-516) is the phone's: a named first-run dialog drawn whole is held
+        // and handed back like Ask so the phone can answer it; the folder trust question
+        // stays Report's, left for the desk.
+        internal enum TrustPolicy { None, Report, Ask, Close, RelayDialog }
 
         // The three things that touch a real terminal, kept behind seams so a
         // suite never starts or reads one. CaptureAndPress is CB-315's: the
@@ -141,6 +144,12 @@ namespace Orbweaver
             // CB-477: a first-run dialog that is not the trust question is named, so the
             // requester is not told a trust question is open.
             var dialog = prompt.Dialog;
+            if (policy == TrustPolicy.RelayDialog)
+            {
+                if (dialog is not null && prompt.Kind == TrustPrompt.Kind.Answerable)
+                    return new(PeerLaunchCodes.TrustNeeded, null, null, new HeldTrust(pane!, before, prompt.Hooks, prompt.Dialog));
+                policy = TrustPolicy.Report;
+            }
             if (policy == TrustPolicy.Report && dialog is not null)
             {
                 // CB-516: nobody answers this one from the phone (Orbweaver never does, CB-477),

@@ -581,6 +581,30 @@ public class LaunchRunnerTrustTests
         Assert.Null(idle.Held);
     }
 
+    // CB-516: the phone's policy holds the imports question, leaves the folder trust to the desk, and
+    // closes an imports dialog that is not drawn whole (never answered).
+    [Fact]
+    public async Task RelayDialog_holds_the_imports_question_but_reports_the_folder_trust_and_a_torn_dialog()
+    {
+        var held = Pane(ImportsNo);
+        var outcome = await held.Runner().RunAsync(F(), LaunchRunner.TrustPolicy.RelayDialog);
+        Assert.Equal((PeerLaunchCodes.TrustNeeded, TrustPrompt.ImportsDialogName), (outcome.Code, outcome.Held!.Dialog));
+        Assert.Empty(held.Presses);
+        Assert.Empty(held.Closed);
+
+        var trust = Pane(OnNo);
+        var reported = await trust.Runner().RunAsync(F(), LaunchRunner.TrustPolicy.RelayDialog);
+        Assert.Equal(RelayReplies.LaunchFailed, reported.Code);
+        Assert.Contains("asking whether to trust that folder", reported.Why);
+        Assert.Null(reported.Held);
+
+        var torn = Pane(ImportsNo.Replace("  Yes, allow external imports", ""));
+        var closed = await torn.Runner().RunAsync(F(), LaunchRunner.TrustPolicy.RelayDialog);
+        Assert.Equal(RelayReplies.LaunchFailed, closed.Code);
+        Assert.Null(closed.Held);
+        Assert.Equal(["%1"], torn.Closed);
+    }
+
     [Fact]
     public async Task Yes_on_the_imports_question_presses_down_then_enter_and_waits_for_the_check_in()
     {

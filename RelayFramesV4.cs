@@ -228,6 +228,9 @@ namespace Orbweaver
                     return string.IsNullOrEmpty(sid) ? new BadFrameRequest(reference, null) : new InterruptRequest(reference, sid);
                 case "refresh_usage":
                     return new RefreshUsageRequest(reference);
+                // CB-516 (frames-v23): the phone's answer to a launch_question.
+                case LaunchQuestionFrames.AnswerFrame:
+                    return LaunchQuestionFrames.Parse(f, reference);
                 default:
                     return ParseLaunch(f, reference);
             }
