@@ -19,6 +19,7 @@
     <Compile Include="Readers/*.cs" />
     <Compile Include="../../ChatTranscript.cs" />
     <Compile Include="../../OverlayScreen.cs" />
+    <Compile Include="../../ConfirmDialog.cs" />
     <Compile Include="../../PaneColumns.cs" />
     <Compile Include="../../GrokDialog.cs" />
     <Compile Include="../../FirstRunDialogs.cs" />

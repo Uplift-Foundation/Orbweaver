@@ -18,7 +18,7 @@ public class McpAuthApprovalCaptureTests
     {
         var path = Path.Combine(Dir, name);
         Assert.True(File.Exists(path), $"CB-359 remote-auth capture missing: {name} (see Fixtures/mcp-auth-approval/README.md)");
-        return File.ReadAllText(path);
+        return File.ReadAllText(path).Replace("\r\n", "\n");
     }
 
     private static string RepoFile(params string[] parts)
@@ -76,7 +76,7 @@ public class McpAuthApprovalCaptureTests
     }
 
     [Fact]
-    public void The_captured_pane_has_unnumbered_options_so_it_is_not_a_numbered_dialog_and_reads_as_a_cancellable_prompt()
+    public void The_captured_pane_has_unnumbered_options_so_it_is_not_a_numbered_dialog_and_reads_as_Yes_and_No()
     {
         var screen = Read("pane.txt");
 
@@ -84,10 +84,30 @@ public class McpAuthApprovalCaptureTests
         Assert.Null(ChatTranscript.ParseDialogCore(screen, out _, out _));
         var fp = PromptFingerprint.Of(screen);
         Assert.NotNull(fp);
-        Assert.True(fp!.Overlay);
-        var only = Assert.Single(fp.Prompt.Options);
-        Assert.Equal("Escape", only.Key);
-        Assert.Contains(fp.Prompt.Body!, l => l.Contains("Complete Authentication Tool"));
+        Assert.False(fp!.Overlay);
+        // The selector rests on No, so Yes is one Down and Enter; No is Escape.
+        Assert.Equal([("No", "Escape"), ("Yes", "Down,Enter")], fp.Prompt.Options.Select(o => (o.Label, o.Key)).ToArray());
+        Assert.Contains(fp.Preview, l => l.Contains("Complete Authentication Tool"));
+        Assert.Equal(fp.Prompt.Options.Select(o => o.Key), ChatTranscript.ParseDialog(screen)!.Options.Select(o => o.Key));
+    }
+
+    [Fact]
+    public void With_the_selector_on_Yes_Yes_is_Enter_alone_and_with_Yes_listed_first_it_is_Up()
+    {
+        var screen = Read("pane.txt");
+        var onYes = screen.Replace("❯ No", "  No").Replace("   Yes", " ❯ Yes");
+        Assert.Equal("Enter", PromptFingerprint.Of(onYes)!.Prompt.Options.Single(o => o.Label == "Yes").Key);
+        var yesFirst = screen.Replace("❯ No\n   Yes", "  Yes\n ❯ No");
+        Assert.Contains("  Yes\n ❯ No", yesFirst);
+        Assert.Equal("Up,Enter", PromptFingerprint.Of(yesFirst)!.Prompt.Options.Single(o => o.Label == "Yes").Key);
+    }
+
+    [Fact]
+    public void Control_two_selectors_or_an_input_box_below_is_no_prompt()
+    {
+        var screen = Read("pane.txt");
+        Assert.Null(PromptFingerprint.Of(screen.Replace("   Yes", " ❯ Yes")));
+        Assert.Null(PromptFingerprint.Of(screen + "\n" + new string('─', 60) + "\n❯ \n" + new string('─', 60)));
     }
 
     [Fact]
