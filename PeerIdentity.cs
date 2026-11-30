@@ -133,6 +133,15 @@ namespace Orbweaver
         internal static Task<X509Certificate2> HandshakeCertificateAsync(CancellationToken ct) =>
             CertificateAsync(HandshakeWait, ct);
 
+        // CB-416: forgets the shared certificate so the next handshake imports a
+        // fresh one (a new key in a new temporary keychain). Handshakes already
+        // stuck keep the old one; it is not disposed under them.
+        internal static void RecycleHandshakeCertificate()
+        {
+            lock (LoadGate) _load = null;
+            MirrorLog.Say("peer-identity-recycled", "next handshake imports a fresh certificate");
+        }
+
         private static Task<X509Certificate2> CurrentLoad()
         {
             lock (LoadGate)
