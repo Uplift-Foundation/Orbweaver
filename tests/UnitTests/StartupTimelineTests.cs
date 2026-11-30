@@ -22,18 +22,21 @@ namespace UnitTests
         }
 
         [Fact]
-        public void It_stops_once_the_first_apply_is_done_and_an_orb_has_shown()
+        public void It_covers_orbs_shown_on_the_second_scan_and_stops_after_it()
         {
             var (t, lines) = Make([1]);
-            t.FirstApplyDone();
-            Assert.False(t.Finished);
+            t.ApplyDone();
             t.OrbShown(1);
+            Assert.False(t.Finished);
+            t.OrbShown(2);
+            t.ApplyDone();
             Assert.True(t.Finished);
             var written = lines.Count;
             t.Mark("later step");
-            t.OrbShown(2);
+            t.OrbShown(3);
             Assert.Equal(written, lines.Count);
-            Assert.Contains("orb window shown (#1)", lines[^1]);
+            Assert.Contains("orb window shown (#2)", lines[^2]);
+            Assert.Contains("apply #2 done", lines[^1]);
         }
 
         [Fact]
