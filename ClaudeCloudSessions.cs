@@ -644,6 +644,7 @@ namespace Orbweaver
             var state = ArmState.Initial;
 
             try { await Task.Delay(stagger, ct).ConfigureAwait(false); } catch { return; }
+            StartupTimeline.Default.MarkLate($"cloud account polls (stagger {stagger.TotalSeconds:0} s)");
 
             while (!ct.IsCancellationRequested)
             {
@@ -675,6 +676,7 @@ namespace Orbweaver
 
                 state = step.Next;
                 Publish(board.Apply(account.Root, step, DateTime.UtcNow));
+                StartupTimeline.Default.MarkLate($"cloud account published (stagger {stagger.TotalSeconds:0} s)");
 
                 try { await Task.Delay(step.Wait, ct).ConfigureAwait(false); } catch { break; }
             }
