@@ -938,7 +938,7 @@ def pool_has_headroom(pool, threshold=POOL_HEADROOM):
 # parent settled. The medic's close-task checks the same thing (medic.py).
 
 ANSWER_PREFIX = "ANSWER"
-PR_IN_ANSWER = re.compile(r"\bPR\s*#?(\d{1,6})\b")
+PR_IN_ANSWER = re.compile(r"\bPR\s*#?(\d{1,6})\b|\b(?:mobile|desktop)\s*#(\d{1,6})\b|\borbweaver[-\s]mobile\s*#(\d{1,6})\b", re.I)
 
 
 def last_agent_answer(comments, agent_id):
@@ -956,18 +956,71 @@ def last_agent_answer(comments, agent_id):
     return body
 
 
-MOBILE_IN_ANSWER = re.compile(r"mobile", re.I)
+PR_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,6})\b", re.I)
+# What counts as text naming a repository, in an answer and in a task alike
+# (CB-513): "Orbweaver-Mobile" or "Orbweaver" itself, or "mobile"/"desktop"
+# directly attached to the PR reference ("mobile PR 168", "mobile #168"). A
+# loose "mobile" elsewhere in the sentence ("the mobile app is unaffected")
+# names nothing.
+MOBILE_NAMED = re.compile(r"orbweaver[-\s]mobile\b(?!-)|\bmobile\s*(?:(?:PR|pull\s+request)\b|#\d)", re.I)
+DESKTOP_NAMED = re.compile(r"Orbweaver(?![-\w]|\s+mobile)|\bdesktop\s*(?:(?:PR|pull\s+request)\b|#\d)", re.I)
+
+
+def _named(text):
+    """(mobile, desktop) flags for the repositories a text names."""
+    return bool(MOBILE_NAMED.search(text or "")), bool(DESKTOP_NAMED.search(text or ""))
+
+
+def answer_target(answer, issue, repos):
+    """(repo entry, PR number, None) for the one PR an answer names, or
+    (None, n, reason) when the answer does not say which repository holds it
+    (CB-513). PR numbers are per repository and the org has two, so a number
+    alone is not an address: QAF-423 answered "PR 168" for Orbweaver-Mobile,
+    and desktop PR 168 is a different pull request. The answer names its
+    repository by a pull URL, "Orbweaver-Mobile", or "mobile PR n" / "mobile #n"
+    (a loose "mobile" elsewhere in the sentence names nothing). Naming both, or
+    naming one that warden.json does not list, is a refusal. An answer that
+    names none defers to the task's own title and description, and a task
+    that names no repository either is desktop's, as it always was."""
+    answer = answer or ""
+    urls = PR_URL.findall(answer)
+    nums = {int(a or b or c) for a, b, c in PR_IN_ANSWER.findall(answer)} | {int(n) for _, n in urls}
+    if len(nums) != 1:
+        return None, None, "its answer names no single PR"
+    n = nums.pop()
+    listed = {(r.get("repo") or "").lower(): r for r in repos}
+    named = {name.lower() for name, _ in urls}
+    for name in named:
+        if name not in listed:
+            return None, n, f"its answer names {name}, which warden.json does not list"
+    mobile, desktop = _named(answer)
+    if named:
+        mobile = mobile or any("-mobile" in x for x in named)
+        desktop = desktop or any("-mobile" not in x for x in named)
+    text = f"{(issue or {}).get('title') or ''} {(issue or {}).get('description') or ''}"
+    t_mobile, t_desktop = _named(text)
+    if not (mobile or desktop):
+        # The answer is silent, so the task says: QAF-423's title is "review
+        # mobile pr 168" and its answer only says "PR #168".
+        mobile, desktop = t_mobile, t_desktop
+    elif (mobile != desktop) and (t_mobile != t_desktop) and mobile == t_desktop:
+        return None, n, "its answer and the task name different repositories"
+    if mobile and desktop:
+        return None, n, "it names both the desktop and the mobile repository"
+    if mobile:
+        r = next((r for r in repos if r.get("key") == "mobile"), None)
+        if r is None:
+            return None, n, "it names the mobile repository, which warden.json does not list"
+        return r, n, None
+    r = next((r for r in repos if r.get("key") == "desktop"), None)
+    return (r, n, None) if r else (None, n, "warden.json does not list the desktop repository")
 
 
 def answer_pr(answer):
-    """The one desktop PR the answer names ("PR 427", "PR #427"), or None.
-    The answer is model-written, so it is proof of nothing by itself: two
-    different numbers are ambiguous, and an answer that mentions mobile may
-    mean Orbweaver-Mobile's PR of that number, which desktop also has (QA)."""
-    nums = {int(n) for n in PR_IN_ANSWER.findall(answer or "")}
-    if len(nums) != 1 or MOBILE_IN_ANSWER.search(answer or ""):
-        return None
-    return nums.pop()
+    """The one desktop PR the answer names ("PR 427", "PR #427"), or None:
+    answer_target() resolved against the default repositories."""
+    r, n, _ = answer_target(answer, None, DEFAULT_REPOS + [MOBILE])
+    return n if r is DESKTOP else None
 
 
 def pr_over(pr):
@@ -2242,13 +2295,18 @@ class Warden:
             answer = last_agent_answer(self.pc.issue_comments(i["id"]), i.get("assigneeAgentId"))
             if not answer:
                 continue
-            prs, n = None, answer_pr(answer)
+            prs = None
+            r, n, why = answer_target(answer, i, repos_from(self.cfg))
             settled = (by_id.get(i.get("parentId")) or {}).get("status") in SETTLED
-            if n and self.gh and (is_ticket(i) or not settled):
-                try:
-                    prs = pr_over(self.gh.get_pr(n))
-                except Exception as e:
-                    self.log(f"unstick: PR {n} unreadable for {i.get('identifier')}: {type(e).__name__}")
+            gh = self.gh_for(r) if r else None
+            if n and (is_ticket(i) or not settled):
+                if gh is None:
+                    self.log(f"unstick: no PR read for {i.get('identifier')}: {why or 'no GitHub seam for ' + r['key']}")
+                else:
+                    try:
+                        prs = pr_over(gh.get_pr(n))
+                    except Exception as e:
+                        self.log(f"unstick: PR {n} unreadable for {i.get('identifier')}: {type(e).__name__}")
             out[i["id"]] = (answer, prs)
         return out
 

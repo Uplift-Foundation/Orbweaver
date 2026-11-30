@@ -584,6 +584,14 @@ class Medic:
         self.dir = cfg.get("dir", W.DEFAULT_DIR)
         self.company = cfg["company_id"]
         self.launcher, self.restart, self.warden_busy, self.sleep = launcher, restart, warden_busy, sleep
+        self.ghs = {"desktop": gh}
+
+    def gh_for(self, repo):
+        """The GitHub seam for one configured repository. Desktop's is the one
+        the medic was built with; any other is made on first use."""
+        if repo["key"] not in self.ghs:
+            self.ghs[repo["key"]] = W.GhCli(repo["repo"], repo["base"])
+        return self.ghs[repo["key"]]
 
     # -- files
 
@@ -797,6 +805,7 @@ class Medic:
             "stopped_by_warden": stopped_ids,
             "warden_restores_stopped": "stop_blocked" in wst or hasattr(W.Warden, "restart_stopped"),
             "open_task_ids": known,
+            "answered_prs": self.answered_prs(issues),
             "warden_counters": {k: wst.get(k) for k in ("consecutive_releases", "paperclip_releases")},
             "medic": {"launches_this_incident": inc["launches"], "escalated": inc.get("escalated")},
         }
@@ -819,6 +828,37 @@ class Medic:
         with open(runbook_path()) as f:
             runbook = f.read()
         return runbook + "\n\n---\n\n" + snap, known
+
+    def answered_prs(self, issues):
+        """What GitHub says about the PR each answered, still-open task names,
+        read from the repository the answer names (CB-513). The model used to
+        see none of this and guessed from comment text: it called a merged
+        Orbweaver-Mobile PR's snapshots check "pending" for hours. `state` is
+        merged, closed, open, unreadable, or why no repository could be named."""
+        out = {}
+        for i in issues:
+            if i.get("status") not in ("blocked", "todo") or any(c.get("parentId") == i["id"] for c in issues):
+                continue
+            try:
+                answer = self.answer_of(i)
+            except Exception:
+                continue
+            if not answer:
+                continue
+            repo, n, why = W.answer_target(answer, i, W.repos_from(self.cfg))
+            if repo is None:
+                out[i.get("identifier")] = {"pr": n, "repo": None, "state": why}
+                continue
+            try:
+                pr = self.gh_for(repo).get_pr(n)
+            except Exception:
+                pr = None
+            if not isinstance(pr, dict):
+                state = "unreadable"
+            else:
+                state = W.pr_over(pr) or ("merged" if pr.get("merged_at") else pr.get("state") or "unreadable")
+            out[i.get("identifier")] = {"pr": n, "repo": repo["repo"], "state": state}
+        return out
 
     def recent_comments(self, issues):
         out = {}
@@ -1000,14 +1040,17 @@ class Medic:
         if not answer:
             raise Refused(f"{i.get('identifier')}'s last agent comment is not its assignee's ANSWER")
         parent = self.find_issue(issues, i.get("parentId")) if i.get("parentId") else None
-        pstat, prs, n, ticket = (parent or {}).get("status"), None, W.answer_pr(answer), W.is_ticket(i)
-        if n and (ticket or pstat not in SETTLED):
-            prs = W.pr_over(self.gh.get_pr(n))
+        pstat, prs, ticket = (parent or {}).get("status"), None, W.is_ticket(i)
+        repo, n, unresolved = W.answer_target(answer, i, W.repos_from(self.cfg))
+        needs_pr = ticket or pstat not in SETTLED
+        if unresolved and needs_pr:
+            raise Refused(f"{i.get('identifier')} answered, but {unresolved}; "
+                          "the PR is never looked up by number alone (CB-513)")
+        if repo and needs_pr:
+            prs = W.pr_over(self.gh_for(repo).get_pr(n))
         why = W.answered_and_over(answer, pstat, prs, ticket)
         if not why:
-            raise Refused(f"{i.get('identifier')} answered, but "
-                          + (f"PR {n} is not a merged or closed org PR" if n
-                             else "its answer names no single desktop PR")
+            raise Refused(f"{i.get('identifier')} answered, but PR {n} in {repo['repo']} is not a merged or closed org PR"
                           + (" and it is a ticket's engineer issue, which closes only on a merge" if ticket
                              else f" and its parent is {pstat or 'absent'}"))
         self.pc.set_issue_status(i["id"], "done")

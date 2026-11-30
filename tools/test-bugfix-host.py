@@ -3952,7 +3952,9 @@ class AnswerHelperTests(unittest.TestCase):
         self.assertIsNone(warden.answer_pr("ANSWER: PR 427 merge; PR 428 still open"), "two PRs")
         self.assertEqual(warden.answer_pr("ANSWER: PR 427 merge, same as PR #427 above"), 427)
         self.assertIsNone(warden.answer_pr("ANSWER: Orbweaver-Mobile PR 12 merge"), "mobile")
-        self.assertIsNone(warden.answer_pr("ANSWER: the mobile relay PR 12 is fine"), "mobile")
+        # CB-513: a loose "mobile" names nothing; "mobile PR 12" / "Orbweaver-Mobile" do
+        self.assertEqual(warden.answer_pr("ANSWER: the mobile relay PR 12 is fine"), 12)
+        self.assertIsNone(warden.answer_pr("ANSWER: mobile PR 12 is fine"), "mobile")
 
     def test_a_board_comment_starting_answer_does_not_count(self):
         rows = [C(None, "ANSWER: closing this by hand", NOW, authorUserId="board")]
@@ -4111,6 +4113,73 @@ class UnstickAnsweredTickTests(unittest.TestCase):
         pc.all, pc.pool = qaf_night() + [I("t", "todo", "P", assignee="qa"), I("d", "done", "P")], POOL_OK
         tick(gh=CountingGH(), pc=pc, state={}, now=NOW, cfg={"company_id": "co"})
         self.assertEqual(pc.read, ["r"])
+
+ANSWER_MOBILE_168 = "ANSWER CB-499: I reviewed Orbweaver-Mobile PR 168 at sha 70024baa and the verdict is merge."
+
+
+class UnstickMobileAnswerTests(unittest.TestCase):
+    """CB-513: the sweep read a mobile answer's PR number in the desktop
+    repository, so QAF-423 (Orbweaver-Mobile PR 168) never closed."""
+    both = {"company_id": "co", "repos": [warden.DESKTOP, warden.MOBILE]}
+
+    def sweep(self, desktop=None, mobile=None, cfg=None, ghs=None, answer=ANSWER_MOBILE_168, parent="blocked"):
+        pc = FakePC()
+        pc.all = [I("P", parent, idle=3600), I("r", "blocked", "P", idle=1800, assignee="qa",
+                                               description="Review PR 168")]
+        pc.pool, pc.threads = POOL_OK, {"r": [C("qa", answer, NOW - 60)]}
+        d, m = CountingGH(prs=desktop or {}), CountingGH(prs=mobile or {})
+        _, _, logs = tick(gh=ghs or {"desktop": d, "mobile": m}, pc=pc, state={}, now=NOW, cfg=cfg or self.both)
+        return pc, d, m, logs
+
+    def test_a_mobile_pr_answer_closes_when_the_mobile_pr_is_merged(self):
+        pc, d, m, logs = self.sweep(mobile={168: BOTPR()})
+        self.assertIn(("r", "done"), pc.statuses)
+        self.assertEqual((m.asked, d.asked), ([168], []))
+        self.assertIn("UNSTUCK: close_answered QAF-r (answered and its PR is merged)", logs)
+
+    def test_it_stays_open_while_the_mobile_pr_is_open_and_desktop_is_never_read(self):
+        pc, d, m, _ = self.sweep(desktop={168: BOTPR()}, mobile={168: BOTPR("open", None)})
+        self.assertEqual(pc.statuses, [])
+        self.assertEqual((m.asked, d.asked), ([168], []))
+
+    def test_an_unlisted_mobile_repository_reads_nothing_and_says_why(self):
+        pc, d, m, logs = self.sweep(desktop={168: BOTPR()}, mobile={168: BOTPR()}, cfg={"company_id": "co"})
+        self.assertEqual((pc.statuses, d.asked, m.asked), ([], [], []))
+        self.assertTrue(any("no PR read for QAF-r: it names the mobile repository" in l for l in logs))
+
+    def test_a_listed_repository_with_no_github_seam_reads_nothing(self):
+        d = CountingGH(prs={168: BOTPR()})
+        pc, _, _, logs = self.sweep(ghs={"desktop": d})
+        self.assertEqual((pc.statuses, d.asked), ([], []))
+        self.assertTrue(any("no PR read for QAF-r: no GitHub seam for mobile" in l for l in logs))
+
+    def test_answer_target_resolves_urls_and_refuses_what_it_cannot_place(self):
+        both = [warden.DESKTOP, warden.MOBILE]
+        t = warden.answer_target("ANSWER: https://github.com/Uplift-Foundation/Orbweaver-Mobile/pull/9 ok", None, both)
+        self.assertEqual((t[0]["key"], t[1], t[2]), ("mobile", 9, None))
+        t = warden.answer_target("ANSWER: https://github.com/Uplift-Foundation/Orbweaver/pull/9 ok", None, both)
+        self.assertEqual((t[0]["key"], t[1]), ("desktop", 9))
+        self.assertIn("does not list", warden.answer_target("ANSWER: github.com/x/y/pull/9", None, both)[2])
+        self.assertIn("both", warden.answer_target("ANSWER: Orbweaver PR 9, mobile PR 9", None, both)[2])
+        self.assertIsNone(warden.answer_pr(ANSWER_MOBILE_168), "answer_pr stays desktop-only")
+
+    def test_a_repository_is_named_only_by_url_name_or_an_attached_pr_reference(self):
+        both = [warden.DESKTOP, warden.MOBILE]
+        key = lambda a, title="fix tray flicker": (lambda t: t[0] and t[0]["key"] or t[2])(
+            warden.answer_target(a, {"title": title}, both))
+        # a loose "mobile"/"desktop" names nothing: desktop by default, or the task decides
+        self.assertEqual(key("ANSWER PR 168 merged; the mobile app is unaffected"), "desktop")
+        self.assertEqual(key("ANSWER PR 168 merged; the mobile app is unaffected", "review mobile pr 168"), "mobile")
+        self.assertEqual(key("ANSWER PR 168 merged; the desktop app is unaffected", "review mobile pr 168"), "mobile")
+        self.assertEqual(key("ANSWER Orbweaver PR 168 merged; no mobile impact"), "desktop")
+        # attached forms and the repo name, in any case or spacing
+        for a in ("ANSWER mobile PR 168 is merged", "ANSWER mobile pr #168", "ANSWER mobile #168", "ANSWER Orbweaver-Mobile #168",
+                  "ANSWER PR 168 in orbweaver-mobile", "ANSWER PR 168 in Orbweaver Mobile"):
+            self.assertEqual(key(a), "mobile", a)
+        self.assertEqual(key("ANSWER desktop PR 168 merged", "review mobile pr 168").startswith("its answer and the task"), True)
+        self.assertEqual(key("ANSWER PR 168 in orbweaver-mobile", "fix desktop pr 168"), "its answer and the task name different repositories")
+        self.assertEqual(key("ANSWER PR 168 ok", "review mobile pr 168 release compile in snapshot ci"), "mobile")
+
 
 @unittest.skipIf(os.name != "posix", "the token file needs O_NOFOLLOW, dir_fd and a uid; the host is a Mac")
 class TokenNeverExpiresMidRunTests(unittest.TestCase):
