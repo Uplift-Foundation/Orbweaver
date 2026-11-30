@@ -16,12 +16,12 @@ public class RemoteSlashWatchTests
     private static readonly ChatPrompt Menu = new("Background work is running", new[] { new ChatPromptOption("1", "Exit") });
 
     private static (RemoteControlChatSession Session, Func<int> Asks) Panel(
-        Func<int, PromptReply> reply, bool open = true, bool waiting = false)
+        Func<int, PromptReply> reply, bool open = true, Func<bool>? waiting = null)
     {
         var asks = 0;
         var session = new RemoteControlChatSession("rc:.claude:evidence", ".claude", "evidence")
         {
-            WaitingNow = () => waiting,
+            WaitingNow = waiting ?? (() => false),
             PromptLog = (_, _) => { },
             Delay = (_, _) => Task.Delay(1),
             Ask = _ => Task.FromResult(reply(asks++)),
@@ -75,7 +75,10 @@ public class RemoteSlashWatchTests
         Assert.Equal(0, closedAsks());
         Assert.Null(closed.Prompt);
 
-        var (waiting, waitingAsks) = Panel(_ => new PromptReply(PromptReplyKind.Prompt, Menu, "fp"), waiting: true);
+        // Waiting only once the watch is under way: the ordinary poll owns it from then.
+        var isWaiting = false;
+        var (waiting, waitingAsks) = Panel(_ => new PromptReply(PromptReplyKind.NoPrompt), waiting: () => isWaiting);
+        isWaiting = true;
         await waiting.WatchForDialogAfterSlashAsync();
         Assert.Equal(0, waitingAsks());
         waiting.PanelClosed();
