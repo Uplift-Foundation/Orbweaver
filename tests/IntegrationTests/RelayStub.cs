@@ -48,7 +48,7 @@ internal sealed class RelayStub : IAsyncDisposable
     // The synchronous aborts, off this thread and bounded, so a stuck one
     // fails naming itself (CB-378).
     private Task AbortBounded(string name, Action abort) =>
-        Task.Run(() => { BeforeAbort?.Invoke(); abort(); });
+        Bounded(name, IoDeadline, ct => Task.Run(() => { BeforeAbort?.Invoke(); abort(); }).WaitAsync(ct));
 
     // Deadlines that fired inside a session, where Handle's catch would
     // otherwise end the session silently and the test would fail later at a
