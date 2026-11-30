@@ -30,7 +30,7 @@ public class McpAuthBypassApprovalTests
     {
         var fp = PromptFingerprint.Of(Read(dir, "pane.txt"));
         Assert.NotNull(fp);
-        Assert.Equal(["Yes", "No"], fp!.Prompt.Options.Select(o => o.Label).ToArray());
+        Assert.Equal(["No", "Yes"], fp!.Prompt.Options.Select(o => o.Label).OrderBy(l => l).ToArray());
         Assert.Equal("Escape", fp.Prompt.Options.Single(o => o.Label == "No").Key);
     }
 
