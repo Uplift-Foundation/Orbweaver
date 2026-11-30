@@ -1325,7 +1325,7 @@ namespace Orbweaver
             catch { screen = null; }
 
             var (call, why) = AskFormTranscript.CallForWhy(screen, status.TranscriptPath);
-            return (MirrorProtocol.PromptFromScreen(screen, call), why);
+            return (MirrorProtocol.WithPlan(MirrorProtocol.PromptFromScreen(screen, call), status.TranscriptPath), why);
         }
 
         // The sink for prompt and answer outcomes: the route, the key and the
