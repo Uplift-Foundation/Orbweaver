@@ -35,6 +35,7 @@ namespace Orbweaver.Tests;
 internal static class HostWatchdog
 {
     internal const string StallEnv = BrandEnv.Prefix + BrandEnv.TestStallSeconds;
+    internal const string ReportEnv = BrandEnv.Prefix + BrandEnv.WatchdogReport;
     internal const int DefaultStallSeconds = 180;
 
     static readonly object Gate = new();
@@ -121,6 +122,12 @@ internal static class HostWatchdog
         sb.AppendLine($"[host-watchdog] tests in flight: {Names()}");
         sb.AppendLine($"[host-watchdog] descendants of host pid {Environment.ProcessId}:");
         sb.Append(Descendants());
+        // The report goes to a file first when one is named: stderr reaches the
+        // reader through vstest, which stops reading when the host dies, so the
+        // tail of a report written just before the kill can be lost (CB-382).
+        // The file is complete once the host has exited.
+        if (Environment.GetEnvironmentVariable(ReportEnv) is { Length: > 0 } report)
+            try { File.WriteAllText(report, sb.ToString()); } catch { }
         Err(sb.ToString());
         try { Process.GetCurrentProcess().Kill(entireProcessTree: true); } catch { }
         Environment.Exit(1);
