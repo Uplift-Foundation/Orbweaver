@@ -12,6 +12,9 @@
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SRC=${1:-$HERE}
+# MODE=default (the default) or MODE=bypass (--dangerously-skip-permissions, CB-359 round 1).
+MODE=${MODE:-default}
+case "$MODE" in bypass) CLAUDE_MODE_ARGS=--dangerously-skip-permissions;; default) CLAUDE_MODE_ARGS="--permission-mode default";; *) echo "MODE must be default or bypass"; exit 2;; esac
 W=/tmp/cap359; S=cap359; SPID=; P=
 scrub() { sed -E 's/(code|state)=[^ &"]*/\1=<X>/g'; }
 cleanup() { tmux kill-session -t $S 2>/dev/null; [ -n "$SPID" ] && kill "$SPID" 2>/dev/null; }
@@ -54,6 +57,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
   P=$(sed -n 's/^PORT=//p' $W/server.out | head -1); [ -n "$P" ] && break; sleep 1
 done
 [ -n "$P" ] || die "the server printed no port (it did not start)"
+echo "mode: $MODE ($CLAUDE_MODE_ARGS)"
 echo "server: pid $SPID port $P"
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$P/mcp -X POST -H 'Content-Type: application/json' -d '{}')
 [ "$code" = 401 ] || die "server not up: POST /mcp gave HTTP '$code', wanted 401"
@@ -61,7 +65,7 @@ echo "server check: POST /mcp -> $code"
 printf '{"mcpServers":{"cb359cap":{"type":"http","url":"http://127.0.0.1:%s/mcp"}}}' $P > mcp.json
 printf '{"hooks":{"Notification":[{"hooks":[{"type":"command","command":"cat >> %s/notifications.jsonl; echo >> %s/notifications.jsonl"}]}]}}' $W $W > .claude/settings.json
 f=$(grep -l "cb359cap" ~/.claude*/*.json ~/.claude*/.*.json ~/.claude.json 2>/dev/null); echo "left behind before start: ${f:-none}"
-tmux new-session -d -s $S -x 120 -y 50 -c $W "claude --permission-mode default --strict-mcp-config --mcp-config $W/mcp.json"
+tmux new-session -d -s $S -x 120 -y 50 -c $W "claude $CLAUDE_MODE_ARGS --strict-mcp-config --mcp-config $W/mcp.json"
 ready=
 for i in $(seq 1 30); do
   pane | grep -q -i "trust" && tmux send-keys -t $S Enter
