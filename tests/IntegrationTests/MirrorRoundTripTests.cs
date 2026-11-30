@@ -2780,7 +2780,11 @@ public partial class MirrorRoundTripTests : IDisposable
         session.AssumeMirroringForTests();
         session.PanelOpened();
 
-        Assert.Equal(ChatSendOutcome.Sent, await session.SendAsync("/exit"));
+        var was = OrbweaverSettings.PeerLinkEnabled;
+        OrbweaverSettings.PeerLinkEnabled = true;
+        try { Assert.Equal(ChatSendOutcome.Sent, await session.SendAsync("/exit")); }
+        finally { OrbweaverSettings.PeerLinkEnabled = was; }
+
         harness.Screen = screenAfter;
         for (var i = 0; i < 200 && session.Prompt is null; i++) await Task.Delay(5);
         return (session, harness);
