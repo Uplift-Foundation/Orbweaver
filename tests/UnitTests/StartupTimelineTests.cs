@@ -53,6 +53,19 @@ namespace UnitTests
         }
 
         [Fact]
+        public void A_late_step_is_written_after_the_timeline_ends_up_to_MaxLateLines()
+        {
+            var (t, lines) = Make([1]);
+            t.ApplyDone();
+            t.ApplyDone();
+            t.OrbShown(1);
+            Assert.True(t.Finished);
+            var written = lines.Count;
+            for (var n = 0; n < StartupTimeline.MaxLateLines + 5; n++) t.MarkLate("cloud account published");
+            Assert.Equal(written + StartupTimeline.MaxLateLines, lines.Count);
+        }
+
+        [Fact]
         public void It_writes_at_most_MaxLines()
         {
             var (t, lines) = Make([1]);

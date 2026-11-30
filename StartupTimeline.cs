@@ -53,6 +53,22 @@ namespace Orbweaver
             }
         }
 
+        // A step that can land after the timeline has ended (a cloud account's
+        // first poll is staggered by seconds), so it is written for the first
+        // MaxLateLines calls of the process whatever the timeline's state.
+        internal const int MaxLateLines = 12;
+        private int _late;
+
+        internal void MarkLate(string step)
+        {
+            lock (_gate)
+            {
+                if (_late >= MaxLateLines) return;
+                _late++;
+                _sink($"startup: +{(long)_sinceProcessStart()} ms {step}");
+            }
+        }
+
         // A scan apply finished. The timeline covers the first two, so an orb that
         // only shows on the second scan (seen once on the Windows PC) is in it, and
         // ends once an orb has also shown.
