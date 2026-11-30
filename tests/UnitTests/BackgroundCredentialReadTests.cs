@@ -22,6 +22,7 @@ public class BackgroundCredentialReadTests
     private sealed class PromptingSource : ICloudCredentialSource, IDisposable
     {
         private readonly ManualResetEventSlim _prompt = new(false);
+        internal ManualResetEventSlim Entered { get; } = new(false);
         internal List<CredentialReadIntent> Intents { get; } = new();
 
         public string? Stamp() => "s";
@@ -31,6 +32,7 @@ public class BackgroundCredentialReadTests
         public CredentialRead Read(CredentialReadIntent intent)
         {
             lock (Intents) Intents.Add(intent);
+            Entered.Set();
             if (KeychainReadPolicy.MayPrompt(intent))
             {
                 _prompt.Wait();
@@ -42,6 +44,14 @@ public class BackgroundCredentialReadTests
         }
 
         public void Dispose() => _prompt.Set();
+    }
+
+    [Fact]
+    public void ABoundSourceReportsTheWrappedStamp()
+    {
+        using var source = new PromptingSource();
+
+        Assert.Equal("s", new IntentBoundSource(source, CredentialReadIntent.Background).Stamp());
     }
 
     [Fact]
@@ -74,6 +84,8 @@ public class BackgroundCredentialReadTests
             CancellationToken.None);
 
         Assert.Equal(CredentialOutcome.NoAnswer, read.Outcome);
+        // The budget can win before the pool thread starts the read, so wait for it.
+        Assert.True(source.Entered.Wait(TimeSpan.FromSeconds(30)));
         Assert.Equal(new[] { CredentialReadIntent.Deliberate }, source.Intents);
     }
 
