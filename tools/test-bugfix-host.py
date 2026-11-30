@@ -4161,6 +4161,20 @@ class UnstickMobileAnswerTests(unittest.TestCase):
         self.assertIn("both", warden.answer_target("ANSWER: Orbweaver PR 9, mobile PR 9", None, both)[2])
         self.assertIsNone(warden.answer_pr(ANSWER_MOBILE_168), "answer_pr stays desktop-only")
 
+    def test_answer_target_spellings_from_qa(self):
+        both = [warden.DESKTOP, warden.MOBILE]
+        key = lambda a, title="fix tray flicker": (lambda t: t[0] and t[0]["key"] or t[2])(
+            warden.answer_target(a, {"title": title}, both))
+        # an incidental "mobile" is a refusal when the task does not name it, not a mobile read
+        self.assertIn("without saying which", key("ANSWER PR 168 merged; the mobile app is unaffected"))
+        self.assertEqual(key("ANSWER PR 168 merged; no mobile impact", "review mobile pr 168"), "mobile")
+        self.assertEqual(key("ANSWER Orbweaver PR 168 merged; no mobile impact"), "desktop")
+        self.assertEqual(key("ANSWER PR 168 in Orbweaver Mobile"), "mobile")
+        self.assertEqual(key("ANSWER PR 168 in orbweaver mobile"), "mobile")
+        self.assertTrue(key("ANSWER PR 168 (desktop)", "review mobile pr 168").startswith("its answer and the task"))
+        self.assertEqual(key("ANSWER mobile PR 168 is merged"), "mobile")
+        self.assertEqual(key("ANSWER PR 168 on the mobile repo"), "mobile")
+
 
 @unittest.skipIf(os.name != "posix", "the token file needs O_NOFOLLOW, dir_fd and a uid; the host is a Mac")
 class TokenNeverExpiresMidRunTests(unittest.TestCase):

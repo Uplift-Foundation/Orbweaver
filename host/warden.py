@@ -958,7 +958,13 @@ def last_agent_answer(comments, agent_id):
 
 MOBILE_IN_ANSWER = re.compile(r"\bmobile\b", re.I)
 PR_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,6})\b", re.I)
-DESKTOP_IN_ANSWER = re.compile(r"Orbweaver(?![-\w])")
+# What counts as an answer naming a repository. "mobile" next to nothing about a
+# PR is only a word ("no mobile impact"), so it is not a name (CB-513 QA).
+DESKTOP_IN_ANSWER = re.compile(r"Orbweaver(?![-\w]|\s+mobile)|\bdesktop\b", re.I)
+MOBILE_NAMED = re.compile(
+    r"orbweaver[-\s]mobile\b(?!-)"
+    r"|\bmobile\b\W{0,3}(?:repo\w*\W+)?(?:PR\b|pull\b|#\d)"
+    r"|\bPR\s*#?\d{1,6}\W+(?:in|on|of|for)\s+(?:the\s+)?mobile\b", re.I)
 
 
 def _names_mobile(text):
@@ -986,13 +992,15 @@ def answer_target(answer, issue, repos):
     for name in named:
         if name not in listed:
             return None, n, f"its answer names {name}, which warden.json does not list"
-    mobile, desktop = _names_mobile(answer), bool(DESKTOP_IN_ANSWER.search(answer))
+    mobile, desktop = bool(MOBILE_NAMED.search(answer)), bool(DESKTOP_IN_ANSWER.search(answer))
     if named:
         mobile = mobile or any("-mobile" in x for x in named)
         desktop = desktop or any("-mobile" not in x for x in named)
     text = f"{(issue or {}).get('title') or ''} {(issue or {}).get('description') or ''}"
     t_mobile, t_desktop = _names_mobile(text), bool(DESKTOP_IN_ANSWER.search(text))
     if not (mobile or desktop):
+        if _names_mobile(answer) and not t_mobile:
+            return None, n, "its answer mentions mobile without saying which repository holds the PR"
         # The answer is silent, so the task says: QAF-423's title is "review
         # mobile pr 168" and its answer only says "PR #168".
         mobile, desktop = t_mobile, t_desktop
