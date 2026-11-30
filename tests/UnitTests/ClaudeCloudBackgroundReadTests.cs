@@ -67,4 +67,17 @@ public partial class ClaudeCloudEventsTests
             creds.Snapshot().Take(2));
         await Close(chat);
     }
+
+    // Negative control: the panel's own transcript load is a person opening a
+    // chat and keeps the Deliberate intent.
+    [Fact]
+    public async Task ThePanelsOwnLoadStaysDeliberate()
+    {
+        var creds = new IntentRecordingCredentials();
+        var chat = Sender(new RoutingApi(Answer(200, Receipt)), creds: creds);
+
+        await chat.LoadAsync(System.Threading.CancellationToken.None);
+
+        Assert.Equal(new[] { CredentialReadIntent.Deliberate }, creds.Snapshot());
+    }
 }
