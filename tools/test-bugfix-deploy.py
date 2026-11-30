@@ -39,17 +39,26 @@ class FakeSeams:
     """Records every call. `ps_busy` is how many ps reads still show a tick."""
 
     def __init__(self, repo, tools_bin, deployed=SHA_A, target=SHA_B, ps_busy=0, run_rc=None, copy=True,
-                 check_rc=0, git_error=None, lock_busy=0):
+                 check_rc=0, git_error=None, lock_busy=0, fail_first=(), checkout_fail_at=None, on_rollback=None,
+                 ps_extra=()):
         self.repo, self.tools_bin = repo, tools_bin
         self.deployed, self.target, self.ps_busy = deployed, target, ps_busy
         self.run_rc, self.copy, self.check_rc, self.git_error = run_rc or {}, copy, check_rc, git_error
         self.calls, self.clock, self.sleeps = [], 1_000.0, []
         self.lock_busy, self.locks, self.unlocks = lock_busy, [], []
+        self.fail_first, self.checkout_fail_at, self.on_rollback, self.ps_extra = set(fail_first), checkout_fail_at, on_rollback, list(ps_extra)
+        self.checkouts = []
 
     def git(self, *args):
         self.calls.append(("git",) + args)
         if self.git_error:
             raise self.git_error
+        if args[0] == "checkout":
+            self.checkouts.append(args[-1])
+            if self.checkout_fail_at == len(self.checkouts):
+                raise subprocess.CalledProcessError(1, "git checkout")
+            if len(self.checkouts) == 2 and self.on_rollback:
+                self.on_rollback()
         if args[0] == "rev-parse":
             return (self.target if args[1] == "origin/develop" else self.deployed) + "\n"
         if args[0] == "log":
@@ -64,6 +73,9 @@ class FakeSeams:
             return self.check_rc, "PROBLEM: gitconfig is not empty\n" if self.check_rc else "host ok\n"
         name = os.path.basename(cmd[-1])
         rc = self.run_rc.get(name, 0)
+        if name in self.fail_first:
+            self.fail_first.discard(name)
+            rc = 1
         if rc == 0 and self.copy:
             os.makedirs(os.path.dirname(cmd[-1]), exist_ok=True)
             shutil.copyfile(cmd[-2], cmd[-1])
@@ -83,8 +95,9 @@ class FakeSeams:
         self.calls.append(("ps",))
         if self.ps_busy > 0:
             self.ps_busy -= 1
-            return "  901 /usr/bin/python3 host/warden.py run-once --config x\n  1 /sbin/launchd\n"
-        return "  1 /sbin/launchd\n"
+            return (f"  901 1 /usr/bin/python3 {self.repo}/host/warden.py run-once\n  1 0 /sbin/launchd\n"
+                    + "".join(self.ps_extra))
+        return "  1 0 /sbin/launchd\n" + "".join(self.ps_extra)
 
     def sleep(self, s):
         self.sleeps.append(s)
@@ -154,16 +167,61 @@ class PureTests(unittest.TestCase):
     def test_pending_line_without_a_key_says_so(self):
         self.assertIn("no CB key named", deploy.pending_line([("1", "tidy")], "abc"))
 
-    def test_ticks_in_finds_each_tick_script_but_not_us_or_others(self):
-        ps = ("  10 python3 host/warden.py run-once --config c\n"
-              "  11 python3 host/medic.py check\n"
-              "  12 python3 host/pool_usage.py run-once\n"
-              "  4242 python3 host/warden.py run-once  (this process)\n"
-              "  13 python3 host/deploy.py --dry-run\n"
-              "  14 vim host/warden.py\n"
-              "garbage\n")
-        got = deploy.ticks_in(ps, 4242)
-        self.assertEqual([g.split()[0] for g in got], ["10", "11", "12"])
+    PS_HEAD = "  1 0 /sbin/launchd\n  50 1 /bin/zsh -c login\n  4242 50 python3 /r/host/deploy.py\n"
+
+    def ticks(self, lines):
+        return [t.split()[0] for t in deploy.ticks_in(self.PS_HEAD + lines, 4242, "/r")]
+
+    def test_ticks_in_finds_each_real_tick(self):
+        got = self.ticks("  10 1 /usr/bin/python3 /r/host/warden.py run-once\n"
+                         "  11 1 /usr/bin/python3 /r/host/medic.py check\n"
+                         "  12 1 python3 /r/host/pool_usage.py run-once\n"
+                         "  13 1 /usr/bin/python3 /r/host/machines/remote.py run-once\n"
+                         "  14 1 /usr/bin/python3 /r/host/machines/runner.py run-once\n")
+        self.assertEqual(got, ["10", "11", "12", "13", "14"])
+
+    def test_a_shell_wrapper_or_ssh_or_editor_that_only_mentions_a_tick_does_not_match(self):
+        got = self.ticks("  20 1 /bin/zsh -c source snap && host/warden.py run-once\n"
+                         "  21 1 ssh mini cd /r && python3 /r/host/warden.py run-once\n"
+                         "  22 1 grep host/medic.py check\n"
+                         "  23 1 vim /r/host/warden.py\n"
+                         "  24 1 /bin/zsh -c python3 /r/host/pool_usage.py run-once\n")
+        self.assertEqual(got, [])
+
+    def test_only_this_checkouts_scripts_and_the_right_argument_match(self):
+        got = self.ticks("  30 1 python3 /other/host/warden.py run-once\n"
+                         "  31 1 python3 /r/host/warden.py check\n"
+                         "  32 1 python3 /r/host/medic.py check --extra\n"
+                         "  33 1 /usr/bin/ruby /r/host/medic.py check\n"
+                         "  34 1 python3 /r/./host/medic.py check\n"
+                         "  35 1 python3 /r/host/medic.py 'unterminated\n"
+                         "  36 1 python3\n"
+                         "garbage line\n")
+        self.assertEqual(got, ["34"], "a normalised path to this checkout's script is still the script")
+
+    def test_this_process_and_its_ancestors_are_never_ticks(self):
+        # the deploy was started from inside a tick-looking ancestor (ppid chain 4242 -> 50 -> 49)
+        ps = ("  49 1 python3 /r/host/warden.py run-once\n  50 49 /bin/zsh -c x\n"
+              "  4242 50 python3 /r/host/medic.py check\n  60 1 python3 /r/host/warden.py run-once\n")
+        self.assertEqual([t.split()[0] for t in deploy.ticks_in(ps, 4242, "/r")], ["60"])
+
+    def test_state_dir_reads_dir_from_warden_json_else_the_default(self):
+        tmp = tempfile.mkdtemp(prefix="deploy-dir-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        cfg = os.path.join(tmp, "warden.json")
+        with open(cfg, "w") as f:
+            json.dump({"dir": "/custom/state"}, f)
+        self.assertEqual(deploy.state_dir(cfg), "/custom/state")
+        with open(cfg, "w") as f:
+            json.dump({"company_id": "x"}, f)
+        self.assertEqual(deploy.state_dir(cfg), warden.DEFAULT_DIR)
+        with open(cfg, "w") as f:
+            f.write("not json")
+        self.assertEqual(deploy.state_dir(cfg), warden.DEFAULT_DIR)
+        with open(cfg, "w") as f:
+            f.write("[]")
+        self.assertEqual(deploy.state_dir(cfg), warden.DEFAULT_DIR)
+        self.assertEqual(deploy.state_dir(os.path.join(tmp, "missing.json")), warden.DEFAULT_DIR)
 
     def test_install_plan_covers_exactly_the_shims_check_host_checks(self):
         plan = deploy.install_plan("/r", "/b", lock="/l")
@@ -234,10 +292,9 @@ class WaitTests(Base):
         self.assertEqual(self.env.deployer(s, wait_seconds=20).run(), 1)
         t = self.env.text()
         self.assertIn("DEPLOY FAILED: a tick is still running after 20s, nothing changed", t)
-        self.assertIn("NOT recorded", t)
+        self.assertIn("Nothing was changed", t)
         self.assertNotIn("git:checkout", self.kinds(s))
         self.assertFalse(os.path.exists(self.env.bin))
-        self.assertFalse(os.path.exists(os.path.join(self.env.state, deploy.DEPLOYED_FILE)))
 
 
 class LockTests(Base):
@@ -296,7 +353,7 @@ class InstallTests(Base):
         runs = {os.path.basename(c[-1]): c for c in s.calls if c[0] == "run" and c[1] != sys.executable}
         self.assertEqual(runs["dotnet"][1], deploy.LOCKF)
         self.assertEqual(runs["gh"][1], "install")
-        self.assertEqual(open(os.path.join(self.env.state, deploy.DEPLOYED_FILE)).read(), SHA_B + "\n")
+        self.assertFalse(os.path.exists(os.path.join(self.env.state, "deployed-sha")), "HEAD is the record; no second one")
         log = open(os.path.join(self.env.state, "warden.log")).read()
         self.assertEqual(log.count("DEPLOYED " + SHA_B), 1)
         self.assertIn(f"DEPLOYED {SHA_B}", self.env.text())
@@ -306,13 +363,11 @@ class InstallTests(Base):
         self.assertEqual(self.env.deployer(s).run(), 1)
         self.assertIn("installing ow-remote failed (1): boom", self.env.text())
         self.assertFalse(any(c[1] == sys.executable for c in s.calls if c[0] == "run"))
-        self.assertFalse(os.path.exists(os.path.join(self.env.state, deploy.DEPLOYED_FILE)))
 
     def test_install_that_exits_zero_but_leaves_a_different_file_is_caught(self):
         s = self.seams(copy=False)
         self.assertEqual(self.env.deployer(s).run(), 1)
         self.assertIn("gh DIFFERS after install", self.env.text())
-        self.assertFalse(os.path.exists(os.path.join(self.env.state, deploy.DEPLOYED_FILE)))
 
     def test_a_stale_copy_that_is_not_replaced_is_caught(self):
         os.makedirs(self.env.bin)
@@ -321,6 +376,80 @@ class InstallTests(Base):
         s = self.seams(copy=False)
         self.assertEqual(self.env.deployer(s).run(), 1)
         self.assertIn("gh DIFFERS after install", self.env.text())
+
+
+class RollbackTests(Base):
+    def installs(self, s, name):
+        return [c for c in s.calls if c[0] == "run" and c[1] != sys.executable and os.path.basename(c[-1]) == name]
+
+    def test_check_host_failure_rolls_back_the_checkout_and_reinstalls_the_old_shims(self):
+        s = self.seams(check_rc=1)
+        self.assertEqual(self.env.deployer(s).run(), 1)
+        t = self.env.text()
+        self.assertEqual(s.checkouts, [SHA_B, SHA_A])
+        self.assertIn(f"rolled back to {SHA_A}", t)
+        self.assertIn(f"DEPLOY FAILED, rolled back to {SHA_A}", t)
+        self.assertNotIn("ROLLBACK FAILED", t)
+        self.assertNotIn(f"DEPLOYED {SHA_B}", t)
+        self.assertEqual(len(self.installs(s, "gh")), 2, "every shim installed once forward and once back")
+        self.assertEqual(len(self.installs(s, "dotnet")), 2)
+        self.assertEqual(len(s.unlocks), 1, "the lock was held through the rollback and then released")
+
+    def test_a_shim_install_failure_rolls_back_too(self):
+        s = self.seams(fail_first=["ow-remote"])
+        self.assertEqual(self.env.deployer(s).run(), 1)
+        self.assertEqual(s.checkouts, [SHA_B, SHA_A])
+        self.assertIn("installing ow-remote failed", self.env.text())
+        self.assertIn(f"rolled back to {SHA_A}", self.env.text())
+
+    def test_a_cmp_mismatch_rolls_back_and_a_rollback_that_cannot_verify_says_so_loudly(self):
+        s = self.seams(copy=False)
+        self.assertEqual(self.env.deployer(s).run(), 1)
+        t = self.env.text()
+        self.assertIn("gh DIFFERS after install", t)
+        self.assertIn("ROLLBACK FAILED", t)
+        self.assertIn("may be a mix of aaaaaaaaa and the new sha", t)
+        self.assertNotIn("rolled back to", t)
+
+    def test_a_failed_rollback_checkout_is_loud_and_never_claims_success(self):
+        s = self.seams(check_rc=1, checkout_fail_at=2)
+        self.assertEqual(self.env.deployer(s).run(), 1)
+        t = self.env.text()
+        self.assertIn("ROLLBACK FAILED: CalledProcessError", t)
+        self.assertIn("rev-parse HEAD", t)
+        self.assertNotIn("rolled back to", t)
+        self.assertEqual(len(s.unlocks), 1)
+
+    def test_a_shim_that_did_not_exist_at_the_old_sha_is_left_not_fatal(self):
+        s = self.seams(check_rc=1)
+        s.on_rollback = lambda: os.unlink(os.path.join(self.env.shims, "ow-remote"))
+        self.assertEqual(self.env.deployer(s).run(), 1)
+        t = self.env.text()
+        self.assertIn("ow-remote has no source at the rolled-back sha", t)
+        self.assertIn(f"rolled back to {SHA_A}", t)
+        self.assertNotIn("ROLLBACK FAILED", t)
+
+    def test_a_checkout_that_itself_fails_attempts_no_rollback(self):
+        s = self.seams(checkout_fail_at=1)
+        self.assertEqual(self.env.deployer(s).run(), 1)
+        self.assertEqual(s.checkouts, [SHA_B])
+        self.assertIn("Nothing was changed", self.env.text())
+
+    def test_failures_before_the_checkout_never_roll_back(self):
+        for kw in ({"ps_busy": 10_000}, {"lock_busy": 10_000}, {"git_error": OSError("x")}):
+            s = self.seams(**kw)
+            self.assertEqual(self.env.deployer(s, wait_seconds=10).run(), 1, kw)
+            self.assertEqual(s.checkouts, [], kw)
+
+    def test_a_shell_wrapper_mentioning_a_tick_does_not_hold_the_deploy_up(self):
+        wrapper = "  77 1 /bin/zsh -c source snap && python3 host/warden.py run-once\n"
+        s = self.seams(ps_extra=[wrapper])
+        self.assertEqual(self.env.deployer(s).run(), 0)
+        self.assertEqual(s.sleeps, [])
+        # control: the real tick, same wrapper beside it, does hold it up
+        s2 = self.seams(ps_busy=1, ps_extra=[wrapper])
+        self.assertEqual(self.env.deployer(s2).run(), 0)
+        self.assertEqual(s2.sleeps, [5])
 
 
 # ------------------------------------------------------------- check_host
@@ -333,13 +462,13 @@ class CheckHostTests(Base):
         self.assertIn("DEPLOY FAILED: check_host.py reported problems", t)
         self.assertIn("PROBLEM: gitconfig is not empty", t)
         self.assertNotIn(f"DEPLOYED {SHA_B}", t)
-        self.assertFalse(os.path.exists(os.path.join(self.env.state, deploy.DEPLOYED_FILE)))
         self.assertFalse(os.path.exists(os.path.join(self.env.state, "warden.log")))
 
     def test_a_passing_check_host_deploys(self):
         s = self.seams(check_rc=0)
         self.assertEqual(self.env.deployer(s).run(), 0)
-        self.assertTrue(os.path.exists(os.path.join(self.env.state, deploy.DEPLOYED_FILE)))
+        self.assertIn(f"DEPLOYED {SHA_B}", self.env.text())
+        self.assertEqual(s.checkouts, [SHA_B], "no rollback on success")
 
 
 class FailureTests(Base):
@@ -347,7 +476,7 @@ class FailureTests(Base):
         s = self.seams(git_error=subprocess.CalledProcessError(128, "git"))
         self.assertEqual(self.env.deployer(s).run(), 1)
         self.assertIn("DEPLOY FAILED: CalledProcessError", self.env.text())
-        self.assertIn("NOT recorded", self.env.text())
+        self.assertIn("Nothing was changed", self.env.text())
 
     def test_os_error_is_a_failed_deploy_too(self):
         s = self.seams(git_error=OSError("no git"))
@@ -428,7 +557,7 @@ class RealSeamTests(unittest.TestCase):
             self.assertEqual(self.s.ps(), "  1 x\n")
         finally:
             deploy.subprocess.run = real
-        self.assertEqual(seen[0], ["ps", "-axo", "pid=,command="])
+        self.assertEqual(seen[0], ["ps", "-axo", "pid=,ppid=,args="])
 
     def test_clock_pid_and_sleep(self):
         self.assertGreater(self.s.now(), 0)
@@ -536,6 +665,40 @@ class TickLockTests(Base):
 
 
 class MainTests(Base):
+    def test_main_defaults_the_state_dir_from_warden_json(self):
+        seen = {}
+        real_dep, real_dir = deploy.Deployer, deploy.state_dir
+
+        class Spy(real_dep):
+            def __init__(self, seams, state_dir, tools_bin, **kw):
+                seen["dir"] = state_dir
+                super().__init__(self_seams, state_dir, tools_bin, out=lambda m: None, **kw)
+
+        self_seams = self.seams()
+        deploy.Deployer, deploy.state_dir = Spy, lambda: "/from/warden.json"
+        try:
+            deploy.main(["--dry-run"])
+            self.assertEqual(seen["dir"], "/from/warden.json")
+            deploy.main(["--dry-run", "--dir", "/explicit"])
+            self.assertEqual(seen["dir"], "/explicit")
+        finally:
+            deploy.Deployer, deploy.state_dir = real_dep, real_dir
+
+    def test_pool_usage_state_dir_follows_its_config_then_warden_json_then_the_default(self):
+        pool = load("pool_usage_sd", "host/pool_usage.py")
+        wj = os.path.join(self.env.tmp, "warden.json")
+        self.assertEqual(pool.state_dir({"dir": "~/x"}, wj), os.path.expanduser("~/x"))
+        self.assertEqual(pool.state_dir({}, wj), os.path.expanduser(pool.DEFAULT_STATE_DIR), "no warden.json")
+        with open(wj, "w") as f:
+            json.dump({"dir": "/w/state"}, f)
+        self.assertEqual(pool.state_dir({}, wj), "/w/state")
+        with open(wj, "w") as f:
+            json.dump({"company_id": "c"}, f)
+        self.assertEqual(pool.state_dir({}, wj), os.path.expanduser(pool.DEFAULT_STATE_DIR))
+        with open(wj, "w") as f:
+            f.write("[1]")
+        self.assertEqual(pool.state_dir({}, wj), os.path.expanduser(pool.DEFAULT_STATE_DIR))
+
     def test_main_wires_arguments_into_a_dry_run(self):
         seen = {}
         real_seams, real_dep = deploy.Seams, deploy.Deployer

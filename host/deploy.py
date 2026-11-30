@@ -21,7 +21,13 @@ What it does, in order, stopping at the first failure:
   4. install every shim the bug-fix org README lists (dotnet under the heavy
      lock) and cmp each against the repo's copy;
   5. run host/check_host.py; a PROBLEM line fails the deploy, loudly;
-  6. record the sha in <dir>/deployed-sha and log `DEPLOYED <sha>` to warden.log.
+  6. log `DEPLOYED <sha>` to warden.log. The deployed sha is the checkout's
+     HEAD, which the warden reads; nothing else records it.
+
+If anything fails after the checkout (an install, a cmp, check_host) the
+checkout goes back to the sha it started on and its shims are reinstalled under
+the same lock: `DEPLOY FAILED ... rolled back to <sha>`. A rollback that itself
+fails says `ROLLBACK FAILED` and names the state the machine may be in.
 
 `--dry-run` prints the plan and changes nothing (it does fetch, which only
 updates the remote-tracking ref). Git, lockf, the process table and the clock
@@ -30,28 +36,32 @@ are seams (`Seams`), so the tests never touch a real machine.
 import argparse
 import datetime as dt
 import filecmp
+import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import check_host  # noqa: E402
-import ticklock  # noqa: E402  (its SHIMS list is the one source of what gets installed)
+import check_host  # noqa: E402  (its SHIMS list is the one source of what gets installed)
+import ticklock  # noqa: E402
+import warden as W  # noqa: E402  (DEFAULT_DIR: the state dir the warden reads)
 
 REPO_DIR = os.path.dirname(HERE)
-DEFAULT_DIR = os.path.expanduser("~/.config/orbweaver-bugfix")
 DEFAULT_TOOLS_BIN = check_host.DEFAULT_TOOLS_BIN
 HEAVY_LOCK = os.path.expanduser("~/.paperclip/instances/default/heavy-dotnet.lock")
 LOCKF = "/usr/bin/lockf"
 # What a deploy is for: the paths whose change means the mini is running old code.
 WATCHED_PATHS = ("host", "paperclip/bugfix-org/host/shims")
 SHIMS_DIR = "paperclip/bugfix-org/host/shims"
-# The tick scripts launchd starts; a deploy waits for these to be gone.
-TICK_MARKERS = ("host/warden.py run-once", "host/medic.py check", "host/pool_usage.py run-once")
-DEPLOYED_FILE = "deployed-sha"
+# The tick scripts launchd starts, and the one argument each gets; a deploy
+# waits for these to be gone. The first three also take deploy.lock; the two
+# machines jobs do not yet, so this wait is all that holds the deploy off them.
+TICKS = {"host/warden.py": "run-once", "host/medic.py": "check", "host/pool_usage.py": "run-once",
+         "host/machines/remote.py": "run-once", "host/machines/runner.py": "run-once"}
 DEPLOY_SOURCE = "orbweaver-deploy-pending"
 # README setup step 5: gh and git and ow-remote are 0755, the token reader is
 # sourced and so 0644, and dotnet is swapped under the heavy lock.
@@ -95,13 +105,42 @@ def install_plan(repo, tools_bin, lock=HEAVY_LOCK):
     return steps
 
 
-def ticks_in(ps_text, own_pid):
-    """Lines of `ps -axo pid=,command=` that are a tick script, not this process."""
-    out = []
+def state_dir(config=None):
+    """The warden's state dir: `dir` from warden.json the way warden and medic
+    read it, else warden.DEFAULT_DIR. An unreadable config is the default."""
+    path = config or os.path.join(W.DEFAULT_DIR, "warden.json")
+    try:
+        with open(path) as f:
+            return os.path.expanduser(json.load(f).get("dir") or W.DEFAULT_DIR)
+    except (OSError, ValueError, AttributeError):
+        return W.DEFAULT_DIR
+
+
+def ticks_in(ps_text, own_pid, repo):
+    """Real ticks in `ps -axo pid=,ppid=,args=`: argv is exactly
+    [python, <repo>/host/<script>, <its one argument>]. A shell wrapper, ssh,
+    grep or editor that merely mentions the text does not match. This process
+    and its ancestors are never ticks."""
+    rows, parent = [], {}
     for line in ps_text.splitlines():
-        parts = line.split(None, 1)
-        if len(parts) == 2 and parts[0] != str(own_pid) and any(m in parts[1] for m in TICK_MARKERS):
-            out.append(line.strip())
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            rows.append((parts[0], parts[2]))
+            parent[parts[0]] = parts[1]
+    skip, pid = set(), str(own_pid)
+    while pid and pid not in skip:
+        skip.add(pid)
+        pid = parent.get(pid, "")
+    want = {os.path.normpath(os.path.join(repo, k)): v for k, v in TICKS.items()}
+    out = []
+    for pid, args in rows:
+        try:
+            argv = shlex.split(args)
+        except ValueError:
+            continue
+        if (pid not in skip and len(argv) == 3 and os.path.basename(argv[0]).startswith("python")
+                and want.get(os.path.normpath(argv[1])) == argv[2]):
+            out.append(f"{pid} {args}")
     return out
 
 
@@ -124,7 +163,7 @@ class Seams:
         return p.returncode, (p.stdout or "") + (p.stderr or "")
 
     def ps(self):
-        return subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True,
+        return subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True,
                               check=True, timeout=30).stdout
 
     def try_lock(self, d):
@@ -178,7 +217,7 @@ class Deployer:
         """Wait for every tick to finish, up to wait_seconds. Raises DeployError at the limit."""
         end = self.s.now() + self.wait_seconds
         while True:
-            busy = ticks_in(self.s.ps(), self.s.pid())
+            busy = ticks_in(self.s.ps(), self.s.pid(), self.s.repo)
             if not busy:
                 return
             if self.s.now() >= end:
@@ -186,8 +225,11 @@ class Deployer:
             self.out(f"waiting for {len(busy)} tick(s) to finish")
             self.s.sleep(self.poll)
 
-    def install_shims(self, repo):
+    def install_shims(self, repo, skip_missing=False):
         for step in install_plan(repo, self.tools_bin, self.lock):
+            if skip_missing and not os.path.isfile(step["src"]):
+                self.out(f"{step['name']} has no source at the rolled-back sha; left as it is")
+                continue
             rc, text = self.s.run(step["cmd"])
             if rc != 0:
                 raise DeployError(f"installing {step['name']} failed ({rc}): {text.strip()[:200]}")
@@ -196,11 +238,9 @@ class Deployer:
             self.out(f"{step['name']} same")
 
     def record(self, sha):
+        """One DEPLOYED line in warden.log. The sha itself lives in the
+        checkout's HEAD, which is what the warden compares."""
         os.makedirs(self.state_dir, exist_ok=True)
-        path = os.path.join(self.state_dir, DEPLOYED_FILE)
-        with open(path + ".tmp", "w") as f:
-            f.write(sha + "\n")
-        os.replace(path + ".tmp", path)
         stamp = dt.datetime.fromtimestamp(self.s.now(), dt.timezone.utc).isoformat()
         with open(os.path.join(self.state_dir, "warden.log"), "a") as f:
             f.write(f"{stamp} DEPLOYED {sha}\n")
@@ -211,12 +251,26 @@ class Deployer:
                  "wait for any tick that predates the lock to finish",
                  f"git checkout --detach {target[:9]}"]
         steps += [" ".join(s["cmd"]) for s in install_plan(self.s.repo, self.tools_bin, self.lock)]
-        steps += ["python3 host/check_host.py", f"record {target[:9]} in {self.state_dir}/{DEPLOYED_FILE} and log DEPLOYED"]
+        steps += ["python3 host/check_host.py", f"log DEPLOYED {target[:9]} to {self.state_dir}/warden.log",
+                  f"on any failure after the checkout: check {deployed[:9]} out again and reinstall its shims"]
         return steps
+
+    def rollback(self, deployed):
+        """Back to the sha the deploy started on, shims included. Never raises."""
+        try:
+            self.s.git("checkout", "-q", "--detach", deployed)
+            self.install_shims(self.s.repo, skip_missing=True)
+            self.out(f"rolled back to {deployed}")
+            return True
+        except Exception as e:
+            self.out(f"ROLLBACK FAILED: {type(e).__name__}: {str(e)[:300]}")
+            self.out(f"The checkout and the installed shims may be a mix of {deployed[:9]} and the new sha. "
+                     f"Check `git -C {self.s.repo} rev-parse HEAD`, then run host/check_host.py.")
+            return False
 
     def run(self, dry_run=False):
         """0 deployed (or planned), 1 a step failed."""
-        lock = None
+        lock, moved, deployed = None, False, None
         try:
             self.s.git("fetch", "-q", "origin", "develop")
             target = self.s.git("rev-parse", "origin/develop").strip()
@@ -230,6 +284,7 @@ class Deployer:
             lock = self.acquire_lock()
             self.wait_idle()
             self.s.git("checkout", "-q", "--detach", target)
+            moved = True
             self.install_shims(self.s.repo)
             rc, text = self.s.run([sys.executable, os.path.join(self.s.repo, "host", "check_host.py")])
             if rc != 0:
@@ -237,13 +292,14 @@ class Deployer:
             self.record(target)
             self.out(f"DEPLOYED {target}")
             return 0
-        except DeployError as e:
-            self.out(f"DEPLOY FAILED: {e}")
-            self.out("The deployed sha was NOT recorded. Fix the above and run host/deploy.py again.")
-            return 1
-        except (subprocess.SubprocessError, OSError) as e:
-            self.out(f"DEPLOY FAILED: {type(e).__name__}: {str(e)[:300]}")
-            self.out("The deployed sha was NOT recorded. Fix the above and run host/deploy.py again.")
+        except (DeployError, subprocess.SubprocessError, OSError) as e:
+            why = str(e) if isinstance(e, DeployError) else f"{type(e).__name__}: {str(e)[:300]}"
+            self.out(f"DEPLOY FAILED: {why}")
+            if moved:
+                if self.rollback(deployed):
+                    self.out(f"DEPLOY FAILED, rolled back to {deployed}. Fix the above and run host/deploy.py again.")
+            else:
+                self.out("Nothing was changed. Fix the above and run host/deploy.py again.")
             return 1
         finally:
             if lock is not None:
@@ -350,10 +406,10 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Deploy the bug-fix org's host code (run on the mini).")
     p.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     p.add_argument("--wait-seconds", type=int, default=600)
-    p.add_argument("--dir", default=DEFAULT_DIR, help="the warden's state dir")
+    p.add_argument("--dir", default=None, help="the warden's state dir (default: `dir` in warden.json, as warden and medic read it)")
     p.add_argument("--tools-bin", default=DEFAULT_TOOLS_BIN)
     a = p.parse_args(argv)
-    return Deployer(Seams(), a.dir, a.tools_bin, wait_seconds=a.wait_seconds).run(a.dry_run)
+    return Deployer(Seams(), a.dir or state_dir(), a.tools_bin, wait_seconds=a.wait_seconds).run(a.dry_run)
 
 
 if __name__ == "__main__":

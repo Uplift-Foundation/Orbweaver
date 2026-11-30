@@ -742,25 +742,45 @@ and a person adds `worktrees_root` to `warden.json`.
 
 Merging to `develop` deploys nothing, on purpose: the org merges `host/` changes
 itself, and an auto-deploy would let it replace its own guard. The mini runs the
-detached checkout `~/Source/orbweaver-warden`, and the lead moves it forward:
+detached checkout `~/Source/orbweaver-warden`, and the lead moves it forward.
+
+**One-time bootstrap (the first deploy after CB-499 merged).** The checkout has
+no `host/deploy.py` until it has been moved once, and the script only operates on
+the checkout it lives in, so do that move by hand:
 
 ```bash
 ssh mini
+cd ~/Source/orbweaver-warden
+git fetch origin develop && git checkout --detach origin/develop
+python3 host/check_host.py                   # then reinstall the shims per the bug-fix org README, step 5
+```
+
+Every later deploy uses the script:
+
+```bash
 cd ~/Source/orbweaver-warden
 python3 host/deploy.py --dry-run   # fetches, prints git log + diffstat of host/ and the shims, then the plan; changes nothing
 python3 host/deploy.py             # does it
 ```
 
 In order, stopping at the first failure: fetch `origin/develop`; take the
-exclusive `~/.config/orbweaver-bugfix/deploy.lock` (up to `--wait-seconds`,
+exclusive `deploy.lock` in the warden's state dir (up to `--wait-seconds`,
 default 600) and wait for any tick that predates the lock to finish; check
 develop out detached; install every shim in
 `paperclip/bugfix-org/host/shims/` into `~/.paperclip/tools/bin/` (`dotnet`
-under `heavy-dotnet.lock`) and `cmp` each; run `host/check_host.py`; write the
-sha to `~/.config/orbweaver-bugfix/deployed-sha` and log `DEPLOYED <sha>` to
-`warden.log`. A tick still running at the limit, a failed install or a
-`check_host.py` problem prints `DEPLOY FAILED`, exits 1 and records nothing. A
-failed check leaves the code checked out, so fix what it names and rerun.
+under `heavy-dotnet.lock`) and `cmp` each; run `host/check_host.py`; log
+`DEPLOYED <sha>` to `warden.log`. `--dir` defaults to the `dir` in
+`~/.config/orbweaver-bugfix/warden.json`, read the way the warden and medic read
+it. There is no separate record of the deployed sha: the checkout's HEAD is it,
+which is what the warden compares.
+
+**If a step fails after the checkout** (an install, a `cmp`, a `check_host.py`
+problem) the deploy checks the previous sha out again, reinstalls its shims under
+the same lock and prints `DEPLOY FAILED, rolled back to <sha>`, so HEAD, and with
+it the pending-deploy alert, stays honest. A shim with no source at the old sha is
+left as installed. If the rollback itself fails it prints `ROLLBACK FAILED` and
+names the mixed state to check by hand. A failure before the checkout (a lock or
+tick that never clears, a git error) changes nothing. Both exit 1.
 
 **How you find out one is due.** Each warden tick compares this checkout's HEAD
 with `origin/develop` (`git ls-remote`, and a fetch only when develop moved). If
@@ -778,5 +798,7 @@ the lock exclusively from before the checkout until after `check_host.py`, and
 releases it on every path, failures included. So a tick already running holds the
 deploy off, and a tick launchd starts mid-deploy skips (one log or stdout line)
 instead of reading a half-moved tree. Locks die with their process, so a crash
-cannot wedge it. Only the first deploy after this lands also needs the old
-`ps` wait, for ticks that predate the lock; it stays as a belt.
+cannot wedge it. The deploy also waits for a real tick that does not take the
+lock (one that predates it, and the `machines` remote and runner jobs): argv
+exactly `[python, <checkout>/host/<script>, run-once|check]`, so a shell, ssh or
+editor that merely mentions a tick never holds it up.

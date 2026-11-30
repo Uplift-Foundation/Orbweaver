@@ -37,6 +37,19 @@ import tempfile
 
 DEFAULT_CONFIG = "~/.config/orbweaver-bugfix/pool-accounts.json"
 DEFAULT_STATE_DIR = "~/.config/orbweaver-bugfix"  # where deploy.lock lives (CB-499)
+
+
+def state_dir(cfg, warden_config=DEFAULT_STATE_DIR + "/warden.json"):
+    """Where deploy.lock lives: this config's `dir`, else the `dir` in
+    warden.json (the warden and the deploy read the lock from there), else the
+    default. It must be the same folder the warden uses or the lock keeps nothing apart."""
+    if cfg.get("dir"):
+        return os.path.expanduser(cfg["dir"])
+    try:
+        with open(os.path.expanduser(warden_config)) as f:
+            return os.path.expanduser(json.load(f).get("dir") or DEFAULT_STATE_DIR)
+    except (OSError, ValueError, AttributeError):
+        return os.path.expanduser(DEFAULT_STATE_DIR)
 CONTROL_REQUEST = '{"type":"control_request","request_id":"cb-usage","request":{"subtype":"get_usage"}}\n'
 TIMEOUT = 25
 # The CLI's named windows. The two account-wide ones bind every model; the
@@ -157,7 +170,7 @@ def main(argv=None):
         cfg = json.load(f)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import ticklock
-    with ticklock.tick(os.path.expanduser(cfg.get("dir") or DEFAULT_STATE_DIR)) as free:
+    with ticklock.tick(state_dir(cfg)) as free:
         if not free:
             print("a deploy holds deploy.lock; this run skipped", flush=True)
             return 0
