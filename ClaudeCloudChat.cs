@@ -1329,10 +1329,18 @@ namespace Orbweaver
             long? resumeFrom = null;
             var notedRateLimit = false;
 
+            // The first read of a run is the panel opening (or a send), which a
+            // person did, so it may prompt. Every reconnect after it is nobody's
+            // doing: on a locked Mac a prompt there is never answered and queues
+            // the process's other Keychain work behind it (CB-526).
+            var intent = CredentialReadIntent.Deliberate;
+
             while (true)
             {
                 var read = await ClaudeCliCredentials
-                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None).ConfigureAwait(false);
+                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None, intent)
+                    .ConfigureAwait(false);
+                intent = CredentialReadIntent.Background;
 
                 if (ct.IsCancellationRequested) return;
 
@@ -1753,8 +1761,10 @@ namespace Orbweaver
                 // again.
                 if (CloudRequest.CodeSessionPath(SessionId) is not { } path) return;
 
+                // A tick is a timer, not a person: never prompt (CB-526).
                 var read = await ClaudeCliCredentials
-                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None).ConfigureAwait(false);
+                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None,
+                        CredentialReadIntent.Background).ConfigureAwait(false);
 
                 if (read.Outcome != CredentialOutcome.Found || read.AccessToken is not { } token)
                 {
