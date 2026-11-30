@@ -69,8 +69,10 @@ namespace Orbweaver
 
         internal void OrbShown(int orbsSoFar)
         {
-            lock (_gate) _orbShown = true;
+            // Written before the flag is set, so the line that ends the timeline
+            // is itself in it (on the third apply the flag alone silences Mark).
             Mark($"orb window shown (#{orbsSoFar})");
+            lock (_gate) _orbShown = true;
         }
     }
 }
