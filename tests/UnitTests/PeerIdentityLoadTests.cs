@@ -67,6 +67,29 @@ public sealed class PeerIdentityLoadTests : IDisposable
     private static Task Within(Action action) =>
         Task.Run(action).WaitAsync(Bound);
 
+    // CB-416: recycling drops the shared certificate, so the next handshake
+    // imports a fresh one; a load that is still stuck is left alone.
+    [Fact]
+    public async Task RecyclingTheHandshakeCertificateMakesTheNextCallImportAFreshOne()
+    {
+        var calls = 0;
+        using var _ = PeerIdentity.UseLoaderForTests(b =>
+        {
+            Interlocked.Increment(ref calls);
+            return X509CertificateLoader.LoadPkcs12(b, null, X509KeyStorageFlags.Exportable);
+        });
+
+        await PeerIdentity.CertificateAsync(TimeSpan.FromSeconds(30));
+        await PeerIdentity.CertificateAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, calls);
+
+        PeerIdentity.RecycleHandshakeCertificate();
+
+        await PeerIdentity.CertificateAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(2, calls);
+        Assert.Contains("peer-identity-recycled", _heard.Select(l => l.What));
+    }
+
     // --- the pin ---------------------------------------------------------------
 
     // The pin is a hash of the public certificate. Taking it must never import

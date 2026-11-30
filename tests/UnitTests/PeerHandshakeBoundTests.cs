@@ -225,13 +225,14 @@ public class PeerHandshakeBoundTests
         await Until(() => link.StuckHandshakes == 0);
     }
 
-    // The leak stays bounded: at the cap, dials and inbounds are refused (and
-    // logged), and they are allowed again once a stuck call returns.
+    // The leak stays bounded: past MaxAbandonedHandshakes abandoned calls (never
+    // returning), dials and inbounds are refused and logged, and allowed again
+    // once a stuck call returns.
     [Fact]
-    public async Task HandshakesAreRefusedAtTheCapAndAllowedAgainBelowIt()
+    public async Task HandshakesAreRefusedAtTheOverallBoundAndAllowedAgainBelowIt()
     {
         using var link = Link();
-        var gates = Enumerable.Range(0, PeerLink.MaxStuckHandshakes).Select(_ => Gate()).ToList();
+        var gates = Enumerable.Range(0, PeerLink.MaxAbandonedHandshakes).Select(_ => Gate()).ToList();
 
         foreach (var gate in gates)
         {
@@ -241,15 +242,101 @@ public class PeerHandshakeBoundTests
                 link.BoundedHandshakeAsync(() => gate.Task, CancellationToken.None, setup.Token, "0.1s"));
         }
 
-        Assert.Equal(PeerLink.MaxStuckHandshakes, link.StuckHandshakes);
+        Assert.Equal(PeerLink.MaxAbandonedHandshakes, link.StuckHandshakes);
         Assert.True(link.HandshakeBlocked("dial", "mini"));
         Assert.True(link.HandshakeBlocked("inbound"));
 
         gates[0].SetResult();
-        await Until(() => link.StuckHandshakes == PeerLink.MaxStuckHandshakes - 1);
+        await Until(() => link.StuckHandshakes == PeerLink.MaxAbandonedHandshakes - 1);
         Assert.False(link.HandshakeBlocked("dial", "mini"));
 
         foreach (var gate in gates) gate.TrySetResult();
+        await Until(() => link.StuckHandshakes == 0);
+    }
+
+    // CB-416: MaxStuckHandshakes calls that never return must not refuse the
+    // next dial or inbound. On origin/develop this is refused for as long as the
+    // calls are stuck.
+    [Fact]
+    public async Task HandshakesProceedWhileMaxStuckCallsNeverReturn()
+    {
+        var recycled = 0;
+        using var link = new PeerLink(new PeerLink.Seams(
+            Deliver: (_, _) => Task.CompletedTask, KnownPeer: _ => null,
+            OwnCertificate: _ => throw new InvalidOperationException("no certificate in this test"),
+            RecycleTlsContext: () => recycled++))
+        { StallGrace = TimeSpan.FromMilliseconds(50) };
+        var gates = Enumerable.Range(0, PeerLink.MaxStuckHandshakes).Select(_ => Gate()).ToList();
+
+        foreach (var gate in gates)
+        {
+            using var setup = new CancellationTokenSource(Short);
+            await Assert.ThrowsAsync<PeerLink.HandshakeStalled>(() =>
+                link.BoundedHandshakeAsync(() => gate.Task, CancellationToken.None, setup.Token, "0.1s"));
+        }
+
+        Assert.Equal(PeerLink.MaxStuckHandshakes, link.StuckHandshakes);
+
+        Assert.False(link.HandshakeBlocked("dial", "mini"));
+        Assert.Equal(1, recycled);
+        Assert.Equal(1, link.Recycles);
+        Assert.False(link.HandshakeBlocked("inbound"));
+        Assert.Equal(1, recycled); // the fresh context is not at its cap
+
+        using var next = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await link.BoundedHandshakeAsync(() => Task.CompletedTask, CancellationToken.None, next.Token, "10s");
+
+        // Still the same three threads: nothing new was leaked.
+        Assert.Equal(PeerLink.MaxStuckHandshakes, link.StuckHandshakes);
+
+        foreach (var gate in gates) gate.SetResult();
+        await Until(() => link.StuckHandshakes == 0);
+    }
+
+    // A recycle that throws must not take the dial down with it.
+    [Fact]
+    public async Task AFailingRecycleStillLetsTheHandshakeProceed()
+    {
+        using var link = new PeerLink(new PeerLink.Seams(
+            Deliver: (_, _) => Task.CompletedTask, KnownPeer: _ => null,
+            OwnCertificate: _ => throw new InvalidOperationException("no certificate in this test"),
+            RecycleTlsContext: () => throw new InvalidOperationException("keychain gone")))
+        { StallGrace = TimeSpan.FromMilliseconds(50) };
+        var gates = Enumerable.Range(0, PeerLink.MaxStuckHandshakes).Select(_ => Gate()).ToList();
+
+        foreach (var gate in gates)
+        {
+            using var setup = new CancellationTokenSource(Short);
+            await Assert.ThrowsAsync<PeerLink.HandshakeStalled>(() =>
+                link.BoundedHandshakeAsync(() => gate.Task, CancellationToken.None, setup.Token, "0.1s"));
+        }
+
+        Assert.False(link.HandshakeBlocked("dial", "mini"));
+
+        foreach (var gate in gates) gate.SetResult();
+        await Until(() => link.StuckHandshakes == 0);
+    }
+
+    // Negative control: below the cap nothing is recycled.
+    [Fact]
+    public async Task BelowTheCapNothingIsRecycled()
+    {
+        var recycled = 0;
+        using var link = new PeerLink(new PeerLink.Seams(
+            Deliver: (_, _) => Task.CompletedTask, KnownPeer: _ => null,
+            OwnCertificate: _ => throw new InvalidOperationException("no certificate in this test"),
+            RecycleTlsContext: () => recycled++))
+        { StallGrace = TimeSpan.FromMilliseconds(50) };
+        var gate = Gate();
+        using var setup = new CancellationTokenSource(Short);
+        await Assert.ThrowsAsync<PeerLink.HandshakeStalled>(() =>
+            link.BoundedHandshakeAsync(() => gate.Task, CancellationToken.None, setup.Token, "0.1s"));
+
+        Assert.False(link.HandshakeBlocked("dial", "mini"));
+        Assert.Equal(0, recycled);
+        Assert.Equal(0, link.Recycles);
+
+        gate.SetResult();
         await Until(() => link.StuckHandshakes == 0);
     }
 
