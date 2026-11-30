@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Linq;
 using System.Text;
 
 namespace Orbweaver
@@ -67,10 +68,27 @@ namespace Orbweaver
     // no window server session would need the mechanism proven first. Evaluate it
     // if and when somebody pins the cause down.
     //
+    // **Update (CB-526): the fix above is now applied, to the reads nobody asked
+    // for only.** A timer-driven read (cloud session polling) passes
+    // CredentialReadIntent.Background and gets kSecUseAuthenticationUIFail, so it
+    // returns errSecInteractionNotAllowed at once instead of parking on a prompt
+    // that nobody answers, which also wedged every other Keychain call in the
+    // process. A deliberate, user-initiated read keeps the prompt: that prompt is
+    // the user's grant. The decision is KeychainReadPolicy, outside this
+    // uncovered file.
+    //
     // Nothing here logs, caches or stores what it reads. The JSON comes back as a
     // string handed straight to the caller; see the custody rules in
     // ClaudeCliCredentials for what that string may and may not be used for, and
     // for the honest note that it cannot be zeroed afterwards.
+    // Whether a Keychain data read may raise the consent prompt. Kept out of the
+    // excluded native file so the decision is tested.
+    internal static class KeychainReadPolicy
+    {
+        internal static bool MayPrompt(CredentialReadIntent intent) =>
+            intent == CredentialReadIntent.Deliberate;
+    }
+
     [ExcludeFromCodeCoverage]
     internal static class MacOSKeychain
     {
@@ -147,7 +165,7 @@ namespace Orbweaver
         // Returns the stored blob verbatim; parsing is ClaudeCliCredentials' job,
         // so the untestable half and the testable half stay apart.
         internal static (CredentialOutcome Outcome, string? Json, string? Detail)
-            ReadGenericPassword(string service)
+            ReadGenericPassword(string service, bool mayPrompt = true)
         {
             if (!OperatingSystem.IsMacOS())
             {
@@ -167,7 +185,7 @@ namespace Orbweaver
                 }
 
                 query = BuildQuery(serviceString,
-                    ConstantValue(Security, "kSecReturnData"));
+                    ConstantValue(Security, "kSecReturnData"), failInsteadOfPrompting: !mayPrompt);
                 if (query == IntPtr.Zero)
                 {
                     return (CredentialOutcome.Unreadable, null, "could not build the query");
@@ -264,7 +282,8 @@ namespace Orbweaver
         // under this service and the account name it uses is not something we
         // measured, so pinning it would be an assumption that fails silently with
         // ItemNotFound the day it is wrong.
-        private static IntPtr BuildQuery(IntPtr serviceString, IntPtr returnKey)
+        private static IntPtr BuildQuery(IntPtr serviceString, IntPtr returnKey,
+            bool failInsteadOfPrompting = false)
         {
             var keys = new[]
             {
@@ -281,6 +300,15 @@ namespace Orbweaver
                 ConstantValue(Security, "kSecMatchLimitOne"),
                 ConstantValue(CoreFoundation, "kCFBooleanTrue"),
             };
+
+            // CB-526: a read nobody asked for must fail with
+            // errSecInteractionNotAllowed rather than wait on a dialog nobody will
+            // answer. See KeychainReadPolicy for which reads those are.
+            if (failInsteadOfPrompting)
+            {
+                keys = keys.Append(ConstantValue(Security, "kSecUseAuthenticationUI")).ToArray();
+                values = values.Append(ConstantValue(Security, "kSecUseAuthenticationUIFail")).ToArray();
+            }
 
             foreach (var pointer in keys)
             {

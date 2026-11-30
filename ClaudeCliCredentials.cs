@@ -181,6 +181,45 @@ namespace Orbweaver
 
         // Read the credential. On macOS this is the call that can prompt.
         CredentialRead Read();
+
+        // Read it for a caller of the given intent (CB-526). A source with no
+        // prompt to worry about answers the same either way; the Keychain source
+        // overrides this so a Background read never raises a dialog.
+        CredentialRead Read(CredentialReadIntent intent) => Read();
+    }
+
+    // Who is asking for the credential, which decides whether the Keychain may
+    // put a consent prompt on screen to answer.
+    internal enum CredentialReadIntent
+    {
+        // A person did something that needs the login (sent a turn, archived a
+        // session, opened a chat). The consent prompt is the user's grant and may
+        // be shown.
+        Deliberate,
+
+        // Nobody asked: a timer or poll. It must never raise a prompt. An
+        // unattended Mac with the screen locked has nobody to answer one, the
+        // call then blocks for ever and the process's other Keychain work (relay
+        // identity, peer TLS signing) queues behind it (CB-526).
+        Background,
+    }
+
+    // Reads the wrapped source with a fixed intent, so the budgeted wrapper can
+    // keep reaching the read as a method group.
+    internal sealed class IntentBoundSource : ICloudCredentialSource
+    {
+        private readonly ICloudCredentialSource _inner;
+        private readonly CredentialReadIntent _intent;
+
+        internal IntentBoundSource(ICloudCredentialSource inner, CredentialReadIntent intent)
+        {
+            _inner = inner;
+            _intent = intent;
+        }
+
+        public string? Stamp() => _inner.Stamp();
+
+        public CredentialRead Read() => _inner.Read(_intent);
     }
 
     // The pure half: paths, parsing and wording, with no store behind any of it.
@@ -527,18 +566,22 @@ namespace Orbweaver
         // declined while this one waited is honoured. The outcome is reported back
         // before the gate is released, which is what makes a NoAnswer latch by the
         // time the next reader gets in.
+        //
+        // **Intent defaults to Deliberate** so a new caller keeps the user's
+        // consent prompt; a timer or poll must say Background (CB-526).
         internal static async Task<CredentialRead> ReadWithinAsync(
-            ICloudCredentialSource source, CredentialBudget budget, CancellationToken ct)
+            ICloudCredentialSource source, CredentialBudget budget, CancellationToken ct,
+            CredentialReadIntent intent = CredentialReadIntent.Deliberate)
         {
             if (source is not IGatedCredentialSource gated)
             {
-                return await ReadBudgetedAsync(source, budget, ct).ConfigureAwait(false);
+                return await ReadBudgetedAsync(source, budget, intent, ct).ConfigureAwait(false);
             }
 
             await gated.Gate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var read = await ReadBudgetedAsync(gated.Choose(), budget, ct).ConfigureAwait(false);
+                var read = await ReadBudgetedAsync(gated.Choose(), budget, intent, ct).ConfigureAwait(false);
                 gated.Report(read);
                 return read;
             }
@@ -550,12 +593,17 @@ namespace Orbweaver
 
         // The wall-clock form, for callers that have no reason to inject one.
         internal static Task<CredentialRead> ReadWithinAsync(
-            ICloudCredentialSource source, TimeSpan budget, CancellationToken ct) =>
-            ReadWithinAsync(source, CredentialBudget.Of(budget), ct);
+            ICloudCredentialSource source, TimeSpan budget, CancellationToken ct,
+            CredentialReadIntent intent = CredentialReadIntent.Deliberate) =>
+            ReadWithinAsync(source, CredentialBudget.Of(budget), ct, intent);
 
         private static async Task<CredentialRead> ReadBudgetedAsync(
-            ICloudCredentialSource source, CredentialBudget budget, CancellationToken ct)
+            ICloudCredentialSource source, CredentialBudget budget,
+            CredentialReadIntent intent, CancellationToken ct)
         {
+            // Bound here so the read below is still a method group, not a call.
+            source = new IntentBoundSource(source, intent);
+
             // Not cancelled by ct: cancelling the wait is the point, and handing ct
             // to the work as well would only mean the abandoned thread carried a
             // token nothing can act on.
@@ -730,7 +778,10 @@ namespace Orbweaver
 
         public CredentialRead Read() => ReadTraced().Read;
 
-        internal (CredentialRead Read, ReadTrace Trace) ReadTraced()
+        public CredentialRead Read(CredentialReadIntent intent) => ReadTraced(intent).Read;
+
+        internal (CredentialRead Read, ReadTrace Trace) ReadTraced(
+            CredentialReadIntent intent = CredentialReadIntent.Deliberate)
         {
             var attempts = new List<(string, CredentialOutcome, string)>();
             CredentialRead? best = null;
@@ -750,7 +801,7 @@ namespace Orbweaver
                 // by the caller's timeout like any other. The method-group hop
                 // exists only because CredentialBudgetTests forbids the literal
                 // call shape, and rightly — it must stay forbidden everywhere else.
-                Func<CredentialRead> readChild = source.Read;
+                Func<CredentialRead> readChild = () => source.Read(intent);
                 var read = readChild();
                 var reason = read.Detail ?? ClaudeCliCredentials.Describe(read.Outcome);
                 if (read.ExpiresAt is { } expiry) reason += $" (expiresAt {expiry:u})";
@@ -897,7 +948,9 @@ namespace Orbweaver
                 ? null
                 : MacOSKeychain.ModificationStamp(_service);
 
-        public CredentialRead Read()
+        public CredentialRead Read() => Read(CredentialReadIntent.Deliberate);
+
+        public CredentialRead Read(CredentialReadIntent intent)
         {
             // A test process never asks the OS for this.
             if (ClaudeCliCredentials.CredentialStoreDisabled)
@@ -958,7 +1011,8 @@ namespace Orbweaver
             }
 
             // Tier 3: the real keychain read — this is the call that prompts.
-            var (outcome, json, detail) = MacOSKeychain.ReadGenericPassword(_service);
+            var (outcome, json, detail) = MacOSKeychain.ReadGenericPassword(
+                _service, KeychainReadPolicy.MayPrompt(intent));
             if (outcome != CredentialOutcome.Found)
             {
                 return new CredentialRead(outcome, null, null,
