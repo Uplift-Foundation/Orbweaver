@@ -40,6 +40,19 @@ namespace UnitTests
         }
 
         [Fact]
+        public void An_orb_first_shown_after_two_applies_is_written_and_ends_the_timeline()
+        {
+            // The Windows PC's launch showed its first orb on the third scan.
+            var (t, lines) = Make([1]);
+            t.ApplyDone();
+            t.ApplyDone();
+            Assert.False(t.Finished);
+            t.OrbShown(1);
+            Assert.Contains("orb window shown (#1)", lines[^1]);
+            Assert.True(t.Finished);
+        }
+
+        [Fact]
         public void It_writes_at_most_MaxLines()
         {
             var (t, lines) = Make([1]);

@@ -3308,8 +3308,8 @@ namespace Orbweaver
 
             foreach (var entry in found)
             {
-                if (superseded.Contains(entry.SessionId)) continue;
-                if (!ProcessLiveness.IsRunning(entry.Status.SessionPid)) continue;
+                if (superseded.Contains(entry.SessionId)) { StartupTimeline.Default.Mark("session not present: superseded"); continue; }
+                if (!ProcessLiveness.IsRunning(entry.Status.SessionPid)) { StartupTimeline.Default.Mark("session not present: process not running"); continue; }
 
                 presentIds.Add(entry.SessionId);
 
@@ -3433,13 +3433,13 @@ namespace Orbweaver
 
                 if (liveness != ScanVerdict.Keep)
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: liveness {liveness}"); continue;   // removed in the pass below
                 }
 
                 // CB-307: the quiet copy of a name a live session also wears.
                 if (suppressed.Contains(sessionId))
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: quiet duplicate"); continue;   // removed in the pass below
                 }
 
                 if (WantsAgentViewer(sessionId, status, leadsWithLiveAgents))
@@ -3450,7 +3450,7 @@ namespace Orbweaver
                 if (JudgeReachability(sessionId, status, leadsWithLiveAgents, phase, File.Exists)
                         != ScanVerdict.Keep)
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: reachability"); continue;   // removed in the pass below
                 }
 
                 // CB-306: a session OpenClaw spawned to run one of its agents
@@ -3459,7 +3459,7 @@ namespace Orbweaver
                 // OpenClawCliSession.
                 if (!OpenClawCliSession.ShowHere(status))
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: openclaw cluster"); continue;   // removed in the pass below
                 }
 
                 // CB-421: a headless session Paperclip started to run one of its
@@ -3467,7 +3467,7 @@ namespace Orbweaver
                 // is folded away while Paperclip is connected and drawing.
                 if (PaperclipFoldAway(status))
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: paperclip fold-away"); continue;   // removed in the pass below
                 }
 
                 // Whether this session is an agent-team member, and whose. Read
@@ -3593,7 +3593,7 @@ namespace Orbweaver
                 if (hidden.Contains(sessionId))
                 {
                     hiddenNow.Add((sessionId, status));
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: hidden"); continue;   // removed in the pass below
                 }
 
                 seen.Add(sessionId);
