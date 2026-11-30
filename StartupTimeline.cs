@@ -58,9 +58,13 @@ namespace Orbweaver
         // ends once an orb has also shown.
         internal void ApplyDone()
         {
-            int n;
-            lock (_gate) n = ++_applies;
-            Mark($"apply #{n} done");
+            lock (_gate)
+            {
+                // Written before the count moves, so the line that ends the
+                // timeline is itself in it.
+                Mark($"apply #{_applies + 1} done");
+                _applies++;
+            }
         }
 
         internal void OrbShown(int orbsSoFar)
