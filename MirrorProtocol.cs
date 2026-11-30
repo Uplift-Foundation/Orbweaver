@@ -1266,7 +1266,13 @@ namespace Orbweaver
             // overlay), so the near panel can draw what the far terminal shows.
             // Optional both ways: an older peer ignores the property and still
             // gets a working Close button, and a frame without it decodes as null.
-            [property: JsonPropertyName("body")] IReadOnlyList<string>? Body = null);
+            [property: JsonPropertyName("body")] IReadOnlyList<string>? Body = null,
+            // CB-429: the dialog is a plan approval ("ready to execute"), and the plan the
+            // far transcript's pending ExitPlanMode carries, or null when it has none to
+            // give. Optional both ways, like Body: an older peer ignores them and shows
+            // the options alone; a frame without them decodes as no plan approval.
+            [property: JsonPropertyName("planApproval")] bool PlanApproval = false,
+            [property: JsonPropertyName("plan")] string? Plan = null);
 
         public sealed record WireReviewItem(
             [property: JsonPropertyName("q")] string Question,
@@ -1300,9 +1306,23 @@ namespace Orbweaver
             if (call is not null && dialog?.Body is null && AskFormTranscript.HasFormFooter(screen)) return null;
 
             return dialog is not null
-                ? Bounded(new AskForm(dialog, Array.Empty<AskTab>(), -1, null, null))
+                ? Bounded(new AskForm(dialog, Array.Empty<AskTab>(), -1, null, null)) is var bounded
+                    ? bounded with { PlanApproval = AskFormTranscript.IsPlanApproval(dialog.Title) }
+                    : null
                 : null;
         }
+
+        // CB-429: the plan-approval prompt, with the plan the far transcript holds for it
+        // (null when it holds none: the card then says so rather than showing nothing).
+        internal static WirePrompt? WithPlan(WirePrompt? prompt, string? transcriptPath) =>
+            prompt is { PlanApproval: true }
+                ? prompt with { Plan = BoundedPlan(PlanOf(transcriptPath)) }
+                : prompt;
+
+        private static string? PlanOf(string? transcriptPath) =>
+            !string.IsNullOrEmpty(transcriptPath) && File.Exists(transcriptPath)
+                ? AskFormTranscript.PendingPlan(TranscriptReader.TailLines(transcriptPath))
+                : null;
 
         private static WirePrompt Bounded(AskForm form)
         {
@@ -1353,6 +1373,17 @@ namespace Orbweaver
             return rows;
         }
 
+        // CB-429: a plan is prose of any length; held to what a frame and a panel can carry,
+        // at both ends, and cut visibly rather than silently.
+        public const int MaxPlanChars = 20000;
+        public const string PlanCutMarker = "\n… (plan cut; the rest is in the terminal)";
+
+        internal static string? BoundedPlan(string? plan)
+        {
+            if (string.IsNullOrWhiteSpace(plan)) return null;
+            return plan.Length <= MaxPlanChars + PlanCutMarker.Length ? plan : plan[..MaxPlanChars] + PlanCutMarker;
+        }
+
         private static string Clip(string text, int max) => text.Length <= max ? text : text[..max];
 
         // The dialog's identity: its question, its options in order, and which
@@ -1386,7 +1417,7 @@ namespace Orbweaver
                 // The body is bounded on the way in as well as out (CB-400): this side
                 // draws it, and the far side is not trusted to have kept to the limits.
                 return prompt is { Title: not null, Options: not null, Fingerprint: not null }
-                    ? prompt with { Body = BoundedBody(prompt.Body) }
+                    ? prompt with { Body = BoundedBody(prompt.Body), Plan = BoundedPlan(prompt.Plan) }
                     : null;
             }
             catch (JsonException)

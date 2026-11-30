@@ -276,11 +276,14 @@ namespace Orbweaver
 
             // The same form again is not a change, so a 3-second re-read does not
             // restart the panel's arming clock or close a half-typed text box.
-            if (_promptFingerprint is not null && _promptFingerprint == fingerprint && Prompt is not null) return;
+            if (_promptFingerprint is not null && _promptFingerprint == fingerprint && Prompt is not null
+                && Prompt.Plan == prompt.Plan) return;
 
             // The terminal is on another machine, so the "answer elsewhere" link
             // must not dismiss the panel: its answer is a note saying where.
             _promptFingerprint = fingerprint;
+            if (prompt.PlanApproval && prompt.Plan is null)
+                prompt = prompt with { PlanNote = $"Plan not available here; read it on {FarMachine}" };
             Prompt = prompt.ElsewhereLabel is null
                 ? prompt with { ElsewhereLabel = $"Answer on {FarMachine}" }
                 : prompt;
