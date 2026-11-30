@@ -385,7 +385,8 @@ namespace Orbweaver
             // at a time across the whole process, and chooses what to read only
             // once it holds the gate. That happens inside ReadWithinAsync.
             var read = await ClaudeCliCredentials.ReadWithinAsync(
-                credentials, readBudget ?? CredentialBudget.Unmeasured, ct)
+                credentials, readBudget ?? CredentialBudget.Unmeasured, ct,
+                CredentialReadIntent.Background)
                 .ConfigureAwait(false);
 
             if (read.Outcome != CredentialOutcome.Found || read.AccessToken is not { } token)

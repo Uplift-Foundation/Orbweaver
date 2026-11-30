@@ -1244,11 +1244,11 @@ namespace Orbweaver
             // The turn just finished, so the reply is complete now and worth one
             // read. Or one has just started somewhere else — claude.ai, another
             // machine — and a panel someone is looking at should watch it live.
-            if (wasBusy && !_busy) _ = RefreshAsync();
+            if (wasBusy && !_busy) _ = RefreshAsync(CredentialReadIntent.Background);
             else if (catchUp)
             {
                 Log($"roster {SessionId}: caught up after a masked working, reading transcript");
-                _ = RefreshAsync();
+                _ = RefreshAsync(CredentialReadIntent.Background);
             }
             else if (!wasBusy && _busy && !StreamLive) EnsureLive();
         }
@@ -1329,10 +1329,18 @@ namespace Orbweaver
             long? resumeFrom = null;
             var notedRateLimit = false;
 
+            // The first read of a run is the panel opening (or a send), which a
+            // person did, so it may prompt. Every reconnect after it is nobody's
+            // doing: on a locked Mac a prompt there is never answered and queues
+            // the process's other Keychain work behind it (CB-526).
+            var intent = CredentialReadIntent.Deliberate;
+
             while (true)
             {
                 var read = await ClaudeCliCredentials
-                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None).ConfigureAwait(false);
+                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None, intent)
+                    .ConfigureAwait(false);
+                intent = CredentialReadIntent.Background;
 
                 if (ct.IsCancellationRequested) return;
 
@@ -1753,8 +1761,10 @@ namespace Orbweaver
                 // again.
                 if (CloudRequest.CodeSessionPath(SessionId) is not { } path) return;
 
+                // A tick is a timer, not a person: never prompt (CB-526).
                 var read = await ClaudeCliCredentials
-                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None).ConfigureAwait(false);
+                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None,
+                        CredentialReadIntent.Background).ConfigureAwait(false);
 
                 if (read.Outcome != CredentialOutcome.Found || read.AccessToken is not { } token)
                 {
@@ -1813,7 +1823,7 @@ namespace Orbweaver
                     LoadResult? load = null;
                     if (sentUuid is not null)
                     {
-                        load = await RefreshAsync().ConfigureAwait(false);
+                        load = await RefreshAsync(CredentialReadIntent.Background).ConfigureAwait(false);
                         if (load.Value.Kind == CloudOutcomeKind.RateLimited)
                         {
                             Paused();
@@ -1869,7 +1879,7 @@ namespace Orbweaver
                                 Announce(before);
                             });
 
-                            if (load is null) await RefreshAsync().ConfigureAwait(false);
+                            if (load is null) await RefreshAsync(CredentialReadIntent.Background).ConfigureAwait(false);
                             return;
                     }
                 }
@@ -1884,7 +1894,7 @@ namespace Orbweaver
                 {
                     sinceTranscript = TimeSpan.Zero;
 
-                    if ((await RefreshAsync().ConfigureAwait(false)).Kind == CloudOutcomeKind.RateLimited)
+                    if ((await RefreshAsync(CredentialReadIntent.Background).ConfigureAwait(false)).Kind == CloudOutcomeKind.RateLimited)
                     {
                         Paused();
                         return;
@@ -1920,7 +1930,7 @@ namespace Orbweaver
         // one and not passed down, because a read shared between callers cannot
         // be cancelled by one of them.
         internal async Task<bool> LoadAsync(CancellationToken ct) =>
-            (await RefreshAsync().ConfigureAwait(false)).Kind == CloudOutcomeKind.Ok;
+            (await RefreshAsync(CredentialReadIntent.Deliberate).ConfigureAwait(false)).Kind == CloudOutcomeKind.Ok;
 
         // Rows is what an Ok read kept, so the live loop can ask whether a reply
         // follows its echo without touching _history off the UI thread. Null on
@@ -1928,22 +1938,25 @@ namespace Orbweaver
         private readonly record struct LoadResult(CloudOutcomeKind Kind,
             IReadOnlyList<ChatTranscript.Row>? Rows = null);
 
-        private Task<LoadResult> RefreshAsync()
+        // The panel's own load is Deliberate; the live loop and the roster refresh
+        // are timers and Background (CB-526). A refresh already in flight is
+        // shared whatever asked for it.
+        private Task<LoadResult> RefreshAsync(CredentialReadIntent intent)
         {
             lock (_loadGate)
             {
                 if (_inFlight is { IsCompleted: false } running) return running;
-                return _inFlight = ReadTranscriptAsync();
+                return _inFlight = ReadTranscriptAsync(intent);
             }
         }
 
-        private async Task<LoadResult> ReadTranscriptAsync()
+        private async Task<LoadResult> ReadTranscriptAsync(CredentialReadIntent intent)
         {
             // Budgeted for the same reason the arm's read is: the secret read can
             // block indefinitely with no window server session, and a panel whose
             // load never returns is a spinner that never stops.
             var read = await ClaudeCliCredentials
-                .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None).ConfigureAwait(false);
+                .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None, intent).ConfigureAwait(false);
 
             if (read.Outcome != CredentialOutcome.Found || read.AccessToken is not { } token)
             {
