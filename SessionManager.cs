@@ -3620,7 +3620,7 @@ namespace Orbweaver
                 var isNew = !_windows.TryGetValue(sessionId, out var window);
                 if (isNew)
                 {
-                    StartupTimeline.Default.Mark($"orb window creating (#{_windows.Count + 1})");
+                    StartupTimeline.Default.Mark($"orb window creating (#{_windows.Count + 1}, source {status.Source})");
                     window = new OrbWindow(sessionId);
                     window.SizeRelayoutRequested += ReapplyOrbSizes;
                     _windows[sessionId] = window;
