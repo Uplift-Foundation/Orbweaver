@@ -176,9 +176,8 @@ class PureTests(unittest.TestCase):
         got = self.ticks("  10 1 /usr/bin/python3 /r/host/warden.py run-once\n"
                          "  11 1 /usr/bin/python3 /r/host/medic.py check\n"
                          "  12 1 python3 /r/host/pool_usage.py run-once\n"
-                         "  13 1 /usr/bin/python3 /r/host/machines/remote.py run-once\n"
-                         "  14 1 /usr/bin/python3 /r/host/machines/runner.py run-once\n")
-        self.assertEqual(got, ["10", "11", "12", "13", "14"])
+                         "  13 1 /usr/bin/python3 /r/host/machines/remote.py run-once\n")
+        self.assertEqual(got, ["10", "11", "12"], "the machines jobs live in their own checkout")
 
     def test_a_shell_wrapper_or_ssh_or_editor_that_only_mentions_a_tick_does_not_match(self):
         got = self.ticks("  20 1 /bin/zsh -c source snap && host/warden.py run-once\n"

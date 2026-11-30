@@ -799,6 +799,5 @@ releases it on every path, failures included. So a tick already running holds th
 deploy off, and a tick launchd starts mid-deploy skips (one log or stdout line)
 instead of reading a half-moved tree. Locks die with their process, so a crash
 cannot wedge it. The deploy also waits for a real tick that does not take the
-lock (one that predates it, and the `machines` remote and runner jobs): argv
-exactly `[python, <checkout>/host/<script>, run-once|check]`, so a shell, ssh or
-editor that merely mentions a tick never holds it up.
+lock (one that predates it): argv exactly `[python, <checkout>/host/<script>, run-once|check]`, so a shell, ssh or
+editor that merely mentions a tick never holds it up. The `machines` remote and runner jobs run from their own checkout (`~/Source/orbweaver-machines`), which `deploy.py` does not touch.

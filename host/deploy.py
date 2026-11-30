@@ -58,10 +58,9 @@ LOCKF = "/usr/bin/lockf"
 WATCHED_PATHS = ("host", "paperclip/bugfix-org/host/shims")
 SHIMS_DIR = "paperclip/bugfix-org/host/shims"
 # The tick scripts launchd starts, and the one argument each gets; a deploy
-# waits for these to be gone. The first three also take deploy.lock; the two
-# machines jobs do not yet, so this wait is all that holds the deploy off them.
-TICKS = {"host/warden.py": "run-once", "host/medic.py": "check", "host/pool_usage.py": "run-once",
-         "host/machines/remote.py": "run-once", "host/machines/runner.py": "run-once"}
+# waits for these to be gone. (The machines remote and runner jobs run from
+# their own checkout on the mini, which this script does not touch.)
+TICKS = {"host/warden.py": "run-once", "host/medic.py": "check", "host/pool_usage.py": "run-once"}
 DEPLOY_SOURCE = "orbweaver-deploy-pending"
 # README setup step 5: gh and git and ow-remote are 0755, the token reader is
 # sourced and so 0644, and dotnet is swapped under the heavy lock.
