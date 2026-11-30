@@ -110,6 +110,34 @@ namespace Orbweaver
         private string? _promptFingerprint;
         private bool _promptsUnsupported;
         private bool _polling;
+
+        // CB-414: how often and how long the far screen is read after a panel-sent
+        // slash command, as LocalCliChatSession does. A menu such as /exit's
+        // "Background work is running" never sets `waiting` on the roster, so
+        // nothing else would ask. While the card from that read is up, the
+        // ordinary poll keeps it (Waiting) and drops it when the screen is back at
+        // its prompt.
+        internal const int SlashWatchReads = 8;
+        internal static readonly TimeSpan SlashWatchEvery = TimeSpan.FromMilliseconds(500);
+        private bool _slashDialog;
+
+        internal async Task WatchForDialogAfterSlashAsync()
+        {
+            for (var i = 0; i < SlashWatchReads; i++)
+            {
+                await Delay(SlashWatchEvery, CancellationToken.None).ConfigureAwait(true);
+                if (_disposed || !_panelOpen || !_mirroring || _promptsUnsupported) return;
+                if (Waiting()) return;
+
+                var reply = await SafeAsk(CancellationToken.None).ConfigureAwait(true);
+                if (reply is not { Kind: PromptReplyKind.Prompt, Prompt: not null }) continue;
+
+                _slashDialog = true;
+                ApplyReply(reply);
+                EnsurePromptPolling();
+                return;
+            }
+        }
         private CancellationTokenSource? _pollCts;
         private TaskCompletionSource? _wake;
 
@@ -117,7 +145,7 @@ namespace Orbweaver
         // above can be driven with the seams alone.
         internal void AssumeMirroringForTests() => _mirroring = true;
 
-        private bool Waiting() => (WaitingNow ?? RosterSaysWaiting)();
+        private bool Waiting() => _slashDialog || (WaitingNow ?? RosterSaysWaiting)();
 
         // What the far roster says this session is doing, for the log line that
         // explains why a form was not asked for. Null when it says nothing.
@@ -289,6 +317,7 @@ namespace Orbweaver
 
         private void ClearPrompt()
         {
+            _slashDialog = false;
             if (Prompt is null && _promptFingerprint is null) return;
 
             Prompt = null;

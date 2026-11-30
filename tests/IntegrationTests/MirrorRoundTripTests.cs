@@ -2761,6 +2761,61 @@ public partial class MirrorRoundTripTests : IDisposable
         session.PanelClosed();
     }
 
+    // CB-414: /exit with teammates running opens a menu on the far screen while the
+    // far roster says `generating`, never `waiting`. The panel sends /exit, then the
+    // far pane (the real capture) shows the menu; the panel must show it as a card.
+    private async Task<(RemoteControlChatSession Session, Harness Harness)> SlashPanel(string screenAfter)
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MacPromptAfterEsc, Record = "generating" };
+        harness.AddSession("evidence", WriteTranscript("slash.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+
+        var session = new RemoteControlChatSession("rc:.claude:evidence", ".claude", "evidence")
+        {
+            ClientSeam = () => harness.Client,
+            WaitingNow = () => false,
+            PromptLog = (_, _) => { },
+            Delay = (_, _) => Task.Delay(5),
+        };
+        session.AssumeMirroringForTests();
+        session.PanelOpened();
+
+        var was = OrbweaverSettings.PeerLinkEnabled;
+        OrbweaverSettings.PeerLinkEnabled = true;
+        try { Assert.Equal(ChatSendOutcome.Sent, await session.SendAsync("/exit")); }
+        finally { OrbweaverSettings.PeerLinkEnabled = was; }
+
+        harness.Screen = screenAfter;
+        for (var i = 0; i < 200 && session.Prompt is null; i++) await Task.Delay(5);
+        return (session, harness);
+    }
+
+    [Fact]
+    public async Task ASlashCommandThatOpensAMenuOnAFarSessionNotWaitingShowsItAsACard()
+    {
+        var (session, harness) = await SlashPanel(PaneFixtures.MiniExitDialog);
+
+        Assert.Equal("Background work is running", session.Prompt!.Title);
+        Assert.Equal(3, session.Prompt.Options.Count);
+        Assert.Equal(new[] { "/exit" }, harness.Typed.Select(t => t.Text));
+
+        // The menu is closed on the far side: the ordinary poll drops the card.
+        harness.Screen = PaneFixtures.MacPromptAfterEsc;
+        for (var i = 0; i < 1000 && session.Prompt is not null; i++) await Task.Delay(10);
+        Assert.Null(session.Prompt);
+        session.PanelClosed();
+    }
+
+    [Fact]
+    public async Task ASlashCommandThatLeavesTheFarScreenAtItsPromptShowsNoCard()
+    {
+        var (session, _) = await SlashPanel(PaneFixtures.MacPromptAfterEsc);
+
+        await Task.Delay(400);
+        Assert.Null(session.Prompt);
+        session.PanelClosed();
+    }
+
     [Fact]
     public async Task APollingPanelWithNoLinkAsksNothingAndShowsNothing()
     {

@@ -115,6 +115,10 @@ public partial class RemoteMirrorChatSessionTests : IDisposable
 
     public void Dispose()
     {
+        // CB-414: a slash line starts a short read of the far screen that outlives
+        // the test, and would reach the next test's client. Closing the panel ends it.
+        foreach (var session in _opened) session.PanelClosed();
+
         OrbweaverSettings.RemoteControlEnabled = _remoteWasEnabled;
         RemoteControlSessions.ResetForTests();
 
@@ -2629,8 +2633,14 @@ public partial class RemoteMirrorChatSessionTests : IDisposable
         Assert.True(more, "a page of snapshots must not read as the top of the conversation");
     }
 
-    private static RemoteControlChatSession NewSession() =>
-        new($"rc:{Account}:{Name}", Account, Name);
+    private readonly List<RemoteControlChatSession> _opened = new();
+
+    private RemoteControlChatSession NewSession()
+    {
+        var session = new RemoteControlChatSession($"rc:{Account}:{Name}", Account, Name);
+        _opened.Add(session);
+        return session;
+    }
 
     // Everything the far session said, with the panel's own banner left out.
     private static IReadOnlyList<ChatTurn> Turns(RemoteControlChatSession session) =>
