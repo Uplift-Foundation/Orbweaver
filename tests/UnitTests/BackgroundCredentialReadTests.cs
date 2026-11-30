@@ -122,7 +122,7 @@ public class BackgroundCredentialReadTests
         using var source = new PromptingSource();
 
         await ClaudeCloudSessions.StepAsync(new NoApi(), source,
-            ClaudeCloudSessions.ArmState.Initial, DateTimeOffset.UtcNow, CancellationToken.None,
+            ClaudeCloudSessions.ArmState.Initial, DateTime.UtcNow, CancellationToken.None,
             readBudget: TestBudgets.AlwaysAnswers);
 
         Assert.Equal(new[] { CredentialReadIntent.Background }, source.Intents);
