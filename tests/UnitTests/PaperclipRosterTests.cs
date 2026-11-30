@@ -99,6 +99,7 @@ public class PaperclipRosterTests : IDisposable
         f.Gets["/api/companies"] = FakePaperclip.Status(PaperclipHttpKind.Unreachable, 0, "refused");
         f.Gets[$"/api/companies/{Co}/agents"] = FakePaperclip.Status(PaperclipHttpKind.Unreachable, 0, "refused");
         var step = await StepAsync(f, Cfg(), PollState.Initial, Now, default);
+        Assert.Equal(3, remembered.Count);   // the file the test wrote was read back; the next assert is about the publish
 
         PublishStep(step.Next, Cfg(), remembered, _store, Now);
 
@@ -260,8 +261,40 @@ public class PaperclipRosterTests : IDisposable
     {
         internal int Saves;
         public RosterFile? Load() => null;
-        public void Save(RosterFile roster) => Saves++;
+        public bool Save(RosterFile roster) { Saves++; return true; }
         public void Delete() { }
+    }
+
+    // CB-451: a save that fails (the store swallows IO errors by design, as a loaded host
+    // makes them happen) must not be counted as written. The poll publishes the same live
+    // roster every few seconds; if the first save was lost and the signature was already
+    // taken, the roster was never retried until some agent changed, and the next launch's
+    // first poll drew nothing.
+    [Fact]
+    public void ASaveThatFailsOnce_IsRetriedByTheNextPoll_WhileTheRosterIsUnchanged()
+    {
+        var flaky = new FlakyStore { FailNext = true };
+        PublishStep(LiveState(Team), Cfg(), [], flaky, Now);
+        Assert.Null(flaky.Held);                                          // the first save was lost
+
+        PublishStep(LiveState(Team), Cfg(), [], flaky, Now.AddSeconds(5));   // same roster, next poll
+
+        Assert.NotNull(flaky.Held);
+        Assert.Equal(3, LoadRemembered(Cfg(), flaky).Count);
+    }
+
+    private sealed class FlakyStore : IRosterStore
+    {
+        internal bool FailNext;
+        internal RosterFile? Held;
+        public RosterFile? Load() => Held;
+        public bool Save(RosterFile roster)
+        {
+            if (FailNext) { FailNext = false; return false; }   // swallowed, as FileRosterStore does
+            Held = roster;
+            return true;
+        }
+        public void Delete() => Held = null;
     }
 
     [Fact]
@@ -316,7 +349,7 @@ public class PaperclipRosterTests : IDisposable
     private sealed class ThrowingStore : IRosterStore
     {
         public RosterFile? Load() => throw new IOException();
-        public void Save(RosterFile roster) => throw new IOException();
+        public bool Save(RosterFile roster) => throw new IOException();
         public void Delete() => throw new IOException();
     }
 
@@ -369,7 +402,7 @@ public class PaperclipRosterTests : IDisposable
         try
         {
             var store = new FileRosterStore(Path.Combine(blocker, "sub"));
-            store.Save(new RosterFile(Url, Co, "EX", Now, []));
+            Assert.False(store.Save(new RosterFile(Url, Co, "EX", Now, [])));
             Assert.Null(store.Load());
             store.Delete();
         }
@@ -380,7 +413,7 @@ public class PaperclipRosterTests : IDisposable
     public void TheNullStore_RemembersNothing()
     {
         var n = new NullRosterStore();
-        n.Save(new RosterFile(Url, Co, "EX", Now, []));
+        Assert.True(n.Save(new RosterFile(Url, Co, "EX", Now, [])));
         Assert.Null(n.Load());
         n.Delete();
     }
