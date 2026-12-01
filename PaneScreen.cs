@@ -285,15 +285,19 @@ namespace Orbweaver
 
         internal static string Shape(string[] lines)
         {
-            var kept = lines.Where(l => l.Trim().Length > 0).TakeLast(MaxShapeLines)
-                .Select(l => ShapeLine(l.Trim()));
+            // Team rows are only those under the box: a transcript line above it
+            // (`⏺ Waiting for …`) starts with the same mark and is prose.
+            var rule = Array.FindLastIndex(lines, ChatTranscript.IsHorizontalRule);
+            var kept = lines.Select((l, i) => (Line: l.Trim(), Footer: i > rule))
+                .Where(x => x.Line.Length > 0).TakeLast(MaxShapeLines)
+                .Select(x => ShapeLine(x.Line, x.Footer));
             return string.Join('|', kept);
         }
 
-        private static string ShapeLine(string line)
+        private static string ShapeLine(string line, bool footer)
         {
             var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var teamRow = tokens.Length > 0 && (IsTeamMark(tokens[0][0]) || (tokens[0] == "❯" && tokens.Length > 1 && IsTeamMark(tokens[1][0])));
+            var teamRow = footer && (IsTeamMark(tokens[0][0]) || (tokens[0] == "❯" && tokens.Length > 1 && IsTeamMark(tokens[1][0])));
             var shaped = tokens.Select((t, i) =>
                 t.All(c => c is '─' or '━' or '═' or '❯' or '⏺' or '◯' or '>' or '…') || t == "main"
                 || (t[0] == '@' && t.Length <= 32)

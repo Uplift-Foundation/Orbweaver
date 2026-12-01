@@ -72,6 +72,10 @@ namespace Orbweaver.Tests
             check("cb527: the shape keeps `◯ main` and the filled row", shape.Contains("◯ main", StringComparison.Ordinal) && shape.Contains("⏺ sleep-one", StringComparison.Ordinal), shape);
             check("cb527: the shape drops the teammate's prompt text", !shape.Contains("Run", StringComparison.Ordinal) && !shape.Contains("bash", StringComparison.Ordinal) && !shape.Contains("cb527work", StringComparison.Ordinal), shape);
             check("cb527: the shape is capped at the last lines", shape.Split('|').Length <= PaneScreen.MaxShapeLines);
+            // A transcript `⏺ <word>` line above the box is prose, not a team row.
+            var prose = PaneScreen.Shape(["⏺ Waiting for the build", Rule, "❯", Rule, "◯ main", "⏺ sleep-one  task  idle"]);
+            check("cb527: a transcript `⏺` line above the box has its word reduced", prose.StartsWith("⏺ w7 w3 w3 w5|", StringComparison.Ordinal) && !prose.Contains("Waiting", StringComparison.Ordinal), prose);
+            check("cb527: a footer row under the box keeps its name", prose.EndsWith("⏺ sleep-one w4 w4", StringComparison.Ordinal), prose);
             check("cb527: a long line is cut", PaneScreen.Shape([new string('─', 200)]).Length <= PaneScreen.MaxShapeWidth + 1);
             check("cb527: a word is reduced to its length", PaneScreen.Shape(["secret words"]) == "w6 w5");
             check("cb527: blank lines are not kept", PaneScreen.Shape(["", "  ", "❯"]) == "❯");
