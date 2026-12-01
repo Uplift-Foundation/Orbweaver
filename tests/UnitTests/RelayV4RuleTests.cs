@@ -632,7 +632,7 @@ public class RelayV4RuleTests
     public void Detached_tmux_creates_the_orbweaver_session_once_then_adds_windows()
     {
         // The creating call chains `; set-option -g mouse on` (CB-529) after the command.
-        string[] Unwrapped(string[] a) => a[^1] == "on" ? [.. a[..^5], AgentEnvironment.Unwrap(a[^5]), .. a[^4..]] : [.. a[..^1], AgentEnvironment.Unwrap(a[^1])];
+        string[] Unwrapped(string[] a) => a[^1] == "on" ? [.. a[..^6], AgentEnvironment.Unwrap(a[^6]), .. a[^5..]] : [.. a[..^1], AgentEnvironment.Unwrap(a[^1])];
         Assert.Equal(["-L", "orbweaver", "-f", "/dev/null", "new-session", "-d", "-s", "orbweaver", "-c", "/w", "-P", "-F", "#{socket_path}|#{pane_id}", "cd -- '/w' || exit 1; cmd", ";", "set-option", "-g", "mouse", "on"],
             Unwrapped(TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd")));
         Assert.Equal(["-L", "orbweaver", "new-window", "-t", "orbweaver:", "-c", "/w", "-P", "-F", "#{socket_path}|#{pane_id}", "cd -- '/w' || exit 1; cmd"],
