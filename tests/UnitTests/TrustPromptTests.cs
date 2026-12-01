@@ -249,8 +249,9 @@ public class TrustPromptTests
         Assert.Null(Read(Screens("tmux-grok-trustdialog"), cli: NewChatCli.Grok).Dialog);
     }
 
-    // CB-516: the real pane of a pending imports dialog, captured unedited on
-    // the mini by QA (tmux-claude-importdialog-live.txt, not yet committed).
+    // CB-516: the real pane of a pending imports dialog (claude 2.1.332), captured
+    // on the mini by QA and committed as captured, only the home path scrubbed.
+    // Its footer reads "Esc to disable", not "Esc to cancel".
     // It must read as a question the requester can answer, with the marker on
     // the option Claude Code draws it on.
     [Fact]
@@ -259,6 +260,14 @@ public class TrustPromptTests
         var reading = Read(Screens("tmux-claude-importdialog-live"));
         Assert.Equal(TrustPrompt.Kind.Answerable, reading.Kind);
         Assert.Equal("Allow external CLAUDE.md file imports?", reading.Dialog);
-        Assert.NotEqual(TrustPrompt.Option.None, reading.Marker);
+        Assert.Equal(TrustPrompt.Option.No, reading.Marker);
+    }
+
+    // Negative control: a pane that is not the imports dialog gives no question.
+    [Fact]
+    public void A_pane_without_the_imports_dialog_gives_no_imports_question()
+    {
+        Assert.Equal(TrustPrompt.Reading.Nothing, Read(Screens("conhost-claude-none")));
+        Assert.Null(Read(Screens("tmux-claude-importdialog-live").Replace("Allow external CLAUDE.md file imports?", "Something else?")).Dialog);
     }
 }
