@@ -1521,6 +1521,8 @@ namespace Orbweaver.Tests
             // CB-514: only the creating call reads a config, and the desk's server reads none.
             var create = TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd");
             Assert.Equal(["-L", "orbweaver", "-f", "/dev/null", "new-session"], create[..5]);
+            // CB-529: and sets the mouse on itself, chained after the creating call.
+            Assert.Equal([";", "set-option", "-g", "mouse", "on"], create[^5..]);
             Assert.DoesNotContain("-f", TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd"));
         }
     }

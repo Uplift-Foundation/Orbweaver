@@ -478,6 +478,8 @@ namespace Orbweaver
         // started with that config recreated the user's saved sessions, one second after the
         // server started, and its auto-save could write the desk server's state over the
         // user's saved layout. Sessions on the desk's server use stock tmux keys.
+        // CB-529: no config also means stock tmux's `mouse off`, so the creating call sets
+        // `mouse on` itself (chained after new-session, which still prints the -P -F line).
 
         // The one launch failure that is no_terminal rather than launch_failed.
         internal const string NoTmuxWhy = "tmux is not installed";
@@ -489,7 +491,7 @@ namespace Orbweaver
         internal static string[] TmuxDetachedArgs(bool sessionExists, string cwd, string command) =>
             ["-L", DesktopSocketName, .. sessionExists
                 ? TmuxNewWindowArgs(null, DetachedSession, cwd, command, DetachedFormat)
-                : ["-f", "/dev/null", "new-session", "-d", "-s", DetachedSession, "-c", cwd, "-P", "-F", DetachedFormat, AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command))]];
+                : ["-f", "/dev/null", "new-session", "-d", "-s", DetachedSession, "-c", cwd, "-P", "-F", DetachedFormat, AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command)), ";", "set-option", "-g", "mouse", "on"]];
 
         // CB-521: where a macOS New Chat (and resume) goes, now with three answers.
         //
