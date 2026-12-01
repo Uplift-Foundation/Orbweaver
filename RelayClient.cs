@@ -468,9 +468,7 @@ namespace Orbweaver
         {
             // CB-378: the one synchronous wait on the loop. Past its bound the
             // rest still disposes, and the timeout then names this wait.
-            var stopped = true;
-            try { stopped = StopAsync().Wait(_options.DisposeTimeout); }
-            catch (AggregateException ex) when (ex.InnerException is OperationCanceledException) { }
+            var stopped = StopAsync().Wait(_options.DisposeTimeout);
             _http.Dispose();
             _registering.Dispose();
             _events.Writer.TryComplete();
