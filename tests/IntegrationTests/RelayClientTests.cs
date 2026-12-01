@@ -100,6 +100,11 @@ public class RelayClientTests : IAsyncLifetime
 
     private static bool IsEnvelope(JsonElement e) => e.TryGetProperty("v", out _);
 
+    // The error reply specifically: a status, amber or resent envelope may reach
+    // the stub first, so a bare Next(IsEnvelope) is not necessarily the refusal.
+    private Task<JsonElement> NextError(Phone phone, RelayIdentity identity) =>
+        _stub.Next(e => IsEnvelope(e) && OpenAsPhone(e, phone, identity).TryGetProperty("code", out _));
+
     [Fact]
     public async Task Registers_with_a_signed_challenge_connects_and_is_welcomed()
     {
@@ -342,7 +347,7 @@ public class RelayClientTests : IAsyncLifetime
 
         // Signed by some other key: refused, sealed, to this phone, nothing pressed.
         await SendAnswer(GenerateKeyPair());
-        var refusal = await _stub.Next(IsEnvelope);
+        var refusal = await NextError(phone, identity);
         Assert.Equal("none", refusal.GetProperty("push").GetString());
         Assert.Equal(("err", "bad_signature"), (OpenAsPhone(refusal, phone, identity).GetProperty("t").GetString(), OpenAsPhone(refusal, phone, identity).GetProperty("code").GetString()));
         lock (keys) Assert.Empty(keys);
@@ -416,7 +421,7 @@ public class RelayClientTests : IAsyncLifetime
         }
 
         await SendWatchAnswer("always", "dotnet test");
-        var refusal = OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity);
+        var refusal = OpenAsPhone(await NextError(phone, identity), phone, identity);
         Assert.Equal(("err", "forbidden_option"), (refusal.GetProperty("t").GetString(), refusal.GetProperty("code").GetString()));
         lock (keys) Assert.Empty(keys);
 
@@ -473,7 +478,7 @@ public class RelayClientTests : IAsyncLifetime
         }
 
         await SendAnswer("option:4");
-        Assert.Equal("forbidden_option", OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity).GetProperty("code").GetString());
+        Assert.Equal("forbidden_option", OpenAsPhone(await NextError(phone, identity), phone, identity).GetProperty("code").GetString());
         lock (keys) Assert.Empty(keys);
 
         await SendAnswer("option:3");
@@ -535,7 +540,7 @@ public class RelayClientTests : IAsyncLifetime
 
         screen = PaneFixtures.MobileAfterEsc;
         await SendAnswer("option:Escape");
-        Assert.Equal("stale_prompt", OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity).GetProperty("code").GetString());
+        Assert.Equal("stale_prompt", OpenAsPhone(await NextError(phone, identity), phone, identity).GetProperty("code").GetString());
         lock (keys) Assert.Empty(keys);
 
         screen = PaneFixtures.MobileOverlay80x50;
@@ -841,7 +846,7 @@ public class RelayClientTests : IAsyncLifetime
         Assert.Equal(1, _stub.Connections);
 
         await Ask("img-2", PersonaFrames.Request(new string('e', 64)));
-        var refusal = OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity);
+        var refusal = OpenAsPhone(await NextError(phone, identity), phone, identity);
         Assert.Equal("""{"t":"err","ref":"img-2","code":"unknown_image"}""", refusal.GetRawText());
         Assert.Equal(RelayClient.Status.Connected, client.State);
     }
@@ -1622,6 +1627,64 @@ public class RelayClientTests : IAsyncLifetime
             Assert.Contains("the listener's Close", ex.Message);
         }
         finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task A_socket_dispose_that_never_returns_gives_up_within_its_bound()
+    {
+        // CB-378: ClientWebSocket.Dispose is synchronous.
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            await WebSocketRelayTransport.DisposeBounded(() => release.Wait(TimeSpan.FromSeconds(30)), TimeSpan.FromMilliseconds(100))
+                .WaitAsync(TimeSpan.FromSeconds(10));   // a hang fails here, not at the host
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task Disposing_a_client_whose_stop_never_finishes_throws_naming_it_within_its_bound()
+    {
+        // CB-378: Dispose's StopAsync wait. A send that ignores its token and a
+        // wind-down longer than the dispose bound keep StopAsync pending.
+        var options = new RelayClient.Options(_stub.Base, "mac", "9.9.9", "Test Mac")
+        {
+            PingInterval = TimeSpan.FromMinutes(5),
+            Silence = TimeSpan.FromMinutes(5),
+            WinddownTimeout = TimeSpan.FromSeconds(30),
+            DisposeTimeout = TimeSpan.FromMilliseconds(200),
+        };
+        var client = new RelayClient(Identity(), options, new SendIgnoresToken(new WebSocketRelayTransport()));
+        client.Start();
+        await Until(() => _stub.Connections >= 1);
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => Task.Run(client.Dispose).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Contains("RelayClient.Dispose", ex.Message);
+    }
+
+    [Fact]
+    public async Task A_stub_abort_that_never_returns_fails_naming_it()
+    {
+        // CB-378: the stub's synchronous Abort calls.
+        using var release = new ManualResetEventSlim();
+        var stub = new RelayStub { IoDeadline = TimeSpan.FromMilliseconds(200) };
+        try
+        {
+            // A valid token and the welcome read back: the stub only addresses a
+            // session after the welcome, so DropConnection has a session to abort
+            // and the gate is certain to be reached, on any platform.
+            lock (stub.ValidTokens) stub.ValidTokens.Add("tok");
+            using var bare = new ClientWebSocket();
+            await bare.ConnectAsync(new Uri($"ws://127.0.0.1:{stub.Base.Port}/v1/socket"), CancellationToken.None);
+            await bare.SendAsync(Encoding.UTF8.GetBytes("""{"t":"hello","token":"tok"}"""), WebSocketMessageType.Text, true, CancellationToken.None);
+            var buffer = new byte[4096];
+            using var read = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var welcome = await bare.ReceiveAsync(buffer, read.Token);
+            Assert.Contains("welcome", Encoding.UTF8.GetString(buffer, 0, welcome.Count));
+            stub.BeforeAbort = () => release.Wait(TimeSpan.FromSeconds(30));
+            var ex = await Assert.ThrowsAsync<TimeoutException>(() => stub.DropConnection().WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Contains("DropConnection's abort", ex.Message);
+        }
+        finally { release.Set(); stub.BeforeAbort = null; try { await stub.DisposeAsync(); } catch (TimeoutException) { } }
     }
 
     [Fact]
