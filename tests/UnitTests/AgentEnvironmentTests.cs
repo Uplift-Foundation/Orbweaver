@@ -148,7 +148,7 @@ namespace Orbweaver.UnitTests
             var cmd = "claude";
             foreach (var args in new[]
             {
-                TerminalScripts.TmuxDetachedArgs(false, "/w", cmd),
+                TerminalScripts.TmuxDetachedArgs(false, "/w", cmd)[..^5],   // before the chained mouse-on (CB-529)
                 TerminalScripts.TmuxDetachedArgs(true, "/w", cmd),
                 TerminalScripts.TmuxSplitArgs(null, "s:1", "/w", cmd),
                 TerminalScripts.TmuxNewWindowArgs(null, "s", "/w", cmd),
