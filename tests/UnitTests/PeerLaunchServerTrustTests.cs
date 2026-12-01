@@ -419,4 +419,71 @@ public class PeerLaunchServerTrustTests
         Assert.Equal(["%1"], w.Desk.Closed);
         Assert.Empty(w.Desk.Presses);
     }
+
+    // ---- CB-516: the imports question over the same exchange -----------------------------
+
+    private static string ImportsNo => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ScreenReadFixtures", "tmux-claude-importdialog.txt"));
+    private static string ImportsYes => ImportsNo
+        .Replace("❯ No, disable external imports", "  No, disable external imports")
+        .Replace("  Yes, allow external imports", "❯ Yes, allow external imports");
+
+    private static World Importing()
+    {
+        var w = new World { Screen = ImportsNo };
+        w.Desk.OnPress = key =>
+        {
+            if (key == "Down") w.Screen = ImportsYes;
+            if (key == "Up") w.Screen = ImportsNo;
+        };
+        return w;
+    }
+
+    [Fact]
+    public async Task The_imports_question_reaches_the_requester_and_yes_presses_the_keys_and_launches()
+    {
+        var w = Importing();
+        var (asked, nonce) = await w.Ask();
+
+        Refused(asked, PeerLaunchCodes.TrustNeeded);
+        Assert.Equal(TrustPrompt.ImportsDialogName, asked.Trust!.Dialog);
+        Assert.Empty(w.Desk.Presses);
+
+        // The question survives the wire as the requester reads it.
+        var wire = PeerLaunchWire.ParseResult(PeerLaunchWire.EncodeResult(asked))!;
+        Assert.Equal(TrustPrompt.ImportsDialogName, wire.Trust!.Dialog);
+
+        var polls = 0;
+        w.Desk.OnDelay = () => { if (++polls == 1) w.Desk.Sessions = [("new", LaunchRunnerTests.Status(cwd: Folder))]; };
+        var r = await w.Server.HandleTrustAsync("mbp", w.Answer(asked.Trust!, nonce));
+
+        Assert.Equal(new PeerLaunchResult(true, PeerLaunchCodes.Launched, "new", null), r);
+        Assert.Equal(["Down", "Enter"], w.Desk.Presses);
+        Assert.Empty(w.Desk.Closed);
+    }
+
+    [Fact]
+    public async Task Declining_the_imports_question_presses_no_and_the_session_starts_without_them()
+    {
+        var w = Importing();
+        var (asked, nonce) = await w.Ask();
+        var polls = 0;
+        w.Desk.OnDelay = () => { if (++polls == 1) w.Desk.Sessions = [("new", LaunchRunnerTests.Status(cwd: Folder))]; };
+
+        var r = await w.Server.HandleTrustAsync("mbp", w.Answer(asked.Trust!, nonce, "cancel"));
+
+        Assert.Equal(new PeerLaunchResult(true, PeerLaunchCodes.Launched, "new", null), r);
+        Assert.Equal(["Enter"], w.Desk.Presses);
+        Assert.Empty(w.Desk.Closed);
+    }
+
+    // The negative control: no dialog on the pane, no question relayed.
+    [Fact]
+    public async Task With_no_dialog_on_the_pane_no_question_is_relayed()
+    {
+        var w = new World { Screen = Idle };
+        var (r, _) = await w.Ask();
+        Assert.Equal(RelayReplies.NoSession, r.Code);
+        Assert.Null(r.Trust);
+        Assert.Equal(0, w.Server.PendingCount);
+    }
 }

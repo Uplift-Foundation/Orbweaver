@@ -66,7 +66,12 @@ namespace Orbweaver
         // Display only and unsigned: the far screen carries the CLI's own
         // warning that the folder configures hooks that run commands. It
         // changes what the dialog says, never what an answer authorises.
-        [property: JsonPropertyName("hooks"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Hooks = false);
+        [property: JsonPropertyName("hooks"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Hooks = false,
+        // CB-516: set to TrustPrompt.ImportsDialogName when the question is
+        // Claude Code's "Allow external CLAUDE.md file imports?" rather than the
+        // folder trust. Display only and unsigned, like Hooks: the far desk
+        // knows which question it holds, and a missing field is the folder trust.
+        [property: JsonPropertyName("dialog"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Dialog = null);
 
     // One folder in a far machine's listing. Path and Drive are set only at
     // the top level (the roots); below it a folder is reached by Name.

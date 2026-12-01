@@ -202,17 +202,42 @@ public class TrustPromptTests
     [Theory]
     [InlineData("tmux-claude-importdialog")]
     [InlineData("wt-claude-importdialog")]
-    public void The_imports_dialog_reads_as_unanswerable(string fixture) =>
-        Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(Screens(fixture)).Kind);
+    public void The_imports_dialog_reads_as_answerable_on_the_option_it_marks(string fixture)
+    {
+        var reading = Read(Screens(fixture));
+        Assert.Equal(TrustPrompt.Kind.Answerable, reading.Kind);
+        Assert.Equal(TrustPrompt.Option.No, reading.Marker);
+        Assert.False(reading.Hooks);
+    }
+
+    // CB-516: the same capture with the marker on the other line (what a Down leaves).
+    [Fact]
+    public void The_imports_dialog_with_the_marker_on_yes_reads_yes()
+    {
+        var screen = Screens("tmux-claude-importdialog")
+            .Replace("❯ No, disable external imports", "  No, disable external imports")
+            .Replace("  Yes, allow external imports", "❯ Yes, allow external imports");
+        Assert.Equal(TrustPrompt.Option.Yes, Read(screen).Marker);
+    }
+
+    // Only Claude Code's own wording, drawn whole with one marker, is answered.
+    [Fact]
+    public void The_imports_dialog_is_not_answerable_for_another_cli_or_when_cut_off_or_unmarked()
+    {
+        var screen = Screens("tmux-claude-importdialog");
+        Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(screen, cli: NewChatCli.Codex).Kind);
+        Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(screen.Replace("Enter to confirm · Esc to cancel", "")).Kind);
+        Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(screen.Replace("❯ No, disable external imports", "  No, disable external imports")).Kind);
+        Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(screen.Replace("  Yes, allow external imports", "❯ Yes, allow external imports")).Kind);
+    }
 
     [Theory]
     [InlineData("tmux-claude-importdialog")]
     [InlineData("wt-claude-importdialog")]
-    public void The_imports_dialog_is_named_and_its_options_are_never_offered(string fixture)
+    public void The_imports_dialog_is_named(string fixture)
     {
         var reading = Read(Screens(fixture));
         Assert.Equal("Allow external CLAUDE.md file imports?", reading.Dialog);
-        Assert.Equal(TrustPrompt.Option.None, reading.Marker);
     }
 
     [Fact]
@@ -222,5 +247,27 @@ public class TrustPromptTests
         Assert.Equal(TrustPrompt.Kind.Answerable, Read(TrustScreens.OnNo).Kind);
         Assert.Null(Read(TrustScreens.OnNo).Dialog);
         Assert.Null(Read(Screens("tmux-grok-trustdialog"), cli: NewChatCli.Grok).Dialog);
+    }
+
+    // CB-516: the real pane of a pending imports dialog (claude 2.1.332), captured
+    // on the mini by QA and committed as captured, only the home path scrubbed.
+    // Its footer reads "Esc to disable", not "Esc to cancel".
+    // It must read as a question the requester can answer, with the marker on
+    // the option Claude Code draws it on.
+    [Fact]
+    public void The_live_imports_capture_reads_as_an_answerable_question()
+    {
+        var reading = Read(Screens("tmux-claude-importdialog-live"));
+        Assert.Equal(TrustPrompt.Kind.Answerable, reading.Kind);
+        Assert.Equal("Allow external CLAUDE.md file imports?", reading.Dialog);
+        Assert.Equal(TrustPrompt.Option.No, reading.Marker);
+    }
+
+    // Negative control: a pane that is not the imports dialog gives no question.
+    [Fact]
+    public void A_pane_without_the_imports_dialog_gives_no_imports_question()
+    {
+        Assert.Equal(TrustPrompt.Reading.Nothing, Read(Screens("conhost-claude-none")));
+        Assert.Null(Read(Screens("tmux-claude-importdialog-live").Replace("Allow external CLAUDE.md file imports?", "Something else?")).Dialog);
     }
 }

@@ -132,7 +132,7 @@ namespace Orbweaver
             _ = ExpireAsync(pending);
             _seams.Log($"peer-launch {machine} {PeerLaunchCodes.TrustNeeded} pane={held.Pane}");
             return new PeerLaunchResult(false, PeerLaunchCodes.TrustNeeded, null, null,
-                new PeerLaunchTrust(token, fields.Cli, fields.Cwd, expires, held.Hooks));
+                new PeerLaunchTrust(token, fields.Cli, fields.Cwd, expires, held.Hooks, held.Dialog));
         }
 
         private async Task ExpireAsync(Pending pending)
@@ -195,13 +195,16 @@ namespace Orbweaver
 
             if (Take(request.Token) is not { } taken || !ReferenceEquals(taken, pending)) return Refuse(machine, PeerLaunchCodes.TrustGone);
 
-            if (request.Answer == PeerTrustAnswer.Cancel)
+            // CB-516: declining the imports question presses its "No" and the
+            // session starts without the imports; only a folder-trust no closes the pane.
+            var declined = request.Answer == PeerTrustAnswer.Cancel;
+            if (declined && taken.Held.Dialog is null)
             {
                 await CloseAsync(taken, "cancelled").ConfigureAwait(false);
                 return Refuse(machine, PeerLaunchCodes.TrustCancelled);
             }
 
-            var outcome = await _runner.AnswerTrustAsync(taken.Fields, taken.Held).ConfigureAwait(false);
+            var outcome = await _runner.AnswerTrustAsync(taken.Fields, taken.Held, !declined).ConfigureAwait(false);
             if (outcome.SessionId is not { } sessionId) return Refuse(machine, outcome.Code, outcome.Why);
             _seams.Log($"peer-launch {machine} {PeerLaunchCodes.Launched}");
             return new PeerLaunchResult(true, PeerLaunchCodes.Launched, sessionId, null);

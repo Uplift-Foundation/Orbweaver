@@ -185,6 +185,11 @@ public class RelayRemoteTests
         // CB-397: what the launched pane shows; null means no trust seams at all.
         public string? PaneShows;
         public readonly List<string> PaneClosed = [];
+        // CB-516: the pane's current screen (over PaneShows), the keys pressed, and a question the phone never answers.
+        public Func<string>? PaneNow;
+        public readonly List<string> Presses = [];
+        public Action<string>? OnPress;
+        public bool QuestionTimesOut;
         public Func<SessionStatus, string, Task<string?>> Summarizer = (_, reply) => Task.FromResult<string?>("summary of " + reply);
 
         public World(bool windows = false, string? binary = "/bin/claude", (string?, string?)? place = null, int? pid = 42,
@@ -197,7 +202,12 @@ public class RelayRemoteTests
             WindowsPid = pid;
             Remote = new RelayRemote(new RelayRemote.Seams(
                 () => Now,
-                d => { Delays.Add(d); Now += d; OnLaunchDelay?.Invoke(); return Task.CompletedTask; },
+                d =>
+                {
+                    // CB-516: the question's wait is a clock nobody advances unless the test says the phone never answered.
+                    if (d == LaunchQuestionFrames.Wait) return QuestionTimesOut ? Task.CompletedTask : new TaskCompletionSource().Task;
+                    Delays.Add(d); Now += d; OnLaunchDelay?.Invoke(); return Task.CompletedTask;
+                },
                 s => new TranscriptWatcher.Seams(
                     () => s.TranscriptPath.Length == 0 ? null : s.TranscriptPath,
                     p => Files.TryGetValue(p, out var l) && l is not null ? new TranscriptWatcher.Stamp(p, l.Count, DateTime.UnixEpoch) : null,
@@ -212,8 +222,8 @@ public class RelayRemoteTests
                     psi => { WindowsStarts.Add(psi); return WindowsPid; },
                     () => Home,
                     PaneShows is null ? null : new LaunchRunner.TrustSeams(
-                        _ => Task.FromResult<string?>(PaneShows),
-                        (_, _, _) => Task.FromResult((false, (string?)null)),
+                        _ => Task.FromResult<string?>(PaneNow?.Invoke() ?? PaneShows),
+                        (_, key, _) => { Presses.Add(key); OnPress?.Invoke(key); return Task.FromResult((true, (string?)null)); },
                         pane => { PaneClosed.Add(pane); return Task.CompletedTask; })),
                 Log.Add)
             {
@@ -575,6 +585,135 @@ public class RelayRemoteTests
         Assert.DoesNotContain("trust_needed", RelayReplies.ErrCodes);
         Assert.DoesNotContain("trust_needed", RelayReplies.CodesWithWhy);
     }
+
+    // ---- CB-516 (frames-v23): the imports question goes to the phone that asked ----------------
+
+    private static string ImportsNo => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ScreenReadFixtures", "tmux-claude-importdialog.txt"));
+    private static string ImportsYes => ImportsNo
+        .Replace("❯ No, disable external imports", "  No, disable external imports")
+        .Replace("  Yes, allow external imports", "❯ Yes, allow external imports");
+
+    private static async Task WaitForReplies(World w, int n)
+    {
+        for (var i = 0; i < 400 && w.Sent.Replies.Count < n; i++) await Task.Delay(5);
+        Assert.True(w.Sent.Replies.Count >= n, "the desk never sent reply " + n);
+    }
+
+    // Both ends in one process: the real launch path against a stand-in phone that answers the frame it was sent.
+    private static async Task<World> ImportsLaunch(bool yes, bool asks = true)
+    {
+        var shown = asks ? ImportsNo : Prompt;
+        var w = new World(paneShows: shown);
+        w.PaneNow = () => shown;
+        w.OnPress = key =>
+        {
+            if (key == "Down") shown = ImportsYes;
+            if (key == "Enter") { shown = Prompt; w.Sessions(("old", Status()), ("new", Status(cwd: TrustScreens.Folder))); }
+        };
+        w.Sessions(("old", Status()));
+        if (!asks) ChecksIn(w, "new", Status(cwd: TrustScreens.Folder));
+        var launch = w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cwd: TrustScreens.Folder, message: ""));
+        if (asks)
+        {
+            await WaitForReplies(w, 1);
+            var q = w.Sent.Replies.Single();
+            Assert.Equal(("ph", null), (q.Phone, q.Session));
+            Assert.Equal("launch_question", q.Body.GetProperty("t").GetString());
+            Assert.Equal("L", q.Body.GetProperty("ref").GetString());
+            Assert.Equal("Allow external CLAUDE.md file imports?", q.Body.GetProperty("dialog").GetString());
+            await w.Remote.HandleAsync("ph", [], new LaunchAnswerRequest("A1", "L", yes));
+        }
+        await launch;
+        return w;
+    }
+
+    [Fact]
+    public async Task Yes_from_the_phone_presses_down_and_enter_and_the_launch_gets_its_orb()
+    {
+        var w = await ImportsLaunch(yes: true);
+        Assert.Equal(["Down", "Enter"], w.Presses);
+        Assert.Equal("launch_question", w.Sent.Replies[0].Body.GetProperty("t").GetString());
+        Assert.Equal("launched", w.Sent.Replies[1].Body.GetProperty("code").GetString());
+        Assert.Equal("new", w.Sent.Replies[1].Body.GetProperty("session_id").GetString());
+        Assert.Empty(w.PaneClosed);
+    }
+
+    [Fact]
+    public async Task No_from_the_phone_presses_enter_only_and_the_session_starts_without_the_imports()
+    {
+        var w = await ImportsLaunch(yes: false);
+        Assert.Equal(["Enter"], w.Presses);
+        Assert.Equal("launched", w.Sent.Replies.Last().Body.GetProperty("code").GetString());
+    }
+
+    // The negative control: no dialog on the pane, no question and no key.
+    [Fact]
+    public async Task An_idle_pane_relays_no_question()
+    {
+        var w = await ImportsLaunch(yes: true, asks: false);
+        Assert.Equal(["launched"], Codes(w));
+        Assert.Empty(w.Presses);
+    }
+
+    [Fact]
+    public async Task A_phone_that_never_answers_gets_the_desk_fallback_and_the_pane_is_closed()
+    {
+        var w = new World(paneShows: ImportsNo) { QuestionTimesOut = true };
+        await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cwd: TrustScreens.Folder, message: ""));
+
+        Assert.Equal("launch_question", w.Sent.Replies[0].Body.GetProperty("t").GetString());
+        var err = w.Sent.Replies[1].Body;
+        Assert.Equal("launch_failed", err.GetProperty("code").GetString());
+        Assert.Equal(LaunchQuestionFrames.UnreachedWhy, err.GetProperty("why").GetString());
+        Assert.Contains("Open that folder once on the desk", err.GetProperty("why").GetString());
+        Assert.Equal(["%1"], w.PaneClosed);
+        Assert.Empty(w.Presses);
+    }
+
+    [Fact]
+    public async Task An_answer_nothing_waits_on_or_from_another_phone_is_refused_and_presses_nothing()
+    {
+        var w = new World(paneShows: ImportsNo);
+        await w.Remote.HandleAsync("ph", [], new LaunchAnswerRequest("A1", "L", true));
+        Assert.Equal(["bad_input"], Codes(w));
+
+        var other = new World(paneShows: ImportsNo);
+        var launch = other.Remote.HandleAsync("ph", PhoneKey.Public, Launch(other, cwd: TrustScreens.Folder, message: ""));
+        await WaitForReplies(other, 1);
+        await other.Remote.HandleAsync("intruder", [], new LaunchAnswerRequest("A2", "L", true));
+        Assert.Equal(("intruder", "bad_input"), (other.Sent.Replies.Last().Phone, other.Sent.Replies.Last().Body.GetProperty("code").GetString()));
+        Assert.Empty(other.Presses);
+        Assert.False(launch.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"yes\"}", true)]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"no\"}", false)]
+    public void The_answer_frame_reads_yes_and_no(string frame, bool yes) =>
+        Assert.Equal(new LaunchAnswerRequest("R", "L", yes), LaunchQuestionFrames.Parse(J(frame), "R"));
+
+    [Theory]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"maybe\"}")]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":\"L\"}")]
+    [InlineData("{\"t\":\"launch_answer\",\"answer\":\"yes\"}")]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":\"\",\"answer\":\"yes\"}")]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":7,\"answer\":\"yes\"}")]
+    public void A_malformed_answer_frame_is_bad_frame(string frame) =>
+        Assert.IsType<BadFrameRequest>(LaunchQuestionFrames.Parse(J(frame), "R"));
+
+    // The phone's frame as the relay reads it: through the one parser every request goes through.
+    [Fact]
+    public void The_relay_parser_routes_launch_answer_to_the_question_reader()
+    {
+        Assert.Equal(new LaunchAnswerRequest("R", "L", false),
+            RelayRequests.Parse(J("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"no\"}"), "R"));
+        Assert.IsType<BadFrameRequest>(RelayRequests.Parse(J("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"y\"}"), "R"));
+    }
+
+    [Fact]
+    public void The_question_frame_is_canonical() =>
+        Assert.Equal("{\"t\":\"launch_question\",\"ref\":\"L\",\"dialog\":\"Allow external CLAUDE.md file imports?\",\"yes\":\"Yes, allow external imports\",\"no\":\"No, disable external imports\"}",
+            LaunchQuestionFrames.Frame("L", "Allow external CLAUDE.md file imports?"));
 
     [Fact]
     public async Task A_windows_prompt_launch_of_a_script_shim_is_refused_and_starts_nothing()

@@ -704,6 +704,26 @@ public class NewChatWindowMachineTests : IDisposable
         Assert.True(w.TrustGhost.IsVisible);
     }
 
+    // CB-516: Claude Code's imports question is put in the same panel, worded for it.
+    [AvaloniaFact]
+    public void The_imports_question_is_worded_for_it_and_the_folder_trust_keeps_its_own_words()
+    {
+        var imports = Asking();
+        imports.Result = new PeerLaunchResult(false, PeerLaunchCodes.TrustNeeded, null, null, Asked with { Dialog = TrustPrompt.ImportsDialogName });
+        var w = StartAsked(imports);
+
+        Assert.True(w.TrustPanel.IsVisible);
+        Assert.Equal("Allow external CLAUDE.md imports on mini?", w.TrustTitle.Text);
+        Assert.StartsWith("This folder's CLAUDE.md imports files outside it.", w.TrustWarning.Text);
+        Assert.Equal("Allow", w.TrustYes.Content);
+        Assert.Equal("Don't allow", w.TrustNo.Content);
+        Assert.Equal("Claude Code on mini is asking whether to allow external CLAUDE.md imports for this folder.", w.StatusLine.Text);
+
+        var plain = StartAsked(Asking());
+        Assert.Equal("Trust", plain.TrustYes.Content);
+        Assert.Equal("Cancel", plain.TrustNo.Content);
+    }
+
     [AvaloniaFact]
     public void A_local_window_reserves_no_trust_space()
     {
