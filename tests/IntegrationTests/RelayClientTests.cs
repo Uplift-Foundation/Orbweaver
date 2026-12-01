@@ -100,6 +100,11 @@ public class RelayClientTests : IAsyncLifetime
 
     private static bool IsEnvelope(JsonElement e) => e.TryGetProperty("v", out _);
 
+    // The error reply specifically: a status, amber or resent envelope may reach
+    // the stub first, so a bare Next(IsEnvelope) is not necessarily the refusal.
+    private Task<JsonElement> NextError(Phone phone, RelayIdentity identity) =>
+        _stub.Next(e => IsEnvelope(e) && OpenAsPhone(e, phone, identity).TryGetProperty("code", out _));
+
     [Fact]
     public async Task Registers_with_a_signed_challenge_connects_and_is_welcomed()
     {
@@ -342,7 +347,7 @@ public class RelayClientTests : IAsyncLifetime
 
         // Signed by some other key: refused, sealed, to this phone, nothing pressed.
         await SendAnswer(GenerateKeyPair());
-        var refusal = await _stub.Next(IsEnvelope);
+        var refusal = await NextError(phone, identity);
         Assert.Equal("none", refusal.GetProperty("push").GetString());
         Assert.Equal(("err", "bad_signature"), (OpenAsPhone(refusal, phone, identity).GetProperty("t").GetString(), OpenAsPhone(refusal, phone, identity).GetProperty("code").GetString()));
         lock (keys) Assert.Empty(keys);
@@ -416,7 +421,7 @@ public class RelayClientTests : IAsyncLifetime
         }
 
         await SendWatchAnswer("always", "dotnet test");
-        var refusal = OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity);
+        var refusal = OpenAsPhone(await NextError(phone, identity), phone, identity);
         Assert.Equal(("err", "forbidden_option"), (refusal.GetProperty("t").GetString(), refusal.GetProperty("code").GetString()));
         lock (keys) Assert.Empty(keys);
 
@@ -473,7 +478,7 @@ public class RelayClientTests : IAsyncLifetime
         }
 
         await SendAnswer("option:4");
-        Assert.Equal("forbidden_option", OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity).GetProperty("code").GetString());
+        Assert.Equal("forbidden_option", OpenAsPhone(await NextError(phone, identity), phone, identity).GetProperty("code").GetString());
         lock (keys) Assert.Empty(keys);
 
         await SendAnswer("option:3");
@@ -535,7 +540,7 @@ public class RelayClientTests : IAsyncLifetime
 
         screen = PaneFixtures.MobileAfterEsc;
         await SendAnswer("option:Escape");
-        Assert.Equal("stale_prompt", OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity).GetProperty("code").GetString());
+        Assert.Equal("stale_prompt", OpenAsPhone(await NextError(phone, identity), phone, identity).GetProperty("code").GetString());
         lock (keys) Assert.Empty(keys);
 
         screen = PaneFixtures.MobileOverlay80x50;
@@ -841,7 +846,7 @@ public class RelayClientTests : IAsyncLifetime
         Assert.Equal(1, _stub.Connections);
 
         await Ask("img-2", PersonaFrames.Request(new string('e', 64)));
-        var refusal = OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity);
+        var refusal = OpenAsPhone(await NextError(phone, identity), phone, identity);
         Assert.Equal("""{"t":"err","ref":"img-2","code":"unknown_image"}""", refusal.GetRawText());
         Assert.Equal(RelayClient.Status.Connected, client.State);
     }
