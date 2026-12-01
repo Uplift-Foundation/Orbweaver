@@ -1664,21 +1664,22 @@ public class RelayClientTests : IAsyncLifetime
         var stub = new RelayStub { IoDeadline = TimeSpan.FromMilliseconds(200) };
         try
         {
-            var options = new RelayClient.Options(stub.Base, "mac", "9.9.9", "Test Mac") { PingInterval = TimeSpan.FromMinutes(5), Silence = TimeSpan.FromMinutes(5) };
-            await using var client = new ClientHolder(new RelayClient(Identity(), options, new WebSocketRelayTransport()));
-            client.Value.Start();
-            await stub.NextT("hello");
+            // A valid token and the welcome read back: the stub only addresses a
+            // session after the welcome, so DropConnection has a session to abort
+            // and the gate is certain to be reached, on any platform.
+            lock (stub.ValidTokens) stub.ValidTokens.Add("tok");
+            using var bare = new ClientWebSocket();
+            await bare.ConnectAsync(new Uri($"ws://127.0.0.1:{stub.Base.Port}/v1/socket"), CancellationToken.None);
+            await bare.SendAsync(Encoding.UTF8.GetBytes("""{"t":"hello","token":"tok"}"""), WebSocketMessageType.Text, true, CancellationToken.None);
+            var buffer = new byte[4096];
+            using var read = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var welcome = await bare.ReceiveAsync(buffer, read.Token);
+            Assert.Contains("welcome", Encoding.UTF8.GetString(buffer, 0, welcome.Count));
             stub.BeforeAbort = () => release.Wait(TimeSpan.FromSeconds(30));
             var ex = await Assert.ThrowsAsync<TimeoutException>(() => stub.DropConnection().WaitAsync(TimeSpan.FromSeconds(10)));
             Assert.Contains("DropConnection's abort", ex.Message);
         }
         finally { release.Set(); stub.BeforeAbort = null; try { await stub.DisposeAsync(); } catch (TimeoutException) { } }
-    }
-
-    private sealed class ClientHolder(RelayClient value) : IAsyncDisposable
-    {
-        public RelayClient Value { get; } = value;
-        public async ValueTask DisposeAsync() => await Value.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
