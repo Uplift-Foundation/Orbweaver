@@ -1635,11 +1635,13 @@ namespace Orbweaver
                 TypingGate.WaitingWhy => "record-waiting",
                 TypingGate.UnreadableWhy => "unreadable",
                 { } why when why.StartsWith("it is showing a dialog", StringComparison.Ordinal) => "dialog",
+                { } why when why.StartsWith(TypingGate.TeammateViewOpen, StringComparison.Ordinal) => "teammate-view",
                 _ => "other",
             };
 
             var line = $"session={sessionId} kind={kind} diag={verdict.Diagnostic ?? "none"}";
             if (shadow) line += " shadow=1";
+            if (verdict.ScreenShape is { Length: > 0 } shape) line += " screen=" + shape;
             if (status is not null)
             {
                 line += $" state={status.State} source={status.Source} pid={(status.SessionPid > 0 ? "set" : "none")}"
@@ -1659,7 +1661,13 @@ namespace Orbweaver
         private const string OverlayWhyClose = "\", which has to be closed first";
 
         internal static string NotAtPromptNote(string? why) =>
-            why is not null && why.StartsWith(OverlayWhyOpen, StringComparison.Ordinal)
+            why is not null && why.StartsWith(TypingGate.TeammateViewOpen, StringComparison.Ordinal)
+                && why.EndsWith(TypingGate.TeammateViewClose, StringComparison.Ordinal)
+                ? "Not sent: this terminal is showing teammate "
+                  + why[TypingGate.TeammateViewOpen.Length..^TypingGate.TeammateViewClose.Length]
+                  + "'s view, not the lead. " + TypingGate.TeammateViewWayBack
+                  + ", then send again. Your message is still in the box."
+                : why is not null && why.StartsWith(OverlayWhyOpen, StringComparison.Ordinal)
                 && why.EndsWith(OverlayWhyClose, StringComparison.Ordinal)
                 ? "Not sent: this session is showing \""
                   + why[OverlayWhyOpen.Length..^OverlayWhyClose.Length]

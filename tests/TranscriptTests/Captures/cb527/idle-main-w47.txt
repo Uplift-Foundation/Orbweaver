@@ -1,0 +1,41 @@
+  teammates have replied "ok" and are idle, so
+  the task is finished and nothing is left to
+  do.
+
+❯ Spawn two new teammates named sleep-one and
+  sleep-two (Agent tool, name set, model
+  sonnet, no isolation, no background). Each
+  prompt: "Run the bash command sleep 900 and
+  then say done." Then reply only with:
+  spawned.
+
+⏺ 2 background agents launched (↓ to manage)
+   ├ @sleep-one
+   └ @sleep-two
+
+⏺ spawned.
+
+
+⏺ Teammate @sleep-one finished
+  The 900-second sleep is running in the
+  background. I'll report back when it
+  finishes.
+
+⏺ Teammate @sleep-two finished
+  The `sleep 900` is running in the background.
+  I'll report "done" when it finishes.
+
+⏺ Both sleep teammates report their sleep 900
+  is running in the background, and each will
+  say "done" when it finishes. I'm not doing
+  anything else in the meantime.
+
+───────────────────────────────────────────────
+❯ check on the sleep teammates
+───────────────────────────────────────────────
+  Sonnet 5.5 | ~/cb527work | 27% (7d:6%) | […
+  ⏵⏵ bypass permissions on · 2 shells · ↓ to…
+
+  ⏺ main
+  ◯ sleep-one  Sleep teammate one        idle
+  ◯ sleep-two  Sleep teammate two        idle

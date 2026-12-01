@@ -242,6 +242,71 @@ namespace Orbweaver
             return rest == "◯ main";
         }
 
+        // CB-527: whose view a `teammate-view` screen is, so the refusal can name
+        // the teammate instead of saying "isn't at its prompt". The box's title
+        // (`───── @sleep-one ─`) says it first; failing that the footer's filled
+        // row does (`⏺ sleep-one  <task>  idle`, with or without a leading `❯`),
+        // as long as it is not the lead's own `⏺ main`. Both measured on Claude
+        // Code 2.1.333 (captures/cb527). Null when neither names anyone, and the
+        // caller then says "a teammate" rather than guess.
+        internal static string? ViewedTeammate(string[] lines)
+        {
+            foreach (var line in lines)
+            {
+                var title = TitleOf(line.Trim());
+                if (title.Length > 1 && title[0] == '@' && !title.Contains(' ') && line.Contains("──", StringComparison.Ordinal))
+                    return title[1..];
+            }
+
+            // Only under the box: transcript lines above it start with `⏺` too
+            // (`⏺ Teammate @x finished`), and are not footer rows.
+            var rule = Array.FindLastIndex(lines, ChatTranscript.IsHorizontalRule);
+            for (var i = lines.Length - 1; i > rule; i--)
+            {
+                var rest = lines[i].Trim();
+                if (rest.StartsWith('❯')) rest = rest[1..].TrimStart();
+                if (rest.Length < 3 || rest[0] != '⏺' || !char.IsWhiteSpace(rest[1])) continue;
+                var name = rest[1..].TrimStart().Split(' ', 2)[0];
+                if (name.Length > 0 && name != "main") return name;
+            }
+
+            return null;
+        }
+
+        // CB-527: what a refused screen looked like, for a log line, with its words
+        // gone. A refusal that only the running app shows could not be explained
+        // afterwards because the log held a count and a check word; this keeps the
+        // screen's *shape* — box rules, the `❯`/`⏺`/`◯` marks, `main`, an `@name`
+        // title, the team footer's rows by name — and turns every other word into
+        // `w<length>`, so a message, a path or a task description never reaches
+        // the log. The last `MaxShapeLines` lines, each cut at `MaxShapeWidth`.
+        internal const int MaxShapeLines = 16;
+        internal const int MaxShapeWidth = 60;
+
+        internal static string Shape(string[] lines)
+        {
+            // Team rows are only those under the box: a transcript line above it
+            // (`⏺ Waiting for …`) starts with the same mark and is prose.
+            var rule = Array.FindLastIndex(lines, ChatTranscript.IsHorizontalRule);
+            var kept = lines.Select((l, i) => (Line: l.Trim(), Footer: i > rule))
+                .Where(x => x.Line.Length > 0).TakeLast(MaxShapeLines)
+                .Select(x => ShapeLine(x.Line, x.Footer));
+            return string.Join('|', kept);
+        }
+
+        private static string ShapeLine(string line, bool footer)
+        {
+            var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var teamRow = footer && (IsTeamMark(tokens[0][0]) || (tokens[0] == "❯" && tokens.Length > 1 && IsTeamMark(tokens[1][0])));
+            var shaped = tokens.Select((t, i) =>
+                t.All(c => c is '─' or '━' or '═' or '❯' or '⏺' or '◯' or '>' or '…') || t == "main"
+                || (t[0] == '@' && t.Length <= 32)
+                    ? t
+                    : teamRow && i > 0 && tokens[i - 1] is "⏺" or "◯" ? t : "w" + t.Length);
+            var text = string.Join(' ', shaped);
+            return text.Length <= MaxShapeWidth ? text : text[..MaxShapeWidth] + "…";
+        }
+
         // A box top's title: what is left once the rule characters and spaces at
         // both ends are gone. Empty for a pure rule.
         internal static string TitleOf(string edge) => edge.Trim('─', '━', '═', ' ');

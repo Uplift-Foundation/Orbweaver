@@ -46,12 +46,31 @@ namespace Orbweaver
         // CB-400's overlay). The wait never re-reads one of these: what the
         // session is waiting on needs a person, not two more seconds.
         internal bool FromWaitingRecord { get; init; }
+
+        // CB-527: the refused screen's shape (PaneScreen.Shape: marks, rules and
+        // team rows kept, every other word reduced to its length), set only for a
+        // screen that was read and refused as a teammate's view or as unreadable,
+        // and only ever written to the log. Null otherwise.
+        internal string? ScreenShape { get; init; }
     }
 
     internal static class TypingGate
     {
         internal const string WaitingWhy = "Claude Code reports it is waiting on a dialog";
         internal const string UnreadableWhy = "its screen could not be read as a prompt";
+
+        // CB-527: the terminal is showing a teammate's view (Enter on its footer
+        // row), where a typed message would go to that teammate and not to the
+        // lead. The way back is measured, not Esc: Esc only clears the footer's
+        // selection, and what returns is selecting `main` and pressing Enter.
+        internal const string TeammateViewOpen = "it is showing teammate ";
+        internal const string TeammateViewClose = "'s view";
+
+        internal static string TeammateViewWhy(string? teammate) =>
+            TeammateViewOpen + (string.IsNullOrEmpty(teammate) ? "a teammate" : teammate) + TeammateViewClose;
+
+        internal const string TeammateViewWayBack =
+            "In the terminal, press ↑ or ↓ until main is selected in the footer, then Enter";
 
         internal static string DialogWhy(string title) => "it is showing a dialog: " + title;
 
@@ -196,13 +215,26 @@ namespace Orbweaver
             var (reading, check) = PaneScreen.Read(screen);
             var diagnostic = $"lines={ChatTranscript.ScreenLines(screen).Length} check={check}";
 
+            // Only a refusal that is not a dialog carries the screen's shape: the
+            // reading said "not a prompt" without saying why, and this is how the
+            // next report can be explained. A prompt or a dialog needs none.
+            var shape = reading == PaneReading.Unknown
+                ? PaneScreen.Shape(ChatTranscript.ScreenLines(screen).Select(l => l.Trim()).ToArray())
+                : null;
+
+            if (check == "teammate-view")
+            {
+                var who = PaneScreen.ViewedTeammate(ChatTranscript.ScreenLines(screen).Select(l => l.Trim()).ToArray());
+                return new TypingVerdict(false, TeammateViewWhy(who)) { Diagnostic = diagnostic, ScreenShape = shape };
+            }
+
             return reading switch
             {
                 PaneReading.Prompt => TypingVerdict.Allow with { Diagnostic = diagnostic },
                 PaneReading.Dialog => ChatTranscript.ParseDialog(screen)! is { Body: not null } overlay
                     ? new TypingVerdict(false, OverlayWhy(overlay.Title)) { Diagnostic = diagnostic }
                     : new TypingVerdict(false, DialogWhy(ChatTranscript.ParseDialog(screen)!.Title)) { Diagnostic = diagnostic },
-                _ => new TypingVerdict(false, UnreadableWhy) { Diagnostic = diagnostic },
+                _ => new TypingVerdict(false, UnreadableWhy) { Diagnostic = diagnostic, ScreenShape = shape },
             };
         }
     }

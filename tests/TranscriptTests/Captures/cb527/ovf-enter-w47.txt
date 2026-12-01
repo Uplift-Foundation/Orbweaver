@@ -1,0 +1,41 @@
+
+⏺ spawned.
+
+
+⏺ Teammate @sleep-three finished
+  The sleep command is running in the
+  background and I'll report back when it
+  finishes.
+
+⏺ sleep-three reports its sleep 900 is running
+  in the background and it's idle until it
+  finishes. I'm waiting on sleep-four and
+  sleep-five.
+
+
+⏺ Teammate @sleep-five finished
+  Waiting on the 15-minute sleep to finish
+  before reporting back.
+
+⏺ Teammate @sleep-four finished
+  The 900-second sleep is running in the
+  background. I'll report "done" when it
+  finishes.
+
+⏺ sleep-four and sleep-five also report their
+  sleep 900 is running. All five sleep
+  teammates are idle until their sleeps finish,
+  and I'm not doing anything else.
+
+───────────────────────────────────────────────
+❯ SendMessage to sleep-three: "reply hi"
+───────────────────────────────────────────────
+  Sonnet 5.5 | ~/cb527work | 27% (7d:6%) | […
+  enter to view · x to stop · esc to collapse
+
+  ⏺ main
+  ◯ sleep-one    Sleep teammate one      idle
+  ◯ sleep-two    Sleep teammate two      idle
+  ◯ sleep-three  Sleep teammate three    idle
+❯ ◯ sleep-four   Sleep teammate four     idle
+  ◯ sleep-five   Sleep teammate five     idle

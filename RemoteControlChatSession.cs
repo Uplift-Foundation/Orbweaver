@@ -1221,6 +1221,15 @@ namespace Orbweaver
                 // other screen, so typing would have pressed keys on it. Says
                 // what the far side saw, and what to do, which is the one thing
                 // only the person at that terminal can.
+                // CB-527: a teammate's view gets its own sentence, naming the
+                // teammate and the way back (TypingGate.TeammateViewWhy).
+                MirrorProtocol.ErrNotAtPrompt when detail is not null
+                    && detail.StartsWith(TypingGate.TeammateViewOpen, StringComparison.Ordinal)
+                    && detail.EndsWith(TypingGate.TeammateViewClose, StringComparison.Ordinal) =>
+                    $"{remoteName}'s terminal is showing teammate "
+                    + detail[TypingGate.TeammateViewOpen.Length..^TypingGate.TeammateViewClose.Length]
+                    + $"'s view, not the lead. {TypingGate.TeammateViewWayBack} there, then send again. Nothing was typed.",
+
                 MirrorProtocol.ErrNotAtPrompt =>
                     $"{remoteName}'s terminal isn't at its prompt"
                     + (string.IsNullOrWhiteSpace(detail) ? "" : $" — {detail}")

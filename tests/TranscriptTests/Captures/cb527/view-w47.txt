@@ -1,0 +1,41 @@
+
+Viewing @sleep-one · esc to return
+Run the bash command sleep 900 and then say
+done.
+
+ ▐▛███▛█   Claude Code v2.1.333
+▝▜██████▀  Sonnet 5.5 · Claude Team
+ ▝▝   ▝▝   /…/scratchpad/cb527work
+
+
+
+› Message from @team-lead (ctrl+o to expand)
+
+  Ran 1 shell command
+
+⏺ The 900-second sleep is running in the
+  background. I'll report back when it
+  finishes.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────── @sleep-one ─
+❯ Message @sleep-one…
+───────────────────────────────────────────────
+  Sonnet 5.5 | ~/cb527work | 27% (7d:6%) | […
+  ↑/↓ to select
+
+  ◯ main
+❯ ⏺ sleep-one  Sleep teammate one        idle
+  ◯ sleep-two  Sleep teammate two        idle
