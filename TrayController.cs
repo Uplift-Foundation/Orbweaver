@@ -209,8 +209,15 @@ namespace Orbweaver
             UpdateIcon(_lastSessions);
         }
 
-        // The "Agents (N)" entry that holds every session row.
-        internal static NativeMenuItem AgentsItem(IReadOnlyList<SessionEntry> sessions, Action<SessionEntry> onClick)
+        // The "Agents (N)" entry that holds every session row. With onHide and
+        // onShow (CB-436) it also carries the Hide and Show hidden lists; without
+        // them it is just the rows.
+        internal static NativeMenuItem AgentsItem(
+            IReadOnlyList<SessionEntry> sessions,
+            Action<SessionEntry> onClick,
+            Action<SessionEntry>? onHide = null,
+            Action<SessionEntry>? onShow = null,
+            Func<string, bool>? leadsATeam = null)
         {
             if (sessions.Count == 0)
             {
@@ -228,22 +235,41 @@ namespace Orbweaver
                 return new NativeMenuItem("Agents") { IsEnabled = false };
             }
 
-            // Two sessions that resolve to the same name would otherwise
-            // produce identical menu entries, which is worse than useless —
-            // you can't tell which terminal a click will take you to.
-            var ambiguous = sessions.GroupBy(DisplayName)
-                .Where(g => g.Count() > 1)
-                .Select(g => g.Key)
-                .ToHashSet();
-
+            var byId = sessions.GroupBy(s => s.SessionId, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            var specs = TrayAgentsMenu.Build(sessions, leadsATeam ?? (_ => false));
             var submenu = new NativeMenu();
-            foreach (var session in sessions)
+            foreach (var spec in specs)
             {
-                var item = new NativeMenuItem(SessionLabel(session, ambiguous.Contains(DisplayName(session))));
-                var captured = session;
-                item.Click += (_, _) => onClick(captured);
-                submenu.Add(item);
+                if (spec.Kind == TrayAgentsMenu.Kind.Separator)
+                {
+                    if (onHide != null || onShow != null) submenu.Add(new NativeMenuItemSeparator());
+                    continue;
+                }
+
+                if (spec.Kind == TrayAgentsMenu.Kind.Row)
+                {
+                    var item = new NativeMenuItem(spec.Label);
+                    var captured = byId[spec.SessionId!];
+                    item.Click += (_, _) => onClick(captured);
+                    submenu.Add(item);
+                    continue;
+                }
+
+                var action = spec.Kind == TrayAgentsMenu.Kind.HideList ? onHide : onShow;
+                if (action == null) continue;
+                var list = new NativeMenu();
+                foreach (var child in spec.Children!)
+                {
+                    var entry = new NativeMenuItem(child.Label);
+                    var captured = byId[child.SessionId!];
+                    entry.Click += (_, _) => action(captured);
+                    list.Add(entry);
+                }
+
+                submenu.Add(new NativeMenuItem(spec.Label) { Menu = list });
             }
+
             return new NativeMenuItem($"Agents ({sessions.Count})") { Menu = submenu };
         }
 
@@ -256,7 +282,12 @@ namespace Orbweaver
 
             // A submenu, not top-level rows: 17+ live sessions pushed Show
             // orbs, Settings and Quit off the bottom of the menu (CB-355).
-            menu.Add(AgentsItem(sessions, s => TerminalFocuser.Focus(s.Status, null, s.SessionId)));
+            menu.Add(AgentsItem(
+                sessions,
+                s => TerminalFocuser.Focus(s.Status, null, s.SessionId),
+                s => SessionManager.Instance?.HideSession(s.SessionId),
+                s => SessionManager.Instance?.ShowHiddenSession(s.SessionId),
+                id => SessionManager.Instance?.LeadsATeam(id) ?? false));
 
             ClaudeDesktopSection.Append(menu);
 
@@ -492,6 +523,20 @@ namespace Orbweaver
 
         internal static string SessionLabel(SessionEntry session, bool disambiguate)
         {
+            var folder = ShortName(session, disambiguate);
+            var state = session.Status.State switch
+            {
+                "waiting" => "needs you",
+                "generating" => "working",
+                _ => "idle"
+            };
+            return session.Hidden ? $"{folder} — {state} (hidden)" : $"{folder} — {state}";
+        }
+
+        // The name half of a label: truncated, and with the id prefix when the
+        // name is not unique. Shared by the rows and the Hide / Show lists.
+        internal static string ShortName(SessionEntry session, bool disambiguate)
+        {
             var folder = DisplayName(session);
 
             // Chat names are sentence-ish and can run long; a menu that wide
@@ -510,13 +555,7 @@ namespace Orbweaver
                 folder += $" ({session.SessionId[..4]})";
             }
 
-            var state = session.Status.State switch
-            {
-                "waiting" => "needs you",
-                "generating" => "working",
-                _ => "idle"
-            };
-            return session.Hidden ? $"{folder} — {state} (hidden)" : $"{folder} — {state}";
+            return folder;
         }
 
         private WindowIcon LoadIcon(string state, bool muted)

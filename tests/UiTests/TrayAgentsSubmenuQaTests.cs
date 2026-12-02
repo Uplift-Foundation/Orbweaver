@@ -74,7 +74,8 @@ public class TrayAgentsSubmenuQaTests
         Assert.DoesNotContain("first — idle", top);
         Assert.DoesNotContain("second — needs you", top);
         Assert.DoesNotContain("No sessions", top);
-        Assert.Equal(new[] { "first — idle", "second — needs you" }, SubLabels(Agents(menu)));
+        // CB-436: the rows are followed by the separator and the Hide list.
+        Assert.Equal(new[] { "first — idle", "second — needs you", "-", "Hide" }, SubLabels(Agents(menu)));
     }
 
     [AvaloniaFact]

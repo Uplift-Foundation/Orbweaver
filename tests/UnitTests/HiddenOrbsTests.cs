@@ -420,4 +420,30 @@ public class HiddenOrbsTests
             Entry("waiting", false), Entry("generating", false)
         }));
     }
+
+    // CB-436: which explicit hide keeps an id off the screen.
+    private static readonly string[] None = Array.Empty<string>();
+
+    [Fact]
+    public void ExplicitHiderIsTheIdItselfWhenItHasItsOwnEntry() =>
+        Assert.Equal("a", HiddenOrbs.ExplicitHider("a", new[] { "A" }, new Dictionary<string, string> { ["a"] = "lead" }));
+
+    [Fact]
+    public void ExplicitHiderWalksOneAndTwoLevelsUp()
+    {
+        var leads = new Dictionary<string, string> { ["m"] = "sub", ["sub"] = "top" };
+        Assert.Equal("top", HiddenOrbs.ExplicitHider("m", new[] { "top" }, leads));
+        Assert.Equal("sub", HiddenOrbs.ExplicitHider("m", new[] { "sub", "top" }, leads));
+        Assert.Equal("top", HiddenOrbs.ExplicitHider("sub", new[] { "top" }, leads));
+    }
+
+    [Fact]
+    public void ExplicitHiderIsNullWithNoHiddenAncestorOrOnACycle()
+    {
+        var leads = new Dictionary<string, string> { ["m"] = "lead" };
+        Assert.Null(HiddenOrbs.ExplicitHider("m", None, leads));
+        Assert.Null(HiddenOrbs.ExplicitHider("m", new[] { "other" }, leads));
+        var cycle = new Dictionary<string, string> { ["a"] = "b", ["b"] = "a" };
+        Assert.Null(HiddenOrbs.ExplicitHider("a", new[] { "z" }, cycle));
+    }
 }

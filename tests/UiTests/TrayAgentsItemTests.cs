@@ -84,4 +84,53 @@ public class TrayAgentsItemTests
         Click(children[0]);
         Assert.Equal(new[] { b, a }, clicked);
     }
+
+    // ---- CB-436: Hide and Show hidden lists ------------------------------
+
+    private static NativeMenuItem Sub(NativeMenuItem item, string header) =>
+        Children(item).Single(c => c.Header == header || (c.Header ?? "").StartsWith(header));
+
+    [AvaloniaFact]
+    public void HideAndShowEntriesInvokeTheirOwnCallbacksAndNeverTheRowOne()
+    {
+        var visible = Entry("id-1", "first");
+        var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
+        var rows = new List<string>(); var hides = new List<string>(); var shows = new List<string>();
+        var item = TrayController.AgentsItem(new[] { visible, hidden }, e => rows.Add(e.SessionId),
+            e => hides.Add(e.SessionId), e => shows.Add(e.SessionId));
+
+        Click(Children(Sub(item, "Hide"))[0]);
+        Click(Children(Sub(item, "Show hidden"))[0]);
+
+        Assert.Equal(new[] { "id-1" }, hides);
+        Assert.Equal(new[] { "id-2" }, shows);
+        Assert.Empty(rows);
+        Assert.Equal("Show hidden (1)", Sub(item, "Show hidden").Header);
+        Assert.Single(item.Menu!.Items.OfType<NativeMenuItemSeparator>());
+    }
+
+    [AvaloniaFact]
+    public void ClickingARowStillOnlyOpensItAndTheLeadWordingReachesTheMenu()
+    {
+        var a = Entry("id-1", "first");
+        var rows = new List<string>(); var hides = new List<string>();
+        var item = TrayController.AgentsItem(new[] { a }, e => rows.Add(e.SessionId),
+            e => hides.Add(e.SessionId), _ => { }, id => id == "id-1");
+
+        Click(Children(item)[0]);
+        Assert.Equal(new[] { "id-1" }, rows);
+        Assert.Empty(hides);
+        Assert.Equal("first and its team", Children(Sub(item, "Hide"))[0].Header);
+    }
+
+    [AvaloniaFact]
+    public void WithoutHideOrShowCallbacksOnlyRowsAreBuilt()
+    {
+        var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
+        var item = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { });
+        Assert.Equal(2, item.Menu!.Items.Count);
+        var onlyHide = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { }, onHide: _ => { });
+        Assert.Contains(Children(onlyHide), c => c.Header == "Hide");
+        Assert.DoesNotContain(Children(onlyHide), c => (c.Header ?? "").StartsWith("Show hidden"));
+    }
 }
