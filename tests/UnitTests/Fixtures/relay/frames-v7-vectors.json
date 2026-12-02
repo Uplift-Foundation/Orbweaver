@@ -1,7 +1,7 @@
 {
  "_source": {
   "generated_by": "Uplift-Foundation/Orbweaver tools/relay-vectors (V7Vectors.cs: RelayActivity.Snapshot, RelayActivity.Frame, PromptFrames.Cut, CanonicalJson); the relay's timeline, route and counts carried from Orbweaver-Mobile contracts/make_v7_vectors.py for relay/tests to reproduce",
-  "orbweaver_sha": "dc69fdfd",
+  "orbweaver_sha": "6301d52b",
   "spec": "CB-323 plan (docs/design/milestone-5-plan.md); contracts/frames-v7.json",
   "encoding": "every plaintext canonical (frames-v4 canonical); times in the timeline are offsets in seconds from inputs.t0, absolute Unix seconds everywhere a frame or payload carries one; hash is the first 16 lowercase hex of SHA-256 over change_key"
  },
@@ -28,11 +28,11 @@
     "sessions": [
      {
       "session_id": "c3d4e5f6",
-      "title": "loginid-sdk-web"
+      "title": "passkey-sdk-web"
      },
      {
       "session_id": "9e8d7c6b",
-      "title": "CB-318"
+      "title": "release"
      }
     ]
    }
@@ -709,13 +709,13 @@
      "oldest": {
       "session_id": "9e8d7c6b",
       "request_id": "01JC9R0A5N2Q7W8X3E4T6Y9R01",
-      "title": "CB-318",
+      "title": "release",
       "tool": "Bash",
       "command": "dotnet test tests/Orbweaver.Tests --filter PublishScreenshots",
       "since": 1794111803
      }
     },
-    "note": "B connects with CB-318 amber since t+3: the first amber starts the activity"
+    "note": "B connects with release amber since t+3: the first amber starts the activity"
    },
    {
     "t": 7,
@@ -796,13 +796,13 @@
      "oldest": {
       "session_id": "9e8d7c6b",
       "request_id": "01JC9R0A5N2Q7W8X3E4T6Y9R01",
-      "title": "CB-318",
+      "title": "release",
       "tool": "Bash",
       "command": "dotnet test tests/Orbweaver.Tests --filter PublishScreenshots",
       "since": 1794111803
      }
     },
-    "note": "B's loginid-sdk-web finishes: fourth push inside the minute; the budget is now spent until t+65"
+    "note": "B's passkey-sdk-web finishes: fourth push inside the minute; the budget is now spent until t+65"
    },
    {
     "t": 20,
@@ -819,7 +819,7 @@
      "idle": 0,
      "oldest": null
     },
-    "note": "CB-318 is answered at the desk and sdk-web starts working: amber 2 -> 1, but no token until t+65, so HELD"
+    "note": "release is answered at the desk and sdk-web starts working: amber 2 -> 1, but no token until t+65, so HELD"
    },
    {
     "t": 30,
@@ -941,7 +941,7 @@
      "oldest": {
       "session_id": "c3d4e5f6",
       "request_id": "01JC9R0A5N2Q7W8X3E4T6Y9R03",
-      "title": "loginid-sdk-web",
+      "title": "passkey-sdk-web",
       "tool": "",
       "command": "",
       "since": 1794111899
@@ -1174,8 +1174,8 @@
     "event": "start",
     "priority": 10,
     "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
-    "hash": "6c8e84719b630d48",
-    "change_key": "{\"amber\":1,\"working\":3,\"idle\":0,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"CB-318\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803}}",
+    "hash": "b647f6eb3e7e712a",
+    "change_key": "{\"amber\":1,\"working\":3,\"idle\":0,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"release\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803}}",
     "aps": {
      "timestamp": 1794111805,
      "event": "start",
@@ -1193,7 +1193,7 @@
        "machine": "Studio PC",
        "session_id": "9e8d7c6b",
        "request_id": "01JC9R0A5N2Q7W8X3E4T6Y9R01",
-       "title": "CB-318",
+       "title": "release",
        "tool": "Bash",
        "command": "dotnet test tests/Orbweaver.Tests --filter PublishScreenshots",
        "since": 1794111803
@@ -1206,8 +1206,8 @@
      },
      "stale-date": 1794111925
     },
-    "payload": "{\"aps\":{\"timestamp\":1794111805,\"event\":\"start\",\"attributes-type\":\"OrbweaverActivityAttributes\",\"attributes\":{\"phone_id\":\"ph_a1b2c3d4e5f60718\"},\"content-state\":{\"amber\":1,\"working\":3,\"idle\":0,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"CB-318\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803},\"as_of\":1794111805},\"alert\":{\"title\":\"Orbweaver\",\"body\":\"1 needs you\"},\"stale-date\":1794111925}}",
-    "payload_bytes": 559,
+    "payload": "{\"aps\":{\"timestamp\":1794111805,\"event\":\"start\",\"attributes-type\":\"OrbweaverActivityAttributes\",\"attributes\":{\"phone_id\":\"ph_a1b2c3d4e5f60718\"},\"content-state\":{\"amber\":1,\"working\":3,\"idle\":0,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"release\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803},\"as_of\":1794111805},\"alert\":{\"title\":\"Orbweaver\",\"body\":\"1 needs you\"},\"stale-date\":1794111925}}",
+    "payload_bytes": 560,
     "t_abs": 1794111805
    },
    {
@@ -1215,8 +1215,8 @@
     "event": "update",
     "priority": 10,
     "token": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
-    "hash": "94c7c422d9403d8b",
-    "change_key": "{\"amber\":2,\"working\":2,\"idle\":0,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"CB-318\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803}}",
+    "hash": "b8e223007a4b3792",
+    "change_key": "{\"amber\":2,\"working\":2,\"idle\":0,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"release\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803}}",
     "aps": {
      "timestamp": 1794111810,
      "event": "update",
@@ -1230,7 +1230,7 @@
        "machine": "Studio PC",
        "session_id": "9e8d7c6b",
        "request_id": "01JC9R0A5N2Q7W8X3E4T6Y9R01",
-       "title": "CB-318",
+       "title": "release",
        "tool": "Bash",
        "command": "dotnet test tests/Orbweaver.Tests --filter PublishScreenshots",
        "since": 1794111803
@@ -1239,8 +1239,8 @@
      },
      "stale-date": 1794111930
     },
-    "payload": "{\"aps\":{\"timestamp\":1794111810,\"event\":\"update\",\"content-state\":{\"amber\":2,\"working\":2,\"idle\":0,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"CB-318\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803},\"as_of\":1794111810},\"stale-date\":1794111930}}",
-    "payload_bytes": 413,
+    "payload": "{\"aps\":{\"timestamp\":1794111810,\"event\":\"update\",\"content-state\":{\"amber\":2,\"working\":2,\"idle\":0,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"release\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803},\"as_of\":1794111810},\"stale-date\":1794111930}}",
+    "payload_bytes": 414,
     "t_abs": 1794111810
    },
    {
@@ -1248,8 +1248,8 @@
     "event": "update",
     "priority": 5,
     "token": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
-    "hash": "2a88e0e53e7f3783",
-    "change_key": "{\"amber\":2,\"working\":1,\"idle\":1,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"CB-318\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803}}",
+    "hash": "080c887b9b24164d",
+    "change_key": "{\"amber\":2,\"working\":1,\"idle\":1,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"release\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803}}",
     "aps": {
      "timestamp": 1794111812,
      "event": "update",
@@ -1263,7 +1263,7 @@
        "machine": "Studio PC",
        "session_id": "9e8d7c6b",
        "request_id": "01JC9R0A5N2Q7W8X3E4T6Y9R01",
-       "title": "CB-318",
+       "title": "release",
        "tool": "Bash",
        "command": "dotnet test tests/Orbweaver.Tests --filter PublishScreenshots",
        "since": 1794111803
@@ -1272,8 +1272,8 @@
      },
      "stale-date": 1794111932
     },
-    "payload": "{\"aps\":{\"timestamp\":1794111812,\"event\":\"update\",\"content-state\":{\"amber\":2,\"working\":1,\"idle\":1,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"CB-318\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803},\"as_of\":1794111812},\"stale-date\":1794111932}}",
-    "payload_bytes": 413,
+    "payload": "{\"aps\":{\"timestamp\":1794111812,\"event\":\"update\",\"content-state\":{\"amber\":2,\"working\":1,\"idle\":1,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"release\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803},\"as_of\":1794111812},\"stale-date\":1794111932}}",
+    "payload_bytes": 414,
     "t_abs": 1794111812
    },
    {
@@ -1281,8 +1281,8 @@
     "event": "update",
     "priority": 5,
     "token": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
-    "hash": "e639726d4051d8f1",
-    "change_key": "{\"amber\":2,\"working\":0,\"idle\":2,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"CB-318\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803}}",
+    "hash": "00b98dd82a5429fe",
+    "change_key": "{\"amber\":2,\"working\":0,\"idle\":2,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"release\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803}}",
     "aps": {
      "timestamp": 1794111814,
      "event": "update",
@@ -1296,7 +1296,7 @@
        "machine": "Studio PC",
        "session_id": "9e8d7c6b",
        "request_id": "01JC9R0A5N2Q7W8X3E4T6Y9R01",
-       "title": "CB-318",
+       "title": "release",
        "tool": "Bash",
        "command": "dotnet test tests/Orbweaver.Tests --filter PublishScreenshots",
        "since": 1794111803
@@ -1305,8 +1305,8 @@
      },
      "stale-date": 1794111934
     },
-    "payload": "{\"aps\":{\"timestamp\":1794111814,\"event\":\"update\",\"content-state\":{\"amber\":2,\"working\":0,\"idle\":2,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"CB-318\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803},\"as_of\":1794111814},\"stale-date\":1794111934}}",
-    "payload_bytes": 413,
+    "payload": "{\"aps\":{\"timestamp\":1794111814,\"event\":\"update\",\"content-state\":{\"amber\":2,\"working\":0,\"idle\":2,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"9e8d7c6b\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R01\",\"title\":\"release\",\"tool\":\"Bash\",\"command\":\"dotnet test tests/Orbweaver.Tests --filter PublishScreenshots\",\"since\":1794111803},\"as_of\":1794111814},\"stale-date\":1794111934}}",
+    "payload_bytes": 414,
     "t_abs": 1794111814
    },
    {
@@ -1437,8 +1437,8 @@
     "event": "update",
     "priority": 10,
     "token": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
-    "hash": "e27b8af62d9b7357",
-    "change_key": "{\"amber\":1,\"working\":2,\"idle\":1,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"c3d4e5f6\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R03\",\"title\":\"loginid-sdk-web\",\"tool\":\"\",\"command\":\"\",\"since\":1794111899}}",
+    "hash": "b1e8d8722d68627c",
+    "change_key": "{\"amber\":1,\"working\":2,\"idle\":1,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"c3d4e5f6\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R03\",\"title\":\"passkey-sdk-web\",\"tool\":\"\",\"command\":\"\",\"since\":1794111899}}",
     "aps": {
      "timestamp": 1794111925,
      "event": "update",
@@ -1452,7 +1452,7 @@
        "machine": "Studio PC",
        "session_id": "c3d4e5f6",
        "request_id": "01JC9R0A5N2Q7W8X3E4T6Y9R03",
-       "title": "loginid-sdk-web",
+       "title": "passkey-sdk-web",
        "tool": "",
        "command": "",
        "since": 1794111899
@@ -1461,7 +1461,7 @@
      },
      "stale-date": 1794112045
     },
-    "payload": "{\"aps\":{\"timestamp\":1794111925,\"event\":\"update\",\"content-state\":{\"amber\":1,\"working\":2,\"idle\":1,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"c3d4e5f6\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R03\",\"title\":\"loginid-sdk-web\",\"tool\":\"\",\"command\":\"\",\"since\":1794111899},\"as_of\":1794111925},\"stale-date\":1794112045}}",
+    "payload": "{\"aps\":{\"timestamp\":1794111925,\"event\":\"update\",\"content-state\":{\"amber\":1,\"working\":2,\"idle\":1,\"machines\":2,\"oldest\":{\"desktop_id\":\"dsk_b2c4d6e8f0a13579\",\"machine\":\"Studio PC\",\"session_id\":\"c3d4e5f6\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9R03\",\"title\":\"passkey-sdk-web\",\"tool\":\"\",\"command\":\"\",\"since\":1794111899},\"as_of\":1794111925},\"stale-date\":1794112045}}",
     "payload_bytes": 357,
     "t_abs": 1794111925
    },
@@ -1616,25 +1616,25 @@
     "t": 5,
     "event": "start",
     "prio": 10,
-    "hash": "6c8e84719b630d48"
+    "hash": "b647f6eb3e7e712a"
    },
    {
     "t": 10,
     "event": "update",
     "prio": 10,
-    "hash": "94c7c422d9403d8b"
+    "hash": "b8e223007a4b3792"
    },
    {
     "t": 12,
     "event": "update",
     "prio": 5,
-    "hash": "2a88e0e53e7f3783"
+    "hash": "080c887b9b24164d"
    },
    {
     "t": 14,
     "event": "update",
     "prio": 5,
-    "hash": "e639726d4051d8f1"
+    "hash": "00b98dd82a5429fe"
    },
    {
     "t": 20,
@@ -1681,13 +1681,13 @@
     "event": "hold",
     "wanted": "update",
     "due": 125,
-    "hash": "e27b8af62d9b7357"
+    "hash": "b1e8d8722d68627c"
    },
    {
     "t": 125,
     "event": "update",
     "prio": 10,
-    "hash": "e27b8af62d9b7357"
+    "hash": "b1e8d8722d68627c"
    },
    {
     "t": 130,
@@ -3553,7 +3553,7 @@
     "machine": "Studio PC",
     "session_id": "9e8d7c6b",
     "request_id": "01JC9R0A5N2Q7W8X3E4T6Y9R01",
-    "title": "CB-318",
+    "title": "release",
     "tool": "Bash",
     "command": "dotnet test tests/Orbweaver.Tests --filter PublishScreenshots",
     "since": 1794111803,
@@ -3581,7 +3581,7 @@
    {
     "desktop_id": "dsk_b2c4d6e8f0a13579",
     "session_id": "c3d4e5f6",
-    "title": "loginid-sdk-web",
+    "title": "passkey-sdk-web",
     "since": 1794111805
    }
   ],

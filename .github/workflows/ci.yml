@@ -156,6 +156,12 @@ jobs:
         if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-bugfix-host.py
 
+      # CB-499: host/deploy.py and the warden's "deploy pending" alert. Fakes
+      # for the mini, a throwaway git repo for the git seams.
+      - name: Unit tests (bug-fix org deploy)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-deploy.py
+
       # CB-485: the bug-fix org's medic (host/medic.py): its four checks, every
       # verb and refusal, the lock and the rate limit, with Paperclip, GitHub
       # and the model launcher faked. No model is started. macOS only: the

@@ -277,7 +277,7 @@ a refused write is retried next tick.
 
 | Kind | When | What it does |
 | --- | --- | --- |
-| `close_answered` | Task `blocked`, no children, no live run, an assignee agent, and its newest agent-written comment is that assignee's `ANSWER ...`; and either its parent is `done` or `cancelled`, or the one PR the answer names (`PR 427`; two different numbers, or any mention of mobile, is no proof) is the org's own (bot author, `bugfix/pc-` head, read with `gh`) and merged or closed (CB-487). A task whose cancel the release brake would count (description opens `Ticket: CB-n`, or no description in the row) closes only on a merged PR, never on a closed one or a settled parent, so a ticket given up on still reaches the brake. Checked ahead of the usage rule. | `PATCH {"status":"done"}`, with no comment, since a board comment wakes the assignee. QAF-194 and QAF-198 were blocked by Paperclip's workspace validation a minute before posting their merge verdicts and sat blocked for four hours; their parent passes then never settled. Comments are read only for blocked leaves, GitHub only when the parent has not settled, and an unreadable PR is no proof. The parent is then closed by `close_parent` on later ticks. |
+| `close_answered` | Task `blocked`, no children, no live run, an assignee agent, and its newest agent-written comment is that assignee's `ANSWER ...`; and either its parent is `done` or `cancelled`, or the one PR the answer names (`PR 427`; two different numbers, or naming both repositories, is no proof; a mobile answer is read in Orbweaver-Mobile, CB-513) is the org's own (bot author, `bugfix/pc-` head, read with `gh`) and merged or closed (CB-487). A task whose cancel the release brake would count (description opens `Ticket: CB-n`, or no description in the row) closes only on a merged PR, never on a closed one or a settled parent, so a ticket given up on still reaches the brake. Checked ahead of the usage rule. | `PATCH {"status":"done"}`, with no comment, since a board comment wakes the assignee. QAF-194 and QAF-198 were blocked by Paperclip's workspace validation a minute before posting their merge verdicts and sat blocked for four hours; their parent passes then never settled. Comments are read only for blocked leaves, GitHub only when the parent has not settled, and an unreadable PR is no proof. The parent is then closed by `close_parent` on later ticks. |
 | `wake_parent_for_answer` | A blocked leaf whose newest agent comment is its assignee's `ANSWER` but whose work is not over (no settled parent, no merged or closed PR: "could not answer", QAF-244), and its parent is `blocked` with no live run. Once per block of the leaf (`answer_wakes`, kept while the leaf stays blocked); two such leaves under one parent wake it once (CB-492). | One board comment on the **parent** naming the leaf, which wakes the lead to read the answer and decide. The leaf is never touched, so an engineer's task is never marked done. Before this, wake refused an answered task, `close_answered` refused an open one and `wake_parent` waited for every child to settle, so QAF-234 waited from 07:08Z until a person woke it at 08:42Z. The medic counts such a leaf as swept. |
 | `close_parent` | Task `blocked`, at least one child and every child `done` or `cancelled`, no live run on it or any child, untouched 10 min. The assignee's newest comment is newer than every child's last activity, or the parent was woken 15+ min ago and is still blocked. | `PATCH /api/issues/<id> {"status":"done"}`. Paperclip counts cancelled children as open blockers and refuses the lead's own `done` (CB-424's release); the board login is allowed. |
 | `wake_parent` | Same, with no newer report and no wake yet. | One board comment on the parent; a board comment on an open issue wakes its assignee. |
@@ -358,7 +358,12 @@ the run log and finds no git refusal line, and never a pause that came back
 within six hours of a medic resume. `close-task` (CB-487) closes a task with no
 children only on the same proof as the sweep's `close_answered` (`warden.answered_and_over`):
 its newest agent comment is its assignee's `ANSWER`, and the one org PR that answer names
-is merged or closed (read with `gh` by `medic.py`, not taken from the model) or its parent
+is merged or closed (read with `gh` by `medic.py`, not taken from the model), **in the repository
+the answer names** (CB-513: `warden.answer_target`; a pull URL, `Orbweaver-Mobile` or `mobile` is
+the mobile repository, no repository is desktop, and a PR number is never looked up by itself:
+naming both repositories, an unlisted one, or none while the task's own text mentions mobile is
+refused with that reason, as is mobile when `repos` does not list it). The medic's snapshot also
+carries `answered_prs`, each answered task's PR state from that repository or its parent
 is settled; a ticket's task only on a merge. `wake` refuses
 a task whose last agent comment is its `ANSWER` and one Paperclip blocked on a
 failed workspace validation that is still awaiting repair. Each wake of
@@ -733,6 +738,71 @@ ticket, only where a `.csproj` sits beside them, and only when `worktrees_root`
 branch template cut short matches nothing and is left. Sources, the branch and
 `claude-home` are never touched. The `dotnet` shim points `NUGET_PACKAGES` and
 `NUGET_HTTP_CACHE_PATH` at `instances/default/nuget/` unless the caller set them,
-so runs share one package folder instead of restoring 2.7 GB each. Neither is
-deployed by merging: the mini needs the shim reinstalled and `worktrees_root`
-added by a person.
+so runs share one package folder instead of restoring 2.7 GB each. Neither
+takes effect by merging: run `host/deploy.py` on the mini (see
+[Deploying host changes](#deploying-host-changes-cb-499)) to reinstall the shim,
+and a person adds `worktrees_root` to `warden.json`.
+
+## Deploying host changes (CB-499)
+
+Merging to `develop` deploys nothing, on purpose: the org merges `host/` changes
+itself, and an auto-deploy would let it replace its own guard. The mini runs the
+detached checkout `~/Source/orbweaver-warden`, and the lead moves it forward.
+
+**One-time bootstrap (the first deploy after CB-499 merged).** The checkout has
+no `host/deploy.py` until it has been moved once, and the script only operates on
+the checkout it lives in, so do that move by hand:
+
+```bash
+ssh mini
+cd ~/Source/orbweaver-warden
+git fetch origin develop && git checkout --detach origin/develop
+python3 host/check_host.py                   # then reinstall the shims per the bug-fix org README, step 5
+```
+
+Every later deploy uses the script:
+
+```bash
+cd ~/Source/orbweaver-warden
+python3 host/deploy.py --dry-run   # fetches, prints git log + diffstat of host/ and the shims, then the plan; changes nothing
+python3 host/deploy.py             # does it
+```
+
+In order, stopping at the first failure: fetch `origin/develop`; take the
+exclusive `deploy.lock` in the warden's state dir (up to `--wait-seconds`,
+default 600) and wait for any tick that predates the lock to finish; check
+develop out detached; install every shim in
+`paperclip/bugfix-org/host/shims/` into `~/.paperclip/tools/bin/` (`dotnet`
+under `heavy-dotnet.lock`) and `cmp` each; run `host/check_host.py`; log
+`DEPLOYED <sha>` to `warden.log`. `--dir` defaults to the `dir` in
+`~/.config/orbweaver-bugfix/warden.json`, read the way the warden and medic read
+it. There is no separate record of the deployed sha: the checkout's HEAD is it,
+which is what the warden compares.
+
+**If a step fails after the checkout** (an install, a `cmp`, a `check_host.py`
+problem) the deploy checks the previous sha out again, reinstalls its shims under
+the same lock and prints `DEPLOY FAILED, rolled back to <sha>`, so HEAD, and with
+it the pending-deploy alert, stays honest. A shim with no source at the old sha is
+left as installed. If the rollback itself fails it prints `ROLLBACK FAILED` and
+names the mixed state to check by hand. A failure before the checkout (a lock or
+tick that never clears, a git error) changes nothing. Both exit 1.
+
+**How you find out one is due.** Each warden tick compares this checkout's HEAD
+with `origin/develop` (`git ls-remote`, and a fetch only when develop moved). If
+develop has commits touching `host/` or the shims folder that are not deployed,
+the warden logs `DEPLOY PENDING: <n> commit(s) since <sha>: <CB keys>` once per
+new develop sha and raises one pending board approval ("Bug-fix org host code is
+behind develop"). When a deploy catches up, the warden approves that approval
+itself, with a note; it never touches the medic's. A failure in this check is
+one `deploy check failed` log line and the tick goes on.
+
+**Ticks and the deploy never overlap (`host/ticklock.py`).** Each warden,
+medic and pool_usage tick holds a shared, non-blocking `flock` on `deploy.lock`
+for its whole run and skips its cycle when it cannot get it; the deploy holds
+the lock exclusively from before the checkout until after `check_host.py`, and
+releases it on every path, failures included. So a tick already running holds the
+deploy off, and a tick launchd starts mid-deploy skips (one log or stdout line)
+instead of reading a half-moved tree. Locks die with their process, so a crash
+cannot wedge it. The deploy also waits for a real tick that does not take the
+lock (one that predates it): argv exactly `[python, <checkout>/host/<script>, run-once|check]`, so a shell, ssh or
+editor that merely mentions a tick never holds it up. The `machines` remote and runner jobs run from their own checkout (`~/Source/orbweaver-machines`), which `deploy.py` does not touch.

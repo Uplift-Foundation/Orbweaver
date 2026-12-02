@@ -112,6 +112,25 @@ public class DeskTmuxSocketTests : IDisposable
         Assert.Equal("anchor", Run(tmux, "list-sessions", "-F", "#{session_name}").Out.Trim());
     }
 
+    // CB-529: `-f /dev/null` leaves stock tmux's `mouse off`, so clicks and the wheel did
+    // nothing in the desk's sessions. The server is created through the real launch args and
+    // must come up with the mouse on, without reading the user's config.
+    [Fact]
+    public void The_desks_server_has_the_mouse_on_and_reads_no_user_config()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+
+        // Control: a user config that sets a marker option (and mouse off) is not loaded.
+        File.WriteAllText(Path.Combine(_home, ".tmux.conf"), "set -g @cb529-marker user-config\nset -g mouse off\n");
+
+        var (code, output) = Run(tmux, TerminalScripts.TmuxDetachedArgs(false, _tmp, "sleep 60"));
+        Assert.Equal(0, code);
+        Assert.NotNull(DeskTmuxPane.FromTmuxOutput(output));   // the -P -F line is still the caller's answer
+
+        Assert.Equal("on", Run(tmux, "-L", "orbweaver", "show", "-gv", "mouse").Out.Trim());
+        Assert.Equal("", Run(tmux, "-L", "orbweaver", "show", "-gqv", "@cb529-marker").Out.Trim());
+    }
+
     // CB-521: the command a terminal runs to show a new chat on the desk's server. The attach
     // itself needs a tty, so the select-window half is run for real and the whole is
     // syntax-checked; what the attach targets is pinned in the unit tests.

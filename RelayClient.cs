@@ -44,6 +44,9 @@ namespace Orbweaver
             // but a send that never observes its token must not hold the
             // reconnect loop, StopAsync or Dispose.
             internal TimeSpan WinddownTimeout { get; init; } = TimeSpan.FromSeconds(5);
+            // CB-378: how long Dispose blocks its caller for StopAsync, and
+            // how long a socket's synchronous ClientWebSocket.Dispose may take.
+            internal TimeSpan DisposeTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
             // On in every real build. Off only for tools/relay-probe's burst
             // test of the relay's own limiter (--no-pacer).
@@ -463,11 +466,15 @@ namespace Orbweaver
 
         public void Dispose()
         {
-            StopAsync().GetAwaiter().GetResult();
+            // CB-378: the one synchronous wait on the loop. Past its bound the
+            // rest still disposes, and the timeout then names this wait.
+            var stopped = StopAsync().Wait(_options.DisposeTimeout);
             _http.Dispose();
             _registering.Dispose();
             _events.Writer.TryComplete();
             _eventPump.Wait(TimeSpan.FromSeconds(5));
+            if (!stopped)
+                throw new TimeoutException($"RelayClient.Dispose: StopAsync did not complete in {_options.DisposeTimeout.TotalSeconds:0.##} s");
         }
 
         private async Task RunAsync(CancellationToken stop)
@@ -912,6 +919,16 @@ namespace Orbweaver
                                        || (ex is OperationCanceledException && cts.IsCancellationRequested)) { }
         }
 
+        // CB-378: ClientWebSocket.Dispose is synchronous and can wait on a
+        // connection that never lets go. Off this thread under a deadline; one
+        // that trips is given up on quietly, like a close, the socket being
+        // abandoned either way.
+        internal static async Task DisposeBounded(Action dispose, TimeSpan timeout)
+        {
+            try { await Task.Run(dispose).WaitAsync(timeout).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is TimeoutException or WebSocketException or ObjectDisposedException) { }
+        }
+
         public async Task<IRelaySocket> ConnectAsync(Uri uri, CancellationToken token)
         {
             var ws = new ClientWebSocket();
@@ -963,7 +980,7 @@ namespace Orbweaver
                 // Close completes the handshake instead of leaving it an EOF.
                 if (ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
                     await CloseQuietly(WebSocketCloseStatus.NormalClosure).ConfigureAwait(false);
-                ws.Dispose();
+                await DisposeBounded(ws.Dispose, CloseTimeout).ConfigureAwait(false);
             }
         }
     }

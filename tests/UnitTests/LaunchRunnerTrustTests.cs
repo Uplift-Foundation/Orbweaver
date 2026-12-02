@@ -513,7 +513,7 @@ public class LaunchRunnerTrustTests
     [InlineData("wt-claude-importdialog")]
     public async Task The_imports_dialog_is_reported_by_name_not_as_no_session(string fixture)
     {
-        foreach (var policy in new[] { LaunchRunner.TrustPolicy.Ask, LaunchRunner.TrustPolicy.Close, LaunchRunner.TrustPolicy.Report })
+        foreach (var policy in new[] { LaunchRunner.TrustPolicy.Close, LaunchRunner.TrustPolicy.Report })
         {
             var d = Pane(Screens(fixture));
             var outcome = await d.Runner().RunAsync(F(), policy);
@@ -546,5 +546,137 @@ public class LaunchRunnerTrustTests
         Assert.Equal(RelayReplies.LaunchFailed, outcome.Code);
         Assert.Contains("asking whether to trust that folder", outcome.Why);
         Assert.Empty(d.Closed);
+    }
+
+    // ---- CB-516: the imports question is relayed like the folder trust ---------------------
+
+    private static string ImportsNo => Screens("tmux-claude-importdialog");
+    private static string ImportsYes => ImportsNo
+        .Replace("❯ No, disable external imports", "  No, disable external imports")
+        .Replace("  Yes, allow external imports", "❯ Yes, allow external imports");
+
+    private static LaunchRunner.HeldTrust HeldImports() =>
+        new("%1", new HashSet<string>(), false, TrustPrompt.ImportsDialogName);
+
+    [Fact]
+    public async Task Ask_hands_the_imports_question_back_and_presses_nothing()
+    {
+        var d = Pane(ImportsNo);
+        var outcome = await d.Runner().RunAsync(F(), LaunchRunner.TrustPolicy.Ask);
+
+        Assert.Equal(PeerLaunchCodes.TrustNeeded, outcome.Code);
+        Assert.Equal(TrustPrompt.ImportsDialogName, outcome.Held!.Dialog);
+        Assert.Equal("%1", outcome.Held.Pane);
+        Assert.Empty(d.Presses);
+        Assert.Empty(d.Closed);
+    }
+
+    // The negative control: the plain trust question is held with no dialog, and an idle pane asks nothing.
+    [Fact]
+    public async Task Ask_on_the_folder_trust_has_no_dialog_and_on_an_idle_pane_asks_nothing()
+    {
+        Assert.Null((await Pane(OnNo).Runner().RunAsync(F(), LaunchRunner.TrustPolicy.Ask)).Held!.Dialog);
+        var idle = await Pane(Idle).Runner().RunAsync(F(), LaunchRunner.TrustPolicy.Ask);
+        Assert.Equal(RelayReplies.NoSession, idle.Code);
+        Assert.Null(idle.Held);
+    }
+
+    // CB-516: the phone's policy holds the imports question, leaves the folder trust to the desk, and
+    // closes an imports dialog that is not drawn whole (never answered).
+    [Fact]
+    public async Task RelayDialog_holds_the_imports_question_but_reports_the_folder_trust_and_a_torn_dialog()
+    {
+        var held = Pane(ImportsNo);
+        var outcome = await held.Runner().RunAsync(F(), LaunchRunner.TrustPolicy.RelayDialog);
+        Assert.Equal((PeerLaunchCodes.TrustNeeded, TrustPrompt.ImportsDialogName), (outcome.Code, outcome.Held!.Dialog));
+        Assert.Empty(held.Presses);
+        Assert.Empty(held.Closed);
+
+        var trust = Pane(OnNo);
+        var reported = await trust.Runner().RunAsync(F(), LaunchRunner.TrustPolicy.RelayDialog);
+        Assert.Equal(RelayReplies.LaunchFailed, reported.Code);
+        Assert.Contains("asking whether to trust that folder", reported.Why);
+        Assert.Null(reported.Held);
+
+        var torn = Pane(ImportsNo.Replace("  Yes, allow external imports", ""));
+        var closed = await torn.Runner().RunAsync(F(), LaunchRunner.TrustPolicy.RelayDialog);
+        Assert.Equal(RelayReplies.LaunchFailed, closed.Code);
+        Assert.Null(closed.Held);
+        Assert.Equal(["%1"], torn.Closed);
+    }
+
+    [Fact]
+    public async Task Yes_on_the_imports_question_presses_down_then_enter_and_waits_for_the_check_in()
+    {
+        var d = Pane(ImportsNo);
+        var shown = ImportsNo;
+        d.Screen = _ => shown;
+        d.OnPress = key =>
+        {
+            if (key == "Down") shown = ImportsYes;
+            if (key == "Enter") d.ChecksIn("new", LaunchRunnerTests.Status(cwd: Folder));
+        };
+
+        var outcome = await d.Runner().AnswerTrustAsync(F(), HeldImports());
+
+        Assert.Equal(new LaunchRunner.Outcome(RelayReplies.Launched, null, "new"), outcome);
+        Assert.Equal(["Down", "Enter"], d.Presses);
+        Assert.Empty(d.Closed);
+    }
+
+    [Fact]
+    public async Task No_on_the_imports_question_presses_enter_on_the_marked_no_and_the_session_starts()
+    {
+        var d = Pane(ImportsNo);
+        d.OnPress = key => { if (key == "Enter") d.ChecksIn("new", LaunchRunnerTests.Status(cwd: Folder)); };
+
+        var outcome = await d.Runner().AnswerTrustAsync(F(), HeldImports(), yes: false);
+
+        Assert.Equal(new LaunchRunner.Outcome(RelayReplies.Launched, null, "new"), outcome);
+        Assert.Equal(["Enter"], d.Presses);
+    }
+
+    [Fact]
+    public async Task No_with_the_marker_on_yes_moves_up_first()
+    {
+        var shown = ImportsYes;
+        var d = Pane(shown);
+        d.Screen = _ => shown;
+        d.OnPress = key => { if (key == "Up") shown = ImportsNo; };
+
+        var outcome = await d.Runner().AnswerTrustAsync(F(), HeldImports(), yes: false);
+
+        Assert.Equal(["Up", "Enter"], d.Presses);
+        Assert.Equal(RelayReplies.NoSession, outcome.Code);
+    }
+
+    [Fact]
+    public async Task An_answer_never_goes_to_the_other_question()
+    {
+        // Imports held, folder trust on screen: not answered, and the pane is closed.
+        var d = Pane(OnNo);
+        var outcome = await d.Runner().AnswerTrustAsync(F(), HeldImports());
+        Assert.Equal("The imports question was no longer on screen.", outcome.Why);
+        Assert.Empty(d.Presses);
+
+        // Folder trust held, imports on screen: the same.
+        var e = Pane(ImportsNo);
+        var other = await e.Runner().AnswerTrustAsync(F(), new LaunchRunner.HeldTrust("%1", new HashSet<string>()));
+        Assert.Equal("The trust question was no longer on screen.", other.Why);
+        Assert.Empty(e.Presses);
+    }
+
+    [Fact]
+    public async Task An_imports_answer_that_cannot_be_applied_says_which_question()
+    {
+        var onNo = ImportsNo;
+        var stuck = Pane(onNo);
+        var outcome = await stuck.Runner().AnswerTrustAsync(F(), HeldImports());
+        Assert.Equal("Couldn't select Yes on that machine.", outcome.Why);
+
+        var moved = Pane(ImportsNo);
+        moved.Screen = n => n == 0 ? ImportsNo : Idle;
+        var changed = await moved.Runner().AnswerTrustAsync(F(), HeldImports(), yes: false);
+        Assert.Equal("The imports question changed before it could be answered.", changed.Why);
     }
 }

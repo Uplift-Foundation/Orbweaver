@@ -176,7 +176,8 @@ namespace Orbweaver
             if (parsed.Code == PeerLaunchCodes.TrustNeeded)
             {
                 if (trust is null || !Sane(trust.Token, 64, true) || !Sane(trust.Cli, 32, true)
-                    || !Sane(trust.Cwd, MaxText, true) || trust.ExpiresAt <= 0)
+                    || !Sane(trust.Cwd, MaxText, true) || trust.ExpiresAt <= 0
+                    || (trust.Dialog is not null && trust.Dialog != TrustPrompt.ImportsDialogName))
                     return null;
             }
             else trust = null;

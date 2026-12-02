@@ -58,7 +58,9 @@ namespace Orbweaver
         long? MuseNextRun = null,
         long? MuseLastRun = null,
         string? MuseLastStatus = null,
-        string? MuseLastSummary = null)
+        string? MuseLastSummary = null,
+        // CB-524 (frames-v22): where Paperclip runs, on a Paperclip row only, after last_summary; null writes nothing.
+        string? Host = null)
     {
         // When this session entered State, as this desktop saw it. Not part of
         // what Project produces — the book stamps it — and not compared when
@@ -71,7 +73,7 @@ namespace Orbweaver
             Cli == other.Cli && Cwd == other.Cwd && ParentSessionId == other.ParentSessionId && Persona == other.Persona
             && MuseKind == other.MuseKind && MuseDim == other.MuseDim && MuseClip == other.MuseClip
             && MuseNextRun == other.MuseNextRun && MuseLastRun == other.MuseLastRun
-            && MuseLastStatus == other.MuseLastStatus && MuseLastSummary == other.MuseLastSummary;
+            && MuseLastStatus == other.MuseLastStatus && MuseLastSummary == other.MuseLastSummary && Host == other.Host;
         // `detail` is deliberately not in the shape (contract 2.13): it changes with every message, and is sent in a
         // roster when there is one and afterwards as a throttled delta.
     }
@@ -180,7 +182,8 @@ namespace Orbweaver
                     s.Status.Mark == PaperclipMark.Broke ? WhyOf(s.Status.MarkReason) : null,
                     // PaperclipScan parks every row while the link is down and blanks its status: the mark is then
                     // unknown, not "none", and must not read as a recovery (CB-428 review).
-                    s.Status.PaperclipAgentStatus == "")
+                    s.Status.PaperclipAgentStatus == "",
+                    Host: string.IsNullOrWhiteSpace(s.Status.PaperclipHost) ? null : s.Status.PaperclipHost)
                 : new RelaySession(
                     s.SessionId,
                     MirrorProtocol.CliFor(s.Status.Source),
@@ -302,6 +305,7 @@ namespace Orbweaver
                     if (s.MuseLastRun is { } last) w.WriteNumber("last_run", last);
                     if (s.MuseLastStatus is { } lastStatus) w.WriteString("last_status", lastStatus);
                     if (s.MuseLastSummary is { } lastSummary) w.WriteString("last_summary", lastSummary);
+                    if (s.Host is { } host) w.WriteString("host", host);
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();

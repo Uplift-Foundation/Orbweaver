@@ -111,6 +111,10 @@ namespace Orbweaver
         [JsonIgnore]
         public string PaperclipAgentUrl { get; set; } = "";
 
+        // CB-524: the machine Paperclip runs on, as PaperclipHost names it; null when unknown.
+        [JsonIgnore]
+        public string? PaperclipHost { get; set; }
+
         [JsonIgnore]
         internal IReadOnlyList<PaperclipNeed> Needs { get; set; } = Array.Empty<PaperclipNeed>();
 
@@ -1094,7 +1098,7 @@ namespace Orbweaver
 
         private IReadOnlyList<ScanEntry> PaperclipRows(out DateTime? changeSeen) => _paperclipScan.Entries(
             PaperclipSnapshotForScan(out changeSeen), PaperclipSessions.Link, PaperclipSessions.StatusText,
-            OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered);
+            OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered, PaperclipHost.Current());
 
         // UI thread. False when the set of Paperclip orbs differs from what is on
         // screen, which the full pass handles. Writes the same one line per state
@@ -1924,11 +1928,11 @@ namespace Orbweaver
         private static readonly PaperclipScan HeadlessPaperclipScan = new();
 
         internal static List<(string SessionId, SessionStatus Status)> HeadlessPaperclipRows(
-            List<(string SessionId, SessionStatus Status)> kept, DateTime now)
+            List<(string SessionId, SessionStatus Status)> kept, DateTime now, string? host = null)
         {
             foreach (var e in HeadlessPaperclipScan.Entries(
                          PaperclipSessions.Snapshot(), PaperclipSessions.Link, PaperclipSessions.StatusText,
-                         OrbweaverSettings.PaperclipSleeping, now, PaperclipSessions.Remembered))
+                         OrbweaverSettings.PaperclipSleeping, now, PaperclipSessions.Remembered, host ?? PaperclipHost.Current()))
                 kept.Add((e.SessionId, e.Status));
             return kept;
         }
@@ -2681,7 +2685,7 @@ namespace Orbweaver
                 // The apply runs on the UI thread, so a slow one is a frozen UI.
                 StartupTimeline.Default.Mark("apply begins");
                 Timed("apply", found.Count, () => { ScanAndUpdateCore(found, probes, now); return 0; });
-                StartupTimeline.Default.FirstApplyDone();
+                StartupTimeline.Default.ApplyDone();
             }
             finally
             {
@@ -3162,7 +3166,7 @@ namespace Orbweaver
             var paperclipSnapshot = PaperclipSnapshotForScan(out var paperclipChangeSeen);
             found.AddRange(_paperclipScan.Entries(
                 paperclipSnapshot, PaperclipSessions.Link, PaperclipSessions.StatusText,
-                OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered));
+                OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered, PaperclipHost.Current()));
 
             // Muse (CB-521): the main chat, side chats and scheduled tasks, from the
             // poll loop's snapshot. The loop publishes an empty one while museEnabled is
@@ -3283,6 +3287,11 @@ namespace Orbweaver
             var hidden = HiddenOrbs.Effective(
                 OrbweaverSettings.HiddenOrbIds(),
                 found.Select(e => (e.SessionId, (string?)HideRuleLead(e, probes))));
+            _hideLeads = found
+                .Select(e => (e.SessionId, Lead: HideRuleLead(e, probes)))
+                .Where(x => !string.IsNullOrEmpty(x.Lead))
+                .GroupBy(x => x.SessionId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().Lead, StringComparer.OrdinalIgnoreCase);
             var hiddenNow = new List<(string SessionId, SessionStatus Status)>();
 
             // Sessions that live agents name as their lead. Used for two things
@@ -3304,8 +3313,8 @@ namespace Orbweaver
 
             foreach (var entry in found)
             {
-                if (superseded.Contains(entry.SessionId)) continue;
-                if (!ProcessLiveness.IsRunning(entry.Status.SessionPid)) continue;
+                if (superseded.Contains(entry.SessionId)) { StartupTimeline.Default.Mark("session not present: superseded"); continue; }
+                if (!ProcessLiveness.IsRunning(entry.Status.SessionPid)) { StartupTimeline.Default.Mark("session not present: process not running"); continue; }
 
                 presentIds.Add(entry.SessionId);
 
@@ -3429,13 +3438,13 @@ namespace Orbweaver
 
                 if (liveness != ScanVerdict.Keep)
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: liveness {liveness}"); continue;   // removed in the pass below
                 }
 
                 // CB-307: the quiet copy of a name a live session also wears.
                 if (suppressed.Contains(sessionId))
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: quiet duplicate"); continue;   // removed in the pass below
                 }
 
                 if (WantsAgentViewer(sessionId, status, leadsWithLiveAgents))
@@ -3446,7 +3455,7 @@ namespace Orbweaver
                 if (JudgeReachability(sessionId, status, leadsWithLiveAgents, phase, File.Exists)
                         != ScanVerdict.Keep)
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: reachability"); continue;   // removed in the pass below
                 }
 
                 // CB-306: a session OpenClaw spawned to run one of its agents
@@ -3455,7 +3464,7 @@ namespace Orbweaver
                 // OpenClawCliSession.
                 if (!OpenClawCliSession.ShowHere(status))
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: openclaw cluster"); continue;   // removed in the pass below
                 }
 
                 // CB-421: a headless session Paperclip started to run one of its
@@ -3463,7 +3472,7 @@ namespace Orbweaver
                 // is folded away while Paperclip is connected and drawing.
                 if (PaperclipFoldAway(status))
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: paperclip fold-away"); continue;   // removed in the pass below
                 }
 
                 // Whether this session is an agent-team member, and whose. Read
@@ -3589,7 +3598,7 @@ namespace Orbweaver
                 if (hidden.Contains(sessionId))
                 {
                     hiddenNow.Add((sessionId, status));
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: hidden"); continue;   // removed in the pass below
                 }
 
                 seen.Add(sessionId);
@@ -3616,6 +3625,7 @@ namespace Orbweaver
                 var isNew = !_windows.TryGetValue(sessionId, out var window);
                 if (isNew)
                 {
+                    StartupTimeline.Default.Mark($"orb window creating (#{_windows.Count + 1}, source {status.Source})");
                     window = new OrbWindow(sessionId);
                     window.SizeRelayoutRequested += ReapplyOrbSizes;
                     _windows[sessionId] = window;
@@ -3651,7 +3661,7 @@ namespace Orbweaver
                 // After UpdateFrom, so the window is already showing something
                 // if the position turns out to be unusable. Before the reflow
                 // below, which steps over whatever this pins.
-                if (isNew) RestoreOrbPosition(window, status);
+                if (isNew) { RestoreOrbPosition(window, status); StartupTimeline.Default.Mark("orb positioned"); }
 
                 // After RestoreOrbPosition, which is what fills in
                 // window.PositionKey — the same key a pinned panel's saved
@@ -5511,6 +5521,18 @@ namespace Orbweaver
         public void RestoreHiddenOrb(string sessionId)
         {
             if (OrbweaverSettings.RestoreHiddenOrb(sessionId)) _ = ScheduleScan();
+        }
+
+        // The leads the last scan hid by (HideRuleLead, not raw Status.Lead).
+        private IReadOnlyDictionary<string, string> _hideLeads =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // The tray's Show: a member hidden only through its lead has no entry
+        // of its own, so this restores the explicit hide that covers it.
+        internal void ShowHiddenSession(string sessionId)
+        {
+            var target = HiddenOrbs.ExplicitHider(sessionId, OrbweaverSettings.HiddenOrbIds(), _hideLeads);
+            if (target is not null) RestoreHiddenOrb(target);
         }
 
         public void RestoreAllHiddenOrbs()

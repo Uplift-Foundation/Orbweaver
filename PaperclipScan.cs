@@ -24,7 +24,7 @@ namespace Orbweaver
         // why. Never a silent disappearance.
         internal IReadOnlyList<SessionManager.ScanEntry> Entries(
             IReadOnlyList<PaperclipAgent> snapshot, PaperclipLink link, string linkText,
-            string sleeping, DateTime now, bool remembered = false)
+            string sleeping, DateTime now, bool remembered = false, string? host = null)
         {
             if (snapshot.Count == 0) return Array.Empty<SessionManager.ScanEntry>();
 
@@ -73,6 +73,7 @@ namespace Orbweaver
                     BudgetPercent = parked ? null : a.BudgetPercent,
                     PaperclipAgentId = a.Id,
                     PaperclipAgentUrl = a.Url,
+                    PaperclipHost = host,
                     PaperclipAvatarFile = a.AvatarFile,
                     PaperclipAgentStatus = parked ? "" : a.Status,
                     Needs = waiting ? a.Needs : Array.Empty<PaperclipNeed>(),
@@ -90,6 +91,29 @@ namespace Orbweaver
             }
             return rows;
         }
+    }
+
+    // CB-524: the machine Paperclip itself runs on, as a phone should name it. Derived from the configured
+    // paperclipUrl by the smallest rule that is right: a loopback address (localhost, 127.x.x.x, ::1, 0.0.0.0)
+    // means Paperclip runs on this desktop, so it is this desktop's own name (the one it pairs under); anything
+    // else is the URL's host as written (a LAN name or address). No URL, or one that does not parse, is null and
+    // the phone keeps naming the relaying desktop. It asks Paperclip for nothing.
+    internal static class PaperclipHost
+    {
+        internal static string? Of(string? url, string thisMachine)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return null;
+            var text = url.Contains("://", StringComparison.Ordinal) ? url.Trim() : "http://" + url.Trim();
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host)) return null;
+            var host = uri.Host.Trim('[', ']');
+            var loopback = host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                || host == "0.0.0.0" || host == "::1" || host == "::"
+                || (System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip));
+            var name = loopback ? thisMachine : host;
+            return string.IsNullOrWhiteSpace(name) ? null : name;
+        }
+
+        internal static string? Current() => Of(OrbweaverSettings.PaperclipUrl, MachineNames.Mine());
     }
 
     // The tooltip's lines, in the plan's order, each omitted when empty (plan

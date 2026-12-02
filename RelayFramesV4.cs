@@ -160,7 +160,7 @@ namespace Orbweaver
 
     internal static class RelayRequests
     {
-        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "chat_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage"];
+        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "chat_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage", LaunchQuestionFrames.AnswerFrame];
 
         // Null when the plaintext is not a v4 request at all (an answer, or a
         // type this desktop does not know) — those keep their existing paths.
@@ -228,6 +228,9 @@ namespace Orbweaver
                     return string.IsNullOrEmpty(sid) ? new BadFrameRequest(reference, null) : new InterruptRequest(reference, sid);
                 case "refresh_usage":
                     return new RefreshUsageRequest(reference);
+                // CB-516 (frames-v23): the phone's answer to a launch_question.
+                case LaunchQuestionFrames.AnswerFrame:
+                    return LaunchQuestionFrames.Parse(f, reference);
                 default:
                     return ParseLaunch(f, reference);
             }

@@ -36,8 +36,13 @@ namespace Orbweaver
         private const string Heading = "Accessing workspace:";
         private const string Question = "Is this a project you created or one you trust?";
         private const string Footer = "Enter to confirm · Esc to cancel";
+        // The imports dialog's own footer, as Claude Code 2.1.332 draws it
+        // (CB-516 live capture); the 2.1.319 captures end "Esc to cancel".
+        private const string ImportsFooter = "Enter to confirm · Esc to disable";
         private const string NoLine = "No, exit";
         private const string YesLine = "Yes, I trust this folder";
+        private const string ImportsNoLine = "No, disable external imports";
+        private const string ImportsYesLine = "Yes, allow external imports";
         private const string Marker = "❯";
 
         // CB-476: Claude Code in a plain conhost window (the console a Windows
@@ -67,9 +72,19 @@ namespace Orbweaver
             var flat = Collapse(screen);
 
             // CB-477: Claude's imports dialog is shown before hooks run and is
-            // not a trust question; reported by name, never answered.
+            // not a trust question; it is named. CB-516: for Claude Code, drawn
+            // whole with its two option lines and one marker, it is answerable
+            // (the folder is not printed on it, so nothing binds); anything
+            // else about it stays reported and never answered.
             if (!flat.Contains(Heading, StringComparison.Ordinal) && flat.Contains(FirstRunDialogs.ExternalImports, StringComparison.Ordinal))
-                return new Reading(Kind.Unanswerable, Dialog: ImportsDialogName);
+            {
+                var onImports = cli == NewChatCli.ClaudeCode
+                    && (flat.EndsWith(Footer, StringComparison.Ordinal) || flat.EndsWith(ImportsFooter, StringComparison.Ordinal))
+                    ? MarkerOn(screen, ImportsNoLine, ImportsYesLine) : null;
+                return onImports is { } at
+                    ? new Reading(Kind.Answerable, at, Dialog: ImportsDialogName)
+                    : new Reading(Kind.Unanswerable, Dialog: ImportsDialogName);
+            }
 
             if (!flat.Contains(Heading, StringComparison.Ordinal))
                 return OtherTrustWording.Any(w => flat.Contains(w, StringComparison.Ordinal))
@@ -81,7 +96,7 @@ namespace Orbweaver
             if (!flat.Contains(Question, StringComparison.Ordinal) || !flat.EndsWith(Footer, StringComparison.Ordinal))
                 return Reading.Nothing;
 
-            var marker = MarkerOn(screen);
+            var marker = MarkerOn(screen, NoLine, YesLine);
             if (marker is null) return Reading.Nothing;
 
             if (cli != NewChatCli.ClaudeCode || !FolderBinds(screen, cwd, resolved))
@@ -91,11 +106,11 @@ namespace Orbweaver
         }
 
         // Exactly the two option lines, exactly one carrying the marker.
-        private static Option? MarkerOn(string screen)
+        private static Option? MarkerOn(string screen, string noLine, string yesLine)
         {
             var lines = screen.Split('\n').Select(l => l.Trim()).ToArray();
-            var no = lines.Where(l => Strip(l) == NoLine).ToArray();
-            var yes = lines.Where(l => Strip(l) == YesLine).ToArray();
+            var no = lines.Where(l => Strip(l) == noLine).ToArray();
+            var yes = lines.Where(l => Strip(l) == yesLine).ToArray();
             if (no.Length != 1 || yes.Length != 1) return null;
             var onNo = MarkerOf(no[0]) is not null;
             var onYes = MarkerOf(yes[0]) is not null;

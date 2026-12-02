@@ -101,6 +101,8 @@ namespace Orbweaver
                 wire.Options.Select(o => new ChatPromptOption(o.Key, o.Label)).ToList(),
                 Body: wire.Body);
 
+            prompt = prompt with { PlanApproval = wire.PlanApproval, Plan = wire.PlanApproval ? wire.Plan : null };
+
             return ToPrompt(new AskForm(
                 prompt, tabs, wire.Current, wire.FreeTextKey, wire.ChatAboutKey,
                 MultiSelect: wire.MultiSelect, Checked: wire.Checked, HasSubmitRow: wire.HasSubmitRow,

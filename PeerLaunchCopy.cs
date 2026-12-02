@@ -51,6 +51,15 @@ namespace Orbweaver
         internal static string TrustHooks(string machine) =>
             "This folder declares hooks that run commands on " + machine + " without asking.";
 
+        // CB-516: Claude Code's imports question, put to this desktop the same way.
+        internal static string ImportsAsking(string cli, string machine) =>
+            CliName(cli) + " on " + machine + " is asking whether to allow external CLAUDE.md imports for this folder.";
+
+        internal static string ImportsTitle(string machine) => "Allow external CLAUDE.md imports on " + machine + "?";
+
+        internal static string ImportsWarning(string cli) =>
+            "This folder's CLAUDE.md imports files outside it. Only allow this for folders you trust. Declining starts " + CliName(cli) + " without them.";
+
         internal static string Trusting(string machine) => "Trusting it on " + machine + "…";
 
         internal static string TrustCancelled(string machine) =>

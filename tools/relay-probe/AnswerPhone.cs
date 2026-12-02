@@ -57,6 +57,8 @@ using static Orbweaver.RelayCrypto;
 //                                            No account= is the phone's default (the field is absent and unsigned);
 //                                            quote a cwd with spaces. The desktop's reply prints as any action frame,
 //                                            with the milliseconds since the request.
+//   launch-answer yes|no [launch=ID]         CB-516: answer a launch_question (frames-v23) the desktop sent for the
+//                                            latest launch, or for the launch id given
 //   unlink                                   unlink from the phone side and exit
 //   quit                                     exit without unlinking
 //
@@ -136,6 +138,7 @@ internal static class AnswerPhone
         var prompts = new List<JsonElement>();   // every prompt, in arrival order, for prompt:N
         JsonElement? held = null;                 // `hold` snapshots the latest prompt; `answer … held` answers it
         object? lastAnswer = null;
+        string? lastLaunchId = null;
 
         async Task<string> SendSealed(string plaintext, string cls = "action")
         {
@@ -280,7 +283,17 @@ internal static class AnswerPhone
                     var lAt = DateTimeOffset.UtcNow;
                     var lId = await SendSealed(lText);
                     listDirSentAt[lId] = lAt;
+                    lastLaunchId = lId;
                     Console.WriteLine($"{Now()} sent launch id={lId} {lText}");
+                    break;
+                }
+                case "launch-answer":
+                {
+                    var which = words.Skip(2).FirstOrDefault(w => w.StartsWith("launch=")) is { } w ? w[7..] : lastLaunchId;
+                    if (words.Count < 2 || words[1] is not ("yes" or "no") || which is null) { Console.WriteLine("launch-answer yes|no [launch=ID] (after a launch)"); break; }
+                    var aText = $"{{\"t\":\"launch_answer\",\"launch\":{JsonSerializer.Serialize(which, Relaxed)},\"answer\":\"{words[1]}\"}}";
+                    var aId = await SendSealed(aText);
+                    Console.WriteLine($"{Now()} sent {aText} id={aId}");
                     break;
                 }
                 case "replay":

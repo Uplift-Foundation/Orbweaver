@@ -1592,6 +1592,23 @@ public class LocalCliChatSessionTests : IDisposable
         Assert.Contains("Nothing was typed", note, StringComparison.Ordinal);
     }
 
+    // CB-527: Warren's refusal said "isn't at its prompt" for a pane that was a
+    // teammate's view. The note under the composer now names the teammate and the
+    // measured way back, and keeps the user's text.
+    [AvaloniaFact]
+    public async Task ATeammatesViewIsRefusedWithItsNameAndTheWayBack()
+    {
+        var session = Gated(_ => Task.FromResult(
+            new TypingVerdict(false, TypingGate.TeammateViewWhy("sleep-one")) { Diagnostic = "lines=9 check=teammate-view" }));
+
+        Assert.Equal(ChatSendOutcome.Failed, await session.RefuseIfNotAtPromptAsync());
+
+        var note = Assert.Single(session.History).Text;
+        Assert.Contains("showing teammate sleep-one's view", note, StringComparison.Ordinal);
+        Assert.Contains("press ↑ or ↓ until main is selected in the footer, then Enter", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("isn't at its prompt", note, StringComparison.Ordinal);
+    }
+
     // The control: at a prompt the gate says yes, nothing is noted, and the
     // caller goes on to type.
     [AvaloniaFact]

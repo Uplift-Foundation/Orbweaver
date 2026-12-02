@@ -66,6 +66,15 @@ public class AskFormTranscriptTests
         Assert.Null(AskFormTranscript.PendingPlan(rows.Append(ToolResult("p2"))));
     }
 
+    // The real row (Captures/cb429): pending, then answered.
+    [Fact]
+    public void A_real_ExitPlanMode_row_gives_its_plan_while_pending_and_none_once_answered()
+    {
+        Assert.Equal(Cb429Captures.Plan(), AskFormTranscript.PendingPlan(Cb429Captures.Rows("plan-pending.jsonl")));
+        Assert.StartsWith("# CB-409", AskFormTranscript.PendingPlan(Cb429Captures.Rows("plan-pending.jsonl")));
+        Assert.Null(AskFormTranscript.PendingPlan(Cb429Captures.Rows("plan-answered.jsonl")));
+    }
+
     [Fact]
     public void A_torn_row_and_rows_that_are_not_objects_are_skipped_and_the_plan_survives()
     {

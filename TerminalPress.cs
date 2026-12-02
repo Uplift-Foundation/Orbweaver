@@ -19,7 +19,13 @@ namespace Orbweaver
         // tmux: the capture and the key as one command list. ";" as its own
         // argument is tmux's separator, so no shell is involved.
         internal static string[] TmuxCaptureThenKey(string pane, string key) =>
-            ["capture-pane", "-p", "-t", pane, ";", "send-keys", "-t", pane, key];
+            ["capture-pane", "-p", "-t", pane, ";", "send-keys", "-t", pane, Parts(key)?[0] ?? key];
+
+        // The keys after the first of a compound key, each its own `send-keys`.
+        internal static string[] RestOf(string key) => Parts(key)?.Skip(1).ToArray() ?? [];
+
+        // Between the keys of a compound key, so the reader has redrawn the selector.
+        internal static readonly TimeSpan KeyGap = TimeSpan.FromMilliseconds(150);
 
         // The bytes a key is: a single ASCII digit as itself, Enter as CR (not
         // LF, which Claude Code and Codex read as "insert a newline"; see
@@ -27,7 +33,20 @@ namespace Orbweaver
         // "Type something." row and a multi-select's commit — Up, Down and
         // Right as the VT cursor sequences a terminal sends for those keys.
         // Anything else is not a key this presses.
-        internal static string? Bytes(string key) => key switch
+        //
+        // CB-359: a key may also be several of those joined by commas ("Down,Enter"),
+        // the way to answer an unnumbered Yes / No that has no digit: the selector is
+        // moved, then Enter. Each is pressed on its own, never as one write, because a
+        // chunk holding an arrow and a CR is not two key presses to every reader.
+        internal static string[]? Parts(string key)
+        {
+            var parts = key.Split(',');
+            return parts.All(p => SingleBytes(p) is not null) ? parts : null;
+        }
+
+        internal static string? Bytes(string key) => key.Contains(',') ? (Parts(key) is { } p ? string.Concat(p.Select(SingleBytes)) : null) : SingleBytes(key);
+
+        private static string? SingleBytes(string key) => key switch
         {
             "Enter" => "\r",
             "Escape" => Escape,

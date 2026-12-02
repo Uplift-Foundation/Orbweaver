@@ -59,7 +59,7 @@ namespace Orbweaver
             if (prompt is null || firstOption < 0)
             {
                 if (call is not null && AskFormTranscript.Tall(screen, call) is { } tall) return OfTall(tall);
-                return OfOverlay(screen);
+                return OfConfirm(screen) ?? OfOverlay(screen);
             }
 
             // CB-407: the transcript says this screen is an AskUserQuestion and neither form
@@ -96,6 +96,15 @@ namespace Orbweaver
             var prompt = OverlayScreen.ToPrompt(overlay);
             var canonical = CanonicalText([overlay.Title], prompt.Options);
             return new PromptFingerprint(prompt, overlay.Caption, canonical, HashOf(canonical), Overlay: true);
+        }
+
+        // CB-359: the MCP tool approval's unnumbered Yes / No (ConfirmDialog), a
+        // permission dialog whose Yes is the keys that reach it.
+        private static PromptFingerprint? OfConfirm(string screen)
+        {
+            if (ConfirmDialog.Of(screen) is not { } c) return null;
+            var canonical = CanonicalText(c.Preview, c.Prompt.Options);
+            return new PromptFingerprint(c.Prompt, c.Preview, canonical, HashOf(canonical));
         }
 
         // A form taller than the pane has no dialog block on screen to hash: its

@@ -66,6 +66,10 @@ public class PeerLaunchTrustCopyTests
     {
         Assert.Equal("Claude Code on mini is asking whether to trust this folder.", PeerLaunchCopy.TrustAsking("claude", "mini"));
         Assert.Equal("Trust this folder on mini?", PeerLaunchCopy.TrustTitle("mini"));
+        // CB-516
+        Assert.Equal("Claude Code on mini is asking whether to allow external CLAUDE.md imports for this folder.", PeerLaunchCopy.ImportsAsking("claude", "mini"));
+        Assert.Equal("Allow external CLAUDE.md imports on mini?", PeerLaunchCopy.ImportsTitle("mini"));
+        Assert.Contains("Declining starts Claude Code without them.", PeerLaunchCopy.ImportsWarning("claude"));
         Assert.Equal("Codex will be able to read, edit and run files there.", PeerLaunchCopy.TrustWarning("codex"));
         Assert.Equal("This folder declares hooks that run commands on mini without asking.", PeerLaunchCopy.TrustHooks("mini"));
         Assert.Equal("Trusting it on mini…", PeerLaunchCopy.Trusting("mini"));

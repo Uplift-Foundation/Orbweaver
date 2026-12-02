@@ -682,6 +682,23 @@
                                        Foreground="#FF111111"/>
                         </ScrollViewer>
                     </Border>
+                    <!-- CB-429: the plan a plan-approval prompt asks about, collapsed to a
+                         few lines with a link to show it whole; or, when the far side had
+                         none, the sentence saying where to read it. -->
+                    <Border x:Name="PromptPlanCard" IsVisible="False"
+                            Background="#33000000" CornerRadius="4" Padding="8">
+                        <StackPanel Spacing="4">
+                            <ScrollViewer x:Name="PromptPlanScroll" MaxHeight="72"
+                                          VerticalScrollBarVisibility="Disabled"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <TextBlock x:Name="PromptPlan" TextWrapping="Wrap"
+                                           FontSize="10" Foreground="#E6FFFFFF"/>
+                            </ScrollViewer>
+                            <TextBlock x:Name="PromptPlanToggle" Text="Show full plan"
+                                       FontSize="10" Foreground="#FFB8D4FF" Cursor="Hand"
+                                       PointerPressed="PromptPlanToggle_PointerPressed"/>
+                        </StackPanel>
+                    </Border>
                     <ItemsControl x:Name="PromptOptions">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>

@@ -104,6 +104,12 @@ namespace Orbweaver
 
         internal const string PlanToolName = "ExitPlanMode";
 
+        // CB-429: Claude Code's plan-approval question, "Claude has written up a plan and is
+        // ready to execute. Would you like to proceed?".
+        internal static bool IsPlanApproval(string? title) =>
+            title is not null && title.Contains("ready to execute", StringComparison.OrdinalIgnoreCase)
+            && title.Contains("plan", StringComparison.OrdinalIgnoreCase);
+
         // The plan of the latest ExitPlanMode the transcript has asked and not had
         // answered (CB-429). The plan-approval dialog draws the plan above its rule,
         // where the preview never looks, and a long plan has scrolled off by the time

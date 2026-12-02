@@ -82,7 +82,9 @@ medic resumed the company within the last six hours and it is paused again,
 3. **`stuck`:**
    - a blocked pass whose children are all done or cancelled: `close-pass`;
    - a task with no children whose last agent comment is its own `ANSWER`, and
-     whose PR (the one the answer names, opened by the org's bot) is merged or
+     whose PR (the one the answer names, in the repository the answer names:
+     a pull URL, `Orbweaver-Mobile` or `mobile` means Orbweaver-Mobile, no repository
+     means desktop; opened by the org's bot) is merged or
      closed or whose parent is done or cancelled: `close-task`. A task whose
      description opens `Ticket: CB-n` closes only on a merged PR. Its work is over; waking it restarts nothing
      and may re-block it;
@@ -124,7 +126,7 @@ medic resumed the company within the last six hours and it is paused again,
 | `resume` | `{}` or `{"develop_green": "<40-hex sha>", "no_refusal": ["<run8>", ...]}` | company to active; release counters in the warden's state reset | not paused; any reason not lifted by its proof; resumed by the medic within 6 h; the warden is mid-tick |
 | `wake` | `{"issue": "QAF-n"}` | blocked to todo, plus a board comment that wakes the assignee | company paused; task not blocked or todo; a failed workspace validation awaiting repair; its last agent comment is its `ANSWER`; woken by the medic within the hour |
 | `close-pass` | `{"issue": "QAF-n"}` | a blocked pass to done | not blocked; no children; any child not done or cancelled |
-| `close-task` | `{"issue": "QAF-n"}` | a task that gave its answer and whose work is over to done | not blocked or todo; a run in flight; has children; its newest agent comment is not its assignee's `ANSWER`; the PR the answer names is not merged or closed and its parent is not done or cancelled |
+| `close-task` | `{"issue": "QAF-n"}` | a task that gave its answer and whose work is over to done | not blocked or todo; a run in flight; has children; its newest agent comment is not its assignee's `ANSWER`; the PR the answer names, read in the repository it names, is not merged or closed and its parent is not done or cancelled; the repository cannot be told (names both, an unlisted one, or none while the task mentions mobile) |
 | `restart-warden` | `{}` | `launchctl kickstart -k` the warden job | the warden saved its state within 15 minutes; restarted within the hour |
 | `file-bug` | `{"summary": "<one line>", "body": "<text>"}` | records the bug in `medic-bugs/` for a person to file in CB; no Paperclip task and no approval | 5 already today |
 | `escalate` | `{"line": "<one line>"}` | a pending board approval Warren sees on the lead's orb | already escalated this incident; an earlier medic escalation is still pending |

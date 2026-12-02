@@ -173,10 +173,13 @@ class Env:
     """A config dir with the warden's files, and a Medic over fakes."""
 
     def __init__(self, pc, gh=None, warden_state=None, log_lines=(), tick_age=60, medic_state=None,
-                 model=None, busy=None):
+                 model=None, busy=None, repos=None, ghs=None):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = self.tmp.name
         self.cfg = {"dir": self.dir, "company_id": CO}
+        if repos:
+            self.cfg["repos"] = repos
+        self.ghs = ghs or {}
         with open(os.path.join(self.dir, "state.json"), "w") as f:
             json.dump(warden_state or {}, f)
         with open(os.path.join(self.dir, "warden.log"), "w") as f:
@@ -193,8 +196,11 @@ class Env:
         self.m = self.medic()
 
     def medic(self):
-        return medic.Medic(self.cfg, self.pc, self.gh, NOW, self.lines.append, self.launch,
-                           lambda: self.restarts.append(1), self.busy, sleep=lambda s: None)
+        m = medic.Medic(self.cfg, self.pc, self.gh, NOW, self.lines.append, self.launch,
+                        lambda: self.restarts.append(1), self.busy, sleep=lambda s: None)
+        if hasattr(m, "ghs"):  # pre-CB-513 medics have one desktop seam only, which is what the control run reads
+            m.ghs.update(self.ghs)
+        return m
 
     def launch(self, prompt):
         """The model seam: `model` is a plan dict, a function of this Env
@@ -1279,7 +1285,7 @@ class FinishedTasks(unittest.TestCase):
                      gh=FakeGh(prs={427: dict(BOT, state="open", merged_at=None)}))
         ok, line = e.act("close-task", issue="QAF-194")
         self.assertFalse(ok)
-        self.assertIn("PR 427 is not a merged or closed org PR and its parent is blocked", line)
+        self.assertIn("PR 427 in Uplift-Foundation/Orbweaver is not a merged or closed org PR and its parent is blocked", line)
         self.assertEqual(e.pc.writes, [])
 
     def test_close_task_refuses_without_an_answer_last(self):
@@ -1613,6 +1619,161 @@ class MutedMedic(unittest.TestCase):
         cst = {"answer_wakes": {uid("c244c244"): rows[0]["blockedTransitionAt"]}}
         self.assertEqual(medic.stuck_rows(rows, [], cst, NOW)[0], [])
         self.assertEqual(len(medic.stuck_rows(rows, [], {}, NOW)[0]), 1, "control: unswept, it is stuck")
+
+
+
+ANSWER_MOBILE = "ANSWER CB-499: I reviewed Orbweaver-Mobile PR 168 at sha 70024baa and the verdict is merge."
+BOTH = [W.DESKTOP, W.MOBILE]
+
+
+def mobile_thread(body=ANSWER_MOBILE):
+    t = thread()
+    t[uid("2f54ff73")][1]["body"] = body
+    return t
+
+
+class MobileAnswers(unittest.TestCase):
+    """CB-513: QAF-423 answered about Orbweaver-Mobile PR 168 and the medic
+    read desktop's PR 168, so it could never be closed."""
+
+    def env(self, desktop=None, mobile=None, thread_=None, repos=BOTH, **kw):
+        d, m = FakeGh(prs=desktop), FakeGh(prs=mobile)
+        e = Env(pc=FakePC(issues=kw.pop("issues", None) or qaf194(),
+                          comments=thread_ or mobile_thread()),
+                gh=d, repos=repos, ghs={"mobile": m}, **kw)
+        self.addCleanup(e.close)
+        return e, d, m
+
+    def test_a_mobile_pr_answer_closes_when_that_pr_is_merged(self):
+        e, d, m = self.env(mobile={168: MERGED[427]})
+        ok, line = e.act("close-task", issue="QAF-194")
+        self.assertTrue(ok, line)
+        self.assertEqual(len(done_writes(e.pc, "2f54ff73")), 1)
+        self.assertEqual((m.asked, d.asked), ([168], []))
+
+    def test_a_mobile_pr_answer_is_refused_while_that_pr_is_open(self):
+        e, d, m = self.env(mobile={168: dict(BOT, state="open", merged_at=None)})
+        ok, line = e.act("close-task", issue="QAF-194")
+        self.assertFalse(ok)
+        self.assertIn("PR 168 in Uplift-Foundation/Orbweaver-Mobile is not a merged or closed org PR", line)
+        self.assertEqual(e.pc.writes, [])
+
+    def test_a_desktop_pr_with_the_same_number_is_never_read(self):
+        # Desktop's PR 168 is merged; mobile's is open. Reading the wrong one closes the task.
+        e, d, m = self.env(desktop={168: MERGED[427]}, mobile={168: dict(BOT, state="open", merged_at=None)})
+        self.assertFalse(e.act("close-task", issue="QAF-194")[0])
+        self.assertEqual(d.asked, [])
+        self.assertEqual(e.pc.writes, [])
+
+    def test_an_unknown_repository_is_refused_not_guessed_as_desktop(self):
+        cases = {
+            "https://github.com/Uplift-Foundation/Elsewhere/pull/168": "does not list",
+            "Orbweaver-Mobile PR 168 and desktop Orbweaver PR 168": "both",
+            ANSWER_MOBILE: "mobile repository, which warden.json does not list",  # config without mobile
+        }
+        for body, why in cases.items():
+            e, d, m = self.env(desktop={168: MERGED[427]}, mobile={168: MERGED[427]},
+                               thread_=mobile_thread("ANSWER " + body if not body.startswith("ANSWER") else body),
+                               repos=[W.DESKTOP])
+            ok, line = e.act("close-task", issue="QAF-194")
+            self.assertFalse(ok, body)
+            self.assertIn(why, line, body)
+            self.assertEqual((d.asked, m.asked, e.pc.writes), ([], [], []), body)
+
+    def test_a_silent_answer_defers_to_the_task_that_names_mobile(self):
+        # QAF-423: title "review mobile pr 168", answer only "PR #168".
+        e, d, m = self.env(desktop={168: dict(BOT, state="open", merged_at=None)}, mobile={168: MERGED[427]},
+                           thread_=mobile_thread("ANSWER CB-523: could not answer - PR #168's snapshots check was pending."),
+                           issues=qaf194(title="review mobile pr 168 release compile in snapshot ci"))
+        self.assertTrue(e.act("close-task", issue="QAF-194")[0])
+        self.assertEqual((m.asked, d.asked), ([168], []))
+        e, d, m = self.env(desktop={168: MERGED[427]}, mobile={168: MERGED[427]},
+                           thread_=mobile_thread("ANSWER: https://github.com/Uplift-Foundation/Orbweaver/pull/168 ok"),
+                           issues=qaf194(title="review mobile pr 168"))
+        ok, line = e.act("close-task", issue="QAF-194")
+        self.assertFalse(ok)
+        self.assertIn("different repositories", line)
+        self.assertEqual((d.asked, m.asked), ([], []))
+        e, d, m = self.env(thread_=mobile_thread("ANSWER: PR 168 ok"),
+                           issues=qaf194(description="Review desktop Orbweaver and mobile PR 168"))
+        ok, line = e.act("close-task", issue="QAF-194")
+        self.assertFalse(ok)
+        self.assertIn("both", line)
+        self.assertEqual((d.asked, m.asked), ([], []))
+
+    def test_a_pull_url_names_its_repository_and_a_settled_parent_needs_no_pr(self):
+        url = "ANSWER CB-499: verdict merge for https://github.com/Uplift-Foundation/Orbweaver-Mobile/pull/168"
+        e, d, m = self.env(mobile={168: MERGED[427]}, thread_=mobile_thread(url))
+        self.assertTrue(e.act("close-task", issue="QAF-194")[0])
+        self.assertEqual((m.asked, d.asked), ([168], []))
+        url = "ANSWER: https://github.com/Uplift-Foundation/Orbweaver/pull/427 merged"
+        e, d, m = self.env(desktop={427: MERGED[427]}, thread_=mobile_thread(url))
+        self.assertTrue(e.act("close-task", issue="QAF-194")[0])
+        self.assertEqual((d.asked, m.asked), ([427], []))
+        e, d, m = self.env(thread_=mobile_thread("ANSWER: nothing to change"), issues=qaf194("done"))
+        self.assertTrue(e.act("close-task", issue="QAF-194")[0], "a settled parent still closes it")
+        self.assertEqual((d.asked, m.asked), ([], []))
+
+    def test_no_single_pr_is_refused_with_that_reason(self):
+        e, _, _ = self.env(thread_=mobile_thread("ANSWER: PR 1 and PR 2"))
+        ok, line = e.act("close-task", issue="QAF-194")
+        self.assertFalse(ok)
+        self.assertIn("names no single PR", line)
+
+    def test_a_config_without_desktop_cannot_resolve_a_bare_answer(self):
+        r, n, why = W.answer_target(ANSWER_427, None, [W.MOBILE])
+        self.assertEqual((r, n), (None, 427))
+        self.assertIn("does not list the desktop repository", why)
+
+    def test_the_medic_makes_a_seam_for_mobile_on_first_use(self):
+        e = self.env()[0]
+        m = medic.Medic(e.cfg, e.pc, e.gh, NOW, lambda s: None)
+        g = m.gh_for(W.MOBILE)
+        self.assertEqual((g.repo, g.base), ("Uplift-Foundation/Orbweaver-Mobile", "develop"))
+        self.assertIs(m.gh_for(W.MOBILE), g)
+        self.assertIs(m.gh_for(W.DESKTOP), e.gh)
+
+    def test_the_snapshot_carries_the_real_state_from_the_right_repository(self):
+        e, d, m = self.env(desktop={168: dict(BOT, state="open", merged_at=None)}, mobile={168: MERGED[427]})
+        got = e.m.answered_prs(e.pc.issues)
+        self.assertEqual(got, {"QAF-194": {"pr": 168, "repo": "Uplift-Foundation/Orbweaver-Mobile", "state": "merged"}})
+        self.assertEqual(d.asked, [])
+
+    def test_the_snapshot_states_open_closed_unreadable_and_unresolved(self):
+        for pr, want in ((dict(BOT, state="open", merged_at=None), "open"),
+                         (dict(BOT, state="closed", merged_at=None), "closed"),
+                         ({"state": "open", "user": {"login": "someone"}}, "open"),
+                         ({"merged_at": "2026-11-29T12:25:00Z", "user": {"login": "someone"}}, "merged"),
+                         ({"user": {"login": "someone"}}, "unreadable"),
+                         (None, "unreadable")):
+            e, _, _ = self.env(mobile={168: pr} if pr else {})
+            self.assertEqual(e.m.answered_prs(e.pc.issues)["QAF-194"]["state"], want, str(pr))
+        class Down(FakeGh):
+            def get_pr(self, n):
+                raise OSError("gh down")
+        e, _, _ = self.env()
+        e.m.ghs["mobile"] = Down()
+        self.assertEqual(e.m.answered_prs(e.pc.issues)["QAF-194"]["state"], "unreadable")
+        e, _, _ = self.env(thread_=mobile_thread("ANSWER: PR 1 and PR 2"))
+        self.assertEqual(e.m.answered_prs(e.pc.issues)["QAF-194"],
+                         {"pr": None, "repo": None, "state": "its answer names no single PR"})
+
+    def test_the_snapshot_skips_passes_unanswered_tasks_and_unreadable_comments(self):
+        e, _, _ = self.env(thread_={"x": []})
+        self.assertEqual(e.m.answered_prs(e.pc.issues), {})  # no answer; QAF-184 is a pass with a child
+        e, _, _ = self.env()
+        e.pc.issues[1]["status"] = "in_progress"
+        self.assertEqual(e.m.answered_prs(e.pc.issues), {})
+        e, _, _ = self.env()
+        e.pc.fail = True
+        self.assertEqual(e.m.answered_prs(e.pc.issues), {})
+
+    def test_the_prompt_the_model_reads_includes_answered_prs(self):
+        e, _, _ = self.env(mobile={168: MERGED[427]})
+        e.pc.company["status"], e.pc.company["pausedAt"] = "paused", PAUSED_AT
+        e.m.check()
+        facts = e.launches[0].split("## Facts computed by medic.py", 1)[1].split("=== BEGIN ORG DATA", 1)[0]
+        self.assertEqual(json.loads(facts)["answered_prs"]["QAF-194"]["state"], "merged")
 
 
 if __name__ == "__main__":

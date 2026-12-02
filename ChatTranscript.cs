@@ -596,6 +596,7 @@ namespace Orbweaver
         // mirror's PromptFromScreen and the local chat session.
         public static ChatPrompt? ParseDialog(string screen) =>
             ParseDialogCore(screen, out _, out _)
+            ?? ConfirmDialog.Of(screen)?.Prompt
             ?? (OverlayScreen.Read(screen) is { } overlay ? OverlayScreen.ToPrompt(overlay) : null);
 
         // ParseDialog, also handing back the cleaned lines and the index of

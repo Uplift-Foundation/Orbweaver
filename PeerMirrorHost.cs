@@ -56,7 +56,8 @@ namespace Orbweaver
             _link = new PeerLink(new PeerLink.Seams(
                 Deliver: DeliverAsync,
                 KnownPeer: PeerIdentity.PeerFor,
-                OwnCertificate: PeerIdentity.HandshakeCertificateAsync));
+                OwnCertificate: PeerIdentity.HandshakeCertificateAsync,
+                RecycleTlsContext: PeerIdentity.RecycleHandshakeCertificate));
             _link.PeerDisconnected += OpenClawSessions.ForgetPeerProfileVoices;
             _link.PeerDisconnected += machine => LaunchClient?.OnDisconnected(machine);
             _link.PeerDisconnected += machine => _launchDisconnected?.Invoke(machine);

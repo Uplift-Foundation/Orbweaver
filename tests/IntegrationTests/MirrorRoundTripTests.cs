@@ -2073,6 +2073,49 @@ public partial class MirrorRoundTripTests : IDisposable
         Assert.Equal(new[] { "2" }, harness.Pressed);
     }
 
+    // CB-373: a peer asked for the prompt of a session showing a single-select AskUserQuestion
+    // and was answered no-prompt. The pane and the transcript row are the real capture from the
+    // Mac mini, byte for byte; the session's host-side status is `waiting`, as the hook wrote it.
+    // The exchange runs the real server and the real client over the protocol: what the peer
+    // gets back is the question with its three options, and the roster it holds says waiting.
+    [Fact]
+    public async Task APeerIsOfferedASingleSelectDialogFromTheRealCapture()
+    {
+        var harness = new Harness(_dir) { Screen = Cb373Captures.Screen("askform-single-100x40") };
+        var log = new List<string>();
+        harness.Server.AnswerLog = (_, detail) => log.Add(detail);
+        harness.AddSession("ask", Cb373Captures.PathOf("askform-single-pending.jsonl"), s => s.State = "waiting");
+        await harness.HandshakeAsync("ask");
+
+        Assert.True(harness.Client.SpeaksPrompts("ask"));
+        Assert.Equal("waiting", harness.Client.StateFor("ask").Entry!.Status);
+
+        var (prompt, error) = await harness.Client.FetchPromptAsync("ask");
+
+        Assert.Null(error);
+        Assert.Contains("Which database should the project use?", prompt!.Title);
+        Assert.False(prompt.MultiSelect);
+        foreach (var label in new[] { "Postgres", "SQLite", "MySQL" })
+            Assert.Contains(prompt.Options, o => o.Label.Contains(label));
+        Assert.Contains(log, l => l.Contains("-> ok") && l.EndsWith("call=yes"));
+    }
+
+    // Negative control for the test above: the same session, status and transcript row, but the
+    // pane is the capture with its dialog rows removed, so the peer is answered no-prompt.
+    [Fact]
+    public async Task ASingleSelectSessionWithNoDialogOnScreenIsAnsweredNoPrompt()
+    {
+        var lines = Cb373Captures.Screen("askform-single-100x40").Split('\n');
+        var at = Array.FindIndex(lines, l => l.Contains("\u2610 Database"));
+        Assert.True(at > 0);
+        var harness = new Harness(_dir) { Screen = string.Join('\n', lines.Take(at - 1)) };
+        harness.AddSession("ask", Cb373Captures.PathOf("askform-single-pending.jsonl"), s => s.State = "waiting");
+        await harness.HandshakeAsync("ask");
+
+        Assert.Equal(new RemoteMirrorClient.PromptOutcome(null, MirrorProtocol.ErrNoPrompt),
+            await harness.Client.FetchPromptAsync("ask"));
+    }
+
     // CB-407: the prompt log line says whether a transcript call was found, and when not which
     // condition failed, as a fixed word and never any content, on the ok line and the err line.
     [Theory]
@@ -2758,6 +2801,61 @@ public partial class MirrorRoundTripTests : IDisposable
 
         Assert.NotNull(session.Prompt);
         Assert.StartsWith("xxxxx xx xxx xxxxx", session.Prompt!.Title);
+        session.PanelClosed();
+    }
+
+    // CB-414: /exit with teammates running opens a menu on the far screen while the
+    // far roster says `generating`, never `waiting`. The panel sends /exit, then the
+    // far pane (the real capture) shows the menu; the panel must show it as a card.
+    private async Task<(RemoteControlChatSession Session, Harness Harness)> SlashPanel(string screenAfter)
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MacPromptAfterEsc, Record = "generating" };
+        harness.AddSession("evidence", WriteTranscript("slash.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+
+        var session = new RemoteControlChatSession("rc:.claude:evidence", ".claude", "evidence")
+        {
+            ClientSeam = () => harness.Client,
+            WaitingNow = () => false,
+            PromptLog = (_, _) => { },
+            Delay = (_, _) => Task.Delay(5),
+        };
+        session.AssumeMirroringForTests();
+        session.PanelOpened();
+
+        var was = OrbweaverSettings.PeerLinkEnabled;
+        OrbweaverSettings.PeerLinkEnabled = true;
+        try { Assert.Equal(ChatSendOutcome.Sent, await session.SendAsync("/exit")); }
+        finally { OrbweaverSettings.PeerLinkEnabled = was; }
+
+        harness.Screen = screenAfter;
+        for (var i = 0; i < 200 && session.Prompt is null; i++) await Task.Delay(5);
+        return (session, harness);
+    }
+
+    [Fact]
+    public async Task ASlashCommandThatOpensAMenuOnAFarSessionNotWaitingShowsItAsACard()
+    {
+        var (session, harness) = await SlashPanel(PaneFixtures.MiniExitDialog);
+
+        Assert.Equal("Background work is running", session.Prompt!.Title);
+        Assert.Equal(3, session.Prompt.Options.Count);
+        Assert.Equal(new[] { "/exit" }, harness.Typed.Select(t => t.Text));
+
+        // The menu is closed on the far side: the ordinary poll drops the card.
+        harness.Screen = PaneFixtures.MacPromptAfterEsc;
+        for (var i = 0; i < 1000 && session.Prompt is not null; i++) await Task.Delay(10);
+        Assert.Null(session.Prompt);
+        session.PanelClosed();
+    }
+
+    [Fact]
+    public async Task ASlashCommandThatLeavesTheFarScreenAtItsPromptShowsNoCard()
+    {
+        var (session, _) = await SlashPanel(PaneFixtures.MacPromptAfterEsc);
+
+        await Task.Delay(400);
+        Assert.Null(session.Prompt);
         session.PanelClosed();
     }
 

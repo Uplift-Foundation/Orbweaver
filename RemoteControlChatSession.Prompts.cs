@@ -110,6 +110,34 @@ namespace Orbweaver
         private string? _promptFingerprint;
         private bool _promptsUnsupported;
         private bool _polling;
+
+        // CB-414: how often and how long the far screen is read after a panel-sent
+        // slash command, as LocalCliChatSession does. A menu such as /exit's
+        // "Background work is running" never sets `waiting` on the roster, so
+        // nothing else would ask. While the card from that read is up, the
+        // ordinary poll keeps it (Waiting) and drops it when the screen is back at
+        // its prompt.
+        internal const int SlashWatchReads = 8;
+        internal static readonly TimeSpan SlashWatchEvery = TimeSpan.FromMilliseconds(500);
+        private bool _slashDialog;
+
+        internal async Task WatchForDialogAfterSlashAsync()
+        {
+            for (var i = 0; i < SlashWatchReads; i++)
+            {
+                await Delay(SlashWatchEvery, CancellationToken.None).ConfigureAwait(true);
+                if (_disposed || !_panelOpen || !_mirroring || _promptsUnsupported) return;
+                if (Waiting()) return;
+
+                var reply = await SafeAsk(CancellationToken.None).ConfigureAwait(true);
+                if (reply is not { Kind: PromptReplyKind.Prompt, Prompt: not null }) continue;
+
+                _slashDialog = true;
+                ApplyReply(reply);
+                EnsurePromptPolling();
+                return;
+            }
+        }
         private CancellationTokenSource? _pollCts;
         private TaskCompletionSource? _wake;
 
@@ -117,7 +145,7 @@ namespace Orbweaver
         // above can be driven with the seams alone.
         internal void AssumeMirroringForTests() => _mirroring = true;
 
-        private bool Waiting() => (WaitingNow ?? RosterSaysWaiting)();
+        private bool Waiting() => _slashDialog || (WaitingNow ?? RosterSaysWaiting)();
 
         // What the far roster says this session is doing, for the log line that
         // explains why a form was not asked for. Null when it says nothing.
@@ -276,11 +304,14 @@ namespace Orbweaver
 
             // The same form again is not a change, so a 3-second re-read does not
             // restart the panel's arming clock or close a half-typed text box.
-            if (_promptFingerprint is not null && _promptFingerprint == fingerprint && Prompt is not null) return;
+            if (_promptFingerprint is not null && _promptFingerprint == fingerprint && Prompt is not null
+                && Prompt.Plan == prompt.Plan) return;
 
             // The terminal is on another machine, so the "answer elsewhere" link
             // must not dismiss the panel: its answer is a note saying where.
             _promptFingerprint = fingerprint;
+            if (prompt.PlanApproval && prompt.Plan is null)
+                prompt = prompt with { PlanNote = $"Plan not available here; read it on {FarMachine}" };
             Prompt = prompt.ElsewhereLabel is null
                 ? prompt with { ElsewhereLabel = $"Answer on {FarMachine}" }
                 : prompt;
@@ -289,6 +320,7 @@ namespace Orbweaver
 
         private void ClearPrompt()
         {
+            _slashDialog = false;
             if (Prompt is null && _promptFingerprint is null) return;
 
             Prompt = null;

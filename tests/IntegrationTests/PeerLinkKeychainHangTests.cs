@@ -133,7 +133,7 @@ public class PeerLinkKeychainHangTests
         try
         {
             // CB-416: below the cap each dial still reaches the seam.
-            var cap = PeerLink.MaxStuckHandshakes;
+            var cap = PeerLink.MaxAbandonedHandshakes;
             for (var i = 0; i < cap; i++)
                 Assert.False(await link.ConnectAsync($"kc-dial-two-{i}", "127.0.0.1", port).WaitAsync(TimeSpan.FromSeconds(10)));
             await Within(TimeSpan.FromSeconds(5), () => accepted() >= cap);
@@ -187,7 +187,7 @@ public class PeerLinkKeychainHangTests
         server.Listen(0);
         var port = server.BoundPort;
 
-        var cap = PeerLink.MaxStuckHandshakes;
+        var cap = PeerLink.MaxAbandonedHandshakes;
         var held = new List<TcpClient>();
         for (var i = 1; i <= cap; i++)
         {
@@ -252,7 +252,7 @@ public class PeerLinkKeychainHangTests
 
         try
         {
-            var cap = PeerLink.MaxStuckHandshakes;
+            var cap = PeerLink.MaxAbandonedHandshakes;
             for (var i = 0; i < cap; i++)
                 Assert.False(await link.ConnectAsync($"kc-cross-out-{i}", "127.0.0.1", port).WaitAsync(TimeSpan.FromSeconds(10)));
             Assert.Equal(cap, link.StuckHandshakes);
@@ -276,7 +276,7 @@ public class PeerLinkKeychainHangTests
 
         try
         {
-            var cap = PeerLink.MaxStuckHandshakes;
+            var cap = PeerLink.MaxAbandonedHandshakes;
             var held = new List<TcpClient>();
             for (var i = 1; i <= cap; i++)
             {

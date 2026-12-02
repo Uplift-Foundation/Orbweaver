@@ -50,7 +50,12 @@ namespace Orbweaver
             Func<SslStream, SslServerAuthenticationOptions, CancellationToken, Task>? ServerHandshake = null,
             // The accept call (CB-343). A test makes one accept throw the way a
             // transient EMFILE or ECONNABORTED does; null means the listener's own.
-            Func<TcpListener, CancellationToken, ValueTask<TcpClient>>? Accept = null)
+            Func<TcpListener, CancellationToken, ValueTask<TcpClient>>? Accept = null,
+            // Run when MaxStuckHandshakes abandoned handshakes are out (CB-416):
+            // drops the shared certificate and its keychain so the next
+            // handshake starts on a fresh one instead of the one the stuck calls
+            // hold. Null means nothing to recycle.
+            Action? RecycleTlsContext = null)
         {
             internal Func<TcpListener, CancellationToken, ValueTask<TcpClient>> AcceptOne =>
                 Accept ?? ((listener, token) => listener.AcceptTcpClientAsync(token));
@@ -825,6 +830,15 @@ namespace Orbweaver
         // reconnects.
         private int _stuckHandshakes;
 
+        // Abandoned handshakes are counted per TLS context (CB-416). The cap
+        // applies to the current one; when it is reached the context is
+        // recycled and a new count starts, so calls stuck on the old one stop
+        // refusing the new ones. The leak stays bounded by MaxAbandonedHandshakes.
+        private sealed class Context { public int Stuck; }
+        private Context _context = new();
+        private readonly object _recycleGate = new();
+        private int _recycles;
+
         // How long an abandoned handshake may keep unwinding before it is called
         // stuck. Settable so a test of the non-cooperative case need not wait it out.
         internal TimeSpan StallGrace { get; set; } = TimeSpan.FromSeconds(2);
@@ -834,6 +848,13 @@ namespace Orbweaver
         // and inbound until a restart; the leak is still bounded, at this many
         // threads, and not one per tick.
         internal const int MaxStuckHandshakes = 3;
+
+        // The most abandoned threads, across every recycled context, before new
+        // handshakes are refused for good (until some return).
+        internal const int MaxAbandonedHandshakes = 9;
+
+        // How many times the TLS context has been recycled.
+        internal int Recycles => Volatile.Read(ref _recycles);
 
         // Abandoned handshakes whose native call has not returned yet.
         internal int StuckHandshakes => Volatile.Read(ref _stuckHandshakes);
@@ -885,11 +906,18 @@ namespace Orbweaver
                 }
 
                 Interlocked.Increment(ref _stuckHandshakes);
+                var context = Volatile.Read(ref _context);
+                Interlocked.Increment(ref context.Stuck);
 
                 // Reading Exception observes it, so a stuck call that finally
                 // throws does not surface as an unobserved task exception.
                 _ = handshake.ContinueWith(
-                    t => { _ = t.Exception; Interlocked.Decrement(ref _stuckHandshakes); },
+                    t =>
+                    {
+                        _ = t.Exception;
+                        Interlocked.Decrement(ref context.Stuck);
+                        Interlocked.Decrement(ref _stuckHandshakes);
+                    },
                     TaskScheduler.Default);
 
                 // Shutdown is not a stall; leave it to the callers' own arm.
@@ -905,11 +933,30 @@ namespace Orbweaver
         // True, and logged, once MaxStuckHandshakes abandoned handshakes are still out.
         internal bool HandshakeBlocked(string direction, string? machine = null)
         {
-            if (StuckHandshakes < MaxStuckHandshakes) return false;
+            // The cap is per context: reaching it recycles the TLS context and the
+            // handshake proceeds on the fresh one, while the abandoned calls stay
+            // stuck (CB-416). Only the overall bound below refuses.
+            lock (_recycleGate)
+            {
+                if (Volatile.Read(ref _context).Stuck < MaxStuckHandshakes) return false;
+
+                if (StuckHandshakes < MaxAbandonedHandshakes)
+                {
+                    Volatile.Write(ref _context, new Context());
+                    Interlocked.Increment(ref _recycles);
+                    MirrorLog.Say("peer-tls-recycled",
+                        $"{direction} abandoned={StuckHandshakes} recycles={Recycles}");
+
+                    try { _seams.RecycleTlsContext?.Invoke(); }
+                    catch (Exception ex) { MirrorLog.SayOnce("peer-tls-recycle-failed", $"{ex.GetType().Name}: {ex.Message}"); }
+
+                    return false;
+                }
+            }
 
             MirrorLog.SayOnce("peer-handshake-blocked",
                 (machine is null ? "" : $"to={machine} ")
-                + $"{direction} refused: an earlier tls handshake is still stuck "
+                + $"{direction} refused: {StuckHandshakes} earlier tls handshakes are still stuck "
                 + "\u2014 a locked keychain or pending keychain prompt holds it");
 
             return true;

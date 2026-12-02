@@ -24,14 +24,15 @@ namespace Orbweaver
     internal interface IRosterStore
     {
         RosterFile? Load();
-        void Save(RosterFile roster);
+        // True when the roster reached the store; false when the write was lost (the store never throws).
+        bool Save(RosterFile roster);
         void Delete();
     }
 
     internal sealed class NullRosterStore : IRosterStore
     {
         public RosterFile? Load() => null;
-        public void Save(RosterFile roster) { }
+        public bool Save(RosterFile roster) => true;
         public void Delete() { }
     }
 

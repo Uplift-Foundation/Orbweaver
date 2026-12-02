@@ -167,4 +167,23 @@ public class TerminalPressTests
         Assert.Equal("\u001b", TerminalPress.Kitty(S("7"), "\u001b").Stdin);
         Assert.Equal("\u001b", TerminalPress.WezTerm(S("3"), "\u001b").Stdin);
     }
+
+    // CB-359: Yes on an unnumbered dialog is the keys that reach it, each pressed alone.
+    [Fact]
+    public void A_compound_key_is_its_parts_and_only_when_every_part_is_a_key()
+    {
+        Assert.Equal(["Down", "Enter"], TerminalPress.Parts("Down,Enter"));
+        Assert.Equal("\u001b[B\r", TerminalPress.Bytes("Down,Enter"));
+        Assert.Null(TerminalPress.Parts("Down,Tab"));
+        Assert.Null(TerminalPress.Bytes("Down,Tab"));
+        Assert.Null(TerminalPress.Bytes(","));
+    }
+
+    [Fact]
+    public void Tmux_sends_the_first_key_of_a_compound_key_after_the_capture_and_the_rest_apart()
+    {
+        Assert.Equal(["capture-pane", "-p", "-t", "%4", ";", "send-keys", "-t", "%4", "Down"], TerminalPress.TmuxCaptureThenKey("%4", "Down,Enter"));
+        Assert.Equal(["Enter"], TerminalPress.RestOf("Down,Enter"));
+        Assert.Empty(TerminalPress.RestOf("Escape"));
+    }
 }

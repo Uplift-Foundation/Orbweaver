@@ -66,6 +66,32 @@ namespace Orbweaver
             return result;
         }
 
+        // The explicit hide that is keeping `id` off the screen: its own entry,
+        // else the nearest explicitly hidden ancestor through `leadOf`, else
+        // null. A member hidden only because its lead is hidden has no entry of
+        // its own, so restoring it means restoring this one (and so the team).
+        // Same walk as Effective — upward with a visited set, so a cycle ends
+        // it — over the leads the scan itself used.
+        internal static string? ExplicitHider(
+            string id,
+            IReadOnlyCollection<string> explicitIds,
+            IReadOnlyDictionary<string, string> leadOf)
+        {
+            var explicitSet = new HashSet<string>(explicitIds, StringComparer.OrdinalIgnoreCase);
+            if (explicitSet.Contains(id)) return id;
+
+            var lookup = new Dictionary<string, string>(leadOf, StringComparer.OrdinalIgnoreCase);
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { id };
+            var current = id;
+            while (lookup.TryGetValue(current, out var lead) && visited.Add(lead))
+            {
+                if (explicitSet.Contains(lead)) return lead;
+                current = lead;
+            }
+
+            return null;
+        }
+
         // Which lead propagates a hide. Agent teams only: a Claude Code team,
         // and the same team seen from another machine. An OpenClaw session's
         // Lead field holds its *room*, and a room is not a team lead for this

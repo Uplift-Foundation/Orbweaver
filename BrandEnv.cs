@@ -120,9 +120,12 @@ namespace Orbweaver
         // CB-382: the integration test host's watchdog (HostWatchdog), test-only.
         // TEST_STALL_SECONDS is how long the host may show no progress before it
         // is killed; WATCHDOG_SELFTEST_HANG makes the watchdog's own child host
-        // hang on purpose. Neither had an older spelling.
+        // hang on purpose; WATCHDOG_REPORT is a file the watchdog also writes its
+        // kill report to, so the self-test reads the report from disk instead of
+        // from a stderr stream that dies with the host. None had an older spelling.
         internal const string TestStallSeconds = "TEST_STALL_SECONDS";
         internal const string WatchdogSelftestHang = "WATCHDOG_SELFTEST_HANG";
+        internal const string WatchdogReport = "WATCHDOG_REPORT";
 
         internal static readonly IReadOnlyList<string> All =
         [
@@ -135,7 +138,7 @@ namespace Orbweaver
             UpdateFeedUrl, UpdateCurrentVersion, NetworkTests, KeychainTests, RelayUrl, RelayTestHooks, ActivityLog,
             HookLookupTimeoutDs, PaperclipLive,
             InstallPing, InternalInstall, InstallPingUrl,
-            TestStallSeconds, WatchdogSelftestHang,
+            TestStallSeconds, WatchdogSelftestHang, WatchdogReport,
         ];
 
         // Pure: the environment is a parameter, so the precedence is a test

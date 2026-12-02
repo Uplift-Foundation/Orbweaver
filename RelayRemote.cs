@@ -435,6 +435,8 @@ namespace Orbweaver
             // CB-505 (frames-v19): Stop and Refresh, off the pump: one waits on a press, the other takes a lock.
             InterruptRequest i => Task.Run(() => InterruptAsync(phoneId, i)),
             RefreshUsageRequest u => Task.Run(() => RefreshUsage(phoneId, u)),
+            // CB-516 (frames-v23): the answer to a question a launch is waiting on.
+            LaunchAnswerRequest a => Task.Run(() => LaunchAnswer(phoneId, a)),
             // The only other kind RelayRequests makes.
             _ => Task.Run(() => Err(phoneId, request.Ref, RelayReplies.BadFrame, ((BadFrameRequest)request).SessionId)),
         };
@@ -1030,7 +1032,11 @@ namespace Orbweaver
                 return;
             }
 
-            var outcome = await runner.RunAsync(f, LaunchRunner.TrustPolicy.Report).ConfigureAwait(false);
+            var outcome = await runner.RunAsync(f, LaunchRunner.TrustPolicy.RelayDialog).ConfigureAwait(false);
+            // CB-516: Claude Code's imports question goes to the phone that asked, and the launch carries on
+            // from its answer; a phone that does not answer in time gets the desk-only sentence.
+            if (outcome.Held is { Dialog: { } dialog } held)
+                outcome = await AskPhoneAsync(runner, phoneId, r.Ref, f, held, dialog).ConfigureAwait(false);
             if (outcome.SessionId is not { } sessionId)
             {
                 Err(phoneId, r.Ref, outcome.Code, why: outcome.Why, logWhy: true);
@@ -1055,6 +1061,47 @@ namespace Orbweaver
             var (typed, why) = await TypeFirstMessageAsync(sessionId, f.FirstMessage).ConfigureAwait(false);
             if (typed) Ok(phoneId, r.Ref, RelayReplies.Typed, sessionId);
             else Err(phoneId, r.Ref, RelayReplies.NotAtPrompt, sessionId, why, logWhy: true);
+        }
+
+        // CB-516 (frames-v23). One question per launch, keyed by phone and the launch's ref: an answer from
+        // another phone, or for a ref nothing waits on, resolves nothing.
+        private readonly Dictionary<(string Phone, string Launch), TaskCompletionSource<bool>> _questions = new();
+
+        private async Task<LaunchRunner.Outcome> AskPhoneAsync(LaunchRunner runner, string phoneId, string launchRef, LaunchFields f,
+            LaunchRunner.HeldTrust held, string dialog)
+        {
+            var asked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_gate) _questions[(phoneId, launchRef)] = asked;
+            _seams.Log($"question {RelayLink.Safe(launchRef)} asked");
+            _send.Reply(phoneId, null, LaunchQuestionFrames.Frame(launchRef, dialog));
+            try
+            {
+                var timeout = _seams.Delay(LaunchQuestionFrames.Wait);
+                if (await Task.WhenAny(asked.Task, timeout).ConfigureAwait(false) == asked.Task)
+                {
+                    var yes = await asked.Task.ConfigureAwait(false);
+                    _seams.Log($"question {RelayLink.Safe(launchRef)} {(yes ? "yes" : "no")}");
+                    return await runner.AnswerTrustAsync(f, held, yes).ConfigureAwait(false);
+                }
+            }
+            finally { lock (_gate) _questions.Remove((phoneId, launchRef)); }
+
+            _seams.Log($"question {RelayLink.Safe(launchRef)} unanswered");
+            await runner.CloseIfStillAskingAsync(f.Cwd, LaunchGate.CliFor(f.Cli), held.Pane).ConfigureAwait(false);
+            return new(RelayReplies.LaunchFailed, LaunchQuestionFrames.UnreachedWhy, null);
+        }
+
+        private void LaunchAnswer(string phoneId, LaunchAnswerRequest a)
+        {
+            TaskCompletionSource<bool>? waiting;
+            lock (_gate) _questions.TryGetValue((phoneId, a.Launch), out waiting);
+            if (waiting is null || !waiting.TrySetResult(a.Yes))
+            {
+                Err(phoneId, a.Ref, RelayReplies.BadInput);
+                return;
+            }
+            // The launch's own ok or err answers the launch; this request has nothing more to say.
+            _seams.Log($"answer {RelayLink.Safe(a.Ref)} taken");
         }
 
         private LaunchRunner Runner() =>
