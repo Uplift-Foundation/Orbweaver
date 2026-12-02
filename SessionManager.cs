@@ -3287,6 +3287,11 @@ namespace Orbweaver
             var hidden = HiddenOrbs.Effective(
                 OrbweaverSettings.HiddenOrbIds(),
                 found.Select(e => (e.SessionId, (string?)HideRuleLead(e, probes))));
+            _hideLeads = found
+                .Select(e => (e.SessionId, Lead: HideRuleLead(e, probes)))
+                .Where(x => !string.IsNullOrEmpty(x.Lead))
+                .GroupBy(x => x.SessionId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().Lead, StringComparer.OrdinalIgnoreCase);
             var hiddenNow = new List<(string SessionId, SessionStatus Status)>();
 
             // Sessions that live agents name as their lead. Used for two things
@@ -5516,6 +5521,18 @@ namespace Orbweaver
         public void RestoreHiddenOrb(string sessionId)
         {
             if (OrbweaverSettings.RestoreHiddenOrb(sessionId)) _ = ScheduleScan();
+        }
+
+        // The leads the last scan hid by (HideRuleLead, not raw Status.Lead).
+        private IReadOnlyDictionary<string, string> _hideLeads =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // The tray's Show: a member hidden only through its lead has no entry
+        // of its own, so this restores the explicit hide that covers it.
+        internal void ShowHiddenSession(string sessionId)
+        {
+            var target = HiddenOrbs.ExplicitHider(sessionId, OrbweaverSettings.HiddenOrbIds(), _hideLeads);
+            if (target is not null) RestoreHiddenOrb(target);
         }
 
         public void RestoreAllHiddenOrbs()
