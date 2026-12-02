@@ -212,36 +212,28 @@ public class PeerRosterProfilesTests : IDisposable
         Assert.True(gap.Actionable);
     }
 
-    // CB-307: no setting names the profile at all, and it is served anyway —
-    // discovery finds ~/.claude-loginid because it holds projects/. This used
-    // to pin the CB-300 repro (served only once the profile was added to
-    // settings); Warren's rule is that no per-dir list is needed.
+    // CB-532: no setting names the profile, so it is not served, even though
+    // it holds projects/ (CB-307's discovery served it; the owner's rule is
+    // that an account counts only when people explicitly add it).
     [Fact]
-    public async Task AProfileNoSettingNamesIsServedThroughDiscovery()
+    public async Task AProfileNoSettingNamesIsNotServed()
     {
         WriteSettings("{\"remoteControlProfileDirs\":[\".claude\",\".claude-board\"]}");
-        ClaudeConfigRoots.ForgetDiscovered();
+        var wire = new Wire(Home, () => PeerRosterDirs.Configured(Home), LoginidSessions(4));
+
+        Assert.Equal(0, await wire.AskAsync());
+        Assert.DoesNotContain(".claude-loginid", PeerRosterDirs.Configured(Home));
+    }
+
+    // ...and its control: the same profile, once the setting names it, is served.
+    [Fact]
+    public async Task TheSameProfileIsServedOnceASettingNamesIt()
+    {
+        WriteSettings("{\"claudeCodeProfileDirs\":[\".claude-loginid\"],\"remoteControlProfileDirs\":[\".claude\",\".claude-board\"]}");
         var wire = new Wire(Home, () => PeerRosterDirs.Configured(Home), LoginidSessions(4));
 
         Assert.Equal(4, await wire.AskAsync());
-        Assert.Empty(wire.Server.LastRosterGaps);
         Assert.Contains(".claude-loginid", PeerRosterDirs.Configured(Home));
-    }
-
-    // ...and its control: a ~/.claude-<name> Claude Code never ran in (no
-    // projects/ or sessions/, like the MacBook's .claude-work) is not one of
-    // the dirs served from.
-    [Fact]
-    public void AFolderWithoutProjectsOrSessionsIsNotDiscovered()
-    {
-        WriteSettings("{\"remoteControlProfileDirs\":[\".claude\",\".claude-board\"]}");
-        Directory.CreateDirectory(Path.Combine(Home, ".claude-work", "notes"));
-        Directory.CreateDirectory(Path.Combine(Home, ".claude-sundaysky", "sessions"));
-        ClaudeConfigRoots.ForgetDiscovered();
-
-        var dirs = PeerRosterDirs.Configured(Home);
-        Assert.DoesNotContain(".claude-work", dirs);
-        Assert.Contains(".claude-sundaysky", dirs);
     }
 
     // A root outside home is logged (non-actionable gaps are log-only) but by
