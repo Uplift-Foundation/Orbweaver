@@ -136,4 +136,48 @@ public class TrayAgentsSubmenuQaTests
         Assert.Null(agents.Menu);
         Assert.False(agents.IsEnabled);
     }
+
+    // CB-436: a Hide clicked while the menu is open reaches the scan before the
+    // menu closes. The open menu is left alone (no Show hidden under the
+    // pointer), and Closed replays the change so the next open is right.
+    [AvaloniaFact]
+    public void AHideWhileTheMenuIsOpenIsHeldBackAndReplayedOnClose()
+    {
+        var tray = NewController();
+        if (tray is null) return;
+        var menu = MenuOf(tray);
+        tray.Update(new[] { Entry("id-1", title: "solo") });
+        Assert.Equal(new[] { "solo — idle", "-", "Hide" }, SubLabels(Agents(menu)));
+        if (!Raise(menu, "RaiseOpening")) return;
+
+        tray.Update(new[] { new TrayController.SessionEntry("id-1", new SessionStatus { State = "idle", Title = "solo" }, Hidden: true) });
+        Assert.Equal(new[] { "solo — idle", "-", "Hide" }, SubLabels(Agents(menu)));
+
+        if (!Raise(menu, "RaiseClosed")) return;
+        Assert.Equal(new[] { "solo — idle (hidden)", "-", "Show hidden (1)" }, SubLabels(Agents(menu)));
+
+        // The entries are wired to the manager. No manager is started under the
+        // headless host, so these run the Rebuild lambdas against a null Instance
+        // (or a stale one, for which the id is unknown): nothing may throw.
+        Fire(Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => (i.Header ?? "").StartsWith("Show hidden"))
+            .Menu!.Items.OfType<NativeMenuItem>().Single());
+        tray.Update(new[] { Entry("id-1", title: "solo") });
+        Fire(Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Header == "Hide")
+            .Menu!.Items.OfType<NativeMenuItem>().Single());
+    }
+
+    private static void Fire(NativeMenuItem item) =>
+        typeof(NativeMenuItem).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            .First(x => x.Name.EndsWith("RaiseClick") || x.Name.EndsWith("RaiseClicked")).Invoke(item, null);
+
+    private static bool Raise(NativeMenu menu, string method)
+    {
+        var raise = typeof(NativeMenu)
+            .GetMethods(BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)
+            .FirstOrDefault(m => m.Name.EndsWith(method, StringComparison.Ordinal)
+                                 && m.GetParameters().Length == 0);
+        if (raise is null) return false;
+        raise.Invoke(menu, null);
+        return true;
+    }
 }
