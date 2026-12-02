@@ -39,6 +39,39 @@ public class ConfiguredAccountsOnlyTests : IDisposable
         Assert.DoesNotContain(Path.Combine(Home, ".claude-x"), roots);
     }
 
+    // The owner's rule counts the legacy remoteControlProfileDirs list too. An
+    // account listed only there must be in All and read by the park scan; the
+    // unlisted ~/.claude-x beside it still is not.
+    [Fact]
+    public void ALegacyOnlyAccountIsInTheRootsAndItsParkRecordIsRead()
+    {
+        File.WriteAllText(Path.Combine(_root, "settings", "settings.json"),
+            "{\"claudeCodeProfileDirs\":[\".claude-y\"],\"remoteControlProfileDirs\":[\".claude-legacy\",\".claude-y\",\".claude\"]}");
+        OrbweaverSettings.ReloadForTests();
+        const string owner = "746496c9-d663-42fc-96bd-92a67b843f48";
+        string Write(string account, int pid)
+        {
+            var dir = Path.Combine(Home, account, "sessions");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, pid + ".json"),
+                $$"""{"pid":{{pid}},"sessionId":"{{owner}}","kind":"interactive","status":"idle","parkedJobId":"e4f5c5e4"}""");
+            return dir;
+        }
+        Write(".claude-legacy", 70581);
+        Write(".claude-x", 70582);
+
+        var roots = ClaudeConfigRoots.All(Home);
+
+        Assert.Equal(new[]
+        {
+            Path.Combine(Home, ".claude"), Path.Combine(Home, ".claude-y"), Path.Combine(Home, ".claude-legacy"),
+        }, roots);
+        SessionPark.ClearCacheForTests();
+        Assert.True(SessionPark.IsParked(70581, owner, Home));
+        SessionPark.ClearCacheForTests();
+        Assert.False(SessionPark.IsParked(70582, owner, Home));
+    }
+
     [Fact]
     public void ThePeerRosterServesTheListedProfileAndNotTheUnlistedOne()
     {

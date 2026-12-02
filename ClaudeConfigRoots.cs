@@ -27,7 +27,10 @@ namespace Orbweaver
 
             var roots = new List<string> { Path.Combine(home, ".claude") };
 
-            foreach (var extra in OrbweaverSettings.ClaudeCodeProfileDirs)
+            // The legacy remoteControlProfileDirs list counts too (CB-532): it is
+            // the peer roster's older source of accounts, and an account listed
+            // only there is still one the user chose.
+            foreach (var extra in OrbweaverSettings.ClaudeCodeProfileDirs.Concat(OrbweaverSettings.RemoteControlProfileDirs))
             {
                 // A blank entry is what a half-finished settings edit leaves
                 // behind, and Path.Combine would quietly answer $HOME for it —
@@ -49,7 +52,8 @@ namespace Orbweaver
         }
 
         // CB-532: an account counts only when it is configured: ~/.claude plus
-        // ClaudeCodeProfileDirs (All). CB-307 once found every ~/.claude-<name>
+        // ClaudeCodeProfileDirs or the legacy
+        // RemoteControlProfileDirs (All). CB-307 once found every ~/.claude-<name>
         // holding projects/ or sessions/ on disk; that is gone, because a folder
         // Claude Code happened to create is not an account the user chose. Every
         // session consumer (the peer roster, the messenger and registry scans,
