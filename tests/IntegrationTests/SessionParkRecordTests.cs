@@ -57,23 +57,31 @@ public class SessionParkRecordTests
         }
     }
 
-    // CB-307 reversed what this used to pin. Warren's rule: every Claude Code
-    // config dir behaves like ~/.claude with no setting to keep, so a second
-    // account nobody configured is found by discovery (a ~/.claude-<name>
-    // holding sessions/ or projects/) and its record is read.
+    // CB-532: an account counts only when it is configured. A ~/.claude-<name>
+    // holding sessions/ that nobody listed is not read, and the same record
+    // under the same name once it is configured is the control.
     [Fact]
-    public void ASecondAccountNobodyConfiguredIsFoundByDiscovery()
+    public void ASecondAccountNobodyConfiguredIsNotRead()
     {
         var home = NewHome();
         WriteRecord(home, ".claude-board", 70580, Record(Owner, "e4f5c5e4"));
 
         SessionPark.ClearCacheForTests();
-        Assert.True(SessionPark.IsParked(70580, Owner, home));
+        Assert.False(SessionPark.IsParked(70580, Owner, home));
+
+        OrbweaverSettings.AddClaudeCodeProfileDir(".claude-board");
+        try
+        {
+            SessionPark.ClearCacheForTests();
+            Assert.True(SessionPark.IsParked(70580, Owner, home));
+        }
+        finally
+        {
+            OrbweaverSettings.RemoveClaudeCodeProfileDir(".claude-board");
+        }
     }
 
-    // ...and the control that it is discovery, not an accidental deep walk:
-    // the same record under a folder that is not named like a config dir is
-    // never searched.
+    // ...and a folder not named like a config dir is never searched.
     [Fact]
     public void AFolderNotNamedLikeAConfigDirIsNotSearched()
     {
@@ -209,23 +217,28 @@ public class SessionParkRecordTests
         }
     }
 
-    // CB-307: an account nobody configured is discovered, so its waiting
-    // record is read like ~/.claude's — no setting needed. The control is a
-    // folder not named like a config dir, whose record says nothing.
+    // CB-532: an unconfigured account's waiting record is not read; the same
+    // record once the account is configured is the control.
     [Fact]
-    public void AnUnconfiguredAccountsRecordIsReadThroughDiscovery()
+    public void AnUnconfiguredAccountsRecordIsNotRead()
     {
         var home = NewHome();
         Directory.CreateDirectory(Path.Combine(home, ".claude", "sessions"));
         WriteRecord(home, ".claude-sundaysky", 32273, StatusRecord("waiting"));
 
         SessionPark.ClearCacheForTests();
-        Assert.Equal("waiting", SessionPark.RecordStatus(32273, Owner, home));
+        Assert.Null(SessionPark.RecordStatus(32273, Owner, home));
 
-        var other = NewHome();
-        WriteRecord(other, "claude-sundaysky", 32273, StatusRecord("waiting"));
-        SessionPark.ClearCacheForTests();
-        Assert.Null(SessionPark.RecordStatus(32273, Owner, other));
+        OrbweaverSettings.AddClaudeCodeProfileDir(".claude-sundaysky");
+        try
+        {
+            SessionPark.ClearCacheForTests();
+            Assert.Equal("waiting", SessionPark.RecordStatus(32273, Owner, home));
+        }
+        finally
+        {
+            OrbweaverSettings.RemoveClaudeCodeProfileDir(".claude-sundaysky");
+        }
     }
 
     [Fact]
