@@ -82,10 +82,20 @@ public class LoginScreenTests
     [Theory]
     [InlineData("login-interrupted-w100")]
     [InlineData("onboarding-picker-w100")]
-    [InlineData("onboarding-url-w100")]
-    [InlineData("onboarding-url-w40")]
     [InlineData("onboarding-badcode-error-w100")]
     public void Unknown_and_onboarding_screens_are_null(string name) => Assert.Null(Read(name));
+
+    // CB-533: the welcome-banner URL step is the screen CLI 2.1.335 shows for `/login`
+    // too (Captures/cb533), so it is read as the URL step, never as unknown.
+    [Theory]
+    [InlineData("onboarding-url-w100")]
+    [InlineData("onboarding-url-w40")]
+    public void Welcome_banner_url_step_reads_as_the_url_step(string name)
+    {
+        var s = Read(name)!;
+        Assert.Equal(LoginStep.Url, s.Step);
+        Assert.StartsWith("https://claude.ai/oauth/authorize?", s.Url);
+    }
 
     [Theory]
     [InlineData(null)]
