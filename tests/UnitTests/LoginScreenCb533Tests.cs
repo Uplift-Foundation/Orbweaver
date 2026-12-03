@@ -47,4 +47,49 @@ public class LoginScreenCb533Tests
         Assert.NotNull(p.Link);
         Assert.True(p.CodeEntry);
     }
+
+    [Fact]
+    public void Wrapped_url_is_rejoined_whole_at_sixty_columns()
+    {
+        var s = LoginScreen.Read(Capture("login-url-w60"))!;
+        Assert.Equal(79, s.Url!.Length);
+        Assert.Empty(s.Options);
+        Assert.Equal(new[] { LoginScreen.DeskSentence }, s.Preview);
+    }
+
+    [Fact]
+    public void Url_step_prompt_has_no_code_box_when_input_cannot_be_taken()
+    {
+        var p = LoginScreen.ToPrompt(LoginScreen.Read(Capture("login-url-w80"))!, canPress: false);
+        Assert.NotNull(p.Link);
+        Assert.False(p.CodeEntry);
+    }
+
+    // Negative control: the welcome banner and the method picker of a fresh config
+    // dir are not the URL step, so no link and no code box.
+    [Fact]
+    public void A_screen_without_the_url_step_gives_no_link_and_no_code_box()
+    {
+        var shown = string.Join("\n", Capture("login-url-w80").Split('\n').TakeWhile(l => !l.Contains("Browser didn't open")));
+        Assert.Null(LoginScreen.Read(shown));
+        Assert.Null(LoginScreen.UnreadablePrompt(shown));
+        Assert.Null(LoginScreen.Read("Welcome to Claude Code v2.1.335\n\n Select login method:\n 1. Claude account\n"));
+        Assert.Null(LoginScreen.Read(null));
+        Assert.Null(LoginScreen.UnreadablePrompt(null));
+    }
+
+    // The code prompt is up but the link is cut off (no blank row ends it): never a
+    // truncated link, and the panel says where to finish.
+    [Fact]
+    public void A_url_step_that_cannot_be_read_tells_the_user_to_finish_at_the_terminal()
+    {
+        var lines = Capture("login-url-w60").Split('\n').ToList();
+        lines.RemoveAt(lines.FindIndex(l => l.StartsWith("https://")) + 2);
+        var cut = string.Join("\n", lines);
+        Assert.Null(LoginScreen.Read(cut));
+        var p = LoginScreen.UnreadablePrompt(cut)!;
+        Assert.Null(p.Link);
+        Assert.False(p.CodeEntry);
+        Assert.Equal(new[] { LoginScreen.TerminalSentence }, p.Body);
+    }
 }

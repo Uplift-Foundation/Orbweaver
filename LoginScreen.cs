@@ -30,7 +30,11 @@ namespace Orbweaver
             var anchor = -1;
             for (var i = 0; i + 1 < lines.Length; i++)
                 if (ChatTranscript.IsHorizontalRule(lines[i].Trim()) && lines[i + 1].Trim() == "Login") anchor = i + 1;
-            if (anchor < 0) return null;
+
+            // CB-533: CLI 2.1.335 draws the URL step with no "Login" heading and no rule
+            // above it, under the welcome banner. The step is then read by its own rows
+            // alone, and only as a URL step: every other screen still needs the anchor.
+            if (anchor < 0) return ReadUrl(lines);
             for (var i = anchor + 1; i < lines.Length; i++)
                 if (ChatTranscript.IsHorizontalRule(lines[i].Trim())) return null;
 
@@ -82,7 +86,8 @@ namespace Orbweaver
         private static LoginScreen? ReadUrl(string[] body)
         {
             var paste = Array.FindIndex(body, l => l.Contains("Paste code here if prompted", StringComparison.Ordinal));
-            if (paste < 0 || !body.Any(l => l.Contains("Esc to cancel", StringComparison.Ordinal))) return null;
+            if (paste < 0 || !body.Any(l => l.Contains("Esc to cancel", StringComparison.Ordinal)
+                    || l.Contains("Esc to go back", StringComparison.Ordinal))) return null;
 
             var start = Array.FindIndex(body, 0, paste, l => l.StartsWith("https://", StringComparison.Ordinal));
             if (start < 0) return null;
@@ -138,6 +143,16 @@ namespace Orbweaver
             var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
             return new LoginScreen(step, title, preview, options, url, empty, tail, hash);
         }
+
+        // CB-533: a screen that is plainly the sign-in URL step (its code prompt is
+        // on show) but that Read could not take apart. The panel says where to finish
+        // instead of showing nothing or a link it cannot vouch for.
+        internal const string TerminalSentence = "Finish signing in at the terminal.";
+
+        internal static ChatPrompt? UnreadablePrompt(string? screen) =>
+            screen is not null && screen.Contains("Paste code here if prompted", StringComparison.Ordinal)
+                ? new ChatPrompt("Sign in", Array.Empty<ChatPromptOption>(), Body: new[] { TerminalSentence })
+                : null;
 
         // The panel's view. The URL goes only into Link; a route that cannot be
         // pressed silently gets the link and no field and no options.
