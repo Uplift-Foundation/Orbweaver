@@ -31,7 +31,13 @@ public class LoginScreenCb533Tests
     [Fact]
     public void Url_is_the_same_at_both_widths()
     {
-        Assert.Equal(LoginScreen.Read(Capture("login-url-w80"))?.Url, LoginScreen.Read(Capture("login-url-w60"))?.Url);
+        // Two real sessions, so two tokens: the scrub kept the length, the prefix and the wrap point.
+        var wide = LoginScreen.Read(Capture("login-url-w80"))?.Url;
+        var narrow = LoginScreen.Read(Capture("login-url-w60"))?.Url;
+        Assert.NotNull(wide);
+        Assert.NotNull(narrow);
+        Assert.Equal(wide!.Length, narrow!.Length);
+        Assert.StartsWith("https://claude.ai/oauth/authorize?z-", narrow);
     }
 
     [Fact]
