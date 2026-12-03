@@ -18,8 +18,11 @@ namespace Orbweaver.Tests
             check("login: the url step at 60 columns rejoins to the url at 100",
                 Read("login-url-w60")?.Url is { Length: 79 } u && u == Read("login-url-w100")?.Url);
             check("login: the error screen has one Try again button", Read("login-badcode-error-w100") is { Step: LoginStep.Error, Options.Count: 1 });
-            check("login: Esc's screen and the onboarding screens are not login screens",
-                new[] { "login-interrupted-w100", "onboarding-picker-w100", "onboarding-url-w100" }.All(n => Read(n) is null));
+            check("login: Esc's screen and the onboarding picker are not login screens",
+                new[] { "login-interrupted-w100", "onboarding-picker-w100" }.All(n => Read(n) is null));
+            // CB-533: the welcome-banner URL step is the real /login URL step of CLI 2.1.335.
+            check("login: the welcome-banner url step reads as the url step",
+                Read("onboarding-url-w100") is { Step: LoginStep.Url });
 
             // The fixture file is written with spaces after its colons; Claude Code's own
             // rows are compact, and IsInteresting is a substring test on the compact form.
