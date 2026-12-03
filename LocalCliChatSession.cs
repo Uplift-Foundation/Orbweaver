@@ -1867,6 +1867,13 @@ namespace Orbweaver
                 _shownLoginHash = null;
                 _closedLoginHash = null;
 
+                if (!isForm && LoginScreen.UnreadablePrompt(overlayScreen) is { } unreadable)
+                {
+                    _overlayHash = null;
+                    if (!SameOverlay(Prompt, unreadable)) SetPrompt(unreadable);
+                    return;
+                }
+
                 if (!isForm && OverlayScreen.Read(overlayScreen) is { } overlay)
                 {
                     // The same screen reads as an overlay twice over (Read here, Of
