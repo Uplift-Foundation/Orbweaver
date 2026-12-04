@@ -15,7 +15,7 @@ public class MuseOutsideTurnsTests
         return JsonDocument.Parse(File.ReadAllText(path)).RootElement.Clone();
     }
 
-    [Fact]
+    [Fact(Skip = "CB-528: waits for a real chat.history capture of a turn typed outside Orbweaver; none exists yet")]
     public void A_user_turn_typed_in_muse_appears_in_the_parsed_history_as_a_user_turn()
     {
         var messages = MuseHistory.Parse(Capture(), out _);
