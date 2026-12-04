@@ -41,6 +41,109 @@ public class MuseChatSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task A_user_turn_typed_in_muse_after_the_panel_opened_is_added_without_a_send()
+    {
+        var events = new List<string> { Ev("message.user", 1, "u1", "hey"), Ev("message.assistant", 2, "a1", "yo") };
+        var gw = new ScriptedMuseGateway(r => Ok(History(false, events.ToArray())));
+        var s = Session(gw);
+        await s.LoadInitialAsync(CancellationToken.None);
+        var added = new List<ChatTurn>();
+        s.TurnAdded += added.Add;
+
+        await s.PollOnceAsync(CancellationToken.None);   // nothing new: no turn
+        Assert.Empty(added);
+
+        events.Add(Ev("message.user", 3, "u2", "Find NAS deals"));
+        await s.PollOnceAsync(CancellationToken.None);
+        await s.PollOnceAsync(CancellationToken.None);   // read again: not added twice
+        var t = Assert.Single(added);
+        Assert.Equal(ChatRole.User, t.Role);
+        Assert.Equal("Find NAS deals", t.Text);
+        Assert.Equal(3, s.History.Count);
+    }
+
+    [Fact]
+    public async Task An_orbweaver_send_is_not_added_again_by_the_panel_poll()
+    {
+        var events = new List<string> { Ev("message.user", 1, "u1", "hey") };
+        var gw = new ScriptedMuseGateway(r => Ok(History(false, events.ToArray())));
+        var s = Session(gw);
+        await s.LoadInitialAsync(CancellationToken.None);
+        events.Add(Ev("message.user", 2, "sent1", "mine"));
+        var shown = (HashSet<string>)typeof(MuseChatSession).GetField("_shown", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(s)!;
+        shown.Add("sent1");   // what SendAsync does with the id the send returned
+        var added = 0;
+        s.TurnAdded += _ => added++;
+        await s.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(0, added);
+    }
+
+    [Fact]
+    public async Task A_poll_while_a_send_is_pending_does_not_show_the_sent_turn_twice()
+    {
+        var events = new List<string> { Ev("message.user", 1, "u1", "hey") };
+        var hold = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gw = new ScriptedMuseGateway(r => Ok(History(false, events.ToArray())), (r, ct) => Held(hold, ct));
+        var s = Session(gw);
+        await s.LoadInitialAsync(CancellationToken.None);
+        var added = new List<ChatTurn>();
+        s.TurnAdded += added.Add;
+
+        var send = s.SendAsync("mine");               // RunAsync is open: the stream has not confirmed yet
+        Assert.False(send.IsCompleted);
+        events.Add(Ev("message.user", 2, "sent1", "mine"));   // history already holds the sent message
+        await s.PollOnceAsync(CancellationToken.None);
+        Assert.Empty(added);                          // the poll stood aside
+
+        hold.SetResult(JsonDocument.Parse("{\"message_id\":\"sent1\"}").RootElement.Clone());
+        Assert.Equal(ChatSendOutcome.Sent, await send);
+        await s.Waiting!;
+        await s.PollOnceAsync(CancellationToken.None);
+        Assert.Single(added.Where(t => t.Role == ChatRole.User && t.Text == "mine"));
+        Assert.Single(s.History.Where(t => t.Text == "mine"));
+    }
+
+    private static async IAsyncEnumerable<JsonElement> Held(TaskCompletionSource<JsonElement> hold,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        yield return await hold.Task.WaitAsync(ct);
+    }
+
+    [Fact]
+    public async Task Closing_the_panel_stops_the_poll_loop_and_a_cancelled_poll_throws()
+    {
+        var gw = new ScriptedMuseGateway(r => Ok(History(false, Ev("message.user", 1, "u1", "hey"))));
+        var s = Session(gw);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => s.PollOnceAsync(cts.Token));
+
+        s.PanelOpened();
+        for (var i = 0; i < 200 && s.State != RemoteChatState.Connected; i++) await Task.Delay(10);
+        s.PanelClosed();
+        await Task.Delay(50);
+        var reads = gw.Count("/chat/history");
+        await Task.Delay(TimeSpan.FromSeconds(3));    // longer than PollEvery: a live loop would read again
+        Assert.Equal(reads, gw.Count("/chat/history"));
+    }
+
+    [Fact]
+    public async Task Panel_open_polls_until_closed()
+    {
+        var events = new List<string> { Ev("message.user", 1, "u1", "hey") };
+        var gw = new ScriptedMuseGateway(r => Ok(History(false, events.ToArray())));
+        var s = Session(gw);
+        var got = new TaskCompletionSource();
+        s.TurnAdded += _ => got.TrySetResult();
+        s.PanelOpened();
+        for (var i = 0; i < 200 && s.State != RemoteChatState.Connected; i++) await Task.Delay(10);
+        events.Add(Ev("message.user", 2, "u2", "typed in muse"));
+        await got.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        s.PanelClosed();
+        Assert.Equal("typed in muse", s.History[^1].Text);
+    }
+
+    [Fact]
     public async Task Panel_opened_loads_in_the_background()
     {
         var s = Session(Chat(_ => Failed()));
