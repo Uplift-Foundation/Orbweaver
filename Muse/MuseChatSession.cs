@@ -115,14 +115,13 @@ namespace Orbweaver
 
         private async Task WatchAsync(CancellationToken ct)
         {
-            await Task.Yield();   // never run the loop inline in the panel's call, whatever the delay is
             await LoadInitialAsync(ct);
             try
             {
                 while (!ct.IsCancellationRequested)
                 {
-                    await _delay(PollEvery, ct);
-                    await Task.Yield();
+                    // The real clock, not _delay: a delay that returns at once (the tests') would spin this loop.
+                    await Task.Delay(PollEvery, ct);
                     await PollOnceAsync(ct);
                 }
             }

@@ -89,7 +89,7 @@ public class MuseChatSessionTests : IDisposable
         s.PanelOpened();
         for (var i = 0; i < 200 && s.State != RemoteChatState.Connected; i++) await Task.Delay(10);
         events.Add(Ev("message.user", 2, "u2", "typed in muse"));
-        await got.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await got.Task.WaitAsync(TimeSpan.FromSeconds(15));
         s.PanelClosed();
         Assert.Equal("typed in muse", s.History[^1].Text);
     }
