@@ -5,13 +5,13 @@
 
   ⎿  SessionStart:startup says: 👋 here. Most recently touched: t0.
 
-⏺ Auto now compacts near 400k tokens · /autocompact 1m to opt out
-
 ❯ Use the AskUserQuestion tool exactly once, with four questions in the single call: (1) Backend: which backend? options Claude, Codex,
   Local. (2) NSFW: allow NSFW? options Yes, No. (3) GIF: include a GIF? options Yes, No. (4) Voice: which voice? options Warm, Neutral,
   Bright. Do nothing else; wait for my answers.
 
-⏺ I'm Claude Code, here to help with whatever you're working on in this directory.
+⏺ I'm Claude Code, your coding assistant in this working folder. The only recent activity I can see is a file called t0, and I don't know
+  what it's for.
+
 
 
 

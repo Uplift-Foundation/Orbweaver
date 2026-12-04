@@ -1,3 +1,2 @@
 			<key>CGSSessionScreenIsLocked</key>
 			<true/>
- displaysleep         0

@@ -62,7 +62,7 @@ public class HeadlessAskFormCaptureTests
         var st = Captured();
         Assert.Equal("waiting", st.State);
         Assert.True(st.IsLocalCli);
-        Assert.Equal("%2", st.TmuxPane);
+        Assert.Equal("%3", st.TmuxPane);
         Assert.EndsWith("/orbweaver", st.TmuxSocket);
         Assert.NotEmpty(st.TranscriptPath);
         Assert.Contains("CGSSessionScreenIsLocked", Read("lock.txt"));
