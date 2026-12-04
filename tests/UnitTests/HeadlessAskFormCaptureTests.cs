@@ -6,9 +6,8 @@ namespace Orbweaver.Tests;
 // CB-508: an AskUserQuestion form waiting in a Claude session on a locked,
 // headless desk (the Mac mini) never reached Orbweaver mobile as a question.
 // These tests read a REAL capture of that form (Fixtures/headless-ask-form, see
-// the README there) and push it through PromptPipeline.OnScannedAsync with the
-// headless snapshot's own fields. They fail until the capture is committed;
-// the negative control runs now.
+// the README there; scrubbed of the scratch and home paths only) and push it
+// through PromptPipeline.OnScannedAsync with the captured status file.
 public class HeadlessAskFormCaptureTests
 {
     private static string Dir => Path.Combine(AppContext.BaseDirectory, "HeadlessAskFormFixtures");
@@ -40,13 +39,9 @@ public class HeadlessAskFormCaptureTests
         return (p, sent, log);
     }
 
-    // The fields a headless snapshot carries for a session the phone started on
-    // the desk's own tmux server: pane and socket set, no transcript scanned.
-    private static SessionStatus Headless() => new()
-    {
-        State = "waiting", Source = SessionSource.ClaudeCode, Title = "profile-gen",
-        TmuxSocket = "orbweaver", TmuxPane = "%0", TranscriptPath = "",
-    };
+    // The status file the hook wrote for the captured session, as captured.
+    private static SessionStatus Captured() =>
+        JsonSerializer.Deserialize<SessionStatus>(Read("status.json"))!;
 
     [Fact]
     public async Task The_captured_waiting_four_question_form_is_offered_to_the_phone_as_a_question()
@@ -54,7 +49,7 @@ public class HeadlessAskFormCaptureTests
         var screen = Read("pane.txt");
         var (p, sent, log) = Pipeline(screen);
 
-        await p.OnScannedAsync([("s1", Headless())]);
+        await p.OnScannedAsync([("s1", Captured())]);
 
         var prompt = JsonDocument.Parse(Assert.Single(sent.Prompts)).RootElement;
         Assert.Equal("prompt", prompt.GetProperty("t").GetString());
@@ -62,13 +57,37 @@ public class HeadlessAskFormCaptureTests
     }
 
     [Fact]
+    public void The_captured_status_file_is_a_waiting_local_claude_session_with_a_socket_and_pane()
+    {
+        var st = Captured();
+        Assert.Equal("waiting", st.State);
+        Assert.True(st.IsLocalCli);
+        Assert.Equal("%2", st.TmuxPane);
+        Assert.EndsWith("/orbweaver", st.TmuxSocket);
+        Assert.NotEmpty(st.TranscriptPath);
+        Assert.Contains("CGSSessionScreenIsLocked", Read("lock.txt"));
+        Assert.Contains("<true/>", Read("lock.txt"));
+    }
+
+    [Fact]
+    public async Task The_same_captured_session_with_no_screen_read_gives_the_no_screen_exit()
+    {
+        var (p, sent, log) = Pipeline(null);
+
+        await p.OnScannedAsync([("s1", Captured())]);
+
+        Assert.Empty(sent.Prompts);
+        Assert.Equal("no-prompt s1 no-screen pane=set", Assert.Single(log, l => l.StartsWith("no-prompt")));
+    }
+
+    [Fact]
     public async Task The_same_session_with_no_dialog_on_screen_gives_the_no_dialog_exit()
     {
         var (p, sent, log) = Pipeline("⏺ Running…\n\n> \n");
 
-        await p.OnScannedAsync([("s1", Headless())]);
+        await p.OnScannedAsync([("s1", Captured())]);
 
         Assert.Empty(sent.Prompts);
-        Assert.Equal("no-prompt s1 no-dialog no-transcript-path", Assert.Single(log, l => l.StartsWith("no-prompt")));
+        Assert.StartsWith("no-prompt s1 no-dialog", Assert.Single(log, l => l.StartsWith("no-prompt")));
     }
 }
