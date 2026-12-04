@@ -132,13 +132,15 @@ namespace Orbweaver
         // so this stands aside while one runs; message ids already shown are never added again.
         internal async Task PollOnceAsync(CancellationToken ct)
         {
-            if (Waiting is { IsCompleted: false } || _gateway() is not { } gw) return;
+            if (Volatile.Read(ref _sending) > 0 || Waiting is { IsCompleted: false } || _gateway() is not { } gw) return;
             try
             {
                 await _loadGate.WaitAsync(ct);
                 try
                 {
                     var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, 20), ct)).Result();
+                    // A send may have started while the read was out: its message is in this result.
+                    if (Volatile.Read(ref _sending) > 0) return;
                     var fresh = MuseHistory.Parse(result, out _).Where(m => m.Seq > _newest).ToList();
                     if (fresh.Count == 0) return;
                     _newest = fresh.Max(m => m.Seq);
@@ -273,7 +275,18 @@ namespace Orbweaver
         // The task waiting for the reply, for the tests to await.
         internal Task? Waiting { get; private set; }
 
+        // Non-zero from before a send's write starts until its own id is in _shown: the poll stands aside for that
+        // whole time, or it would read the just-sent message back and show it a second time.
+        private int _sending;
+
         public async Task<ChatSendOutcome> SendAsync(string text)
+        {
+            Interlocked.Increment(ref _sending);
+            try { return await SendCoreAsync(text); }
+            finally { Interlocked.Decrement(ref _sending); }
+        }
+
+        private async Task<ChatSendOutcome> SendCoreAsync(string text)
         {
             // The rule itself is MuseSend's, shared with the relay and the peer link; this adds what the panel
             // does with the outcome.
