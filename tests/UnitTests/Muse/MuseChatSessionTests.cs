@@ -41,6 +41,60 @@ public class MuseChatSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task A_user_turn_typed_in_muse_after_the_panel_opened_is_added_without_a_send()
+    {
+        var events = new List<string> { Ev("message.user", 1, "u1", "hey"), Ev("message.assistant", 2, "a1", "yo") };
+        var gw = new ScriptedMuseGateway(r => Ok(History(false, events.ToArray())));
+        var s = Session(gw);
+        await s.LoadInitialAsync(CancellationToken.None);
+        var added = new List<ChatTurn>();
+        s.TurnAdded += added.Add;
+
+        await s.PollOnceAsync(CancellationToken.None);   // nothing new: no turn
+        Assert.Empty(added);
+
+        events.Add(Ev("message.user", 3, "u2", "Find NAS deals"));
+        await s.PollOnceAsync(CancellationToken.None);
+        await s.PollOnceAsync(CancellationToken.None);   // read again: not added twice
+        var t = Assert.Single(added);
+        Assert.Equal(ChatRole.User, t.Role);
+        Assert.Equal("Find NAS deals", t.Text);
+        Assert.Equal(3, s.History.Count);
+    }
+
+    [Fact]
+    public async Task An_orbweaver_send_is_not_added_again_by_the_panel_poll()
+    {
+        var events = new List<string> { Ev("message.user", 1, "u1", "hey") };
+        var gw = new ScriptedMuseGateway(r => Ok(History(false, events.ToArray())));
+        var s = Session(gw);
+        await s.LoadInitialAsync(CancellationToken.None);
+        events.Add(Ev("message.user", 2, "sent1", "mine"));
+        var shown = (HashSet<string>)typeof(MuseChatSession).GetField("_shown", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(s)!;
+        shown.Add("sent1");   // what SendAsync does with the id the send returned
+        var added = 0;
+        s.TurnAdded += _ => added++;
+        await s.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(0, added);
+    }
+
+    [Fact]
+    public async Task Panel_open_polls_until_closed()
+    {
+        var events = new List<string> { Ev("message.user", 1, "u1", "hey") };
+        var gw = new ScriptedMuseGateway(r => Ok(History(false, events.ToArray())));
+        var s = Session(gw);
+        var got = new TaskCompletionSource();
+        s.TurnAdded += _ => got.TrySetResult();
+        s.PanelOpened();
+        for (var i = 0; i < 200 && s.State != RemoteChatState.Connected; i++) await Task.Delay(10);
+        events.Add(Ev("message.user", 2, "u2", "typed in muse"));
+        await got.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        s.PanelClosed();
+        Assert.Equal("typed in muse", s.History[^1].Text);
+    }
+
+    [Fact]
     public async Task Panel_opened_loads_in_the_background()
     {
         var s = Session(Chat(_ => Failed()));

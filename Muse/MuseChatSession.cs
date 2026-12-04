@@ -100,8 +100,58 @@ namespace Orbweaver
             _post(() => ReadOnlyChanged?.Invoke());
         }
 
-        public void PanelOpened() => _ = LoadInitialAsync(CancellationToken.None);
-        public void PanelClosed() { }
+        private CancellationTokenSource? _panel;
+
+        // The panel open also watches for turns typed elsewhere (CB-528): after the first load it reads the
+        // newest events every PollEvery, until the panel closes.
+        public void PanelOpened()
+        {
+            _panel?.Cancel();
+            var cts = _panel = new CancellationTokenSource();
+            _ = WatchAsync(cts.Token);
+        }
+
+        public void PanelClosed() { _panel?.Cancel(); _panel = null; }
+
+        private async Task WatchAsync(CancellationToken ct)
+        {
+            await LoadInitialAsync(ct);
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    await _delay(PollEvery, ct);
+                    await PollOnceAsync(ct);
+                }
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        // One read for events newer than any seen, added as turns. A send's own wait does the same reading,
+        // so this stands aside while one runs; message ids already shown are never added again.
+        internal async Task PollOnceAsync(CancellationToken ct)
+        {
+            if (Waiting is { IsCompleted: false } || _gateway() is not { } gw) return;
+            try
+            {
+                await _loadGate.WaitAsync(ct);
+                try
+                {
+                    var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, 20), ct)).Result();
+                    var fresh = MuseHistory.Parse(result, out _).Where(m => m.Seq > _newest).ToList();
+                    if (fresh.Count == 0) return;
+                    _newest = fresh.Max(m => m.Seq);
+                    foreach (var m in fresh)
+                    {
+                        if (m.MessageId.Length > 0 && !_shown.Add(m.MessageId)) continue;
+                        if (MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct)) is { } t) Add(t);
+                    }
+                }
+                finally { _loadGate.Release(); }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception) { }   // a failed poll is tried again at the next tick
+        }
 
         private void SetState(RemoteChatState s)
         {
