@@ -79,6 +79,55 @@ public class MuseChatSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task A_poll_while_a_send_is_pending_does_not_show_the_sent_turn_twice()
+    {
+        var events = new List<string> { Ev("message.user", 1, "u1", "hey") };
+        var hold = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gw = new ScriptedMuseGateway(r => Ok(History(false, events.ToArray())), (r, ct) => Held(hold, ct));
+        var s = Session(gw);
+        await s.LoadInitialAsync(CancellationToken.None);
+        var added = new List<ChatTurn>();
+        s.TurnAdded += added.Add;
+
+        var send = s.SendAsync("mine");               // RunAsync is open: the stream has not confirmed yet
+        Assert.False(send.IsCompleted);
+        events.Add(Ev("message.user", 2, "sent1", "mine"));   // history already holds the sent message
+        await s.PollOnceAsync(CancellationToken.None);
+        Assert.Empty(added);                          // the poll stood aside
+
+        hold.SetResult(JsonDocument.Parse("{\"message_id\":\"sent1\"}").RootElement.Clone());
+        Assert.Equal(ChatSendOutcome.Sent, await send);
+        await s.Waiting!;
+        await s.PollOnceAsync(CancellationToken.None);
+        Assert.Single(added.Where(t => t.Role == ChatRole.User && t.Text == "mine"));
+        Assert.Single(s.History.Where(t => t.Text == "mine"));
+    }
+
+    private static async IAsyncEnumerable<JsonElement> Held(TaskCompletionSource<JsonElement> hold,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        yield return await hold.Task.WaitAsync(ct);
+    }
+
+    [Fact]
+    public async Task Closing_the_panel_stops_the_poll_loop_and_a_cancelled_poll_throws()
+    {
+        var gw = new ScriptedMuseGateway(r => Ok(History(false, Ev("message.user", 1, "u1", "hey"))));
+        var s = Session(gw);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => s.PollOnceAsync(cts.Token));
+
+        s.PanelOpened();
+        for (var i = 0; i < 200 && s.State != RemoteChatState.Connected; i++) await Task.Delay(10);
+        s.PanelClosed();
+        await Task.Delay(50);
+        var reads = gw.Count("/chat/history");
+        await Task.Delay(TimeSpan.FromSeconds(3));    // longer than PollEvery: a live loop would read again
+        Assert.Equal(reads, gw.Count("/chat/history"));
+    }
+
+    [Fact]
     public async Task Panel_open_polls_until_closed()
     {
         var events = new List<string> { Ev("message.user", 1, "u1", "hey") };
