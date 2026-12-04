@@ -11,7 +11,9 @@ namespace Orbweaver.Tests;
 /// `not-waiting` / gets `no-prompt`.
 ///
 /// The files are a real capture taken on the Mac mini in a detached tmux session 60 columns wide
-/// (Captures/cb373/pending-w60), committed unedited: hook-events.jsonl (the hook payloads logged
+/// (Captures/cb373/pending-w60), committed as captured except for scrubbing: the home path in
+/// status.json's transcript_path and the bridgeSessionId in the session record were replaced, and
+/// nothing else was edited. hook-events.jsonl (the hook payloads logged
 /// while the dialog was pending), status.json (the Orbweaver status file), session-record.json
 /// (~/.claude/sessions/pid.json) and pane.txt (tmux capture-pane -p). Until the capture is
 /// committed these tests fail on the missing files, by design.
@@ -49,10 +51,16 @@ public class AskFormPendingCaptureTests
         Assert.Contains("AskUserQuestion", log);
     }
 
-    [Fact]
-    public void The_status_and_record_of_the_pending_session_make_the_roster_say_waiting()
+    // The captured status.json already says `waiting`, so the promotion is shown from the states the
+    // roster would hold without it: the hook's `generating` or `idle`, plus the captured record.
+    [Theory]
+    [InlineData("generating")]
+    [InlineData("idle")]
+    public void The_record_of_the_pending_session_makes_the_roster_say_waiting(string hookState)
     {
         var status = CapturedStatus();
+        status.State = hookState;
+        Assert.Equal("waiting", CapturedRecordStatus());
 
         SessionManager.ApplyRecordWaiting(status, "captured", (_, _) => CapturedRecordStatus());
 
