@@ -893,12 +893,12 @@ public class MuseChatSessionTests : IDisposable
         await s.PollOnceAsync(CancellationToken.None);
 
         Assert.Equal(1, replaced);
-        Assert.Equal(MuseChatSession.ScreenfulRows, s.History.Count);
+        Assert.Equal(MuseChatSession.PageSize, s.History.Count);   // the newest page, as a first load reads it
         Assert.Equal("g" + (MuseRemoteThread.GapReadLimit + 49), s.History[^1].Text);
         Assert.DoesNotContain(s.History, t => t.Text == "hey");
         Assert.Equal(s.History.Count, s.History.Select(t => t.Text).Distinct().Count());
         await s.PollOnceAsync(CancellationToken.None);   // and the next tick finds nothing new
-        Assert.Equal(MuseChatSession.ScreenfulRows, s.History.Count);
+        Assert.Equal(MuseChatSession.PageSize, s.History.Count);   // the newest page, as a first load reads it
     }
 
     [Fact]
