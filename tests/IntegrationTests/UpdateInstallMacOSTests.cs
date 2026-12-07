@@ -646,7 +646,7 @@ public sealed class UpdateInstallMacOSTests : IDisposable
         Assert.True(await UpdateInstallMacOS.FinishAsync(h, d));
         // CB-413: the relaunch strips every per-session agent variable, not
         // only CLAUDE_CONFIG_DIR; the set is AgentEnvironment's, read in-process.
-        Assert.Equal([.. AgentEnvironment.UnsetArgs(), "-u", "CLAUDE_CONFIG_DIR", "/usr/bin/open", "-a", h.Installed], mac.Calls.Single(c => c.File == "/usr/bin/env").Args);
+        Assert.Equal([.. AgentEnvironment.UnsetArgs(), "-u", "CLAUDE_CONFIG_DIR", "/usr/bin/open", "-n", "-a", h.Installed], mac.Calls.Single(c => c.File == "/usr/bin/env").Args);
     }
 
     [Fact]
@@ -722,7 +722,8 @@ public sealed class UpdateInstallMacOSTests : IDisposable
 
         Assert.Equal("OLD", File.ReadAllText(Path.Combine(h.Installed, "Contents", "MacOS", ExeName)));
         Assert.Contains("script vanished", File.ReadAllText(Path.Combine(h.MarkerDir, "failed")));
-        Assert.Contains(mac.Calls, c => c.File == "/usr/bin/env");
+        // CB-537: the rollback relaunch needs -n too, for the same reason.
+        Assert.Contains(mac.Calls, c => c.File == "/usr/bin/env" && c.Args.TakeLast(4).SequenceEqual(new[] { "/usr/bin/open", "-n", "-a", h.Installed }));
         Assert.Equal(2, w.Swaps.Count);
     }
 

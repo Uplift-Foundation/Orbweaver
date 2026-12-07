@@ -178,8 +178,15 @@ namespace Orbweaver
         // CLAUDE_CONFIG_DIR is stripped for the relaunch for the same reason
         // the install script strips it: a launch from a shell inside a Claude
         // session must not hand the new Buddy that session's config root.
+        //
+        // `-n` is load-bearing (CB-537): the finisher is itself an instance of
+        // this bundle id, started from the staged bundle that the swap has just
+        // moved to this very path, so a plain `open -a` finds a running copy
+        // and only activates it instead of launching anything. If launchd
+        // starts a copy late, the duplicate exits on the CB-206 single-instance
+        // mutex, which is harmless; the finisher never takes that mutex.
         internal static MacCommand MacOpenInstalled(string app) =>
-            new("/usr/bin/env", [.. AgentEnvironment.UnsetArgs(), "-u", "CLAUDE_CONFIG_DIR", "/usr/bin/open", "-a", app]);
+            new("/usr/bin/env", [.. AgentEnvironment.UnsetArgs(), "-u", "CLAUDE_CONFIG_DIR", "/usr/bin/open", "-n", "-a", app]);
 
         internal static MacCommand MacKeepAliveRepair(string installedApp) =>
             new(JoinPosix(installedApp, "Contents", "Resources", "install-hooks.sh"), ["--keepalive-only"]);
