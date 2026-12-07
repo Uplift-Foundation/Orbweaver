@@ -7,7 +7,12 @@ namespace Orbweaver.Tests;
 // pane side, but the session transcript they used was a single row. Here the host holds the
 // real 60-column pane and the real, whole session transcript JSONL of a single-select
 // AskUserQuestion left pending on the Mac mini (Captures/cb373/real-w60, made by the machines
-// runner, committed unedited), and the real peer asks for the prompt over the protocol.
+// runner), and the real peer asks for the prompt over the protocol.
+// Scrub: the pane is byte-identical to the capture. The two transcripts had one mechanical sed
+// pass and no other edit: the home path (the user's account folder under /Users) became
+// /Users/user, the account name became user, the user's first name became User, and the two
+// personal e-mail addresses in the loaded memory text became user@example.invalid. Every row
+// is still valid JSON (36 and 51 rows).
 // Observation: the peer gets the question and its options back with call=found, not no-prompt.
 public partial class MirrorRoundTripTests
 {
