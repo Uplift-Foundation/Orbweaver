@@ -13,7 +13,7 @@ namespace Orbweaver.Tests;
 // /Users/user, the account name became user, the user's first name became User, and the two
 // personal e-mail addresses in the loaded memory text became user@example.invalid. Every row
 // is still valid JSON (36 and 51 rows).
-// Observation: the peer gets the question and its options back with call=found, not no-prompt.
+// Observation: the peer gets the question and its options back with call=yes, not no-prompt.
 public partial class MirrorRoundTripTests
 {
     private const string RealDir = "real-w60";
@@ -49,7 +49,7 @@ public partial class MirrorRoundTripTests
             Assert.Contains(asked.Options[i], prompt.Options[i].Label);
         Assert.Contains("Type something", prompt.Options[3].Label);
         Assert.Contains("Chat about this", prompt.Options[4].Label);
-        Assert.Contains(log, l => l.Contains("-> ok") && l.EndsWith("call=found"));
+        Assert.Contains(log, l => l.Contains("-> ok") && l.EndsWith("call=yes"));
     }
 
     // Negative control (a): the same pane, but the transcript is the session once the dialog was
