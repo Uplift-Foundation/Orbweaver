@@ -241,6 +241,9 @@ namespace Orbweaver
             public bool ChatImageWindow(string phoneId, string hash, string plaintext) =>
                 client.Dispatch(() => client._link.SendChatImageWindow(phoneId, hash, plaintext));
 
+            public bool FileWindow(string phoneId, string reference, string plaintext) =>
+                client.Dispatch(() => client._link.SendFileWindow(phoneId, reference, plaintext));
+
             public void Run(string phoneId, string sessionId, string plaintext) =>
                 client.Dispatch(() => client._link.SendRun(phoneId, sessionId, plaintext));
         }

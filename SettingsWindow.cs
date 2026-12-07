@@ -2974,6 +2974,13 @@ namespace Orbweaver
         // The current roots (the user's own list, else the automatic one), the home switch, and an
         // Add that says why when it refuses. There is no switch that turns browsing off: a phone
         // can always ask, within what these rows say it may see.
+        // CB-363 (frames-v24): these folders, plus the session's own, are also what a phone may open a chat's file
+        // link from. The sentence used to say "never file contents", which stopped being true.
+        internal const string PhoneFoldersHelp =
+            "A paired phone's New session screen can look inside these folders to pick a project, and a file a chat "
+            + "links to inside one of them, or inside that session's own folder, opens on the phone. Programs and "
+            + "scripts never do, and system folders are never shown.";
+
         internal Control[] PhoneFolderRows()
         {
             var fs = BrowseFs();
@@ -2988,8 +2995,7 @@ namespace Orbweaver
             var rows = new List<Control>
             {
                 Row("Folders the phone can browse", add,
-                    "A paired phone's New session screen can look inside these folders to pick a project. It sees "
-                    + "folder names only, never file contents, and system folders are never shown.")
+                    PhoneFoldersHelp)
             };
             rows.Add(NoteRow(new TextBlock
             {

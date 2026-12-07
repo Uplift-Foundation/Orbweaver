@@ -36,15 +36,16 @@ public class RelayV4RuleTests
             RelayReplies.Err("r", RelayReplies.NoTerminal, null, "tmux is not installed"));
         Assert.Equal("""{"t":"err","ref":"r","code":"not_at_prompt","session_id":"s"}""",
             RelayReplies.Err("r", RelayReplies.NotAtPrompt, "s"));
-        // frames-v19 (CB-505) adds two ok codes, interrupted and refreshing.
-        Assert.Equal(8, RelayReplies.OkCodes.Length);
+        // frames-v19 (CB-505) adds two ok codes, interrupted and refreshing; frames-v24 (CB-363) adds file_same.
+        Assert.Equal(9, RelayReplies.OkCodes.Length);
         Assert.Contains(InterruptFrames.Ok, RelayReplies.OkCodes);
         Assert.Contains(RefreshFrames.Ok, RelayReplies.OkCodes);
         // 18 from v4, plus v5's unknown_image (CB-321), the launch account's unknown_account and
         // frames-v11's four folder-picker codes (CB-339), frames-v13's three set_run codes (CB-404), frames-v17's
         // two resume codes and frames-v18's send_failed (CB-447), which carries why, and frames-v19's
-        // not_generating (CB-505), which does too, and frames-v21's send_unconfirmed (CB-521), which carries why.
-        Assert.Equal(32, RelayReplies.ErrCodes.Length);
+        // not_generating (CB-505), which does too, and frames-v21's send_unconfirmed (CB-521), which carries why,
+        // and frames-v24's five file codes (CB-363), of which only not_openable carries why.
+        Assert.Equal(37, RelayReplies.ErrCodes.Length);
         Assert.Equal("""{"t":"err","ref":"r","code":"not_generating","session_id":"s","why":"It isn't running a turn."}""",
             RelayReplies.Err("r", InterruptFrames.NotGenerating, "s", InterruptFrames.IdleWhy));
         Assert.Equal("""{"t":"err","ref":"r","code":"send_failed","session_id":"s","why":"Can't reach Paperclip."}""",

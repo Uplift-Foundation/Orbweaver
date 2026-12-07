@@ -59,6 +59,12 @@ using static Orbweaver.RelayCrypto;
 //                                            with the milliseconds since the request.
 //   launch-answer yes|no [launch=ID]         CB-516: answer a launch_question (frames-v23) the desktop sent for the
 //                                            latest launch, or for the launch id given
+//   file <session_id> <path> [out] [--from N --stamp S]
+//                                            CB-363: fetch a file a chat linked to (frames-v24 file_request), batch
+//                                            after batch, holding every window to the phone's own acceptance rules
+//                                            (PhoneFileTransfer). Prints bytes, SHA-256, windows, batches and elapsed
+//                                            ms, or the err code and why, or file_same; writes the bytes to out when
+//                                            given. --from/--stamp start mid-file, for the `changed` control
 //   unlink                                   unlink from the phone side and exit
 //   quit                                     exit without unlinking
 //
@@ -150,6 +156,9 @@ internal static class AnswerPhone
         }
         var roster = new Dictionary<string, JsonElement>(StringComparer.Ordinal);   // session_id -> latest row
         var listDirSentAt = new System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset>();   // request id -> when it went
+        // CB-363: while a `file` command runs, its windows and its ok/err go here as well as to the screen.
+        var fileInbox = System.Threading.Channels.Channel.CreateUnbounded<JsonElement>();
+        var fetching = false;
 
         // Reader: print every frame; remember the last prompt.
         var done = new CancellationTokenSource();
@@ -179,6 +188,13 @@ internal static class AnswerPhone
                 }
                 // CB-521: rosters, deltas, personas and chat windows, summarised, so one run shows
                 // whether a Muse orb reached the phone and what its chat sends back.
+                if (cls == "chat" && msg.TryGetProperty("t", out var ft) && ft.GetString() == "file")
+                {
+                    // A window is up to 48 kB of base64: one line of its numbers, never its data.
+                    Console.WriteLine($"{Now()} chat file ref={msg.GetProperty("ref").GetString()} from_byte={msg.GetProperty("from_byte").GetInt64()} bytes_total={msg.GetProperty("bytes_total").GetInt64()} frame={plain.Length}");
+                    if (Volatile.Read(ref fetching)) fileInbox.Writer.TryWrite(msg);
+                    continue;
+                }
                 if (cls is "state" or "chat") { Summarise(cls, msg, plain, roster); continue; }
                 if (cls != "action") continue;
                 var push = f.TryGetProperty("push", out var p) ? p.GetString() : "?";
@@ -190,6 +206,7 @@ internal static class AnswerPhone
                     var pt = PushSeal.Open(phKa, ee.GetString());
                     Console.WriteLine($"{Now()}   e ({ee.GetString()!.Length} chars) {(pt is null ? "DID NOT OPEN" : Encoding.UTF8.GetString(pt))}");
                 }
+                if (Volatile.Read(ref fetching)) fileInbox.Writer.TryWrite(msg);
                 if (msg.GetProperty("t").GetString() == "prompt")
                 {
                     lock (prompts) prompts.Add(msg);
@@ -294,6 +311,50 @@ internal static class AnswerPhone
                     var aText = $"{{\"t\":\"launch_answer\",\"launch\":{JsonSerializer.Serialize(which, Relaxed)},\"answer\":\"{words[1]}\"}}";
                     var aId = await SendSealed(aText);
                     Console.WriteLine($"{Now()} sent {aText} id={aId}");
+                    break;
+                }
+                case "file":
+                {
+                    if (words.Count < 3) { Console.WriteLine("file <session_id> <path> [out] [--from N --stamp S]"); break; }
+                    string? FileOpt(string key) => words.IndexOf(key) is var i and >= 0 && i + 1 < words.Count ? words[i + 1] : null;
+                    var outPath = words.Count > 3 && !words[3].StartsWith("--", StringComparison.Ordinal) ? words[3] : null;
+                    var transfer = new PhoneFileTransfer(words[1], words[2],
+                        FileOpt("--from") is { } fromText ? long.Parse(fromText, System.Globalization.CultureInfo.InvariantCulture) : 0, FileOpt("--stamp"));
+                    while (fileInbox.Reader.TryRead(out _)) { }
+                    Volatile.Write(ref fetching, true);
+                    var started = DateTimeOffset.UtcNow;
+                    var step = PhoneFileTransfer.Step.BatchDone;
+                    while (step == PhoneFileTransfer.Step.BatchDone)
+                    {
+                        var request = transfer.NextRequest();
+                        transfer.Sent(await SendSealed(request));
+                        Console.WriteLine($"{Now()} sent file_request batch {transfer.Batches} from_byte={transfer.Received}");
+                        do
+                        {
+                            // The phones' 30 s: no window or reply for the outstanding request.
+                            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                            try { step = transfer.Accept(await fileInbox.Reader.ReadAsync(wait.Token)); }
+                            catch (OperationCanceledException) { step = PhoneFileTransfer.Step.Failed; Console.WriteLine($"{Now()} FAIL  file: no reply in 30 s"); }
+                        } while (step == PhoneFileTransfer.Step.Continue);
+                    }
+                    Volatile.Write(ref fetching, false);
+                    var elapsed = DateTimeOffset.UtcNow - started;
+                    switch (step)
+                    {
+                        case PhoneFileTransfer.Step.Complete:
+                            if (outPath is not null) await File.WriteAllBytesAsync(outPath, transfer.Bytes);
+                            Console.WriteLine($"{Now()} file OK {transfer.Report(elapsed)}{(outPath is null ? "" : " written")}");
+                            break;
+                        case PhoneFileTransfer.Step.Same:
+                            Console.WriteLine($"{Now()} file SAME stamp={transfer.Stamp}");
+                            break;
+                        case PhoneFileTransfer.Step.Refused:
+                            Console.WriteLine($"{Now()} file ERR code={transfer.Code}{(transfer.Why is null ? "" : $" why=\"{transfer.Why}\"")} after {transfer.Report(elapsed)}");
+                            break;
+                        default:
+                            Console.WriteLine($"{Now()} FAIL  file {transfer.Failure ?? "timed out"} after {transfer.Report(elapsed)}");
+                            break;
+                    }
                     break;
                 }
                 case "replay":
