@@ -42,9 +42,13 @@ public partial class MirrorRoundTripTests
         Assert.Null(error);
         Assert.Contains(asked.Question, prompt!.Title);
         Assert.False(prompt.MultiSelect);
-        Assert.Equal(3, prompt.Options.Count);
-        foreach (var label in asked.Options)
-            Assert.Contains(prompt.Options, o => o.Label.Contains(label));
+        // The wire prompt is the whole dialog as the pane shows it: the three described options,
+        // then the dialog's own "Type something." and "Chat about this" rows.
+        Assert.Equal(5, prompt.Options.Count);
+        for (var i = 0; i < asked.Options.Count; i++)
+            Assert.Contains(asked.Options[i], prompt.Options[i].Label);
+        Assert.Contains("Type something", prompt.Options[3].Label);
+        Assert.Contains("Chat about this", prompt.Options[4].Label);
         Assert.Contains(log, l => l.Contains("-> ok") && l.EndsWith("call=found"));
     }
 
