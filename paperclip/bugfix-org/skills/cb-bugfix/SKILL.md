@@ -51,6 +51,23 @@ this order; the first that applies is the one:
    an input the org cannot make`), until a
    person comments after it or, for mobile access, the check in **Two
    repositories, one code base** passes; then it is decided afresh.
+   **A `needs an input the org cannot make` put-back also expires on its
+   own.** It is decided afresh, with no person needed, when either is true:
+   - **its blocker has passed:** the put-back sentence, or a comment from
+     the org beside it, names a date or time the input was unavailable until
+     (a usage limit that resets, a machine that was down), and that moment
+     is behind us. Re-read the blocker before deciding, rather than trusting
+     the old sentence;
+   - **24 hours have passed** since that `stopped:` comment.
+   Deciding afresh means **Take it**, which tries the proof again on the
+   real machines (**A proof that seems to need a person**). If the input
+   still cannot be made, the ticket is put back again with a new `stopped:`
+   comment, which starts a new 24 hours. So a ticket is retried at most
+   once a day and never parked forever. Only that line expires: `Mobile
+   access not live yet` has its own check, and `Needs a protected workflow
+   line` really does need a person to push.
+   Never write in a report that a person must comment to un-park a ticket.
+   Say when this rule will next decide it afresh.
 - **Wait: mobile access.** The fix is in the mobile repository and the check in
    **Two repositories, one code base** finds it unreachable: no Jira write,
    counted on `Mobile access not live yet`, and not a defect of the pass.

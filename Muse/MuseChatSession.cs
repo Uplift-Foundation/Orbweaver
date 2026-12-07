@@ -100,8 +100,61 @@ namespace Orbweaver
             _post(() => ReadOnlyChanged?.Invoke());
         }
 
-        public void PanelOpened() => _ = LoadInitialAsync(CancellationToken.None);
-        public void PanelClosed() { }
+        private CancellationTokenSource? _panel;
+
+        // The panel open also watches for turns typed elsewhere (CB-528): after the first load it reads the
+        // newest events every PollEvery, until the panel closes.
+        public void PanelOpened()
+        {
+            _panel?.Cancel();
+            var cts = _panel = new CancellationTokenSource();
+            _ = WatchAsync(cts.Token);
+        }
+
+        public void PanelClosed() { _panel?.Cancel(); _panel = null; }
+
+        private async Task WatchAsync(CancellationToken ct)
+        {
+            await LoadInitialAsync(ct);
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    // The real clock, not _delay: a delay that returns at once (the tests') would spin this loop.
+                    await Task.Delay(PollEvery, ct);
+                    await PollOnceAsync(ct);
+                }
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        // One read for events newer than any seen, added as turns. A send's own wait does the same reading,
+        // so this stands aside while one runs; message ids already shown are never added again.
+        internal async Task PollOnceAsync(CancellationToken ct)
+        {
+            if (Volatile.Read(ref _sending) > 0 || Waiting is { IsCompleted: false } || _gateway() is not { } gw) return;
+            try
+            {
+                await _loadGate.WaitAsync(ct);
+                try
+                {
+                    var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, 20), ct)).Result();
+                    // A send may have started while the read was out: its message is in this result.
+                    if (Volatile.Read(ref _sending) > 0) return;
+                    var fresh = MuseHistory.Parse(result, out _).Where(m => m.Seq > _newest).ToList();
+                    if (fresh.Count == 0) return;
+                    _newest = fresh.Max(m => m.Seq);
+                    foreach (var m in fresh)
+                    {
+                        if (m.MessageId.Length > 0 && !_shown.Add(m.MessageId)) continue;
+                        if (MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct)) is { } t) Add(t);
+                    }
+                }
+                finally { _loadGate.Release(); }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception) { }   // a failed poll is tried again at the next tick
+        }
 
         private void SetState(RemoteChatState s)
         {
@@ -222,7 +275,18 @@ namespace Orbweaver
         // The task waiting for the reply, for the tests to await.
         internal Task? Waiting { get; private set; }
 
+        // Non-zero from before a send's write starts until its own id is in _shown: the poll stands aside for that
+        // whole time, or it would read the just-sent message back and show it a second time.
+        private int _sending;
+
         public async Task<ChatSendOutcome> SendAsync(string text)
+        {
+            Interlocked.Increment(ref _sending);
+            try { return await SendCoreAsync(text); }
+            finally { Interlocked.Decrement(ref _sending); }
+        }
+
+        private async Task<ChatSendOutcome> SendCoreAsync(string text)
         {
             // The rule itself is MuseSend's, shared with the relay and the peer link; this adds what the panel
             // does with the outcome.

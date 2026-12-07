@@ -146,9 +146,9 @@ namespace Orbweaver
             _format = CliChatFormat.For(status.Source);
             DisplayName = status.Title ?? "";
             _findTranscript = findTranscript ?? (id => TranscriptReader.FindTranscriptFor(id));
-            _messenger = messenger ?? new SessionMessenger(SessionMessenger.Live(ClaudeConfigRoots.AllWithDiscovered()));
+            _messenger = messenger ?? new SessionMessenger(SessionMessenger.Live(ClaudeConfigRoots.All()));
             _findRegistry = findRegistry ?? (id => SessionRegistry.Find(
-                SessionRegistry.Scan(ClaudeConfigRoots.AllWithDiscovered()), id, ProcessLiveness.IsRunning));
+                SessionRegistry.Scan(ClaudeConfigRoots.All()), id, ProcessLiveness.IsRunning));
             _startWatcher = startWatcher ?? StartRealWatcher;
             _cloudApi = cloudApi;
             _credentialsFor = credentialsFor;
@@ -1866,6 +1866,13 @@ namespace Orbweaver
                 _loginHash = null;
                 _shownLoginHash = null;
                 _closedLoginHash = null;
+
+                if (!isForm && LoginScreen.UnreadablePrompt(overlayScreen) is { } unreadable)
+                {
+                    _overlayHash = null;
+                    if (!SameOverlay(Prompt, unreadable)) SetPrompt(unreadable);
+                    return;
+                }
 
                 if (!isForm && OverlayScreen.Read(overlayScreen) is { } overlay)
                 {

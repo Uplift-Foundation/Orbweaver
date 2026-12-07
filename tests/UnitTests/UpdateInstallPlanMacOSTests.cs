@@ -81,7 +81,7 @@ public class UpdateInstallPlanMacOSTests
         Assert.Equal(["load", "/p.plist"], UpdateInstallPlan.MacLaunchctlLoad("/p.plist").Args);
         Assert.Equal("/bin/launchctl", UpdateInstallPlan.MacLaunchctlLoad("/p.plist").File);
         var args = UpdateInstallPlan.MacOpenInstalled("/a.app").Args;
-        Assert.Equal(["/usr/bin/open", "-a", "/a.app"], args.TakeLast(3).ToArray());
+        Assert.Equal(["/usr/bin/open", "-n", "-a", "/a.app"], args.TakeLast(4).ToArray());
         Assert.Contains("CLAUDE_CONFIG_DIR", args);
         Assert.Contains("CLAUDE_JOB_DIR", args);
         Assert.Contains("TMUX", args);

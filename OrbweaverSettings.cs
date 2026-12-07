@@ -3120,7 +3120,11 @@ namespace Orbweaver
                     {
                         foreach (var node in profileDirs)
                         {
-                            if (node?.GetValue<string>() is { Length: > 0 } dirName)
+                            // Text(), not GetValue<string>(): one non-string entry
+                            // must cost that entry, not throw into the catch below
+                            // that resets every setting (and so every account) to
+                            // defaults, which the next Save then writes over the file.
+                            if (Text(node) is { } dirName)
                             {
                                 model.ClaudeCodeProfileDirs.Add(dirName);
                             }
