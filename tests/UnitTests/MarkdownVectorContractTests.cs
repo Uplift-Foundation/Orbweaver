@@ -28,9 +28,20 @@ public class MarkdownVectorContractTests
     private const int PrefixFloor = 149;
     private const int FilePathFloor = 104;
 
+    // The major the app ships on (a self-contained publish, libcoreclr inside the bundle).
+    private const int ShippedRuntimeMajor = 10;
+
+    private static void AssertShippedRuntime() =>
+        Assert.True(Environment.Version.Major == ShippedRuntimeMajor,
+            $"This suite is running on .NET {Environment.Version}, but the app ships a self-contained .NET {ShippedRuntimeMajor} runtime, " +
+            "and the vectors describe that one: System.Uri host rules differ on 11 (Uri.TryCreate(\"https://[::1]x/\") is false on 11.0.0, " +
+            "true on 10, so host_ipv6_then_text and six more bracketed-IPv6 cases differ). " +
+            "Run it on .NET 10; if the app is moving to a new major, regenerate the vectors with the phones first (tools/regen-markdown-vectors.sh).");
+
     [Fact]
     public void Every_case_and_every_streaming_prefix_is_what_ChatMarkdown_makes_today()
     {
+        AssertShippedRuntime();
         var failures = MarkdownVectorContract.Differences(Fixture);
 
         Assert.True(failures.Count == 0,
@@ -82,6 +93,7 @@ public class MarkdownVectorContractTests
     [Fact]
     public void The_untouched_file_passes_the_same_comparer_the_controls_use()
     {
+        AssertShippedRuntime();
         Assert.Empty(Run(Doc()));
     }
 

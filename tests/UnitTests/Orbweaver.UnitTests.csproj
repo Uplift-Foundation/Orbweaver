@@ -3,7 +3,14 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <RollForward>LatestMajor</RollForward>
+    <!-- CB-351: Major, not LatestMajor. The shipped app is a self-contained .NET 10 publish, and
+         the phones' Markdown vectors record what System.Uri does there. LatestMajor ran this suite
+         on whatever newest runtime the box had, and on a CI image with .NET 11.0.0 seven
+         bracketed-IPv6 vectors failed (Uri.TryCreate("https://[::1]x/") is false on 11.0.0, true
+         on 10.0.11 and 10.0.15), so CI was measuring a runtime nobody ships. Major runs on 10
+         wherever 10 is installed and still rolls forward on a box that has only a later one;
+         MarkdownVectorContractTests says so out loud when that happens. -->
+    <RollForward>Major</RollForward>
     <AssemblyName>Orbweaver.UnitTests</AssemblyName>
     <RootNamespace>Orbweaver.Tests</RootNamespace>
     <IsPackable>false</IsPackable>
