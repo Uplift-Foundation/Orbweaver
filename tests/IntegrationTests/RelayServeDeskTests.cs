@@ -16,8 +16,10 @@ namespace Orbweaver.Tests;
 /// </summary>
 public class RelayServeDeskTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(
-        OperatingSystem.IsWindows() ? Path.GetTempPath() : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+    // Under the profile on both systems. ServeDesk judges with the shipped system-folder list, not a test one, and the
+    // temp dir is inside a denied tree on both: /private/var on a Mac, ~\AppData on Windows (BrowseRules.SystemFolders).
+    // A Windows root under %TEMP% made the control fetch forbidden_path on the win-x64 leg, correctly.
+    private readonly string _root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "cb363-serve-desk-" + Guid.NewGuid().ToString("N"));
     private RelayStub _stub = null!;
     private ServeDesk? _desk;
@@ -163,7 +165,7 @@ public class RelayServeDeskTests : IAsyncLifetime
             do step = transfer.Accept(await Next(b => b.TryGetProperty("ref", out var r) && r.GetString() == id));
             while (step == PhoneFileTransfer.Step.Continue);
         }
-        Assert.Equal(PhoneFileTransfer.Step.Complete, step);
+        Assert.True(step == PhoneFileTransfer.Step.Complete, $"{step}: {transfer.Code} {transfer.Why} {transfer.Failure}");
         Assert.Equal(bytes, transfer.Bytes);
 
         // ---- show and serve only -------------------------------------------------------------------------------
