@@ -1,0 +1,122 @@
+{
+  "version": 24,
+  "note": "CB-363 (reopened): open a chat file link from the phone. The architect's plan (CB-363 comment 12232) and the lead's rulings (comment 12233) written down as bytes: a tap opens a sheet that shows the path and the machine and fetches the file from the desk the session runs on, in pulled batches of at most 8 windows, with progress and Cancel, then hands it to the phone's viewer. Local sessions only: a desk serves files for its own sessions, never through the peer link. ADDITIVE over frames-v4 (sealed action frames, ok/err by ref), v11 (caps, the path shape, the rate bucket) and v21 (chat_image's base64url window). No new envelope field, no push value, no class and no relay change. These words and frames-v24-vectors.json win over the plan where they differ; raise a difference on CB-363.",
+  "layers": "frames-v4's: every frame here is a sealed plaintext, sealed, keyed and enveloped exactly as frames-v4 says. The vectors are at the plaintext level, plus a sealed.boxes set (session-vectors' epoch-0 key, counters from 2400) for the relay's blindness test.",
+  "canonical": "As frames-v4: keys in the order this file gives them, the shared escaper, bare integers, no whitespace. A receiver parses any valid JSON and must not depend on order.",
+  "limits": {
+    "max_file_bytes": 52428800,
+    "max_window_plaintext_bytes": 48000,
+    "max_windows_per_request": 8,
+    "max_path_bytes": 4096,
+    "max_stamp_chars": 40,
+    "max_why_chars": 140,
+    "rate_burst": 8,
+    "rate_interval_ms": 250,
+    "reply_timeout_seconds": 30
+  },
+  "limits_rules": "max_file_bytes: a file over 50 MiB (52,428,800 bytes) by stat is too_large before any read (lead ruling 3; if QA measures a 50 MB fetch as unbearable this one number drops to 20,971,520 in both repos in the same PR). max_window_plaintext_bytes: frames-v4's, v5's and v21's bound, unchanged; the desk writes envelopes with relaxed escaping (frames-v21 window_bytes), so a maximal window fits the relay's 65,536-byte frame. max_windows_per_request: one file_request is answered by at most 8 windows (about 287 KB of file). rate_burst and rate_interval_ms: frames-v11's bucket arithmetic, in a file bucket per phone that is its own instance, separate from list_dir's; a refused request costs nothing. reply_timeout_seconds: the phone's, see phone.timeout.",
+  "caps": {
+    "name": "open_file",
+    "rules": "frames-v11's caps frame with one more name, sorted in byte order with the rest (between muse_send and paperclip_chat). Named by every desk that serves file_request; it does not depend on any setting, because the browse roots decide what a request may read. Without it the frame is the earlier version's bytes exactly. A phone never sends file_request to a desk whose latest caps does not name open_file.",
+    "older_phone": "ignores the name (frames-v11)."
+  },
+  "sealed_plaintext": {
+    "file_request": {
+      "direction": "phone to desktop, class action, push none, ck empty",
+      "frame": {"t": "file_request", "session_id": "0f6c4f2a", "path": "/Users/dev/Source/app/docs/report.pdf", "from_byte": 0, "stamp": "1794124800123-300000"},
+      "signed": "No. It reads and changes nothing, and the paired session key authenticates it (frames-v11's list_dir decision).",
+      "fields": "session_id: a non-empty string, a session of this desk's roster. path: the decoded path the phone's ChatMarkdown file link produced, 1 to max_path_bytes UTF-8 bytes, no C0 control (U+0000 to U+001F), no U+007F, and no UTF-16 code unit whose Unicode category is Format (Cf). The desk tests that per UTF-16 code unit (PeerFileRules.ShapeOk), so a Cf character outside the BMP (U+E0001) is two surrogates and passes; the vectors pin that. from_byte: a JSON integer (no fraction, no exponent) from 0 to 9007199254740991. stamp: optional; a string of at most max_stamp_chars characters matching ^-?[0-9]+-[0-9]+$ with each number fitting a signed 64-bit integer (a leading + is refused although .NET's long parser alone would take it). With from_byte 0 it means \"I hold this version\"; it is required when from_byte is above 0, where it means \"continue this version\". Key order: t, session_id, path, from_byte, stamp.",
+      "bad_frame": "A missing, non-string or empty session_id is err bad_frame without session_id. Any other shape rule broken (path, from_byte, stamp, or from_byte above 0 without stamp) is err bad_frame with session_id."
+    },
+    "file": {
+      "direction": "desktop to phone, class chat, push none, ck Ck(ck_key, \"file:\" + ref), online only like every window",
+      "frame": {"t": "file", "ref": "<the request envelope id>", "stamp": "1794124800123-300000", "bytes_total": 300000, "from_byte": 0, "data": "<base64url, no padding>"},
+      "rules": "stamp is the file's current version as <mtime in Unix milliseconds>-<size in bytes>; its size half equals bytes_total. Windows in order from the request's from_byte, each canonical frame at most max_window_plaintext_bytes, every window but the one that reaches bytes_total maximal (the most file bytes whose canonical frame still fits). At most max_windows_per_request windows answer one request, sent back to back; then the desk stops and holds nothing. The phone asks for the next batch with from_byte = the bytes it holds and the stamp it was given. The transfer is complete when from_byte + decoded length of data == bytes_total. A zero-length file is one window with bytes_total 0 and data \"\". Key order: t, ref, stamp, bytes_total, from_byte, data.",
+      "routing": "Both phones route a class chat plaintext by its t (iOS PersonaFrames.Chat.decode, Android LiveClient.handleChat), not by ck; the ck follows chat_image's shape so a window is keyed apart from a transcript."
+    },
+    "ok": {
+      "direction": "desktop to phone, class action, push none, ck Ck(ck_key, session_id)",
+      "frame": {"t": "ok", "ref": "<the request envelope id>", "code": "file_same", "session_id": "0f6c4f2a"},
+      "rules": "file_same answers a from_byte 0 request whose stamp equals the file's current stamp: the phone's cached copy is current and no bytes cross. Decided only after refusal steps 1 to 8 pass, so a cached file that has since left scope or turned executable is refused, never blessed."
+    },
+    "err": {
+      "direction": "desktop to phone, class action, push none, ck Ck(ck_key, session_id) when it carries session_id, else empty",
+      "frame": {"t": "err", "ref": "<the request envelope id>", "code": "not_openable", "session_id": "0f6c4f2a", "why": "Executable files can't be opened from the phone."},
+      "rules": "frames-v4's err shape. why is present on not_openable only, and is one of not_openable_why's three sentences. Key order: t, ref, code, session_id, why.",
+      "codes_added": ["rate_limited", "busy", "forbidden_path", "not_found", "too_large", "not_openable", "changed", "unreadable"]
+    }
+  },
+  "refusal_order": {
+    "rules": "The desk checks in this order and answers with the first that applies; a request that passes all of them is served (windows from from_byte) or, at step 9's place, answered ok file_same.",
+    "steps": [
+      {"n": 1, "code": "rate_limited", "when": "the phone's file bucket refuses (frames-v11 arithmetic, its own instance). A refused request costs nothing."},
+      {"n": 2, "code": "bad_frame", "when": "any shape rule of file_request."},
+      {"n": 3, "code": "unknown_session", "when": "session_id is not a local CLI session of this desk (a Paperclip or Muse row, a peer's mirrored orb, an id it does not know)."},
+      {"n": 4, "code": "busy", "when": "a batch for this phone is still being written: one in flight per phone."},
+      {"n": 5, "code": "forbidden_path", "when": "PeerFileRules.Decide refuses it: not absolute for this desk's OS, a Windows device name, cannot be canonicalised, outside the phone browse roots plus the session's own cwd (PeerFileRules.WithSessionRoot), inside a system folder, or a path FileLink.FromDecodedPath does not accept. Same answer whether or not the file exists."},
+      {"n": 6, "code": "not_found", "when": "missing, or not a regular file (a folder, a FIFO, a socket, a device)."},
+      {"n": 7, "code": "too_large", "when": "over max_file_bytes by stat, before any read."},
+      {"n": 8, "code": "not_openable", "when": "FileLinkPolicy.Decide(FileLink.FromDecodedPath(path), FileFacts.Probe(canonical) with { Target = canonical }, isWindows) is anything but Open: the executable bit, or the last extension of the requested name or of the canonical target off open.extensions, or any other refusal. Carries why."},
+      {"n": 9, "code": "changed", "when": "from_byte above 0 and stamp is not the file's current stamp, or from_byte is at or past the file's size. (From 0 with a matching stamp is ok file_same here instead; from 0 with a different stamp is served from 0.)"},
+      {"n": 10, "code": "unreadable", "when": "the open failed, the canonical path moved after the open, or a read came back short."}
+    ],
+    "never": "An executable or off-list file never produces a window, whatever from_byte or stamp says."
+  },
+  "not_openable_why": {
+    "executable": "Executable files can't be opened from the phone.",
+    "kind": "Only documents, images, audio and video open from the phone.",
+    "other": "That file can't be opened from the phone.",
+    "rules": "executable for FileLinkPolicy's executable-bit verdict; kind for its extension verdict (the requested name or the link's target off the list); other for anything else that is not Open. Each at most max_why_chars."
+  },
+  "open": {
+    "rules": "FileLinkPolicy's allowlist, 37 extensions, compared without case on the last extension of the name only (x.pdf.exe is .exe, x.exe.pdf is .pdf). The MIME type is what Android passes with ACTION_VIEW and iOS may use to pick a preview; both phones re-check the received file's name against this table before presenting a viewer, and present nothing for a name off it.",
+    "extensions": {
+      ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".markdown": "text/markdown", ".rtf": "application/rtf",
+      ".csv": "text/csv", ".tsv": "text/tab-separated-values", ".json": "application/json", ".log": "text/plain", ".xml": "application/xml",
+      ".yaml": "application/yaml", ".yml": "application/yaml",
+      ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".heic": "image/heic",
+      ".bmp": "image/bmp", ".tiff": "image/tiff", ".tif": "image/tiff",
+      ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav", ".mp4": "video/mp4", ".mov": "video/quicktime", ".m4v": "video/x-m4v",
+      ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      ".odt": "application/vnd.oasis.opendocument.text", ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+      ".odp": "application/vnd.oasis.opendocument.presentation",
+      ".pages": "application/vnd.apple.pages", ".numbers": "application/vnd.apple.numbers", ".key": "application/vnd.apple.keynote",
+      ".eml": "message/rfc822"
+    }
+  },
+  "phone": {
+    "offer": "In order, for a tapped file link on a row: a row whose cli is paperclip or muse is not offered (\"Files in this chat can't be opened from the phone.\"); a desk that is offline is not offered (\"<machine> is offline.\"); a desk whose latest caps does not name open_file is not offered (\"Update Orbweaver on <machine> to open files from the phone.\"); a link whose file name's last extension is off open.extensions is refused on the phone without asking, with not_openable_why.kind (the desk would refuse it at step 8 for the same reason); otherwise it is offered and the fetch starts. Not offered keeps CB-351's inert sheet (name, path, machine) and adds the sentence. Vectors: offer.cases.",
+    "accept": "The phone holds one outstanding request per desk (its envelope id, from_byte and stamp sent). A frame whose ref is not the outstanding request's is ignored. A window is accepted only when: stamp is a valid stamp whose size half equals bytes_total; bytes_total is at most max_file_bytes; stamp and bytes_total equal the first accepted window's of this transfer (and, on a request sent with from_byte above 0, the stamp equals the one sent); from_byte equals the bytes held; data is unpadded base64url (alphabet A-Z a-z 0-9 - _, length mod 4 not 1) that decodes to at least 1 byte, or to 0 bytes only when bytes_total is 0; from_byte plus the decoded length is at most bytes_total; and it is at most the max_windows_per_request-th window answering this request. Any violation drops the transfer: the partial is deleted and the sheet says \"The file didn't arrive intact.\" with Retry. Nothing is blocked for good. Vectors: accept.cases.",
+    "batches": "When a request's 8th window is accepted and the transfer is not complete, the phone sends the next file_request at once with from_byte = bytes held and the transfer's stamp.",
+    "timeout": "reply_timeout_seconds with no window, ok or err for the outstanding request fails the fetch with the try-again sentence. Retry resumes from the partial with its stamp (from 0 when nothing is held).",
+    "changed": "err changed discards the partial and restarts once from 0 without asking; a second changed in the same fetch is the try-again sentence.",
+    "cancel": "Cancel stops asking: no frame is sent. The partial is deleted; a window still arriving for the cancelled ref is ignored.",
+    "cache": "<caches>/file-links/<key>/<stamp>/<safe name>, where key is the first 16 lowercase hex of SHA-256 over the UTF-8 bytes of desktop_id + \"|\" + path, caches is iOS's Caches directory or Android's cacheDir, and only the newest stamp is kept under a key (writing one deletes the others). Written to <safe name>.part and renamed when complete, file mode 0600, never an executable bit. Before opening a cached copy the phone sends file_request from_byte 0 with the cached stamp: ok file_same opens the cached copy; windows replace it; forbidden_path, not_found and not_openable delete it; any other refusal or a timeout leaves it and shows the sentence. The OS may evict the cache at any time.",
+    "safe_name": "The last segment of the path after the final / or \\. Each character outside ASCII letters, digits, '.', '_', '-' and space becomes '_'; then leading dots become '_'. Empty becomes \"file\". Over 120 UTF-8 bytes: the extension (from the last dot, when that part is 1 to 16 characters) is kept and the stem cut so the whole is 120 bytes. Vectors: safe_names.",
+    "progress": "Asking state until the first window: indeterminate. Then determinate: \"<held> of <total>\" with sizes in decimal units as each platform's file-size formatter writes them.",
+    "viewer": "Complete: iOS presents QuickLook on the cached file; Android sends ACTION_VIEW with a FileProvider content URI (authority ${applicationId}.files, exposing cache-path file-links/ only), FLAG_GRANT_READ_URI_PERMISSION and the MIME type from open.extensions. When no app handles it: \"No app on this phone opens .<ext> files.\"",
+    "copy": {
+      "rules": "One sentence per reply, <machine> being the desk's name as the phone shows it.",
+      "forbidden_path": "That file is outside the folders <machine> shares with the phone.",
+      "not_found": "That file isn't on <machine> any more, or it's a folder.",
+      "too_large": "That file is over 50 MB.",
+      "not_openable": "<why>",
+      "unknown_session": "That session is gone from the desk.",
+      "bad_frame": "The desk could not read that request.",
+      "try_again": "Couldn't fetch it from <machine>. Try again.",
+      "try_again_codes": ["unreadable", "changed", "busy", "rate_limited", "timeout"],
+      "not_intact": "The file didn't arrive intact.",
+      "no_viewer": "No app on this phone opens .<ext> files."
+    }
+  },
+  "relay_visibility": {
+    "rules": "The relay validates the envelope and routes on from, to and class; it never opens ct. file_request, file, ok file_same and every err are inside ct. A path, a file name and file bytes never appear in an envelope field.",
+    "measured": "relay/tests/RelayTests/RelayV24FramesTests.cs (this repo) sends every box in frames-v24-vectors.json's sealed.boxes through the real router and plants sealed.planted strings."
+  },
+  "log_safety": "Desk and phone log the ref, the code or the byte range, never a path, a file name or file bytes.",
+  "back_compat": "An older desk never names open_file, so a newer phone never asks it. An older phone never sends file_request, so it never receives a file window (an unknown chat t is a decode error on both phones, which is why the request must come first).",
+  "deploy_order": "this contract; then the desk and the two phones in either order. No relay deploy.",
+  "not_verified": "Written before either side was built. The throughput (about 1.1 MB/s at best from the bucket and batch size) and the stall bound are computed from RelayPacer, BrowseRateLimiter and the relay's Router, not measured. Old phones ignoring an unknown caps name is assumed from six earlier additions. Not run on any device."
+}

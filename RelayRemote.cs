@@ -25,6 +25,10 @@ namespace Orbweaver
         // predates it (a test's) simply produces nothing.
         bool ChatImageWindow(string phoneId, string hash, string plaintext) => false;
 
+        // CB-363 (frames-v24): one `file` window, class chat, ck Ck("file:" + ref), online only. A default for the
+        // same reason as ChatImageWindow.
+        bool FileWindow(string phoneId, string reference, string plaintext) => false;
+
         // CB-404: a frames-v13 run state frame to a phone watching the session.
         void Run(string phoneId, string sessionId, string plaintext);
     }
@@ -115,7 +119,13 @@ namespace Orbweaver
         // The filesystem a list_dir reads, the settings it reads them under (resolved on each
         // request: the automatic roots follow the sessions), and how long a read may take before
         // the phone is told `unreadable` rather than left waiting (its own timeout is 10 s).
-        internal sealed record BrowseSeams(IBrowseFileSystem Fs, Func<BrowseSettings> Settings, TimeSpan ReadTimeout);
+        // CB-363 (frames-v24): Files is what a file_request stats and reads, the peer link's own real-disk source
+        // unless a test swaps it, under the same Fs and Settings, so a phone is never shown a file the folder picker
+        // would not show it the folder of.
+        internal sealed record BrowseSeams(IBrowseFileSystem Fs, Func<BrowseSettings> Settings, TimeSpan ReadTimeout)
+        {
+            internal IPeerFileSource Files { get; init; } = PeerFileSource.Instance;
+        }
 
         internal sealed record AccountSeams(
             Func<NewChatCli, IReadOnlyList<NewChatAccounts.Choice>> Choices,
@@ -437,6 +447,8 @@ namespace Orbweaver
             RefreshUsageRequest u => Task.Run(() => RefreshUsage(phoneId, u)),
             // CB-516 (frames-v23): the answer to a question a launch is waiting on.
             LaunchAnswerRequest a => Task.Run(() => LaunchAnswer(phoneId, a)),
+            // CB-363 (frames-v24): a batch of a linked file, off the pump: it stats and reads the disk.
+            FileRequest f => Task.Run(() => FileAsync(phoneId, f)),
             // The only other kind RelayRequests makes.
             _ => Task.Run(() => Err(phoneId, request.Ref, RelayReplies.BadFrame, ((BadFrameRequest)request).SessionId)),
         };

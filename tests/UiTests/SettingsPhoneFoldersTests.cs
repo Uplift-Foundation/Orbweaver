@@ -61,6 +61,10 @@ public class SettingsPhoneFoldersTests : IDisposable
         Assert.True(window.Sections.ContainsKey("paired-phones"));
         var texts = window.Sections["paired-phones"].GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
         Assert.Contains("Folders the phone can browse", texts);
+        // CB-363: the row says these folders also govern which linked files a phone may open, and no longer
+        // promises "never file contents".
+        Assert.Contains(SettingsWindow.PhoneFoldersHelp, texts);
+        Assert.DoesNotContain(texts, t => t?.Contains("never file contents") == true);
         Assert.Contains("Let the phone browse my whole home folder", texts);
         Assert.True(texts.IndexOf("Pair a phone") < texts.IndexOf("Folders the phone can browse"));
     }

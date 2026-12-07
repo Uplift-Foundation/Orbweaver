@@ -579,10 +579,15 @@ namespace Orbweaver
         // moment of the send. Without either the frame is frames-v20's bytes exactly.
         internal const string MuseChatCap = "muse_chat", MuseSendCap = "muse_send";
 
+        // CB-363 (frames-v24): `open_file` whenever the relay runs, since every desk answers file_request (one with
+        // nothing to share answers forbidden_path). A phone never sends one to a desk that does not name it, so an
+        // older desk is simply not asked. Without it the frame is frames-v21's bytes exactly.
+
         internal static string CapsFor(bool paperclipChat, bool interrupt = false, bool usageRefresh = false, bool profileGen = false,
-            bool museChat = false, bool museSend = false)
+            bool museChat = false, bool museSend = false, bool openFile = false)
         {
             var names = new List<string> { "list_dir" };
+            if (openFile) names.Add(FileFrames.Cap);
             if (museChat) names.Add(MuseChatCap);
             if (museChat && museSend) names.Add(MuseSendCap);
             if (paperclipChat) names.Add(PaperclipChatCap);

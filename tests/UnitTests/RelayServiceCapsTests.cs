@@ -39,7 +39,7 @@ public class RelayServiceCapsTests : IDisposable
         PaperclipSessions.SetLinkForTests(link, linkName);
         PaperclipSessions.Actions = actions ? new Actions() : null;
         Assert.Equal(expected, RelayService.PaperclipChatAvailable);
-        Assert.Equal(BrowseFrames.CapsFor(expected, interrupt: true, usageRefresh: true, profileGen: RelayService.ProfileGenInstalled), RelayService.CapsFrame());   // CB-505: the two frames-v19 names ride on every desk
+        Assert.Equal(BrowseFrames.CapsFor(expected, interrupt: true, usageRefresh: true, profileGen: RelayService.ProfileGenInstalled, openFile: true), RelayService.CapsFrame());   // CB-505: the two frames-v19 names ride on every desk, and CB-363 (frames-v24) open_file
         Assert.Equal(expected, RelayService.CapsFrame().Contains("paperclip_chat", StringComparison.Ordinal));
     }
 
@@ -88,12 +88,12 @@ public partial class RelayLinkTests
             RelayService.ProfileGenInstalledSource = () => true;
             Assert.True(RelayService.ProfileGenInstalled);
             Assert.Contains("\"profile_gen\"", RelayService.CapsFrame());
-            Assert.Equal(BrowseFrames.CapsFor(RelayService.PaperclipChatAvailable, interrupt: true, usageRefresh: true, profileGen: true), RelayService.CapsFrame());
+            Assert.Equal(BrowseFrames.CapsFor(RelayService.PaperclipChatAvailable, interrupt: true, usageRefresh: true, profileGen: true, openFile: true), RelayService.CapsFrame());
 
             RelayService.ProfileGenInstalledSource = () => false;   // the skill was removed: the next frame built drops the name
             Assert.False(RelayService.ProfileGenInstalled);
             Assert.DoesNotContain("profile_gen", RelayService.CapsFrame());
-            Assert.Equal(BrowseFrames.CapsFor(RelayService.PaperclipChatAvailable, interrupt: true, usageRefresh: true), RelayService.CapsFrame());
+            Assert.Equal(BrowseFrames.CapsFor(RelayService.PaperclipChatAvailable, interrupt: true, usageRefresh: true, openFile: true), RelayService.CapsFrame());
         }
         finally { RelayService.ProfileGenInstalledSource = before; }
     }

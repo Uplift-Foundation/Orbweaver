@@ -1049,6 +1049,15 @@ namespace Orbweaver
             return Collect(SealTo(c, "chat", RelayCrypto.Ck(c.CkKey, MusePictureFrames.CkFor(hash)), Encoding.UTF8.GetBytes(plaintext)));
         }
 
+        // CB-363 (frames-v24): one `file` window to the phone that asked, class chat, ck Ck("file:" + ref), online only
+        // for the same reason: a batch in flight to a phone that went away is abandoned upstream, and the phone pulls
+        // the batch again when it is back.
+        internal IReadOnlyList<string> SendFileWindow(string phoneId, string reference, string plaintext)
+        {
+            if (!Welcomed || !_channels.TryGetValue(phoneId, out var c) || !c.Online) return [];
+            return Collect(SealTo(c, "chat", RelayCrypto.Ck(c.CkKey, FileFrames.CkFor(reference)), Encoding.UTF8.GetBytes(plaintext)));
+        }
+
         internal IReadOnlyList<string> SendImageWindow(string phoneId, string hash, string plaintext)
         {
             if (!Welcomed || !_channels.TryGetValue(phoneId, out var c) || !c.Online) return [];

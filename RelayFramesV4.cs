@@ -87,7 +87,7 @@ namespace Orbweaver
         internal const string ForbiddenPath = "forbidden_path", UnknownPath = "unknown_path",
             Unreadable = "unreadable", RateLimited = "rate_limited";
 
-        internal static readonly string[] OkCodes = [Watching, Unwatched, Typed, Launched, RunFrames.SetOk, AlreadyRunning, InterruptFrames.Ok, RefreshFrames.Ok];
+        internal static readonly string[] OkCodes = [Watching, Unwatched, Typed, Launched, RunFrames.SetOk, AlreadyRunning, InterruptFrames.Ok, RefreshFrames.Ok, FileFrames.Same];
 
         internal static readonly string[] ErrCodes =
         [
@@ -104,13 +104,15 @@ namespace Orbweaver
             SendUnconfirmed,
             // CB-505 (frames-v19).
             InterruptFrames.NotGenerating,
+            // CB-363 (frames-v24 file_request).
+            FileFrames.Busy, FileFrames.NotFound, FileFrames.TooLarge, FileFrames.NotOpenable, FileFrames.Changed,
         ];
 
         // Only these carry the desktop's own sentence; every other code's
         // copy is the phone's (frames-v4 err.rules).
         // frames-v13 adds two: a set the desk cannot make here, and one the CLI refused.
         internal static readonly string[] CodesWithWhy =
-            [NotAtPrompt, TypingFailed, NoTerminal, LaunchFailed, RunFrames.Unavailable, RunFrames.SetFailed, ResumeUnsupported, SendFailed, SendUnconfirmed, InterruptFrames.NotGenerating];
+            [NotAtPrompt, TypingFailed, NoTerminal, LaunchFailed, RunFrames.Unavailable, RunFrames.SetFailed, ResumeUnsupported, SendFailed, SendUnconfirmed, InterruptFrames.NotGenerating, FileFrames.NotOpenable];
 
         internal static string Ok(string reference, string code, string sessionId, long? total = null)
         {
@@ -160,7 +162,7 @@ namespace Orbweaver
 
     internal static class RelayRequests
     {
-        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "chat_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage", LaunchQuestionFrames.AnswerFrame];
+        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "chat_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage", LaunchQuestionFrames.AnswerFrame, FileFrames.RequestType];
 
         // Null when the plaintext is not a v4 request at all (an answer, or a
         // type this desktop does not know) — those keep their existing paths.
@@ -231,6 +233,9 @@ namespace Orbweaver
                 // CB-516 (frames-v23): the phone's answer to a launch_question.
                 case LaunchQuestionFrames.AnswerFrame:
                     return LaunchQuestionFrames.Parse(f, reference);
+                // CB-363 (frames-v24): a phone asking for a batch of a linked file's bytes.
+                case FileFrames.RequestType:
+                    return FileFrames.Parse(f, reference);
                 default:
                     return ParseLaunch(f, reference);
             }

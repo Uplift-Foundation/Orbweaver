@@ -396,7 +396,7 @@ namespace Orbweaver
         // the name within a scan.
         internal static string CapsFrame() =>
             BrowseFrames.CapsFor(PaperclipChatAvailable, interrupt: true, usageRefresh: true, profileGen: ProfileGenInstalled,
-                museChat: MuseChatAvailable, museSend: MuseSendAvailable);
+                museChat: MuseChatAvailable, museSend: MuseSendAvailable, openFile: true);
 
         // CB-521 round 2 (frames-v21): `muse_chat` is this desk answering a watch on a Muse row with real windows right
         // now (the same condition the relay's host serves under), and `muse_send` is that and the desk's one send
