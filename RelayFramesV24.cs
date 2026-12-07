@@ -45,6 +45,9 @@ namespace Orbweaver
 
         internal const int MaxStampChars = 40;
 
+        // from_byte's ceiling: 2^53 - 1, the largest integer both phones' JSON numbers hold exactly.
+        internal const long MaxFromByte = 9_007_199_254_740_991;
+
         // not_openable's `why`: one of three fixed sentences, at most 140 characters, written for a phone.
         internal const string ExecutableWhy = "Executable files can't be opened from the phone.";
         internal const string KindWhy = "Only documents, images, audio and video open from the phone.";
@@ -58,7 +61,8 @@ namespace Orbweaver
             stamp.Length <= MaxStampChars && StampShape.IsMatch(stamp) && MirrorProtocol.ParseFileStamp(stamp) is not null;
 
         // path: 1 to 4,096 UTF-8 bytes, no C0 or DEL, no Unicode format character (PeerFileRules.ShapeOk).
-        // from_byte: an integer, 0 or more. stamp: optional, required when from_byte > 0.
+        // from_byte: a JSON integer from 0 to 2^53 - 1 (no fraction, no exponent). stamp: optional, required when
+        // from_byte > 0.
         internal static FileRequest Parse(JsonElement f, string reference)
         {
             string? Str(string name) => f.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
@@ -67,7 +71,7 @@ namespace Orbweaver
             var ok = !string.IsNullOrEmpty(sid) && path is not null && PeerFileRules.ShapeOk(path);
 
             long from = 0;
-            if (!f.TryGetProperty("from_byte", out var fb) || fb.ValueKind != JsonValueKind.Number || !fb.TryGetInt64(out from) || from < 0)
+            if (!f.TryGetProperty("from_byte", out var fb) || fb.ValueKind != JsonValueKind.Number || !fb.TryGetInt64(out from) || from < 0 || from > MaxFromByte)
                 ok = false;
 
             string? stamp = null;

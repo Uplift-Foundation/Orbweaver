@@ -27,6 +27,7 @@ namespace Orbweaver
         private readonly MemoryStream _data = new();
         private string? _outstanding;
         private int _windowsThisRequest;
+        private readonly bool _resuming;
 
         internal PhoneFileTransfer(string sessionId, string path, long fromByte = 0, string? stamp = null)
         {
@@ -34,6 +35,7 @@ namespace Orbweaver
             _path = path;
             Received = fromByte;
             Stamp = stamp;
+            _resuming = fromByte > 0;
         }
 
         internal long Received { get; private set; }
@@ -86,8 +88,11 @@ namespace Orbweaver
         private Step Window(JsonElement w)
         {
             if (++_windowsThisRequest > MaxWindowsPerRequest) return Fail("more windows than one request allows");
-            if (Str(w, "stamp") is not { } stamp || (Total is not null && stamp != Stamp)) return Fail("the stamp changed");
+            // A resumed transfer, or any window after the first, continues one version.
+            if (Str(w, "stamp") is not { } stamp || !FileFrames.StampOk(stamp)) return Fail("a bad stamp");
+            if ((Total is not null || _resuming) && stamp != Stamp) return Fail("the stamp changed");
             if (!Long(w, "bytes_total", out var total) || total < 0 || total > MaxFileBytes) return Fail("a bad total");
+            if (MirrorProtocol.ParseFileStamp(stamp)!.Value.Size != total) return Fail("a stamp whose size is not the total");
             if (Total is { } t && t != total) return Fail("the total changed");
             if (!Long(w, "from_byte", out var from) || from != Received) return Fail("a window out of order");
             if (Str(w, "data") is not { } data || Decode(data) is not { } bytes) return Fail("data that is not base64url");
