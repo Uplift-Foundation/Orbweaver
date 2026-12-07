@@ -372,14 +372,32 @@ namespace Orbweaver
         // looked at: the footer wraps over at most a handful of them.
         private const int FooterReach = 16;
 
-        internal static int FooterIndex(string[] cleaned)
+        // CB-508: Claude Code 2.1.339 draws a multi-question form's footer with the navigation hints first,
+        // "↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel", so the row the footer starts on
+        // does not begin "Enter to select". The hints that may come before it, spaces ignored like the rest.
+        private static readonly string[] FooterLeadIns = [NoSpace("↑/↓ to navigate ·"), NoSpace("←/→ to switch ·")];
+
+        private static bool StartsWithFooter(string noSpace)
         {
             var wanted = NoSpace(FormFooter);
+            bool more;
+            do
+            {
+                if (noSpace.StartsWith(wanted, StringComparison.Ordinal)) return true;
+                more = false;
+                foreach (var lead in FooterLeadIns)
+                    if (noSpace.StartsWith(lead, StringComparison.Ordinal)) { noSpace = noSpace[lead.Length..]; more = true; break; }
+            } while (more);
+            return false;
+        }
+
+        internal static int FooterIndex(string[] cleaned)
+        {
             for (var i = cleaned.Length - 1; i >= Math.Max(0, cleaned.Length - FooterReach); i--)
             {
                 if (cleaned[i].Length == 0) continue;
                 var tail = string.Concat(cleaned.Skip(i).Where(l => l.Length > 0));
-                if (NoSpace(tail).StartsWith(wanted, StringComparison.Ordinal)) return i;
+                if (StartsWithFooter(NoSpace(tail))) return i;
             }
             return -1;
         }
