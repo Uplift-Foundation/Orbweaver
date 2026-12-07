@@ -2205,6 +2205,12 @@ When a session's reply links to a file, the link in the chat panel is clickable 
 
 To check the far side without a mouse, `peer-probe` can fetch one file the way the panel does and print the outcome code, size and checksum: `dotnet run --project tools/peer-probe -- <host> <machine-name> read_file <session-name> <absolute-path> [--out <file>] [--have <stamp>]`. It writes the bytes to `--out` (or a file in the temp directory named by the checksum) and exits non-zero on a refusal; `--have` with the stamp it printed asks again and should come back `same`.
 
+## Changing how a chat renders Markdown (CB-351)
+
+The iPhone and Android apps draw a message with their own ports of `ChatMarkdown`, and both are tested against one file, `contracts/markdown-vectors.json` in Orbweaver-Mobile: what the real `ChatMarkdown.Parse` and `Inline` made of a few hundred fixed inputs and of every prefix of one streamed reply. `tests/UnitTests/Fixtures/markdown-vectors.json` is a byte-for-byte copy, and `MarkdownVectorContractTests` replays it through the shipped parser, so a rule changed in `ChatMarkdown.cs`, `FileLink.cs` or `CloudSessionLink.cs` without the phones being told fails here and names the case.
+
+**When you change one of those rules on purpose, run `tools/regen-markdown-vectors.sh <Orbweaver-Mobile checkout>` in the same change.** Commit the rule change first (the file is stamped with the commit it was generated from, so the script refuses uncommitted edits to those three files), then run it: it writes the new file into the mobile checkout's `contracts/` and into the fixture, and checks they are identical. Commit the fixture here and the mobile file on a paired Orbweaver-Mobile branch with the same CB key; the phones then have to pass the new file, which is how a rule change reaches them.
+
 ## 1. Install it
 
 Either download an installer or build from source — both are fully supported,
