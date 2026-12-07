@@ -20,12 +20,13 @@ public class MarkdownVectorContractTests
     private static readonly string Path_ = System.IO.Path.Combine(AppContext.BaseDirectory, "Fixtures", "markdown-vectors.json");
     private static readonly string Fixture = File.ReadAllText(Path_);
 
-    // The counts the file had when this suite was written (365 cases, 149
-    // prefixes at 86504898). A floor, not an equality: a regeneration that adds
+    // The counts the file had when this suite was written (440 cases, 149
+    // prefixes and 104 file_paths rows, stamped 86504898). A floor, not an equality: a regeneration that adds
     // inputs is welcome, one that loses them is a truncated copy, and an
     // equality would make the first the same kind of failure as the second.
-    private const int CaseFloor = 365;
+    private const int CaseFloor = 440;
     private const int PrefixFloor = 149;
+    private const int FilePathFloor = 104;
 
     [Fact]
     public void Every_case_and_every_streaming_prefix_is_what_ChatMarkdown_makes_today()
@@ -49,6 +50,8 @@ public class MarkdownVectorContractTests
             $"fewer than {CaseFloor} cases: a truncated copy of the vectors.");
         Assert.True(root.GetProperty("streaming").GetProperty("prefixes").GetArrayLength() >= PrefixFloor,
             $"fewer than {PrefixFloor} streaming prefixes: a truncated copy of the vectors.");
+        Assert.True(root.GetProperty("file_paths").GetProperty("destinations").GetArrayLength() >= FilePathFloor,
+            $"fewer than {FilePathFloor} file_paths rows: a truncated copy of the vectors.");
     }
 
     // --- negative controls -------------------------------------------------
@@ -171,6 +174,63 @@ public class MarkdownVectorContractTests
 
         var e = Assert.Throws<InvalidDataException>(() => Run(doc));
         Assert.Contains("no streaming prefixes", e.Message);
+    }
+
+    // --- file_paths --------------------------------------------------------
+
+    private static JsonArray Rows(JsonObject doc) => doc["file_paths"]!["destinations"]!.AsArray();
+
+    private static string RowFailure(JsonObject doc, JsonObject row)
+    {
+        var dest = row["destination"]!.GetValue<string>();
+        return Assert.Single(Run(doc), f => f.StartsWith($"file_paths destination \"{dest}\":"));
+    }
+
+    [Fact]
+    public void A_changed_file_path_row_is_caught_and_names_the_destination()
+    {
+        var doc = Doc();
+        var row = Rows(doc).Select(r => r!.AsObject()).First(r => r["path"] is not null);
+        row["path"] = row["path"]!.GetValue<string>() + "/elsewhere";
+        Assert.Contains("path", RowFailure(doc, row));
+    }
+
+    [Fact]
+    public void A_refusal_the_vectors_call_acceptance_is_caught()
+    {
+        var doc = Doc();
+        var row = Rows(doc).Select(r => r!.AsObject()).First(r => r["path"] is null);
+        row["path"] = "/accepted";
+        row["windows"] = false;
+        Assert.Contains("path: expected \"/accepted\", the desktop made <none>", RowFailure(doc, row));
+    }
+
+    [Fact]
+    public void A_changed_windows_flag_is_caught()
+    {
+        var doc = Doc();
+        var row = Rows(doc).Select(r => r!.AsObject()).First(r => r["windows"] is not null);
+        row["windows"] = !row["windows"]!.GetValue<bool>();
+        Assert.Contains("windows", RowFailure(doc, row));
+    }
+
+    [Fact]
+    public void A_changed_is_file_form_is_caught()
+    {
+        var doc = Doc();
+        var row = Rows(doc).Select(r => r!.AsObject()).First();
+        row["is_file_form"] = !row["is_file_form"]!.GetValue<bool>();
+        Assert.Contains("is_file_form", RowFailure(doc, row));
+    }
+
+    [Fact]
+    public void A_fixture_with_no_file_path_rows_is_refused_not_passed()
+    {
+        var doc = Doc();
+        doc["file_paths"]!["destinations"] = new JsonArray();
+
+        var e = Assert.Throws<InvalidDataException>(() => Run(doc));
+        Assert.Contains("no file_paths rows", e.Message);
     }
 
     // --- the comparer's own edges ------------------------------------------

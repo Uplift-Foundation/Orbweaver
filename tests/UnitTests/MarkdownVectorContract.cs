@@ -74,6 +74,10 @@ internal static class MarkdownVectorContract
         if (prefixes.GetArrayLength() == 0)
             throw new InvalidDataException("the vectors file has no streaming prefixes; refusing to pass vacuously. " + Remedy);
 
+        var rows = root.GetProperty("file_paths").GetProperty("destinations");
+        if (rows.GetArrayLength() == 0)
+            throw new InvalidDataException("the vectors file has no file_paths rows; refusing to pass vacuously. " + Remedy);
+
         var failures = new List<string>();
         foreach (var c in cases.EnumerateArray())
         {
@@ -90,7 +94,38 @@ internal static class MarkdownVectorContract
             if (diff is not null) failures.Add($"{name}: {diff}");
         }
 
+        // The phones assert these decoded paths, so a change to FileLink's
+        // acceptance or decoding is a change to what they must show.
+        foreach (var r in rows.EnumerateArray())
+        {
+            var dest = r.GetProperty("destination").GetString()!;
+            var diff = FilePathDifference(r, dest);
+            if (diff is not null) failures.Add($"file_paths destination \"{dest}\": {diff}");
+        }
+
         return failures;
+    }
+
+    /// <summary>
+    /// One file_paths row: FileLink.LooksLikeFileForm must say what is_file_form
+    /// says, and FileLink.TryParse must give the row's path and windows flag,
+    /// or null where the row says the destination is refused.
+    /// </summary>
+    internal static string? FilePathDifference(JsonElement row, string dest)
+    {
+        var form = FileLink.LooksLikeFileForm(dest);
+        var wantForm = row.GetProperty("is_file_form").GetBoolean();
+        if (form != wantForm) return $"is_file_form: expected {wantForm}, the desktop made {form}";
+
+        var link = FileLink.TryParse(dest);
+        var wantPath = row.GetProperty("path").GetString();
+        var diff = Field("file link", "path", wantPath, link?.Path);
+        if (diff is not null) return diff;
+
+        var wantWindows = row.GetProperty("windows");
+        var wantWin = wantWindows.ValueKind == JsonValueKind.Null ? "<none>" : wantWindows.GetBoolean().ToString();
+        var gotWin = link is null ? "<none>" : link.Value.IsWindowsPath.ToString();
+        return wantWin == gotWin ? null : $"file link windows: expected {wantWin}, the desktop made {gotWin}";
     }
 
     /// <summary>

@@ -1,6 +1,6 @@
 {
   "_source": {
-    "generated_by": "Orbweaver-Mobile contracts/markdown-vectors-gen, compiling Uplift-Foundation/Orbweaver ChatMarkdown.cs and CloudSessionLink.cs",
+    "generated_by": "Orbweaver-Mobile contracts/markdown-vectors-gen, compiling Uplift-Foundation/Orbweaver ChatMarkdown.cs, CloudSessionLink.cs and FileLink.cs",
     "orbweaver_sha": "86504898",
     "ticket": "CB-338",
     "encoding": "every non-ASCII character is written as a \\uXXXX escape, so nothing invisible hides in this file; strings are compared after JSON decoding"
@@ -3826,6 +3826,1491 @@
             },
             {
               "text": " and s",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_vscode_single_slash",
+      "group": "file_link",
+      "input": "[a](vscode://file/Users/me/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](vscode://file/Users/me/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "vscode://file/Users/me/a.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_vscode_double_slash",
+      "group": "file_link",
+      "input": "[a](vscode://file//Users/me/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](vscode://file//Users/me/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "vscode://file//Users/me/a.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_vscode_line",
+      "group": "file_link",
+      "input": "[a](vscode://file/Users/me/a.txt:12)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](vscode://file/Users/me/a.txt:12)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "vscode://file/Users/me/a.txt:12"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_vscode_line_and_column",
+      "group": "file_link",
+      "input": "[a](vscode://file/Users/me/a.txt:12:3)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](vscode://file/Users/me/a.txt:12:3)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "vscode://file/Users/me/a.txt:12:3"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_vscode_scheme_case",
+      "group": "file_link",
+      "input": "[a](VSCODE://FILE/Users/me/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](VSCODE://FILE/Users/me/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "VSCODE://FILE/Users/me/a.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_vscode_drive",
+      "group": "file_link",
+      "input": "[a](vscode://file/C:/Users/me/a.txt:5)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](vscode://file/C:/Users/me/a.txt:5)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "vscode://file/C:/Users/me/a.txt:5"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_url_rooted",
+      "group": "file_link",
+      "input": "[hosts](file:///etc/hosts)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[hosts](file:///etc/hosts)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "hosts",
+              "style": "link",
+              "url": "file:///etc/hosts"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_url_scheme_case",
+      "group": "file_link",
+      "input": "[a](FILE:///Users/me/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](FILE:///Users/me/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "FILE:///Users/me/a.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_url_localhost",
+      "group": "file_link",
+      "input": "[a](file://localhost/etc/hosts)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](file://localhost/etc/hosts)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "file://localhost/etc/hosts"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_url_drive",
+      "group": "file_link",
+      "input": "[a](file:///C:/Users/me/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](file:///C:/Users/me/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "file:///C:/Users/me/a.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_url_percent_space",
+      "group": "file_link",
+      "input": "[a](file:///Users/me/My%20File.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](file:///Users/me/My%20File.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "file:///Users/me/My%20File.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_url_percent_parens",
+      "group": "file_link",
+      "input": "[a](file:///Users/me/a%28b%29.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](file:///Users/me/a%28b%29.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "file:///Users/me/a%28b%29.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_url_percent_twice_is_literal",
+      "group": "file_link",
+      "input": "[a](file:///Users/me/a%2520b.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](file:///Users/me/a%2520b.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "file:///Users/me/a%2520b.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_url_percent_utf8",
+      "group": "file_link",
+      "input": "[a](file:///Users/me/caf%C3%A9.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](file:///Users/me/caf%C3%A9.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "file:///Users/me/caf%C3%A9.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_bare_rooted_path",
+      "group": "file_link",
+      "input": "[x](/Users/me/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/Users/me/a.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_rooted_line_and_column",
+      "group": "file_link",
+      "input": "[x](/Users/me/a.txt:12:3)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a.txt:12:3)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/Users/me/a.txt:12:3"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_rooted_balanced_parens",
+      "group": "file_link",
+      "input": "[x](/Users/me/a(b).txt) after",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a(b).txt) after",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/Users/me/a(b).txt"
+            },
+            {
+              "text": " after",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_rooted_dot_dot_stays_raw",
+      "group": "file_link",
+      "input": "[x](/a/../etc/x.pdf)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/a/../etc/x.pdf)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/a/../etc/x.pdf"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_windows_backslash",
+      "group": "file_link",
+      "input": "[x](C:\\Users\\me\\a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](C:\\Users\\me\\a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "C:\\Users\\me\\a.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_windows_forward_slash",
+      "group": "file_link",
+      "input": "[x](C:/Users/me/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](C:/Users/me/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "C:/Users/me/a.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_windows_lowercase_drive",
+      "group": "file_link",
+      "input": "[x](c:\\Users\\me\\a.txt:7)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](c:\\Users\\me\\a.txt:7)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "c:\\Users\\me\\a.txt:7"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_spaces_without_a_wrapper",
+      "group": "file_link",
+      "input": "[x](/Users/me/My File.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/My File.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/Users/me/My File.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_spaces_in_a_drive_path",
+      "group": "file_link",
+      "input": "[x](C:\\Users\\me\\My File.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](C:\\Users\\me\\My File.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "C:\\Users\\me\\My File.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_angle_wrapped_with_spaces",
+      "group": "file_link",
+      "input": "[x](\u003C/Users/me/My File.txt\u003E)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](\u003C/Users/me/My File.txt\u003E)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/Users/me/My File.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_angle_wrapped_with_a_title",
+      "group": "file_link",
+      "input": "[x](\u003C/Users/me/My File.txt\u003E \u0022the title\u0022)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](\u003C/Users/me/My File.txt\u003E \u0022the title\u0022)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/Users/me/My File.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_angle_wrapped_drive_path",
+      "group": "file_link",
+      "input": "[x](\u003CC:\\Users\\me\\My File.txt\u003E)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](\u003CC:\\Users\\me\\My File.txt\u003E)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "C:\\Users\\me\\My File.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_quoted_title_after_spaced_path",
+      "group": "file_link",
+      "input": "[x](/Users/me/My File.txt \u0022the title\u0022)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/My File.txt \u0022the title\u0022)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/Users/me/My File.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_single_quoted_title_after_spaced_path",
+      "group": "file_link",
+      "input": "[x](/Users/me/My File.txt \u0027the title\u0027)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/My File.txt \u0027the title\u0027)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/Users/me/My File.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_quoted_title_after_plain_path",
+      "group": "file_link",
+      "input": "[x](/Users/me/a.txt \u0022the title\u0022)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a.txt \u0022the title\u0022)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/Users/me/a.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_title_needs_a_space_before_the_quote",
+      "group": "file_link",
+      "input": "[x](/Users/me/a\u0022b\u0022)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a\u0022b\u0022)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/Users/me/a\u0022b\u0022"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_encoded_query_is_a_name",
+      "group": "file_link",
+      "input": "[x](/Users/me/a%3Fb.pdf)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a%3Fb.pdf)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "link",
+              "url": "/Users/me/a%3Fb.pdf"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_two_file_links",
+      "group": "file_link",
+      "input": "[a](/Users/me/a.txt) and [b](file:///Users/me/b.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](/Users/me/a.txt) and [b](file:///Users/me/b.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "/Users/me/a.txt"
+            },
+            {
+              "text": " and ",
+              "style": "normal"
+            },
+            {
+              "text": "b",
+              "style": "link",
+              "url": "file:///Users/me/b.txt"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_link_beside_a_web_link",
+      "group": "file_link",
+      "input": "[a](/Users/me/a.txt) and [b](https://example.com/b)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a](/Users/me/a.txt) and [b](https://example.com/b)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "/Users/me/a.txt"
+            },
+            {
+              "text": " and ",
+              "style": "normal"
+            },
+            {
+              "text": "b",
+              "style": "link",
+              "url": "https://example.com/b"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_link_in_a_list_item",
+      "group": "file_link",
+      "input": "- see [a](/Users/me/a.txt:3)",
+      "blocks": [
+        {
+          "kind": "bullet",
+          "text": "see [a](/Users/me/a.txt:3)",
+          "marker": "\u2022",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "see ",
+              "style": "normal"
+            },
+            {
+              "text": "a",
+              "style": "link",
+              "url": "/Users/me/a.txt:3"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_relative_dot",
+      "group": "file_refused",
+      "input": "[x](./a.md)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](./a.md)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_relative_dot_dot",
+      "group": "file_refused",
+      "input": "[x](../a.md)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](../a.md)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_relative_with_spaces",
+      "group": "file_refused",
+      "input": "[x](docs/My File.md)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](docs/My File.md)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_unc_backslash",
+      "group": "file_refused",
+      "input": "[x](\\\\server\\share\\a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](\\\\server\\share\\a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_unc_extended_prefix",
+      "group": "file_refused",
+      "input": "[x](\\\\?\\C:\\a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](\\\\?\\C:\\a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_unc_device_prefix",
+      "group": "file_refused",
+      "input": "[x](\\\\.\\pipe\\a)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](\\\\.\\pipe\\a)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_unc_double_slash",
+      "group": "file_refused",
+      "input": "[x](//server/share/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](//server/share/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_unc_via_file_url_four_slashes",
+      "group": "file_refused",
+      "input": "[x](file:////server/share/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](file:////server/share/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_unc_via_vscode_triple_slash",
+      "group": "file_refused",
+      "input": "[x](vscode://file///server/share/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](vscode://file///server/share/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_unc_via_encoded_slash",
+      "group": "file_refused",
+      "input": "[x](/%2Fserver/share/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/%2Fserver/share/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_url_other_host",
+      "group": "file_refused",
+      "input": "[x](file://server/share/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](file://server/share/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_url_one_slash",
+      "group": "file_refused",
+      "input": "[x](file:/etc/hosts)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](file:/etc/hosts)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_url_no_path",
+      "group": "file_refused",
+      "input": "[x](file://)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](file://)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_vscode_no_path",
+      "group": "file_refused",
+      "input": "[x](vscode://file)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](vscode://file)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_vscode_other_target",
+      "group": "file_refused",
+      "input": "[x](vscode://settings/x)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](vscode://settings/x)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_query_is_not_a_path",
+      "group": "file_refused",
+      "input": "[x](/Users/me/a.pdf?page=2)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a.pdf?page=2)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_fragment_is_not_a_path",
+      "group": "file_refused",
+      "input": "[x](file:///Users/me/a.pdf#page=2)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](file:///Users/me/a.pdf#page=2)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_third_colon_group",
+      "group": "file_refused",
+      "input": "[x](/Users/me/a.txt:1:2:3)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a.txt:1:2:3)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_alternate_data_stream",
+      "group": "file_refused",
+      "input": "[x](C:\\Users\\me\\a.txt:evil.exe)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](C:\\Users\\me\\a.txt:evil.exe)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_encoded_colon_in_a_rooted_path",
+      "group": "file_refused",
+      "input": "[x](/Users/me/a%3Ab)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a%3Ab)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_backslash_in_a_rooted_path",
+      "group": "file_refused",
+      "input": "[x](/Users/me/a\\b)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a\\b)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_bad_percent_escape",
+      "group": "file_refused",
+      "input": "[x](/Users/me/a%zz.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a%zz.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_truncated_percent_escape",
+      "group": "file_refused",
+      "input": "[x](/Users/me/a%2)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a%2)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_invalid_utf8_escape",
+      "group": "file_refused",
+      "input": "[x](/Users/me/a%ff.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a%ff.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_encoded_nul",
+      "group": "file_refused",
+      "input": "[x](/Users/me/a%00.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a%00.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_encoded_newline",
+      "group": "file_refused",
+      "input": "[x](/Users/me/a%0Ab.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a%0Ab.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_right_to_left_override",
+      "group": "file_refused",
+      "input": "[x](/Users/me/\u202Egnp.exe)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/\u202Egnp.exe)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_encoded_right_to_left_override",
+      "group": "file_refused",
+      "input": "[x](/Users/me/%E2%80%AEgnp.exe)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/%E2%80%AEgnp.exe)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_zero_width_space",
+      "group": "file_refused",
+      "input": "[x](/Users/me/a\u200Bb.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a\u200Bb.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_tab_inside_the_path",
+      "group": "file_refused",
+      "input": "[x](/Users/me/a\tb.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](/Users/me/a\tb.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_drive_letter_alone",
+      "group": "file_refused",
+      "input": "[x](C:)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](C:)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_drive_without_a_slash",
+      "group": "file_refused",
+      "input": "[x](C:a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](C:a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_bare_path_in_prose",
+      "group": "file_refused",
+      "input": "see /Users/me/a.txt and C:\\Users\\me\\a.txt now",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "see /Users/me/a.txt and C:\\Users\\me\\a.txt now",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "see /Users/me/a.txt and C:\\Users\\me\\a.txt now",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_bare_file_url_in_prose",
+      "group": "file_refused",
+      "input": "see file:///Users/me/a.txt now",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "see file:///Users/me/a.txt now",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "see file:///Users/me/a.txt now",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_bare_vscode_url_in_prose",
+      "group": "file_refused",
+      "input": "see vscode://file/Users/me/a.txt:3 now",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "see vscode://file/Users/me/a.txt:3 now",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "see vscode://file/Users/me/a.txt:3 now",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_autolink_file_url",
+      "group": "file_refused",
+      "input": "see \u003Cfile:///Users/me/a.txt\u003E now",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "see \u003Cfile:///Users/me/a.txt\u003E now",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "see \u003Cfile:///Users/me/a.txt\u003E now",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_autolink_vscode_url",
+      "group": "file_refused",
+      "input": "see \u003Cvscode://file/Users/me/a.txt\u003E now",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "see \u003Cvscode://file/Users/me/a.txt\u003E now",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "see \u003Cvscode://file/Users/me/a.txt\u003E now",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_autolink_bare_path",
+      "group": "file_refused",
+      "input": "see \u003C/Users/me/a.txt\u003E now",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "see \u003C/Users/me/a.txt\u003E now",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "see \u003C/Users/me/a.txt\u003E now",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_scheme_is_matched_in_ascii_only_long_s",
+      "group": "file_refused",
+      "input": "[x](v\u017Fcode://file/Users/me/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](v\u017Fcode://file/Users/me/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_scheme_is_matched_in_ascii_only_dotless_i",
+      "group": "file_refused",
+      "input": "[x](f\u0131le:///Users/me/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[x](f\u0131le:///Users/me/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "x",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_empty_label",
+      "group": "file_refused",
+      "input": "[](/Users/me/a.txt)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[](/Users/me/a.txt)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "[](/Users/me/a.txt)",
               "style": "normal"
             }
           ]
@@ -18846,6 +20331,635 @@
             ]
           }
         ]
+      }
+    ]
+  },
+  "file_paths": {
+    "_note": "FileLink.LooksLikeFileForm and FileLink.TryParse on a destination as ChatMarkdown hands it over, measured. is_file_form decides whether spaces belong to the destination; path is the decoded, lexically collapsed path and windows says which syntax it is in, both null when the destination is refused. The spans of a file link carry the raw destination; a phone shows this decoded path when the link is tapped and never opens it. Not part of cases.",
+    "destinations": [
+      {
+        "destination": "/etc/hosts",
+        "is_file_form": true,
+        "path": "/etc/hosts",
+        "windows": false
+      },
+      {
+        "destination": "/",
+        "is_file_form": true,
+        "path": "/",
+        "windows": false
+      },
+      {
+        "destination": "/a/",
+        "is_file_form": true,
+        "path": "/a",
+        "windows": false
+      },
+      {
+        "destination": "/a//b",
+        "is_file_form": true,
+        "path": "/a/b",
+        "windows": false
+      },
+      {
+        "destination": "/a/./b",
+        "is_file_form": true,
+        "path": "/a/b",
+        "windows": false
+      },
+      {
+        "destination": "/a/../etc/x.pdf",
+        "is_file_form": true,
+        "path": "/etc/x.pdf",
+        "windows": false
+      },
+      {
+        "destination": "/../../x",
+        "is_file_form": true,
+        "path": "/x",
+        "windows": false
+      },
+      {
+        "destination": "/a/%2e%2e/b",
+        "is_file_form": true,
+        "path": "/b",
+        "windows": false
+      },
+      {
+        "destination": "/a/%2E/b",
+        "is_file_form": true,
+        "path": "/a/b",
+        "windows": false
+      },
+      {
+        "destination": "/Users/me/My File.txt",
+        "is_file_form": true,
+        "path": "/Users/me/My File.txt",
+        "windows": false
+      },
+      {
+        "destination": "/Users/me/My%20File.txt",
+        "is_file_form": true,
+        "path": "/Users/me/My File.txt",
+        "windows": false
+      },
+      {
+        "destination": "/Users/me/a%2520b.txt",
+        "is_file_form": true,
+        "path": "/Users/me/a%20b.txt",
+        "windows": false
+      },
+      {
+        "destination": "/Users/me/caf%C3%A9.txt",
+        "is_file_form": true,
+        "path": "/Users/me/caf\u00E9.txt",
+        "windows": false
+      },
+      {
+        "destination": "/Users/me/a%28b%29.txt",
+        "is_file_form": true,
+        "path": "/Users/me/a(b).txt",
+        "windows": false
+      },
+      {
+        "destination": "/Users/me/a(b).txt",
+        "is_file_form": true,
+        "path": "/Users/me/a(b).txt",
+        "windows": false
+      },
+      {
+        "destination": "/Users/me/a%3Fb.pdf",
+        "is_file_form": true,
+        "path": "/Users/me/a?b.pdf",
+        "windows": false
+      },
+      {
+        "destination": "/Users/me/a%23b.pdf",
+        "is_file_form": true,
+        "path": "/Users/me/a#b.pdf",
+        "windows": false
+      },
+      {
+        "destination": "/Users/me/a.txt:12",
+        "is_file_form": true,
+        "path": "/Users/me/a.txt",
+        "windows": false
+      },
+      {
+        "destination": "/Users/me/a.txt:12:3",
+        "is_file_form": true,
+        "path": "/Users/me/a.txt",
+        "windows": false
+      },
+      {
+        "destination": "/Users/me/a.txt:1:2:3",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/Users/me/a.txt:x",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a:1:2",
+        "is_file_form": true,
+        "path": "/a",
+        "windows": false
+      },
+      {
+        "destination": "/a.txt:",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/:1",
+        "is_file_form": true,
+        "path": "/",
+        "windows": false
+      },
+      {
+        "destination": "vscode://file/Users/me/a.txt",
+        "is_file_form": true,
+        "path": "/Users/me/a.txt",
+        "windows": false
+      },
+      {
+        "destination": "vscode://file//Users/me/a.txt",
+        "is_file_form": true,
+        "path": "/Users/me/a.txt",
+        "windows": false
+      },
+      {
+        "destination": "vscode://file///Users/me/a.txt",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "vscode://file/Users/me/a.txt:12:3",
+        "is_file_form": true,
+        "path": "/Users/me/a.txt",
+        "windows": false
+      },
+      {
+        "destination": "VSCODE://FILE/Users/me/a.txt",
+        "is_file_form": true,
+        "path": "/Users/me/a.txt",
+        "windows": false
+      },
+      {
+        "destination": "vscode://file/C:/Users/me/a.txt:5",
+        "is_file_form": true,
+        "path": "C:\\Users\\me\\a.txt",
+        "windows": true
+      },
+      {
+        "destination": "vscode://file//C:/Users/me/a.txt",
+        "is_file_form": true,
+        "path": "C:\\Users\\me\\a.txt",
+        "windows": true
+      },
+      {
+        "destination": "vscode://file",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "vscode://file/",
+        "is_file_form": true,
+        "path": "/",
+        "windows": false
+      },
+      {
+        "destination": "vscode://filex/a",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "vscode://settings/x",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "file:///etc/hosts",
+        "is_file_form": true,
+        "path": "/etc/hosts",
+        "windows": false
+      },
+      {
+        "destination": "FILE:///etc/hosts",
+        "is_file_form": true,
+        "path": "/etc/hosts",
+        "windows": false
+      },
+      {
+        "destination": "file://localhost/etc/hosts",
+        "is_file_form": true,
+        "path": "/etc/hosts",
+        "windows": false
+      },
+      {
+        "destination": "FILE://LOCALHOST/etc/hosts",
+        "is_file_form": true,
+        "path": "/etc/hosts",
+        "windows": false
+      },
+      {
+        "destination": "file://localhostx/etc/hosts",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "file://server/share/x",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "file:////server/share/x",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "file:/etc/hosts",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "file://",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "file:///",
+        "is_file_form": true,
+        "path": "/",
+        "windows": false
+      },
+      {
+        "destination": "file:///C:/Users/me/a.txt",
+        "is_file_form": true,
+        "path": "C:\\Users\\me\\a.txt",
+        "windows": true
+      },
+      {
+        "destination": "file:///C:\\Users\\me\\a.txt",
+        "is_file_form": true,
+        "path": "C:\\Users\\me\\a.txt",
+        "windows": true
+      },
+      {
+        "destination": "file:///c:/x:3",
+        "is_file_form": true,
+        "path": "c:\\x",
+        "windows": true
+      },
+      {
+        "destination": "C:\\Users\\me\\a.txt",
+        "is_file_form": true,
+        "path": "C:\\Users\\me\\a.txt",
+        "windows": true
+      },
+      {
+        "destination": "C:/Users/me/a.txt",
+        "is_file_form": true,
+        "path": "C:\\Users\\me\\a.txt",
+        "windows": true
+      },
+      {
+        "destination": "c:\\Users\\me\\a.txt:7",
+        "is_file_form": true,
+        "path": "c:\\Users\\me\\a.txt",
+        "windows": true
+      },
+      {
+        "destination": "C:\\",
+        "is_file_form": true,
+        "path": "C:\\",
+        "windows": true
+      },
+      {
+        "destination": "C:/",
+        "is_file_form": true,
+        "path": "C:\\",
+        "windows": true
+      },
+      {
+        "destination": "C:\\a\\..\\..\\b",
+        "is_file_form": true,
+        "path": "C:\\b",
+        "windows": true
+      },
+      {
+        "destination": "C:\\a\\.\\b",
+        "is_file_form": true,
+        "path": "C:\\a\\b",
+        "windows": true
+      },
+      {
+        "destination": "C:\\a//b\\c",
+        "is_file_form": true,
+        "path": "C:\\a\\b\\c",
+        "windows": true
+      },
+      {
+        "destination": "C:\\Users\\me\\My File.txt",
+        "is_file_form": true,
+        "path": "C:\\Users\\me\\My File.txt",
+        "windows": true
+      },
+      {
+        "destination": "C:",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "C:a.txt",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "C:\\a.txt:evil.exe",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "C:\\a%3Ab",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "1:\\a",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "\u00E9:\\a",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "\\\\server\\share\\a.txt",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "\\\\?\\C:\\a.txt",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "\\\\.\\pipe\\a",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "//server/share/a.txt",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/%2Fserver/x",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/%5Cserver/x",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a\\b",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%5Cb",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%3Ab",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a:b",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "./a.md",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "../a.md",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "a.md",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "docs/a.md",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "~/a.txt",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "#top",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "mailto:a@b.example",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "https://example.com/a",
+        "is_file_form": false,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a.pdf?page=2",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a.pdf#p",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "file:///a.pdf?x",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "file:///a.pdf#x",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%zz",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%2",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%ff",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%C3",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%00",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%0A",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%7F",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%E2%80%AE",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%EF%BB%BF",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a%ED%A0%80",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a\u202Eb",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a\u200Bb",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a\tb",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a\u0085b",
+        "is_file_form": true,
+        "path": null,
+        "windows": null
+      },
+      {
+        "destination": "/a\u00A0b",
+        "is_file_form": true,
+        "path": "/a\u00A0b",
+        "windows": false
+      },
+      {
+        "destination": "/\uD83D\uDE00/x",
+        "is_file_form": true,
+        "path": "/\uD83D\uDE00/x",
+        "windows": false
+      },
+      {
+        "destination": "/a\u3000b",
+        "is_file_form": true,
+        "path": "/a\u3000b",
+        "windows": false
       }
     ]
   },
