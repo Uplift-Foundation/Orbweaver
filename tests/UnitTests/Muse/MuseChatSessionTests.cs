@@ -836,4 +836,156 @@ public class MuseChatSessionTests : IDisposable
         Assert.Equal([9, 8, 7], turn.ImageBytes);
         Assert.Equal("glowing orb", turn.Text);
     }
+
+    // ---- CB-534: the panel poll catches up past a page ------------------------------------------------------------
+
+    // A gateway that answers chat.history the way Muse does: the newest `limit` events below before_seq, newest first.
+    private sealed class Paged
+    {
+        public readonly List<(long Seq, string Json)> Events = [];
+        public bool FailReads;
+        public Action? OnStream;
+        public ScriptedMuseGateway Gateway => new(Answer);
+
+        public void Add(string name, long seq, string id, string text = "hi", string replyTo = "") => Events.Add((seq, Ev(name, seq, id, text, replyTo)));
+        public void Status(long from, long to) { for (var i = from; i <= to; i++) Add("status.changed", i, "st" + i); }
+
+        private MuseReply Answer(MuseRequest r)
+        {
+            if (r.Path.StartsWith("/chat/stream")) { OnStream?.Invoke(); return Ok("{}"); }
+            if (FailReads) return Failed();
+            var limit = int.Parse(System.Text.RegularExpressions.Regex.Match(r.Path, @"limit=(\d+)").Groups[1].Value);
+            var before = System.Text.RegularExpressions.Regex.Match(r.Path, @"before_seq=(\d+)") is { Success: true } m ? long.Parse(m.Groups[1].Value) : long.MaxValue;
+            var below = Events.Where(e => e.Seq < before).OrderByDescending(e => e.Seq).ToList();
+            return Ok(History(below.Count > limit, [.. below.Take(limit).Select(e => e.Json)]));
+        }
+    }
+
+    [Fact]
+    public async Task More_events_than_a_page_between_two_ticks_still_shows_the_turn_typed_in_muse()
+    {
+        var chat = new Paged();
+        chat.Add("message.user", 1, "u1", "hey");
+        chat.Add("message.assistant", 2, "a1", "yo");
+        var s = Session(chat.Gateway);
+        await s.LoadInitialAsync(CancellationToken.None);
+
+        // one exchange in the Muse app: the user's turn, then 65 status/task/delta events, then the answer
+        chat.Add("message.user", 3, "u2", "Find NAS deals");
+        chat.Status(4, 68);
+        chat.Add("message.assistant", 69, "a2", "Here are some");
+        await s.PollOnceAsync(CancellationToken.None);
+
+        Assert.Equal(["hey", "yo", "Find NAS deals", "Here are some"], s.History.Select(t => t.Text));
+    }
+
+    [Fact]
+    public async Task A_gap_past_the_limit_reloads_the_newest_screenful_cleanly()
+    {
+        var chat = new Paged();
+        chat.Add("message.user", 1, "u1", "hey");
+        var s = Session(chat.Gateway);
+        await s.LoadInitialAsync(CancellationToken.None);
+        var replaced = 0;
+        s.HistoryReplaced += () => replaced++;
+
+        for (var i = 0; i < MuseRemoteThread.GapReadLimit + 50; i++) chat.Add("message.assistant", 2 + i, "g" + i, "g" + i);
+        await s.PollOnceAsync(CancellationToken.None);
+
+        Assert.Equal(1, replaced);
+        Assert.Equal(MuseChatSession.ScreenfulRows, s.History.Count);
+        Assert.Equal("g" + (MuseRemoteThread.GapReadLimit + 49), s.History[^1].Text);
+        Assert.DoesNotContain(s.History, t => t.Text == "hey");
+        Assert.Equal(s.History.Count, s.History.Select(t => t.Text).Distinct().Count());
+        await s.PollOnceAsync(CancellationToken.None);   // and the next tick finds nothing new
+        Assert.Equal(MuseChatSession.ScreenfulRows, s.History.Count);
+    }
+
+    [Fact]
+    public async Task A_message_re_sent_with_the_same_id_and_a_higher_seq_updates_its_turn_in_place()
+    {
+        var chat = new Paged();
+        chat.Add("message.user", 1, "u1", "hey");
+        chat.Add("message.assistant", 2, "a1", "draft");
+        var s = Session(chat.Gateway);
+        await s.LoadInitialAsync(CancellationToken.None);
+        var turn = s.History[1];
+        var updated = new List<ChatTurn>();
+        s.TurnUpdated += updated.Add;
+        var added = 0;
+        s.TurnAdded += _ => added++;
+
+        chat.Add("message.assistant", 3, "a1", "final");   // the same id again, a higher seq
+        await s.PollOnceAsync(CancellationToken.None);
+
+        Assert.Same(turn, Assert.Single(updated));
+        Assert.Equal("final", turn.Text);
+        Assert.Equal(0, added);
+        Assert.Equal(2, s.History.Count);
+
+        // a message of this id that is not newer changes nothing; a send's own id has no turn to update
+        await s.PollOnceAsync(CancellationToken.None);
+        Assert.Single(updated);
+    }
+
+    [Fact]
+    public async Task A_re_sent_id_the_panel_has_no_turn_for_is_left_alone()
+    {
+        var chat = new Paged();
+        chat.Add("message.user", 1, "u1", "hey");
+        var s = Session(chat.Gateway);
+        await s.LoadInitialAsync(CancellationToken.None);
+        var shown = (HashSet<string>)typeof(MuseChatSession).GetField("_shown", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(s)!;
+        shown.Add("sent1");   // what SendAsync does with the id the send returned
+        var updated = 0;
+        s.TurnUpdated += _ => updated++;
+        chat.Add("message.user", 2, "sent1", "mine");
+        await s.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(0, updated);
+        Assert.Single(s.History);
+    }
+
+    [Fact]
+    public async Task A_failed_poll_shows_as_an_error_and_the_next_good_poll_clears_it()
+    {
+        var chat = new Paged();
+        chat.Add("message.user", 1, "u1", "hey");
+        var s = Session(chat.Gateway);
+        await s.LoadInitialAsync(CancellationToken.None);
+        var states = new List<RemoteChatState>();
+        s.StateChanged += states.Add;
+
+        chat.FailReads = true;
+        await s.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(RemoteChatState.Error, s.State);
+
+        chat.FailReads = false;
+        await s.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(RemoteChatState.Connected, s.State);
+        Assert.Equal([RemoteChatState.Error, RemoteChatState.Connected], states);
+    }
+
+    [Fact]
+    public async Task The_wait_for_a_reply_also_reaches_back_past_a_page_of_events()
+    {
+        var chat = new Paged();
+        chat.Add("message.user", 1, "u1", "hey");
+        chat.Add("message.assistant", 2, "a1", "yo");
+        chat.OnStream = () =>
+        {
+            chat.Add("message.user", 3, "u2", "ping");
+            chat.Add("message.assistant", 4, "push", "a note first", replyTo: "push");
+            chat.Status(5, 64);
+            chat.Add("message.assistant", 65, "a2", "pong");
+        };
+        var s = Session(chat.Gateway);
+        await s.LoadInitialAsync(CancellationToken.None);
+        var added = new List<string>();
+        s.TurnAdded += t => added.Add(t.Text);
+
+        Assert.Equal(ChatSendOutcome.Sent, await s.SendAsync("ping"));
+        await s.Waiting!;
+
+        Assert.Equal(["ping", "a note first", "pong"], added);
+    }
 }
