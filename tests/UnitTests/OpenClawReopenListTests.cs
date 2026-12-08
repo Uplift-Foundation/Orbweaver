@@ -570,6 +570,26 @@ namespace Orbweaver.Tests
             Assert.Equal(new[] { "openclaw:" + Dm }, OpenClawSessions.ReopenHiddenIds(dm));
         }
 
+        [Fact]
+        public void ReopeningAHiddenRoomLeavesNoMemberHiddenThroughItsLead()
+        {
+            // CB-539: members now hide with their room, so a reopen must take the room
+            // out of the hidden set as well as the members (CB-329 amendment 1).
+            var (listed, _) = ParseAll(RoomRows());
+            var room = Assert.Single(B(listed, W, W, W));
+            var roomId = room.OrbSessionId;
+            var sessions = room.MemberKeys
+                .Select(k => ("openclaw:" + k, (string?)HiddenOrbs.PropagatingLead(SessionSource.OpenClaw, roomId)))
+                .Append((roomId, (string?)""))
+                .ToList();
+
+            var hiddenBefore = new HashSet<string>(room.MemberKeys.Select(k => "openclaw:" + k)) { roomId };
+            Assert.Equal(hiddenBefore.Count, HiddenOrbs.Effective(new[] { roomId }, sessions).Count);
+
+            var stillHidden = hiddenBefore.Except(OpenClawSessions.ReopenHiddenIds(room)).ToList();
+            Assert.Empty(HiddenOrbs.Effective(stillHidden, sessions));
+        }
+
         // The seam sees exactly those ids, in order, and nothing else is written.
         [Fact]
         public void ReopenRestoresThroughTheSeam()
