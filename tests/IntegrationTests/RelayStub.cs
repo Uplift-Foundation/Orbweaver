@@ -308,8 +308,9 @@ internal sealed class RelayStub : IAsyncDisposable
     }
 
     // The next frame the desktop sent whose `t` (or, for an envelope, class)
-    // matches, within a deadline that bounds a failure and never a pass.
-    public async Task<JsonElement> Next(Func<JsonElement, bool> match, int seconds = 10)
+    // matches, within a deadline that bounds a failure and never a pass (long
+    // enough for a loaded CI runner; a frame that arrives returns at once).
+    public async Task<JsonElement> Next(Func<JsonElement, bool> match, int seconds = 60)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
         while (true)
@@ -320,7 +321,7 @@ internal sealed class RelayStub : IAsyncDisposable
         }
     }
 
-    public Task<JsonElement> NextT(string t, int seconds = 10) =>
+    public Task<JsonElement> NextT(string t, int seconds = 60) =>
         Next(e => e.TryGetProperty("t", out var v) && v.GetString() == t, seconds);
 
     public async ValueTask DisposeAsync()
