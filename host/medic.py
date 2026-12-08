@@ -805,6 +805,7 @@ class Medic:
             "stopped_by_warden": stopped_ids,
             "warden_restores_stopped": "stop_blocked" in wst or hasattr(W.Warden, "restart_stopped"),
             "open_task_ids": known,
+            "develop": self.develop_facts(),
             "answered_prs": self.answered_prs(issues),
             "warden_counters": {k: wst.get(k) for k in ("consecutive_releases", "paperclip_releases")},
             "medic": {"launches_this_incident": inc["launches"], "escalated": inc.get("escalated")},
@@ -958,6 +959,18 @@ class Medic:
                 return
             self.sleep(2)
         raise Refused("the warden is mid-tick; try again next cycle")
+
+    def develop_facts(self):
+        """CB-541: develop's full head sha and how its two required checks stand
+        there, so the model can supply `develop_green` (the snapshot carried no
+        40-character sha, and a resume could not be asked for). The medic
+        re-verifies the claim; an unreadable head is said so, not guessed."""
+        try:
+            head = (self.gh.api(f"repos/{W.REPO}/commits/develop") or {}).get("sha")
+            ci = self.gh.check_conclusions(head) if head else {}
+            return {"head_sha": head, "required_checks": {n: ci.get(n) or "pending" for n in W.REQUIRED_CHECKS}}
+        except Exception as e:
+            return {"head_sha": None, "unreadable": type(e).__name__}
 
     def verify_develop(self, sha):
         head = (self.gh.api(f"repos/{W.REPO}/commits/develop") or {}).get("sha")

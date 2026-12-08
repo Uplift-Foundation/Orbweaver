@@ -902,6 +902,29 @@ class Cycle(unittest.TestCase):
         self.assertEqual(got["open_task_ids"], ["QAF-184", "QAF-186"])
         self.assertEqual(os.stat(os.path.join(e.dir, "medic-snapshot.txt")).st_mode & 0o777, 0o600)
 
+    def snapshot_facts(self, gh):
+        pc = FakePC("paused", PAUSED_AT, today_issues())
+        e = self.env(pc=pc, warden_state=TODAY_STATE, log_lines=TODAY_LOG, gh=gh)
+        e.m.check()
+        facts = e.launches[0].split("\n\n---\n\n", 1)[1].split("=== BEGIN ORG DATA ", 1)[0]
+        return json.loads(facts.split("## Facts computed by medic.py", 1)[1])
+
+    def test_the_snapshot_carries_develops_full_head_and_both_required_checks(self):
+        """CB-541: without a 40-character sha the model could not supply develop_green."""
+        got = self.snapshot_facts(FakeGh(ci={W.REQUIRED_CHECKS[0]: "success", W.REQUIRED_CHECKS[1]: "failure"}))
+        self.assertEqual(len(got["develop"]["head_sha"]), 40)
+        self.assertEqual(got["develop"], {"head_sha": GREEN_SHA, "required_checks": {
+            W.REQUIRED_CHECKS[0]: "success", W.REQUIRED_CHECKS[1]: "failure"}})
+        pending = self.snapshot_facts(FakeGh(ci={}))
+        self.assertEqual(set(pending["develop"]["required_checks"].values()), {"pending"})
+
+    def test_an_unreadable_develop_is_said_so_and_the_snapshot_still_goes(self):
+        class Down(FakeGh):
+            def api(self, path):
+                raise OSError("down")
+        got = self.snapshot_facts(Down())
+        self.assertEqual(got["develop"], {"head_sha": None, "unreadable": "OSError"})
+
     def test_stopped_tasks_from_cb484_state_when_recorded(self):
         wst = dict(TODAY_STATE, stop_blocked=[uid("c16279bb")])
         e = self.env(pc=FakePC("paused", PAUSED_AT, today_issues()), warden_state=wst, log_lines=TODAY_LOG)
