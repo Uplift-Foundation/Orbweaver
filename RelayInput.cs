@@ -114,10 +114,15 @@ namespace Orbweaver
                 try { receipt = await _seams.Deliver!(status, text).ConfigureAwait(false); }
                 catch { receipt = new DeliveryReceipt(DeliveryResult.SocketRefused, null); }
 
-                _seams.Log?.Invoke($"input -> {(receipt.Result == DeliveryResult.Accepted ? "ok" : "err " + receipt.Result)} via=message");
-                return receipt.Result == DeliveryResult.Accepted
-                    ? Outcome.Done
-                    : Refuse(RelayReplies.TypingFailed, MessageRefusedWhy);
+                // Same shape as the mirror's InputLog: n=<session>, outcome, via.
+                var n = string.IsNullOrEmpty(status.SessionId) ? status.Title : status.SessionId;
+                if (receipt.Result == DeliveryResult.Accepted)
+                {
+                    _seams.Log?.Invoke($"input n={n} -> ok via=message");
+                    return Outcome.Done;
+                }
+                _seams.Log?.Invoke($"input n={n} -> err code={RelayReplies.TypingFailed} result={receipt.Result} via=message");
+                return Refuse(RelayReplies.TypingFailed, MessageRefusedWhy);
             }
             finally
             {

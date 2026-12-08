@@ -31,7 +31,7 @@ public class RelayInputMessagingTests
     }
 
     private static SessionStatus Status(string state = "idle", SessionSource source = SessionSource.ClaudeCode, bool desktop = false) =>
-        new() { State = state, Source = source, Cwd = "/w", Entrypoint = desktop ? SessionStatus.DesktopEntrypoint : "" };
+        new() { State = state, Source = source, SessionId = "sess-1", Cwd = "/w", Entrypoint = desktop ? SessionStatus.DesktopEntrypoint : "" };
 
     [Theory]
     [InlineData("None")]
@@ -44,7 +44,7 @@ public class RelayInputMessagingTests
         Assert.Equal(["hello"], rig.Delivered);
         Assert.Empty(rig.Typed);
         Assert.Equal(0, rig.Reads);
-        Assert.Equal(["input -> ok via=message"], rig.Log);
+        Assert.Equal(["input n=sess-1 -> ok via=message"], rig.Log);
     }
 
     [Fact]
@@ -83,7 +83,7 @@ public class RelayInputMessagingTests
         var o = await rig.Input().TypeAsync(Status(), "hi");
         Assert.Equal(RelayReplies.TypingFailed, o.Code);
         Assert.Equal(RelayInput.MessageRefusedWhy, o.Why);
-        Assert.Equal([$"input -> err {result} via=message"], rig.Log);
+        Assert.Equal([$"input n=sess-1 -> err code={RelayReplies.TypingFailed} result={result} via=message"], rig.Log);
     }
 
     [Fact]
@@ -128,5 +128,51 @@ public class RelayInputMessagingTests
         Assert.True((await rig.Input().TypeAsync(Status(), "first", allowEmpty: true)).Typed);
         Assert.True((await rig.Input().TypeAsync(Status(), "", allowEmpty: true)).Typed);
         Assert.Equal(["first"], rig.Delivered);
+    }
+
+    [Fact]
+    public async Task Title_names_the_session_in_the_log_when_it_has_no_id()
+    {
+        var rig = new Rig();
+        await rig.Input().TypeAsync(new SessionStatus { State = "idle", Cwd = "/w", Title = "Bugs Bunny" }, "hi");
+        Assert.Equal(["input n=Bugs Bunny -> ok via=message"], rig.Log);
+    }
+
+    // The one-at-a-time lock is held across Deliver: with it removed the second
+    // Deliver would start while the first is still waiting on its gate.
+    [Fact]
+    public async Task A_second_send_waits_for_the_first_deliver_to_finish()
+    {
+        var gate = new TaskCompletionSource<DeliveryReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new List<string>();
+        var input = new RelayInput(new RelayInput.Seams(
+            _ => TerminalTyping.Route.None, _ => Task.FromResult<string?>(null), (_, _) => Task.FromResult(true),
+            _ => Task.CompletedTask, null, _ => true,
+            (_, t) => { lock (started) started.Add(t); return t == "one" ? gate.Task : Task.FromResult(new DeliveryReceipt(DeliveryResult.Accepted, null)); }));
+
+        var first = input.TypeAsync(new SessionStatus { State = "idle" }, "one");
+        var second = input.TypeAsync(new SessionStatus { State = "idle" }, "two");
+        await Task.Delay(100);
+        lock (started) Assert.Equal(["one"], started);   // "two" has not started
+        Assert.False(second.IsCompleted);
+
+        gate.SetResult(new DeliveryReceipt(DeliveryResult.Accepted, null));
+        Assert.True((await first).Typed);
+        Assert.True((await second).Typed);
+        lock (started) Assert.Equal(["one", "two"], started);
+    }
+
+    [Fact]
+    public async Task A_throwing_deliver_still_releases_the_lock_for_the_next_send()
+    {
+        var calls = 0;
+        var input = new RelayInput(new RelayInput.Seams(
+            _ => TerminalTyping.Route.None, _ => Task.FromResult<string?>(null), (_, _) => Task.FromResult(true),
+            _ => Task.CompletedTask, null, _ => true,
+            (_, _) => ++calls == 1 ? throw new IOException("boom") : Task.FromResult(new DeliveryReceipt(DeliveryResult.Accepted, null))));
+        Assert.Equal(RelayReplies.TypingFailed, (await input.TypeAsync(new SessionStatus { State = "idle" }, "a")).Code);
+        var next = input.TypeAsync(new SessionStatus { State = "idle" }, "b");
+        Assert.Same(next, await Task.WhenAny(next, Task.Delay(2000)));
+        Assert.True((await next).Typed);
     }
 }
