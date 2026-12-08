@@ -408,15 +408,23 @@ public class SessionRegistryTests : IDisposable
     }
 
     [Fact]
-    public void AWindowsNamedPipePathDoesNotSpeak()
+    public void AWindowsNamedPipePathSpeaksSinceCB546()   // was ...DoesNotSpeak: CB-546 made WriteToSocket dial pipes
     {
         var entry = SessionRegistry.Parse(
             """
             {"pid":1,"sessionId":"a","messagingSocketPath":"\\\\.\\pipe\\40957","peerProtocol":1}
             """, null)!.Value;
 
-        Assert.False(SessionRegistry.Speaks(entry));
+        Assert.True(SessionRegistry.Speaks(entry));
     }
+
+    [Theory]
+    [InlineData(@"\\.\pipe\LOCAL\cc-msg-ab12", @"LOCAL\cc-msg-ab12")]
+    [InlineData("/tmp/cc-socks/62879.sock", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void PipeNameOfClassifiesThePathOneArmEach(string? path, string? expected) =>
+        Assert.Equal(expected, SessionRegistry.PipeNameOf(path));
 
     // Parse itself never produces an empty SocketPath — MissingMessagingSocketPathIsRejected
     // covers that — but Speaks is asked to judge an Entry, not JSON, so an

@@ -239,16 +239,24 @@ namespace Orbweaver
         }
 
         // Whether this entry is something SessionMessenger can actually write
-        // to: a protocol version this build understands, a socket path that
-        // is present, and not a Windows named pipe. Claude Code on Windows
-        // names its socket `\\.\pipe\...`, which .NET's UnixDomainSocketEndPoint
-        // cannot dial — a different transport, not merely a different path
-        // string — so it is refused here rather than failing later inside a
-        // real connect attempt.
+        // to: a protocol version this build understands and a socket path that
+        // is present. Claude Code on Windows names its endpoint
+        // `\\.\pipe\LOCAL\cc-msg-<hex>`, a named pipe rather than a Unix
+        // socket; SessionMessenger.WriteToSocket dials either (CB-546), so a
+        // pipe path speaks too. Before CB-546 it was refused here because
+        // .NET's UnixDomainSocketEndPoint cannot dial it.
         internal static bool Speaks(Entry e) =>
             e.PeerProtocol == SupportedPeerProtocol
-            && !string.IsNullOrEmpty(e.SocketPath)
-            && !e.SocketPath.StartsWith(@"\\.\pipe\", StringComparison.Ordinal);
+            && !string.IsNullOrEmpty(e.SocketPath);
+
+        private const string PipePrefix = @"\\.\pipe\";
+
+        // The pipe's name after `\\.\pipe\`, or null for a Unix socket path
+        // (or an empty one): the one decision WriteToSocket branches on.
+        internal static string? PipeNameOf(string? socketPath) =>
+            !string.IsNullOrEmpty(socketPath) && socketPath.StartsWith(PipePrefix, StringComparison.Ordinal)
+                ? socketPath[PipePrefix.Length..]
+                : null;
 
         private static string? Str(JsonElement element, string name) =>
             element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
