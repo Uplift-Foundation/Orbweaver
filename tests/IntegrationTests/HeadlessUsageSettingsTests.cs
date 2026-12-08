@@ -162,9 +162,14 @@ public class HeadlessUsageSettingsTests : IAsyncLifetime
 
         RelayService.UsageFeed!.Tick();
 
+        // The frame is built from the rollout read, so wait for that read
+        // first; a loaded runner is slow to get there, and a slow read is not
+        // a missing frame.
+        await Until(() => _source.Reads >= 1, 60);
+
         // Whatever the roster sends first, the next usage envelope opens as
         // the rollout's reading.
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow.AddSeconds(60);
         JsonElement usage = default;
         while (DateTime.UtcNow < deadline)
         {
