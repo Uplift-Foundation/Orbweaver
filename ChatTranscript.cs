@@ -1130,7 +1130,9 @@ namespace Orbweaver
         internal static bool IsNavigatedList(IEnumerable<string> cleanedLines) =>
             cleanedLines.Any(l =>
                 l.StartsWith(PermissionsTabBar, StringComparison.Ordinal)
-                || l.Contains("←/→ to switch", StringComparison.Ordinal)
+                || (l.Contains("←/→ to switch", StringComparison.Ordinal)
+                    // CB-508: 2.1.339's form footer names the switch hint and then "Enter to select"; a list has no such footer.
+                    && !l.Contains("←/→ to switch · Enter to select", StringComparison.Ordinal))
                 || l.StartsWith('⌕'));
 
         private const string BoxDrawing = "─━═│┃║╭╮╰╯┌┐└┘├┤┬┴┼╔╗╚╝▐▌╌╍┄┅";
