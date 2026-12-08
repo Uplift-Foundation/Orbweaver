@@ -66,7 +66,7 @@ namespace Orbweaver
 
         internal static Outcome Refuse(string code, string? why = null) => new(code, why);
 
-        internal async Task<Outcome> TypeAsync(SessionStatus status, string text, bool allowEmpty = false)
+        internal async Task<Outcome> TypeAsync(SessionStatus status, string text, bool allowEmpty = false, string? sessionId = null)
         {
             if (!RelayText.Typeable(text, allowEmpty)) return Refuse(RelayReplies.BadInput);
             if (text.Length == 0) return Outcome.Done;   // a launch with no first message types nothing
@@ -80,7 +80,7 @@ namespace Orbweaver
                 // untypeable: they have no socket of ours to talk to.
                 if (status.IsDesktopHosted || _seams.CanDeliver?.Invoke(status) != true)
                     return Refuse(RelayReplies.Untypeable);
-                return await DeliverAsync(status, text).ConfigureAwait(false);
+                return await DeliverAsync(status, text, sessionId).ConfigureAwait(false);
             }
             if (!TargetVerified(status, route, _seams.PaneHolds ?? (_ => true))) return Refuse(RelayReplies.Untypeable);
 
@@ -98,7 +98,7 @@ namespace Orbweaver
             }
         }
 
-        private async Task<Outcome> DeliverAsync(SessionStatus status, string text)
+        private async Task<Outcome> DeliverAsync(SessionStatus status, string text, string? sessionId)
         {
             await _one.WaitAsync().ConfigureAwait(false);
             try
@@ -115,7 +115,10 @@ namespace Orbweaver
                 catch { receipt = new DeliveryReceipt(DeliveryResult.SocketRefused, null); }
 
                 // Same shape as the mirror's InputLog: n=<session>, outcome, via.
-                var n = string.IsNullOrEmpty(status.SessionId) ? status.Title : status.SessionId;
+                // A real status never carries SessionId (the id is the status
+                // file's name), so the caller passes the id it looked the session up by.
+                var n = !string.IsNullOrEmpty(sessionId) ? sessionId
+                    : string.IsNullOrEmpty(status.SessionId) ? status.Title : status.SessionId;
                 if (receipt.Result == DeliveryResult.Accepted)
                 {
                     _seams.Log?.Invoke($"input n={n} -> ok via=message");

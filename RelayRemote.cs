@@ -812,7 +812,7 @@ namespace Orbweaver
                 Err(phoneId, i.Ref, RelayReplies.UnknownSession, i.SessionId);
                 return;
             }
-            var outcome = await _seams.Input.TypeAsync(status, i.Text).ConfigureAwait(false);
+            var outcome = await _seams.Input.TypeAsync(status, i.Text, sessionId: i.SessionId).ConfigureAwait(false);
             if (outcome.Typed) Ok(phoneId, i.Ref, RelayReplies.Typed, i.SessionId);
             else Err(phoneId, i.Ref, outcome.Code!, i.SessionId, outcome.Why);
         }
@@ -1136,7 +1136,7 @@ namespace Orbweaver
             while (true)
             {
                 if (Local(sessionId) is not { } status) return (false, "the session ended");
-                var outcome = await _seams.Input.TypeAsync(status, message).ConfigureAwait(false);
+                var outcome = await _seams.Input.TypeAsync(status, message, sessionId: sessionId).ConfigureAwait(false);
                 if (outcome.Typed) return (true, null);
                 why = outcome.Why;
                 if (outcome.Code == RelayReplies.Untypeable) return (false, UntypeableWhy);

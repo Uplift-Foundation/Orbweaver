@@ -175,4 +175,20 @@ public class RelayInputMessagingTests
         Assert.Same(next, await Task.WhenAny(next, Task.Delay(2000)));
         Assert.True((await next).Typed);
     }
+
+    // A real status has neither SessionId nor (on a fresh session) Title; the log
+    // must still name the session, from the id the caller looked it up by.
+    [Fact]
+    public async Task The_log_names_the_callers_session_id_when_the_status_carries_none()
+    {
+        var rig = new Rig();
+        var bare = new SessionStatus { State = "idle", Cwd = "/w" };
+        await rig.Input().TypeAsync(bare, "hi", sessionId: "866649fe-real");
+        Assert.Equal(["input n=866649fe-real -> ok via=message"], rig.Log);
+
+        rig.Log.Clear();
+        rig.Reply = () => Task.FromResult(new DeliveryReceipt(DeliveryResult.SocketRefused, null));
+        await rig.Input().TypeAsync(bare, "hi", sessionId: "866649fe-real");
+        Assert.Equal([$"input n=866649fe-real -> err code={RelayReplies.TypingFailed} result=SocketRefused via=message"], rig.Log);
+    }
 }
