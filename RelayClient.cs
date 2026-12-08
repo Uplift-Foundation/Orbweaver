@@ -260,7 +260,7 @@ namespace Orbweaver
         {
             // CB-546: the same registry lookup and messenger the peer mirror wires.
             var messenger = new SessionMessenger(SessionMessenger.Live(ClaudeConfigRoots.All()));
-            var fromName = SessionMessenger.FromName("Orbweaver phone");
+            var fromName = SessionMessenger.FromName("phone");
             return DefaultRemoteSeams(now, messenger, fromName);
         }
 
