@@ -151,8 +151,10 @@ class FakePaperclip:
                     if m.group(1) not in outer.logs:
                         return self._reply(404, {"error": "Heartbeat run not found"})
                     return self._reply(200, outer.logs[m.group(1)])
-                if path == c + "/issues?limit=1000":
-                    return self._reply(200, [r for rows in outer.issues.values() for r in rows])
+                m = re.fullmatch(re.escape(c) + r"/issues\?limit=1000&offset=(\d+)", path)
+                if m:
+                    rows = [r for rows in outer.issues.values() for r in rows]
+                    return self._reply(200, rows[int(m.group(1)):int(m.group(1)) + 1000])
                 m = re.fullmatch(r"/api/issues/(\w+)/comments", path)
                 if m and method == "GET":
                     return self._reply(200, outer.comments.get(m.group(1), []))
@@ -616,6 +618,12 @@ class World(unittest.TestCase):
 
     def client(self):
         return warden.PaperclipHttp(self.login, "c1")
+
+    def test_all_issues_pages_through_a_real_http_listing(self):
+        """CB-541: 2300 issues arrive in three requests, in order, none dropped."""
+        self.pc.issues = {"todo": [{"id": f"i{k}"} for k in range(2300)]}
+        got = self.client().all_issues("c1")
+        self.assertEqual([r["id"] for r in got], [f"i{k}" for k in range(2300)])
 
     def test_every_write_carries_origin_and_a_request_without_one_is_refused(self):
         c = self.client()

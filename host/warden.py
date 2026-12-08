@@ -653,9 +653,19 @@ def runs_problem(count, cap):
     return f"{count} runs started today, cap {cap}" if count > cap else None
 
 
+# The text audit_merge puts after "PR n: "; medic.py's _DEVELOP_RED matches the same.
+_DEVELOP_RED_REASON = re.compile(r"^PR \d+: develop CI red on a bot merge")
+
+
 def is_release_brake(reasons):
     """True when every pause reason is the release brake (and there is one)."""
     return bool(reasons) and all(r in (SPOOL_BRAKE, PAPERCLIP_BRAKE) for r in reasons)
+
+
+def is_develop_red(reasons):
+    """True when every pause reason is a red develop on a bot merge (and there
+    is one): the only pause the warden lifts when develop turns green (CB-541)."""
+    return bool(reasons) and all(_DEVELOP_RED_REASON.search(r or "") for r in reasons)
 
 
 def note_pause_state(windows, paused, now):
@@ -713,7 +723,12 @@ CHILD_WAKES = 2              # wakes before the sweep cancels it
 RESET_EVERY = 60 * 60        # one session reset per task per hour
 USAGE_FRESH = 60 * 60        # a usage cancel older than this no longer explains a stall
 WAKE_MARGIN = 60             # activity this long after a wake is the task's own, not our comment
-ISSUE_PAGE = 1000            # the listing size asked for; a full page may be truncated
+ISSUE_PAGE = 1000            # the listing size asked for; a full page means ask for the next
+ISSUE_PAGE_CAP = 50          # pages read before the listing counts as truncated (CB-541)
+
+
+class IssueListTruncated(Exception):
+    """all_issues read ISSUE_PAGE_CAP full pages and there may be more."""
 POOL_HEADROOM = 90           # an account under this on every limit can take work
 POOL_USAGE = os.path.expanduser("~/.paperclip/instances/default/pool-usage.json")
 USAGE_LIMIT_CODE = "ai_connection_pool_exhausted"
@@ -1512,14 +1527,12 @@ class Warden:
         attempt = int(run.get("run_attempt") or 1)
         cache = self.state.setdefault("develop_failures", {}).setdefault(sha, {})
         try:
-            for a in range(1, attempt + 1):
-                if str(a) not in cache:
-                    cache[str(a)] = self.gh.failed_tests(run["id"], a)
+            attempts = self.attempt_failures(run, cache)
         except (subprocess.CalledProcessError, OSError, ValueError):
             if attempt > 1:
                 self.develop_why = " (could not read which tests failed)"
                 return False
-        attempts = [cache.get(str(a), []) for a in range(1, attempt + 1)]
+            attempts = [cache.get(str(a), []) for a in range(1, attempt + 1)]
         why = develop_rerun_problem(attempts, attempt - 1)
         if why:
             self.develop_why = f" ({why})"
@@ -1532,6 +1545,77 @@ class Warden:
         self.log(f"develop CI red on bot merge PR {n} at {sha[:9]} ({failed}): "
                  f"reran failed jobs of run {run['id']}, rerun {attempt} of {DEVELOP_RERUNS}")
         return True
+
+    def attempt_failures(self, run, cache):
+        """The failed tests of every attempt of `run`, newest last, filling
+        `cache` ({attempt: names}). An attempt naming no test whose failed jobs
+        all ended `cancelled` or `timed_out` is a runner flake (CB-541: a macOS
+        job hit its 30-minute limit and was read as a build error, which paused
+        the org for twelve hours), recorded as one marker unique to the attempt
+        so it can never count as the same test twice. A failed job that ended
+        `failure` leaves the attempt empty: that is a build error."""
+        attempt = int(run.get("run_attempt") or 1)
+        for a in range(1, attempt + 1):
+            if str(a) in cache:
+                continue
+            names = self.gh.failed_tests(run["id"], a)
+            if not names:
+                ends = self.gh.failed_job_conclusions(run["id"], a)
+                if ends and all(c in TIMEOUT_CONCLUSIONS for c in ends):
+                    names = [f"<{'/'.join(sorted(set(ends)))} runner job, attempt {a}>"]
+            cache[str(a)] = names
+        return [cache.get(str(a), []) for a in range(1, attempt + 1)]
+
+    def watch_develop_red(self, paused):
+        """CB-541: lift a pause the warden made for a red develop once develop's
+        push CI is green at its head, and while it is red with only flake-shaped
+        failures rerun the failed jobs, at most once an hour and
+        DEVELOP_PAUSED_RERUNS times a head. True when the company was resumed.
+        A pause with any other reason, no record, or a person's, is manual: the
+        brake and the medic are the other ways out. Never raises into the tick."""
+        rec = self.state.get("warden_pause")
+        if not (paused and not self.pause_reasons and rec and is_develop_red(rec.get("reasons"))):
+            return False
+        try:
+            head = self.gh.develop_head()
+            run = self.gh.latest_ci_run(head, event="push") if head else None
+        except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as e:
+            self.log(f"develop head unreadable while paused for red develop: {type(e).__name__}")
+            return False
+        if not run or run.get("status") != "completed":
+            return False
+        if run.get("conclusion") == "success":
+            try:
+                self.pc.resume()
+            except Exception as e:
+                self.log(f"could not resume after develop went green: {type(e).__name__} "
+                         f"{getattr(e, 'code', '')}".rstrip())
+                return False
+            self.state.pop("develop_red_reruns", None)
+            self.log(f"RESUMED: develop green at {head[:9]}")
+            return True
+        if run.get("conclusion") not in RED_CONCLUSIONS:
+            return False
+        reruns = self.state.get("develop_red_reruns")
+        if not reruns or reruns.get("sha") != head:
+            reruns = self.state["develop_red_reruns"] = {"sha": head, "count": 0, "at": 0, "attempts": {}}
+        if reruns["count"] >= DEVELOP_PAUSED_RERUNS or self.now - reruns["at"] < DEVELOP_PAUSED_RERUN_GAP:
+            return False
+        try:
+            attempts = self.attempt_failures(run, reruns["attempts"])
+            why = develop_flake_problem(attempts)
+            if why:
+                self.log(f"develop still red at {head[:9]}, not rerunning ({why})")
+                return False
+            self.gh.rerun_failed(run["id"])
+        except (subprocess.CalledProcessError, OSError, ValueError) as e:
+            self.log(f"rerun of red develop at {head[:9]} failed: {type(e).__name__}")
+            return False
+        reruns["count"] += 1
+        reruns["at"] = self.now
+        self.log(f"develop still red at {head[:9]} with flake-shaped failures: reran failed jobs of run "
+                 f"{run['id']}, paused rerun {reruns['count']} of {DEVELOP_PAUSED_RERUNS}")
+        return False
 
     def rerun_failed(self, n, r=None):
         """Rerun the failed jobs of PR n's red CI runs, once per head sha
@@ -1855,6 +1939,8 @@ class Warden:
                 self.log(f"token not refreshed: {type(e).__name__} {getattr(e, 'code', '')}".rstrip())
         if paused and not self.pause_reasons and self.brake_cooled_off():
             paused = not self.resume_brake()
+        elif paused and not self.pause_reasons and self.watch_develop_red(paused):
+            paused = False
         self.note_pauses(paused or bool(self.pause_reasons))
         if self.pause_reasons and not paused:
             self.pc.pause("; ".join(self.pause_reasons))
@@ -1907,9 +1993,10 @@ class Warden:
                            and not os.path.islink(os.path.join(base, n)))
             if not names:
                 return
-            issues = self.pc.all_issues(self.cfg.get("company_id"))
-            if len(issues) >= ISSUE_PAGE:
-                return self.log(f"worktree clean skipped: {len(issues)} issues, listing may be truncated")
+            try:
+                issues = self.pc.all_issues(self.cfg.get("company_id"))
+            except IssueListTruncated as e:
+                return self.log(f"worktree clean skipped: {e}, listing may be truncated")
             for n in finished_worktrees(issues, names, self.now):
                 for d in build_output_dirs(os.path.join(base, n)):
                     shutil.rmtree(d, ignore_errors=True)
@@ -2172,11 +2259,12 @@ class Warden:
             try:
                 if paused if co == main else self.pc.is_paused(co):
                     continue
-                issues = self.pc.all_issues(co)
-                if len(issues) >= ISSUE_PAGE:
-                    # A child missing from a cut-off page would make its
+                try:
+                    issues = self.pc.all_issues(co)
+                except IssueListTruncated as e:
+                    # A child missing from a cut-off listing would make its
                     # parent look settled; better to do nothing this tick.
-                    self.log(f"unstick skipped for company {str(co)[:8]}: {len(issues)} issues, "
+                    self.log(f"unstick skipped for company {str(co)[:8]}: {e}, "
                              f"listing may be truncated")
                     continue
                 if self.router_ready:
@@ -2373,6 +2461,11 @@ class Warden:
 # different test failing in each attempt is the runner, not the merge; the same
 # test failing twice, or a failure that names no test (a build error), is real.
 DEVELOP_RERUNS = 2
+# CB-541: while the org is paused for a red develop the warden keeps trying,
+# at most this many more reruns a head, no closer together than the gap.
+DEVELOP_PAUSED_RERUNS = 3
+DEVELOP_PAUSED_RERUN_GAP = 60 * 60
+TIMEOUT_CONCLUSIONS = ("cancelled", "timed_out")
 _FAILED_TEST = re.compile(
     r"(?:\bFailed ([A-Za-z_][\w.`+<>,]*) \[|\bfailed ([A-Za-z_][\w.`+<>,]*) \(\d"
     r"|\s([A-Za-z_][\w.`+<>,]*) \[FAIL\])")
@@ -2395,6 +2488,12 @@ def develop_rerun_problem(attempts, reruns):
         return None
     if reruns >= DEVELOP_RERUNS:
         return f"still red after {reruns} reruns"
+    return develop_flake_problem(attempts)
+
+
+def develop_flake_problem(attempts):
+    """Why these attempts do not look like runner flakes (None = they do): an
+    attempt that names nothing (a build error), or a test that failed twice."""
     if any(not a for a in attempts):
         return "an attempt failed on something other than a test"
     seen = set()
@@ -2458,6 +2557,18 @@ class GhCli:
         """Test names that failed in one attempt of a run, from its failed jobs' logs."""
         return failed_tests_in(_run(["gh", "run", "view", str(int(run_id)), "--repo", self.repo,
                                      "--attempt", str(int(attempt)), "--log-failed"]))
+
+    def develop_head(self):
+        """The full sha of the base branch's head (CB-541)."""
+        return (self.api(f"repos/{self.repo}/commits/{self.base}") or {}).get("sha")
+
+    def failed_job_conclusions(self, run_id, attempt):
+        """How each failed job of one attempt ended, for an attempt whose log
+        names no test (CB-541). The aggregate `build (...)` gate jobs fail
+        whenever anything else does, so they say nothing."""
+        data = self.api(f"repos/{self.repo}/actions/runs/{int(run_id)}/attempts/{int(attempt)}/jobs?per_page=100") or {}
+        return [j.get("conclusion") for j in data.get("jobs", [])
+                if j.get("conclusion") in RED_CONCLUSIONS and not str(j.get("name", "")).startswith("build (")]
 
     def merged_bot_prs(self):
         prs = self.api(f"repos/{self.repo}/pulls?state=closed&base={self.base}&sort=updated&direction=desc&per_page=30")
@@ -2591,8 +2702,20 @@ class PaperclipHttp:
     # against the live instance before this was written.
 
     def all_issues(self, company):
-        rows = self.call("GET", f"/api/companies/{company}/issues?limit={ISSUE_PAGE}") or []
-        return rows if isinstance(rows, list) else rows.get("issues", [])
+        """Every issue of the company, `ISSUE_PAGE` rows at a time (CB-541).
+        One page was all it ever read, and once the company passed 1000 issues
+        the worktree clean and the unstick sweep skipped every tick. A page
+        shorter than the limit is the last; an error on any page propagates
+        (a half-read listing must not look complete), and ISSUE_PAGE_CAP full
+        pages raise IssueListTruncated."""
+        out = []
+        for page in range(ISSUE_PAGE_CAP):
+            rows = self.call("GET", f"/api/companies/{company}/issues?limit={ISSUE_PAGE}&offset={page * ISSUE_PAGE}") or []
+            rows = rows if isinstance(rows, list) else rows.get("issues", [])
+            out += rows
+            if len(rows) < ISSUE_PAGE:
+                return out
+        raise IssueListTruncated(f"{len(out)} issues and the last page was still full")
 
     def company_runs(self, company):
         return self.call("GET", f"/api/companies/{company}/heartbeat-runs?limit=200") or []
