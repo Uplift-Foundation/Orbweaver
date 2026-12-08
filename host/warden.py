@@ -2708,10 +2708,15 @@ class PaperclipHttp:
         shorter than the limit is the last; an error on any page propagates
         (a half-read listing must not look complete), and ISSUE_PAGE_CAP full
         pages raise IssueListTruncated."""
-        out = []
+        out, first = [], None
         for page in range(ISSUE_PAGE_CAP):
             rows = self.call("GET", f"/api/companies/{company}/issues?limit={ISSUE_PAGE}&offset={page * ISSUE_PAGE}") or []
             rows = rows if isinstance(rows, list) else rows.get("issues", [])
+            # A server that ignored `offset` would hand back the same page
+            # until the cap, 50 calls a tick and 50k duplicates.
+            if page and rows and first is not None and rows[0].get("id") == first:
+                raise IssueListTruncated(f"offset is not honoured: page {page + 1} repeats page {page}")
+            first = rows[0].get("id") if rows else None
             out += rows
             if len(rows) < ISSUE_PAGE:
                 return out

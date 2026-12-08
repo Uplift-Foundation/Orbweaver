@@ -1165,6 +1165,18 @@ class DevelopRedPauseTests(unittest.TestCase):
         self.assertEqual(list(state["develop_red_reruns"]["attempts"].values()),
                          [["<cancelled runner job, attempt 1>"]])
 
+    def test_a_rerun_call_that_raises_logs_and_stays_paused_without_counting(self):
+        gh, pc, state = self.world()
+        gh.failures = {(55, 1): ["A"]}
+
+        def boom(run_id):
+            raise subprocess.CalledProcessError(1, ["gh", "api"])
+        gh.rerun_failed = boom
+        _, paused, logs = tick(gh=gh, pc=pc, state=state)
+        self.assertTrue(paused)
+        self.assertTrue(any("rerun of red develop at aaaaaaaaa failed" in l for l in logs), logs)
+        self.assertEqual(state["develop_red_reruns"]["count"], 0, "a failed call is not a rerun")
+
     def test_a_failed_rerun_call_or_log_read_logs_and_stays_paused(self):
         gh, pc, state = self.world()
         gh.failures = {(55, 1): UNREADABLE}
@@ -1337,10 +1349,18 @@ class IssuePagingTests(unittest.TestCase):
         self.assertEqual(len(c.asked), 2)
 
     def test_the_cap_raises_instead_of_pretending(self):
-        c = self.client([self.rows(1000)] * warden.ISSUE_PAGE_CAP)
+        c = self.client([self.rows(1000, 1000 * k) for k in range(warden.ISSUE_PAGE_CAP)])
         with self.assertRaises(warden.IssueListTruncated):
             c.all_issues("co")
         self.assertEqual(len(c.asked), warden.ISSUE_PAGE_CAP)
+
+    def test_a_server_ignoring_offset_stops_at_the_second_page(self):
+        same = self.rows(1000)
+        c = self.client([same, same, same])
+        with self.assertRaises(warden.IssueListTruncated) as cm:
+            c.all_issues("co")
+        self.assertIn("offset is not honoured", str(cm.exception))
+        self.assertEqual(len(c.asked), 2)
 
     def test_an_error_on_a_later_page_propagates_not_a_partial_list(self):
         c = self.client([self.rows(1000), OSError("down")])
