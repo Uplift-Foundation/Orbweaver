@@ -1098,6 +1098,11 @@ class DevelopRedPauseTests(unittest.TestCase):
         self.assertTrue(paused)
         self.assertTrue(any("could not resume after develop went green" in l for l in logs), logs)
         self.assertIn("warden_pause", state)
+        pc.fail_writes = False
+        _, paused, logs = tick(gh=gh, pc=pc, state=state)
+        self.assertFalse(paused, "retried on the next tick")
+        self.assertIn("RESUMED: develop green at aaaaaaaaa", logs)
+        self.assertNotIn("warden_pause", state)
 
     def test_flake_shaped_red_is_rerun_hourly_at_most_three_times(self):
         gh, pc, state = self.world()
