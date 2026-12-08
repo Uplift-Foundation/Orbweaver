@@ -2568,7 +2568,7 @@ class GhCli:
         whenever anything else does, so they say nothing."""
         data = self.api(f"repos/{self.repo}/actions/runs/{int(run_id)}/attempts/{int(attempt)}/jobs?per_page=100") or {}
         return [j.get("conclusion") for j in data.get("jobs", [])
-                if j.get("conclusion") in RED_CONCLUSIONS and not str(j.get("name", "")).startswith("build (")]
+                if j.get("conclusion") in RED_CONCLUSIONS and j.get("name") not in REQUIRED_CHECKS]
 
     def merged_bot_prs(self):
         prs = self.api(f"repos/{self.repo}/pulls?state=closed&base={self.base}&sort=updated&direction=desc&per_page=30")

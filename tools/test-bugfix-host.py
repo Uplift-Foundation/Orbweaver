@@ -1131,6 +1131,15 @@ class DevelopRedPauseTests(unittest.TestCase):
         self.assertEqual(state["develop_red_reruns"]["sha"], other)
         self.assertEqual(state["develop_red_reruns"]["count"], 1)
 
+    def test_a_head_that_moved_to_a_red_run_is_not_resumed_and_the_count_survives_a_reload(self):
+        gh, pc, state = self.world("failure")
+        gh.failures = {(55, 1): ["A"]}
+        tick(gh=gh, pc=pc, state=state, now=10_000)
+        state = json.loads(json.dumps(state))
+        tick(gh=gh, pc=pc, state=state, now=10_060)
+        self.assertEqual(gh.reran, [55], "the hour gap survives a state reload")
+        self.assertTrue(pc.paused)
+
     def test_the_same_test_failing_twice_ends_the_reruns(self):
         gh, pc, state = self.world()
         gh.failures = {(55, 1): ["A"], (55, 2): ["A", "B"]}
@@ -1242,6 +1251,54 @@ class GhSeamTests(unittest.TestCase):
         self.assertEqual(gh.failed_job_conclusions(55, 2), ["cancelled", "timed_out"])
         self.assertEqual(asked, ["repos/o/r/actions/runs/55/attempts/2/jobs?per_page=100"])
         self.assertEqual(self.gh(None)[0].failed_job_conclusions(1, 1), [])
+
+
+class RealRunJobsTests(unittest.TestCase):
+    """CB-541: run 48013896677's job lists, as the API gave them. The Windows gate
+    job fails whenever any suite is not green, even with every Windows suite green."""
+    A1 = [{"name": "unit-package (osx-arm64)", "conclusion": "cancelled"},
+          {"name": "build (macos-latest, osx-arm64)", "conclusion": "cancelled"},
+          {"name": "build (windows-latest, win-x64)", "conclusion": "failure"},
+          {"name": "checks (win-x64)", "conclusion": "success"}]
+    A2 = [{"name": "unit-package (osx-arm64)", "conclusion": "failure"},
+          {"name": "build (macos-latest, osx-arm64)", "conclusion": "failure"},
+          {"name": "build (windows-latest, win-x64)", "conclusion": "failure"}]
+
+    def test_attempt_one_is_a_flake_and_attempt_two_is_not(self):
+        class G(warden.GhCli):
+            def api(self, path, method="GET"):
+                return {"jobs": RealRunJobsTests.A1 if "/attempts/1/" in path else RealRunJobsTests.A2}
+        gh = G("o/r")
+        self.assertEqual(gh.failed_job_conclusions(1, 1), ["cancelled"])
+        self.assertEqual(gh.failed_job_conclusions(1, 2), ["failure"])
+
+        class W(FakeGH):
+            failed_job_conclusions = G.failed_job_conclusions
+            api = G.api
+            repo = "o/r"
+        w = W()
+        w.failures = {(55, 1): [], (55, 2): ["A", "B"]}
+        cache = {}
+        warden_ = warden.Warden({}, w, FakeMinter(), FakePC(), {}, 0, lambda m: None)
+        got = warden_.attempt_failures({"id": 55, "run_attempt": 1}, cache)
+        self.assertEqual(got, [["<cancelled runner job, attempt 1>"]])
+        got = warden_.attempt_failures({"id": 55, "run_attempt": 2}, cache)
+        self.assertEqual(got[1], ["A", "B"], "tests named: not a timeout")
+        self.assertIsNone(warden.develop_flake_problem(got))
+
+    def test_a_failure_job_besides_a_cancelled_one_is_not_a_flake(self):
+        class W(FakeGH):
+            def failed_job_conclusions(self, run_id, attempt):
+                return warden.GhCli.failed_job_conclusions(self, run_id, attempt)
+
+            def api(self, path, method="GET"):
+                return {"jobs": [{"name": "unit-package (osx-arm64)", "conclusion": "cancelled"},
+                                 {"name": "ui (win-x64)", "conclusion": "failure"}]}
+            repo = "o/r"
+        w = W()
+        cache = {}
+        warden_ = warden.Warden({}, w, FakeMinter(), FakePC(), {}, 0, lambda m: None)
+        self.assertEqual(warden_.attempt_failures({"id": 1, "run_attempt": 1}, cache), [[]])
 
 
 class IssuePagingTests(unittest.TestCase):
