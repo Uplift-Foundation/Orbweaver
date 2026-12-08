@@ -124,8 +124,17 @@ namespace Orbweaver
         // header comment gives: the pid is reused, the socket path is not, and
         // a caller matching a key to an entry must match on the thing that is
         // actually unique to this run.
-        internal static string KeyFileName(int pid, string socketPath) =>
-            $"{pid}.{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(socketPath)))}.key";
+        //
+        // CB-546: on Windows Claude Code hashes the LOWERCASED pipe path (a
+        // pipe namespace is case-insensitive). Measured on 2 of 2 real Windows
+        // sessions: `\\.\pipe\LOCAL\cc-msg-e1581a26...` as-is hashes to a file that does
+        // not exist, lowercased to the real key file. Unix paths are hashed as
+        // they are (case-sensitive filesystem).
+        internal static string KeyFileName(int pid, string socketPath)
+        {
+            var hashed = PipeNameOf(socketPath) is null ? socketPath : socketPath.ToLowerInvariant();
+            return $"{pid}.{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(hashed)))}.key";
+        }
 
         // Every registration under every config root — one Claude Code account
         // can be running several background sessions at once, and a machine

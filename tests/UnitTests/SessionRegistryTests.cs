@@ -178,6 +178,26 @@ public class SessionRegistryTests : IDisposable
         Assert.Equal($"40957.{expectedHash}.key", SessionRegistry.KeyFileName(40957, socketPath));
     }
 
+    // CB-546: golden pair measured on a real Windows session (qa-win): the key
+    // file is the sha256 of the lowercased pipe path, not of the path as-is.
+    [Fact]
+    public void KeyFileNameHashesAWindowsPipePathLowercased()
+    {
+        const string path = @"\\.\pipe\LOCAL\cc-msg-e1581a26dfa97b9f128eaa073469b671";
+        Assert.Equal("1234.1f5505800631e69be0bbb4cf6a13fddd173f0f987e76be0b1088120baed50873.key", SessionRegistry.KeyFileName(1234, path));
+        // The as-is hash is the wrong file (9084e580...), so the golden above is not satisfied by hashing the path unchanged.
+        var asIs = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(path)));
+        Assert.StartsWith("9084e580", asIs);
+    }
+
+    [Fact]
+    public void KeyFileNameLeavesAUnixPathCaseAlone()
+    {
+        Assert.NotEqual(SessionRegistry.KeyFileName(1, "/tmp/A.sock"), SessionRegistry.KeyFileName(1, "/tmp/a.sock"));
+        var expected = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("/tmp/A.sock")));
+        Assert.Equal($"1.{expected}.key", SessionRegistry.KeyFileName(1, "/tmp/A.sock"));
+    }
+
     [Fact]
     public void KeyFileNameIsDeterministic()
     {
