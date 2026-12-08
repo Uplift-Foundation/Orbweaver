@@ -122,29 +122,27 @@ public class HiddenOrbScanTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void HidingARoomLeavesItsMembersStandingAloneWithNoLead()
+    public void HidingARoomHidesItsMembersWithIt()
     {
         PublishGateway(TwoAgentRoom());
         var m = NewManager();
         m.ScanAndUpdate();
         Assert.Contains(RoomId, Orbs(m));
         Assert.Equal(RoomId, m.StatusFor(NovaId)!.Lead);
-        Assert.False(m.LeadsATeam(RoomId)); // a room is not a team lead for hiding
+        Assert.True(m.LeadsATeam(RoomId)); // CB-539: a room's members hide with it
 
         m.HideSession(RoomId);
         m.ScanAndUpdate();
 
         Assert.DoesNotContain(RoomId, Orbs(m));
-        Assert.Contains(NovaId, Orbs(m));
-        Assert.Contains(AnnabelId, Orbs(m));
-        Assert.Equal("", m.StatusFor(NovaId)!.Lead);
-        Assert.Equal("", m.StatusFor(AnnabelId)!.Lead);
+        Assert.DoesNotContain(NovaId, Orbs(m));
+        Assert.DoesNotContain(AnnabelId, Orbs(m));
         Assert.Contains(RoomId, Hidden(m));
         Assert.Equal("OpenClaw room", OrbweaverSettings.HiddenOrbList().Single().Source);
     }
 
     [AvaloniaFact]
-    public void RestoringARoomGivesItsMembersTheirLeadBack()
+    public void RestoringARoomBringsItsMembersBack()
     {
         PublishGateway(TwoAgentRoom());
         var m = NewManager();
@@ -154,6 +152,8 @@ public class HiddenOrbScanTests : IDisposable
         m.RestoreHiddenOrb(RoomId);
         m.ScanAndUpdate();
         Assert.Contains(RoomId, Orbs(m));
+        Assert.Contains(NovaId, Orbs(m));
+        Assert.Contains(AnnabelId, Orbs(m));
         Assert.Equal(RoomId, m.StatusFor(NovaId)!.Lead);
     }
 
@@ -171,20 +171,6 @@ public class HiddenOrbScanTests : IDisposable
         Assert.Contains(RoomId, Orbs(m));
         Assert.Contains(AnnabelId, Orbs(m));
         Assert.Equal(RoomId, m.StatusFor(AnnabelId)!.Lead);
-    }
-
-    [AvaloniaFact]
-    public void ARoomMemberIsNeverHiddenByItsRoomsHideThroughPropagation()
-    {
-        // Decision 4, from the other side: the room id is explicit, a member's
-        // Lead is the room id, and the member must still be drawn.
-        PublishGateway(TwoAgentRoom());
-        var m = NewManager();
-        m.ScanAndUpdate();
-        OrbweaverSettings.HideOrb(new HiddenOrb(RoomId, DateTime.UtcNow, "r", "OpenClaw room", ""));
-        m.ScanAndUpdate();
-        Assert.Contains(NovaId, Orbs(m));
-        Assert.Contains(AnnabelId, Orbs(m));
     }
 
     // ---- Cloud ------------------------------------------------------------

@@ -93,14 +93,14 @@ public class HiddenOrbsAdversarialTests
     [Theory]
     [InlineData(SessionSource.ClaudeCode, "lead", "lead")]
     [InlineData(SessionSource.RemoteControl, "lead", "lead")]
-    [InlineData(SessionSource.Codex, "lead", "")]
-    [InlineData(SessionSource.Grok, "lead", "")]
-    [InlineData(SessionSource.OpenClaw, "room", "")]
-    [InlineData(SessionSource.ClaudeCloud, "lead", "")]
+    [InlineData(SessionSource.Codex, "lead", "lead")]
+    [InlineData(SessionSource.Grok, "lead", "lead")]
+    [InlineData(SessionSource.OpenClaw, "room", "room")]            // CB-539: members hide with the room
+    [InlineData(SessionSource.ClaudeCloud, "lead", "lead")]
     [InlineData(SessionSource.ClaudeCode, null, "")]
-    [InlineData(SessionSource.Paperclip, "paperclip:lead", "")]     // CB-421
-    [InlineData(SessionSource.Muse, "muse:main", "")]               // CB-521
-    public void OnlyAgentTeamSourcesPropagate(SessionSource source, string? lead, string expected) =>
+    [InlineData(SessionSource.Paperclip, "paperclip:lead", "paperclip:lead")]   // CB-539
+    [InlineData(SessionSource.Muse, "muse:main", "muse:main")]                  // CB-539
+    public void EverySourcePropagatesItsLead(SessionSource source, string? lead, string expected) =>
         Assert.Equal(expected, HiddenOrbs.PropagatingLead(source, lead));
 
     [Fact]
