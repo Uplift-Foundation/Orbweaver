@@ -377,16 +377,22 @@ namespace Orbweaver
         // does not begin "Enter to select". The hints that may come before it, spaces ignored like the rest.
         private static readonly string[] FooterLeadIns = [NoSpace("↑/↓ to navigate ·"), NoSpace("←/→ to switch ·")];
 
+        // A list's own footer reads the same up to here: the MCP overlay's "↑/↓ to navigate · Enter to select ·
+        // Esc to go back" is not a form. A form's footer, led by hints or not, never ends "Esc to go back".
+        private static readonly string OverlayEnding = NoSpace("Esc to go back");
+
         private static bool StartsWithFooter(string noSpace)
         {
             var wanted = NoSpace(FormFooter);
+            var led = false;
             bool more;
             do
             {
-                if (noSpace.StartsWith(wanted, StringComparison.Ordinal)) return true;
+                if (noSpace.StartsWith(wanted, StringComparison.Ordinal))
+                    return !(led && noSpace.Contains(OverlayEnding, StringComparison.Ordinal));
                 more = false;
                 foreach (var lead in FooterLeadIns)
-                    if (noSpace.StartsWith(lead, StringComparison.Ordinal)) { noSpace = noSpace[lead.Length..]; more = true; break; }
+                    if (noSpace.StartsWith(lead, StringComparison.Ordinal)) { noSpace = noSpace[lead.Length..]; more = true; led = true; break; }
             } while (more);
             return false;
         }
