@@ -20,7 +20,15 @@ namespace Orbweaver
             // Whether the session's recorded tmux pane holds its pid; null when
             // it cannot be told. Null seam: always holds (tests that are not
             // about the pane).
-            Func<SessionStatus, bool?>? PaneHolds = null);
+            Func<SessionStatus, bool?>? PaneHolds = null,
+            // CB-546: Claude Code's per-session messaging socket, the route the
+            // desktop panel and the peer mirror already fall back to when there
+            // is no pane to type into. Both null by default, so ServeDesk and
+            // every older harness behave exactly as before.
+            Func<SessionStatus, bool>? CanDeliver = null,
+            Func<SessionStatus, string, Task<DeliveryReceipt>>? Deliver = null,
+            // One line per route taken, for the mini's mirror log.
+            Action<string>? Log = null);
 
         // The target is really this session (CB-316). A Codex hook running under
         // Codex's shared app-server daemon once recorded the daemon's pid and
@@ -45,6 +53,7 @@ namespace Orbweaver
         internal const string ChangingWhy = "its screen was still changing";
         internal const string WorkingWhy = "it is still working on a turn";
         internal const string RefusedWhy = "the terminal refused the text";
+        internal const string MessageRefusedWhy = "the session's messaging socket refused the text";
 
         private readonly Seams _seams;
 
@@ -57,12 +66,22 @@ namespace Orbweaver
 
         internal static Outcome Refuse(string code, string? why = null) => new(code, why);
 
-        internal async Task<Outcome> TypeAsync(SessionStatus status, string text, bool allowEmpty = false)
+        internal async Task<Outcome> TypeAsync(SessionStatus status, string text, bool allowEmpty = false, string? sessionId = null)
         {
             if (!RelayText.Typeable(text, allowEmpty)) return Refuse(RelayReplies.BadInput);
             if (text.Length == 0) return Outcome.Done;   // a launch with no first message types nothing
             var route = _seams.Route(status);
-            if (!TerminalPress.Silent(route)) return Refuse(RelayReplies.Untypeable);
+            if (!TerminalPress.Silent(route))
+            {
+                // CB-546: no silent terminal route is no longer the end of it. A
+                // plain SSH login shell, or a terminal app that is never typed
+                // into from a phone, still has a live Claude Code underneath with
+                // its own messaging socket. Claude Desktop's sessions stay
+                // untypeable: they have no socket of ours to talk to.
+                if (status.IsDesktopHosted || _seams.CanDeliver?.Invoke(status) != true)
+                    return Refuse(RelayReplies.Untypeable);
+                return await DeliverAsync(status, text, sessionId).ConfigureAwait(false);
+            }
             if (!TargetVerified(status, route, _seams.PaneHolds ?? (_ => true))) return Refuse(RelayReplies.Untypeable);
 
             await _one.WaitAsync().ConfigureAwait(false);
@@ -72,6 +91,41 @@ namespace Orbweaver
                 return await _seams.Type(status, text).ConfigureAwait(false)
                     ? Outcome.Done
                     : Refuse(RelayReplies.TypingFailed, RefusedWhy);
+            }
+            finally
+            {
+                _one.Release();
+            }
+        }
+
+        private async Task<Outcome> DeliverAsync(SessionStatus status, string text, string? sessionId)
+        {
+            await _one.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                // There is no pane to read, so the screen gate cannot run. The
+                // record-state half of it still applies to Codex and Grok; for
+                // Claude, the peer mirror's Messaging branch delivers with no
+                // screen gate either, and Claude's prompt accepts text mid-turn.
+                if (status.Source is SessionSource.Codex or SessionSource.Grok && status.State == RelayRoster.Generating)
+                    return Refuse(RelayReplies.NotAtPrompt, WorkingWhy);
+
+                DeliveryReceipt receipt;
+                try { receipt = await _seams.Deliver!(status, text).ConfigureAwait(false); }
+                catch { receipt = new DeliveryReceipt(DeliveryResult.SocketRefused, null); }
+
+                // Same shape as the mirror's InputLog: n=<session>, outcome, via.
+                // A real status never carries SessionId (the id is the status
+                // file's name), so the caller passes the id it looked the session up by.
+                var n = !string.IsNullOrEmpty(sessionId) ? sessionId
+                    : string.IsNullOrEmpty(status.SessionId) ? status.Title : status.SessionId;
+                if (receipt.Result == DeliveryResult.Accepted)
+                {
+                    _seams.Log?.Invoke($"input n={n} -> ok via=message");
+                    return Outcome.Done;
+                }
+                _seams.Log?.Invoke($"input n={n} -> err code={RelayReplies.TypingFailed} result={receipt.Result} via=message");
+                return Refuse(RelayReplies.TypingFailed, MessageRefusedWhy);
             }
             finally
             {
