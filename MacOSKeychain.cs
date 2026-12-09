@@ -618,6 +618,12 @@ namespace Orbweaver
 
     // Puts a time limit on a lock probe that is a call into securityd, so a wedged
     // securityd costs one pool thread and an Unknown answer, never the caller.
+    //
+    // **At most one probe is in flight.** If securityd is wedged the call never
+    // returns, and every tick would otherwise park one more pool thread in it for
+    // ever: starvation within minutes. While a probe is still running, a new check
+    // answers Unknown at once without starting another; when the stuck one finally
+    // returns, the next check starts fresh.
     internal sealed class BoundedLockProbe(IKeychainLockProbe inner, TimeSpan timeout) : IKeychainLockProbe
     {
         internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(3);
@@ -625,9 +631,18 @@ namespace Orbweaver
         internal static IKeychainLockProbe ForThisMachine { get; } =
             new BoundedLockProbe(new MacOSKeychainLock(), DefaultTimeout);
 
+        private readonly object _gate = new();
+        private Task<KeychainLockState>? _inFlight;
+
         public KeychainLockState Check(string keychainPath)
         {
-            var work = Task.Run(() => inner.Check(keychainPath));
+            Task<KeychainLockState> work;
+            lock (_gate)
+            {
+                if (_inFlight is { IsCompleted: false }) return KeychainLockState.Unknown;
+                work = _inFlight = Task.Run(() => inner.Check(keychainPath));
+            }
+
             try { return work.Wait(timeout) ? work.Result : KeychainLockState.Unknown; }
             catch (AggregateException) { return KeychainLockState.Unknown; }
         }

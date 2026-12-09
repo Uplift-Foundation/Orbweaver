@@ -451,6 +451,34 @@ public class MacOSKeychainCliTests
     }
 
     [Fact]
+    public void AtMostOneProbeIsEverInFlightWhileSecuritydIsWedged()
+    {
+        using var release = new ManualResetEventSlim();
+        var calls = 0;
+        var probe = new BoundedLockProbe(
+            new FakeInner(_ => { Interlocked.Increment(ref calls); release.Wait(); return KeychainLockState.Unlocked; }),
+            TimeSpan.FromMilliseconds(50));
+        try
+        {
+            for (var i = 0; i < 20; i++) Assert.Equal(KeychainLockState.Unknown, probe.Check("/k"));
+            Assert.Equal(1, calls);   // one parked thread, not twenty
+        }
+        finally { release.Set(); }
+
+        // Once the stuck call has returned, the next check runs afresh.
+        Assert.Equal(KeychainLockState.Unlocked, WaitForAnswer(probe));
+        Assert.Equal(2, calls);
+    }
+
+    private static KeychainLockState WaitForAnswer(BoundedLockProbe probe)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        KeychainLockState state;
+        do { state = probe.Check("/k"); } while (state == KeychainLockState.Unknown && DateTime.UtcNow < deadline);
+        return state;
+    }
+
+    [Fact]
     public void TheProductionProbeIsBoundedAndShort()
     {
         Assert.IsType<BoundedLockProbe>(BoundedLockProbe.ForThisMachine);
