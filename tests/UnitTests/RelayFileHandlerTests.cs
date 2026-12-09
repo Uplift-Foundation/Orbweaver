@@ -180,7 +180,7 @@ public class RelayFileHandlerTests
         {
             "forbidden_path" => "/etc/" + Token,
             "not_found" => App + "/" + Token + ".pdf",
-            "not_openable" => App + "/" + Token + ".sh",
+            "not_openable" => App + "/run.sh",   // the one non-document kind the browse fixture lists; an unlisted .sh is not_found
             _ => Pdf,
         };
         if (arm == "bad_frame") await h.Remote.HandleAsync("ph", [], new FileRequest("R1", "s1", path, 0, null, false));
@@ -195,7 +195,18 @@ public class RelayFileHandlerTests
             _ => $"file R1 -> err code={arm}",
         };
         Assert.Equal(expected, Assert.Single(h.Log));
-        Assert.DoesNotContain(h.Log, l => l.Contains(Token) || l.Contains("Source") || l.Contains("/etc"));
+        Assert.DoesNotContain(h.Log, l => l.Contains(Token) || l.Contains("run.sh") || l.Contains("Source") || l.Contains("/etc"));
+    }
+
+    [Fact]
+    public async Task A_file_over_the_cap_logs_one_too_large_line_and_never_the_path()
+    {
+        var h = new Harness();
+        h.Reader.StatSize = FileFrames.MaxBytes + 1;
+        await h.Ask("R1");
+        Assert.Equal(FileFrames.TooLarge, h.Code(0));
+        Assert.Equal("file R1 -> err code=too_large", Assert.Single(h.Log));
+        Assert.DoesNotContain(h.Log, l => l.Contains(Pdf));
     }
 
     [Fact]
@@ -266,7 +277,7 @@ public class RelayFileHandlerTests
         h.Reader.OpenOverride = _ => { release.Wait(); return null; };
         await h.Ask("R1");
         Assert.Equal(RelayReplies.Unreadable, h.Code(0));
-        Assert.Contains("file R1 TimeoutException", h.Log);
+        Assert.Equal("file R1 TimeoutException", Assert.Single(h.Log));
 
         h.Reader.OpenOverride = null;
         release.Set();
