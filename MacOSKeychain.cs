@@ -183,7 +183,7 @@ namespace Orbweaver
 
                 if (!child.WaitForExit(timeout))
                 {
-                    child.Kill(entireProcessTree: true);
+                    ProcessTreeKill.Kill(child);
                     child.WaitForExit(Grace);
                     return SecurityCliResult.Hung;
                 }
