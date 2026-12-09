@@ -323,7 +323,7 @@ internal sealed class RelayStub : IAsyncDisposable
         var allowed = TimeSpan.FromSeconds(seconds) < left ? TimeSpan.FromSeconds(seconds) : left;
         if (allowed <= TimeSpan.Zero)
             throw new TimeoutException($"RelayStub: Next had no wait budget left (the stub's {WaitBudget.TotalSeconds:0.##} s were spent on earlier waits)");
-        var started = DateTime.UtcNow;
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         using var cts = new CancellationTokenSource(allowed);
         try
         {
@@ -339,7 +339,7 @@ internal sealed class RelayStub : IAsyncDisposable
             // Still an OperationCanceledException: tests that expect no frame catch exactly that.
             throw new OperationCanceledException($"RelayStub: Next saw no matching frame in {allowed.TotalSeconds:0.##} s", ex, cts.Token);
         }
-        finally { Interlocked.Add(ref _waitedTicks, (DateTime.UtcNow - started).Ticks); }
+        finally { Interlocked.Add(ref _waitedTicks, timer.Elapsed.Ticks); }
     }
 
     public Task<JsonElement> NextT(string t, int seconds = 60) =>
