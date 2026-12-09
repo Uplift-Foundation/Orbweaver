@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using Xunit;
 
 namespace Orbweaver.IntegrationTests;
@@ -11,9 +9,12 @@ namespace Orbweaver.IntegrationTests;
 // the read loop — is asserted over a MemoryStream, deliberately. What that
 // leaves untested is the handshake: a self-signed certificate offered by both
 // ends, a client certificate demanded by the server, TLS 1.2 or 1.3 negotiated
-// between two .NET processes on two different operating systems. That is
+// between two copies of this app on two different operating systems. That is
 // exactly the shape of thing that compiles, passes every offline test, and then
-// fails on one platform during bring-up.
+// fails on one platform during bring-up. Since CB-547 both ends here are
+// BouncyCastle (PeerTls); PeerTlsInteropTests and the two SslStream suites
+// (PeerPreHelloLoopbackTests, PeerPairingOfflineGuessTests) are the far side as
+// 1.0.17 runs it.
 //
 // Loopback rather than a real interface on purpose: 127.0.0.1 is exempt from
 // macOS Local Network consent, so this tests the TLS and framing without also
@@ -24,25 +25,10 @@ namespace Orbweaver.IntegrationTests;
 // with a developer's running copy of the app.
 public class PeerLinkLoopbackTests
 {
-    // One certificate, exported and reloaded rather than used as created.
-    //
-    // Not a formality: an ephemeral key is not always usable by SslStream on
-    // macOS, and a certificate that works in-process but not in a handshake is
-    // the least helpful possible test result. PeerIdentity stores PKCS#12 for
-    // the same reason.
-    private static readonly Lazy<X509Certificate2> Cert = new(() =>
-    {
-        using var key = RSA.Create(2048);
-
-        var request = new CertificateRequest(
-            "CN=loopback", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-
-        using var made = request.CreateSelfSigned(
-            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-
-        return X509CertificateLoader.LoadPkcs12(
-            made.Export(X509ContentType.Pkcs12), password: null, X509KeyStorageFlags.Exportable);
-    });
+    // One identity, made and parsed exactly as the app makes and parses its
+    // own: a PKCS#12 from PeerIdentity.NewPkcs12, read back through OwnOf.
+    private static readonly Lazy<PeerIdentity.Own> Cert = new(() =>
+        PeerIdentity.OwnOf(PeerIdentity.NewPkcs12("loopback")));
 
     private static PeerLink Link(
         List<PeerProtocol.PeerMessage> got, string pin, TaskCompletionSource? arrived = null) =>
@@ -61,7 +47,7 @@ public class PeerLinkLoopbackTests
     [Fact]
     public async Task TwoLinksCompleteATlsHandshakeAndExchangeAMessage()
     {
-        var pin = PeerIdentity.PinOf(Cert.Value);
+        var pin = Cert.Value.Pin;
 
         var onServer = new List<PeerProtocol.PeerMessage>();
         var reachedServer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -175,7 +161,7 @@ public class PeerLinkLoopbackTests
     // A client dialled into a listening server, both fully greeted.
     private async Task<(PeerLink Server, PeerLink Client)> ConnectedPair()
     {
-        var pin = PeerIdentity.PinOf(Cert.Value);
+        var pin = Cert.Value.Pin;
         var server = Link(new List<PeerProtocol.PeerMessage>(), pin);
         var client = Link(new List<PeerProtocol.PeerMessage>(), pin);
         var connected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -198,7 +184,7 @@ public class PeerLinkLoopbackTests
     [Fact]
     public async Task TheDialerFiresItsOwnPeerConnectedForAnAlreadyKnownName()
     {
-        var pin = PeerIdentity.PinOf(Cert.Value);
+        var pin = Cert.Value.Pin;
 
         using var server = Link(new List<PeerProtocol.PeerMessage>(), pin);
         using var client = Link(new List<PeerProtocol.PeerMessage>(), pin);
@@ -220,7 +206,7 @@ public class PeerLinkLoopbackTests
     [Fact]
     public async Task ATranscriptSizedMessageCrossesInOnePiece()
     {
-        var pin = PeerIdentity.PinOf(Cert.Value);
+        var pin = Cert.Value.Pin;
 
         var onServer = new List<PeerProtocol.PeerMessage>();
         var reachedServer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -253,7 +239,7 @@ public class PeerLinkLoopbackTests
     [Fact]
     public async Task AnOptionalProfileVoiceMessageCrossesThePairedTlsLink()
     {
-        var pin = PeerIdentity.PinOf(Cert.Value);
+        var pin = Cert.Value.Pin;
         var onServer = new List<PeerProtocol.PeerMessage>();
         var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -282,7 +268,7 @@ public class PeerLinkLoopbackTests
     {
         var onServer = new List<PeerProtocol.PeerMessage>();
 
-        using var server = Link(onServer, PeerIdentity.PinOf(Cert.Value));
+        using var server = Link(onServer, Cert.Value.Pin);
 
         // The client has paired with something else entirely.
         using var client = new PeerLink(new PeerLink.Seams(
@@ -362,7 +348,7 @@ public class PeerLinkLoopbackTests
     private async Task<(PeerLink Server, PeerLink Client, TaskCompletionSource<string> ServerGot, TaskCompletionSource<string> ClientGot)>
         AnsweringPair()
     {
-        var pin = PeerIdentity.PinOf(Cert.Value);
+        var pin = Cert.Value.Pin;
         var serverGot = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var clientGot = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -407,7 +393,7 @@ public class PeerLinkLoopbackTests
     [Fact]
     public async Task ABacklogOfDialsToOneMachineMakesOneConnection()
     {
-        var pin = PeerIdentity.PinOf(Cert.Value);
+        var pin = Cert.Value.Pin;
 
         var inbound = 0;
         using var server = new PeerLink(new PeerLink.Seams(
@@ -419,7 +405,7 @@ public class PeerLinkLoopbackTests
                 return Task.FromResult(Cert.Value);
             }));
 
-        var held = new TaskCompletionSource<X509Certificate2>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource<PeerIdentity.Own>(TaskCreationOptions.RunContinuationsAsynchronously);
         var outbound = 0;
         using var client = new PeerLink(new PeerLink.Seams(
             Deliver: (_, _) => Task.CompletedTask,
@@ -480,7 +466,7 @@ public class PeerLinkLoopbackTests
         {
             using var client = new PeerLink(new PeerLink.Seams(
                 Deliver: (_, _) => Task.CompletedTask,
-                KnownPeer: machine => new PeerIdentity.Peer(PeerIdentity.PinOf(Cert.Value), machine),
+                KnownPeer: machine => new PeerIdentity.Peer(Cert.Value.Pin, machine),
                 OwnCertificate: _ => Task.FromResult(Cert.Value)))
             {
                 DialTimeout = TimeSpan.FromMilliseconds(300)
@@ -525,7 +511,7 @@ public class PeerLinkLoopbackTests
     [Fact]
     public async Task TheDialBoundDoesNotLimitTheLinkItMade()
     {
-        var pin = PeerIdentity.PinOf(Cert.Value);
+        var pin = Cert.Value.Pin;
         var serverNamed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var clientGot = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -556,7 +542,7 @@ public class PeerLinkLoopbackTests
     [Fact]
     public async Task AFailedDialDoesNotHoldTheMachine()
     {
-        var pin = PeerIdentity.PinOf(Cert.Value);
+        var pin = Cert.Value.Pin;
         using var server = Link(new List<PeerProtocol.PeerMessage>(), pin);
         using var client = Link(new List<PeerProtocol.PeerMessage>(), pin);
         server.Listen(0);
@@ -578,11 +564,11 @@ public class PeerLinkLoopbackTests
     // code FAIL here with a TimeoutException instead of hanging the run.
 
     private PeerLink BoundedServer(
-        List<PeerProtocol.PeerMessage> got, TimeSpan bound, Func<CancellationToken, Task<X509Certificate2>>? cert = null,
+        List<PeerProtocol.PeerMessage> got, TimeSpan bound, Func<CancellationToken, Task<PeerIdentity.Own>>? cert = null,
         Action<PeerProtocol.PeerMessage>? seen = null) =>
         new(new PeerLink.Seams(
             Deliver: (_, m) => { lock (got) got.Add(m); seen?.Invoke(m); return Task.CompletedTask; },
-            KnownPeer: machine => new PeerIdentity.Peer(PeerIdentity.PinOf(Cert.Value), machine),
+            KnownPeer: machine => new PeerIdentity.Peer(Cert.Value.Pin, machine),
             OwnCertificate: cert ?? (_ => Task.FromResult(Cert.Value))))
         {
             InboundSetupTimeout = bound
@@ -616,7 +602,7 @@ public class PeerLinkLoopbackTests
     public async Task ARealPeerStillPairsAlongsideSilentOnes()
     {
         using var server = BoundedServer(new(), TimeSpan.FromMilliseconds(300));
-        using var client = Link(new(), PeerIdentity.PinOf(Cert.Value));
+        using var client = Link(new(), Cert.Value.Pin);
         var connected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         server.PeerConnected += m => connected.TrySetResult(m);
         server.Listen(0);
@@ -650,7 +636,7 @@ public class PeerLinkLoopbackTests
     [Fact]
     public async Task ASlowButValidInboundPeerPairsAndItsLinkIsNotOnTheSetupToken()
     {
-        var pin = PeerIdentity.PinOf(Cert.Value);
+        var pin = Cert.Value.Pin;
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reachedServer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -691,7 +677,7 @@ public class PeerLinkLoopbackTests
     {
         using var server = BoundedServer(new(), TimeSpan.FromMilliseconds(300),
             ct => Task.Delay(1500, ct).ContinueWith(_ => Cert.Value, CancellationToken.None));
-        using var client = Link(new(), PeerIdentity.PinOf(Cert.Value));
+        using var client = Link(new(), Cert.Value.Pin);
         server.Listen(0);
 
         var dial = client.ConnectAsync("loopback", "127.0.0.1", server.BoundPort, Timeout(5));

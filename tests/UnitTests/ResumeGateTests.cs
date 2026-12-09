@@ -75,7 +75,7 @@ public class ResumeGateTests
             .CreateSelfSigned(Now.AddDays(-1), Now.AddYears(1));
         var own = new string('b', 64);
         var signer = new LaunchGate.PeerSigner(PeerIdentity.PinOf(cert), own, cert.RawData);
-        string Sig(LaunchFields f) => RelayCrypto.Base64Url(PeerIdentity.Sign(cert, LaunchGate.PeerMessage(own, LaunchGate.Body(f))).Sig);
+        string Sig(LaunchFields f) => RelayCrypto.Base64Url(PeerTestIdentity.Sign(cert, LaunchGate.PeerMessage(own, LaunchGate.Body(f))).Sig);
 
         Assert.True(LaunchGate.Verify(signer, F(resume: Id), Sig(F(resume: Id))));
         Assert.False(LaunchGate.Verify(signer, F(), Sig(F(resume: Id))));

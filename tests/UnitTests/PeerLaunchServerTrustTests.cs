@@ -71,7 +71,7 @@ public class PeerLaunchServerTrustTests
         public JsonElement Launch(bool canTrust = true, string? nonce = null, X509Certificate2? by = null)
         {
             var f = new LaunchFields(Folder, "claude", "", "", "", "", nonce ?? NextNonce(), Desk.Now.ToUnixTimeSeconds() + 120, "default");
-            var signed = PeerIdentity.Sign(by ?? Sender, LaunchGate.PeerMessage(OwnPin, LaunchGate.Body(f)));
+            var signed = PeerTestIdentity.Sign(by ?? Sender, LaunchGate.PeerMessage(OwnPin, LaunchGate.Body(f)));
             return PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(
                 f.Cwd, f.Cli, f.Persona, f.Model, f.Account, f.ParentSessionId, f.FirstMessage, f.Nonce, f.ExpiresAt,
                 RelayCrypto.Base64Url(signed.Sig), Convert.ToBase64String(signed.CertificateDer), canTrust));
@@ -89,7 +89,7 @@ public class PeerLaunchServerTrustTests
             nonce ??= NextNonce();
             var exp = expires ?? Desk.Now.ToUnixTimeSeconds() + 120;
             var fields = new PeerTrustAnswer.Fields(trust.Token, answer, Folder, "claude", "default", launchNonce, nonce, exp);
-            var signed = PeerIdentity.Sign(by ?? Sender, PeerTrustAnswer.Message(OwnPin, PeerTrustAnswer.Body(fields)));
+            var signed = PeerTestIdentity.Sign(by ?? Sender, PeerTrustAnswer.Message(OwnPin, PeerTrustAnswer.Body(fields)));
             return PeerLaunchWire.EncodeTrust(new PeerLaunchWire.TrustRequest(
                 token ?? trust.Token, sentAnswer ?? answer, nonce, exp,
                 RelayCrypto.Base64Url(signed.Sig), cert ?? Convert.ToBase64String(signed.CertificateDer)));
@@ -313,7 +313,7 @@ public class PeerLaunchServerTrustTests
     {
         var w = new World { Screen = TrustScreens.HooksOnNo };
         var f = new LaunchFields(TrustScreens.HooksFolder, "claude", "", "", "", "", w.NextNonce(), w.Desk.Now.ToUnixTimeSeconds() + 120, "default");
-        var signed = PeerIdentity.Sign(Sender, LaunchGate.PeerMessage(OwnPin, LaunchGate.Body(f)));
+        var signed = PeerTestIdentity.Sign(Sender, LaunchGate.PeerMessage(OwnPin, LaunchGate.Body(f)));
         var body = PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(f.Cwd, f.Cli, "", "", f.Account, "", "", f.Nonce, f.ExpiresAt,
             RelayCrypto.Base64Url(signed.Sig), Convert.ToBase64String(signed.CertificateDer), true));
 

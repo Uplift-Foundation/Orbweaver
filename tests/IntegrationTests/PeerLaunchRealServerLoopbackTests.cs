@@ -130,7 +130,7 @@ public class PeerLaunchRealServerLoopbackTests : IDisposable
             made.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
 
         var client = await Pair(signer: PeerLaunchClient.SignerFor(
-            m => PeerIdentity.PeerFor(m)?.Pin, message => Task.FromResult(PeerIdentity.Sign(stranger, message))));
+            m => PeerIdentity.PeerFor(m)?.Pin, message => Task.FromResult(PeerTestIdentity.Sign(stranger, message))));
 
         Assert.Equal(RelayReplies.BadSignature, (await Launch(client)).Code);
     }

@@ -26,7 +26,7 @@ public class PeerLaunchSignerTests
     private static LaunchFields Fields(PeerLaunchWire.LaunchRequest r) => new(
         r.Cwd, r.Cli, r.Persona, r.Model, r.ParentSessionId, r.FirstMessage, r.Nonce, r.ExpiresAt, r.Account);
 
-    private static Task<PeerIdentity.Signature> Sign(byte[] m) => Task.FromResult(PeerIdentity.Sign(Cert, m));
+    private static Task<PeerIdentity.Signature> Sign(byte[] m) => Task.FromResult(PeerTestIdentity.Sign(Cert, m));
 
     private static async Task<(string Sig, string Cert)> Signed(string machine = "mini")
     {

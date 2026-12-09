@@ -44,7 +44,7 @@ public class PeerLaunchGateTests
     // A signs `f` for `receiver` the way the sending desk does.
     private static LaunchRequest PeerSigned(LaunchFields f, X509Certificate2? by = null, string? receiver = null) =>
         new("r", f, RelayCrypto.Base64Url(
-            PeerIdentity.Sign(by ?? A, LaunchGate.PeerMessage(receiver ?? PinB, LaunchGate.Body(f))).Sig));
+            PeerTestIdentity.Sign(by ?? A, LaunchGate.PeerMessage(receiver ?? PinB, LaunchGate.Body(f))).Sig));
 
     // B's view of a request from the machine it paired as A.
     private static LaunchGate.PeerSigner AsA(byte[]? certDer = null, string? pinned = null, string? own = null) =>
@@ -66,7 +66,7 @@ public class PeerLaunchGateTests
     {
         var f = F();
         var phoneDomain = new LaunchRequest("r", f, RelayCrypto.Base64Url(
-            PeerIdentity.Sign(A, LaunchGate.Message(LaunchGate.Body(f))).Sig));
+            PeerTestIdentity.Sign(A, LaunchGate.Message(LaunchGate.Body(f))).Sig));
 
         Assert.Equal(RelayReplies.BadSignature, Decide(phoneDomain, AsA()));
         Assert.Null(Decide(PeerSigned(f), AsA()));
@@ -206,8 +206,8 @@ public class PeerLaunchGateTests
     {
         using var publicOnly = X509CertificateLoader.LoadCertificate(A.RawData);
 
-        Assert.Throws<CryptographicException>(() => PeerIdentity.Sign(publicOnly, [1]));
-        Assert.Equal(A.RawData, PeerIdentity.Sign(A, [1]).CertificateDer);
+        Assert.Throws<CryptographicException>(() => PeerTestIdentity.Sign(publicOnly, [1]));
+        Assert.Equal(A.RawData, PeerTestIdentity.Sign(A, [1]).CertificateDer);
     }
 
     [Fact]

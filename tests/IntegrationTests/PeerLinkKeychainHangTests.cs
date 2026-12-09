@@ -1,17 +1,17 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using Xunit;
 
 namespace Orbweaver.IntegrationTests;
 
 // CB-411: a locked login keychain (or a keychain prompt nobody has answered)
-// blocks SslStream's native Apple handshake, and that call ignores its token.
+// blocked SslStream's native Apple handshake, and that call ignored its token.
 // The dial then never returned, its EndDial never ran, and the dial loop logged
 // "previous tick still running" for over an hour with nothing connected.
 //
-// The handshake seam stands in for the native call: it blocks its own thread on
+// Since CB-547 the real handshake is PeerTls, which honours its token and never
+// touches a keychain, so this is the safety net kept for any handshake that
+// does not. The handshake seam stands in for such a call: it blocks its own thread on
 // a gate with no token at all, which is the one behaviour that matters. Real
 // sockets, because the claims are about what reaches the wire — the second dial
 // must not even open a TCP connection, and the accept loop must keep accepting.
@@ -19,13 +19,7 @@ public class PeerLinkKeychainHangTests
 {
     private static readonly TimeSpan Short = TimeSpan.FromMilliseconds(400);
 
-    private static readonly Lazy<X509Certificate2> Cert = new(() =>
-    {
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=hang", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-        return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
-    });
+    private static readonly Lazy<PeerIdentity.Own> Cert = new(() => PeerIdentity.OwnOf(PeerIdentity.NewPkcs12("hang")));
 
     // Blocks the calling thread until released, deaf to cancellation, then fails
     // the handshake: what is stuck is the thread, not the outcome.
@@ -50,18 +44,18 @@ public class PeerLinkKeychainHangTests
             Deliver: (_, _) => Task.CompletedTask,
             KnownPeer: _ => null,
             OwnCertificate: _ => Task.FromResult(Cert.Value),
-            ClientHandshake: (_, _, _) =>
+            ClientHandshake: (s, _, _) =>
             {
                 Interlocked.Increment(ref keychain.Entered);
                 keychain.Gate.Wait(); // no token: this is the native call
-                if (keychain.ReturnNormally) return Task.CompletedTask;
+                if (keychain.ReturnNormally) return Task.FromResult(new PeerTls.Session(s, null));
                 throw new InvalidOperationException("keychain released; handshake abandoned");
             },
-            ServerHandshake: (_, _, _) =>
+            ServerHandshake: (s, _, _) =>
             {
                 Interlocked.Increment(ref keychain.Entered);
                 keychain.Gate.Wait();
-                if (keychain.ReturnNormally) return Task.CompletedTask;
+                if (keychain.ReturnNormally) return Task.FromResult(new PeerTls.Session(s, null));
                 throw new InvalidOperationException("keychain released; handshake abandoned");
             }))
         { DialTimeout = dial ?? Short, InboundSetupTimeout = dial ?? Short, StallGrace = TimeSpan.FromMilliseconds(50) };
@@ -92,7 +86,7 @@ public class PeerLinkKeychainHangTests
     }
 
     [Fact]
-    public async Task ADialStuckInTheKeychainReturnsFalseWithinItsTimeoutAndNamesTheKeychain()
+    public async Task ADialStuckInTheHandshakeReturnsFalseWithinItsTimeoutAndSaysWhy()
     {
         using var keychain = new Keychain();
         using var link = Link(keychain);
@@ -111,7 +105,7 @@ public class PeerLinkKeychainHangTests
             Assert.Equal(1, link.StuckHandshakes);
             lock (heard)
                 Assert.Contains(heard, e => e.Item1 == "peer-connect-failed:kc-dial-one"
-                    && e.Item2.Contains("keychain") && e.Item2.Contains("did not finish"));
+                    && e.Item2.Contains("did not stop when cancelled") && e.Item2.Contains("did not finish"));
 
             // EndDial ran: the machine is dialable again, which is what the
             // SingleFlight tick was waiting on for an hour.
@@ -149,7 +143,7 @@ public class PeerLinkKeychainHangTests
             Assert.Equal(cap, keychain.Entered);         // no further native call
             Assert.Equal(cap, link.StuckHandshakes);     // leak bounded to the cap
             lock (heard)
-                Assert.Contains(heard, e => e.Item1 == "peer-handshake-blocked" && e.Item2.Contains("keychain"));
+                Assert.Contains(heard, e => e.Item1 == "peer-handshake-blocked" && e.Item2.Contains("still stuck"));
         }
         finally { MirrorLog.Heard -= h; listener.Stop(); }
     }
@@ -296,20 +290,20 @@ public class PeerLinkKeychainHangTests
     }
 
     // The CB-301 shape: TCP accepted, TLS silent, and a handshake that honours
-    // its token. That is a silent peer, not a keychain, and the old messages
+    // its token. That is a silent peer, not a stuck call, and the old messages
     // stand. The seam observes the token and otherwise never completes.
     private static PeerLink Cooperative(TimeSpan timeout) =>
         Warm() ? new PeerLink(new PeerLink.Seams(
             Deliver: (_, _) => Task.CompletedTask,
             KnownPeer: _ => null,
             OwnCertificate: _ => Task.FromResult(Cert.Value),
-            ClientHandshake: async (_, _, ct) => await Task.Delay(Timeout.Infinite, ct),
-            ServerHandshake: async (_, _, ct) => await Task.Delay(Timeout.Infinite, ct)))
+            ClientHandshake: async (_, _, ct) => { await Task.Delay(Timeout.Infinite, ct); throw new InvalidOperationException(); },
+            ServerHandshake: async (_, _, ct) => { await Task.Delay(Timeout.Infinite, ct); throw new InvalidOperationException(); }))
         { DialTimeout = timeout, InboundSetupTimeout = timeout, StallGrace = TimeSpan.FromSeconds(5) }
         : throw new InvalidOperationException();
 
     [Fact]
-    public async Task ASilentFarSideIsReportedAsNoAnswerNotAsAKeychain()
+    public async Task ASilentFarSideIsReportedAsNoAnswerNotAsAStuckCall()
     {
         using var link = Cooperative(TimeSpan.FromMilliseconds(300));
         var (listener, port, _) = Silent();
@@ -325,7 +319,7 @@ public class PeerLinkKeychainHangTests
             {
                 var line = Assert.Single(heard, e => e.What == "peer-connect-failed:kc-silent-out");
                 Assert.Contains("no answer within", line.Detail);
-                Assert.DoesNotContain("keychain", line.Detail);
+                Assert.DoesNotContain("did not stop", line.Detail);
             }
 
             Assert.Equal(0, link.StuckHandshakes);
@@ -334,7 +328,7 @@ public class PeerLinkKeychainHangTests
     }
 
     [Fact]
-    public async Task ASilentClientIsReportedAsNoHandshakeNotAsAKeychain()
+    public async Task ASilentClientIsReportedAsNoHandshakeNotAsAStuckCall()
     {
         // 200 ms: its detail line ("no handshake within 0.2s") is unique among
         // the tests, because SayOnce swallows an identical repeat.
@@ -362,7 +356,7 @@ public class PeerLinkKeychainHangTests
             lock (heard)
             {
                 var line = heard.Last(e => e.What == "peer-inbound-failed" && e.Detail.Contains("no handshake within 0.2s"));
-                Assert.DoesNotContain("keychain", line.Detail);
+                Assert.DoesNotContain("did not stop", line.Detail);
             }
 
             Assert.Equal(0, server.StuckHandshakes);

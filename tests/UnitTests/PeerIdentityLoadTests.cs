@@ -8,15 +8,16 @@ namespace Orbweaver.UnitTests;
 [CollectionDefinition("PeerIdentityLoad", DisableParallelization = true)]
 public sealed class PeerIdentityLoadCollection { }
 
-// CB-301: this machine's peer certificate is loaded once, outside every lock,
+// CB-301: this machine's peer identity is loaded once, outside every lock,
 // and a load that stalls or fails is logged rather than freezing the link.
 //
-// The defect was a PKCS#12 import — on macOS a keychain operation — run under
-// PeerIdentity's Gate on every announce and every handshake. One import that
-// waited on a SecurityAgent prompt held Gate forever, and Peers(), PeerFor()
-// and the dial loop queued behind it with no log line. A real prompt cannot be
-// summoned in a test, so the loader is a seam and these tests stand a blocked
-// one in for it: blocked on an event, observed through an "entered" event,
+// The defect was a PKCS#12 import — then, on macOS, a keychain operation — run
+// under PeerIdentity's Gate on every announce and every handshake. One import
+// that waited on a SecurityAgent prompt held Gate forever, and Peers(),
+// PeerFor() and the dial loop queued behind it with no log line. Since CB-547
+// the load is BouncyCastle and touches no keychain, but the shape is kept (a
+// first run's managed keygen is slow too), so the loader is still a seam and
+// these tests stand a blocked one in for it: blocked on an event, observed through an "entered" event,
 // always released in a finally so a regression fails the suite rather than
 // hanging it.
 //
@@ -53,12 +54,12 @@ public sealed class PeerIdentityLoadTests : IDisposable
         public readonly ManualResetEventSlim Release = new();
         public int Calls;
 
-        public X509Certificate2 Load(byte[] pkcs12)
+        public PeerIdentity.Own Load(byte[] pkcs12)
         {
             Interlocked.Increment(ref Calls);
             Entered.Set();
             Release.Wait(TimeSpan.FromSeconds(30));
-            return X509CertificateLoader.LoadPkcs12(pkcs12, null, X509KeyStorageFlags.Exportable);
+            return PeerIdentity.OwnOf(pkcs12);
         }
 
         public void Dispose() => Release.Set();
@@ -67,33 +68,10 @@ public sealed class PeerIdentityLoadTests : IDisposable
     private static Task Within(Action action) =>
         Task.Run(action).WaitAsync(Bound);
 
-    // CB-416: recycling drops the shared certificate, so the next handshake
-    // imports a fresh one; a load that is still stuck is left alone.
-    [Fact]
-    public async Task RecyclingTheHandshakeCertificateMakesTheNextCallImportAFreshOne()
-    {
-        var calls = 0;
-        using var _ = PeerIdentity.UseLoaderForTests(b =>
-        {
-            Interlocked.Increment(ref calls);
-            return X509CertificateLoader.LoadPkcs12(b, null, X509KeyStorageFlags.Exportable);
-        });
-
-        await PeerIdentity.CertificateAsync(TimeSpan.FromSeconds(30));
-        await PeerIdentity.CertificateAsync(TimeSpan.FromSeconds(30));
-        Assert.Equal(1, calls);
-
-        PeerIdentity.RecycleHandshakeCertificate();
-
-        await PeerIdentity.CertificateAsync(TimeSpan.FromSeconds(30));
-        Assert.Equal(2, calls);
-        Assert.Contains("peer-identity-recycled", _heard.Select(l => l.What));
-    }
-
     // --- the pin ---------------------------------------------------------------
 
-    // The pin is a hash of the public certificate. Taking it must never import
-    // a private key — it used to, on every announce.
+    // The pin is a hash of the public certificate. Taking it must never wait on
+    // the shared load — it used to import a private key on every announce.
     [Fact]
     public async Task ThePinNeverCallsTheLoader()
     {
@@ -101,28 +79,35 @@ public sealed class PeerIdentityLoadTests : IDisposable
         using var _ = PeerIdentity.UseLoaderForTests(b =>
         {
             Interlocked.Increment(ref calls);
-            return X509CertificateLoader.LoadPkcs12(b, null, X509KeyStorageFlags.Exportable);
+            return PeerIdentity.OwnOf(b);
         });
 
         var pin = PeerIdentity.OwnPin();
         for (var i = 0; i < 50; i++) Assert.Equal(pin, PeerIdentity.OwnPin());
         Assert.Equal(0, calls);
 
-        // And it is the same pin the loaded certificate has always pinned by.
-        var cert = await PeerIdentity.CertificateAsync(TimeSpan.FromSeconds(30));
-        Assert.Equal(PeerIdentity.PinOf(cert), pin);
+        // And it is the same pin the loaded identity carries.
+        var own = await PeerIdentity.CertificateAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(own.Pin, pin);
+        Assert.Equal(PeerIdentity.PinOfDer(own.CertificateDer), pin);
         Assert.Equal(1, calls);
     }
 
-    // The parse the pin relies on, against the exact recipe Create() uses.
+    // The parse the pin relies on, against the recipe Create() used before
+    // CB-547: every identity already on a disk was written by .NET, and its pin
+    // must come out of OwnOf unchanged or every paired machine re-pairs.
     [Fact]
-    public void TheDerReadFromAPkcs12IsTheCertificatesRawData()
+    public void TheDerReadFromADotNetPkcs12IsTheCertificatesRawData()
     {
         using var key = RSA.Create(2048);
         using var made = new CertificateRequest("CN=der", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
             .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
 
-        Assert.Equal(made.RawData, PeerIdentity.CertificateDerOf(made.Export(X509ContentType.Pkcs12)));
+        var own = PeerIdentity.OwnOf(made.Export(X509ContentType.Pkcs12));
+
+        Assert.Equal(made.RawData, own.CertificateDer);
+        Assert.Equal(PeerIdentity.PinOf(made), own.Pin);
+        Assert.True(own.Key.IsPrivate);
     }
 
     // A PKCS#12 holding only a certificate has no identity in it to pin; it
@@ -137,12 +122,12 @@ public sealed class PeerIdentityLoadTests : IDisposable
         using var publicOnly = X509CertificateLoader.LoadCertificate(made.RawData);
 
         Assert.Throws<CryptographicException>(
-            () => PeerIdentity.CertificateDerOf(publicOnly.Export(X509ContentType.Pkcs12)));
+            () => PeerIdentity.OwnOf(publicOnly.Export(X509ContentType.Pkcs12)));
     }
 
     [Fact]
     public void GarbageIsNotAPkcs12() =>
-        Assert.ThrowsAny<Exception>(() => PeerIdentity.CertificateDerOf([1, 2, 3, 4]));
+        Assert.ThrowsAny<Exception>(() => PeerIdentity.OwnOf([1, 2, 3, 4]));
 
     // --- a load that will not finish -------------------------------------------
 
@@ -174,7 +159,7 @@ public sealed class PeerIdentityLoadTests : IDisposable
 
         // Finished here rather than left running into the next test, where its
         // "peer-identity-loaded" line would be counted as that test's.
-        Assert.True((await pending.WaitAsync(TimeSpan.FromSeconds(30))).HasPrivateKey);
+        Assert.True((await pending.WaitAsync(TimeSpan.FromSeconds(30))).Key.IsPrivate);
     }
 
     // Twenty-five handshakes arriving during one stuck import wait on the same
@@ -185,7 +170,7 @@ public sealed class PeerIdentityLoadTests : IDisposable
         using var loader = new BlockedLoader();
         using var _ = PeerIdentity.UseLoaderForTests(loader.Load);
 
-        Task<X509Certificate2>[] waits;
+        Task<PeerIdentity.Own>[] waits;
         try
         {
             waits = Enumerable.Range(0, 25)
@@ -233,8 +218,8 @@ public sealed class PeerIdentityLoadTests : IDisposable
             loader.Release.Set();
         }
 
-        var cert = await PeerIdentity.CertificateAsync(TimeSpan.FromSeconds(30));
-        Assert.True(cert.HasPrivateKey);
+        var own = await PeerIdentity.CertificateAsync(TimeSpan.FromSeconds(30));
+        Assert.True(own.Key.IsPrivate);
         Assert.Equal(1, loader.Calls);
     }
 
@@ -248,7 +233,7 @@ public sealed class PeerIdentityLoadTests : IDisposable
         {
             if (Interlocked.Increment(ref calls) == 1)
                 throw new CryptographicException("cb301 first import refused");
-            return X509CertificateLoader.LoadPkcs12(b, null, X509KeyStorageFlags.Exportable);
+            return PeerIdentity.OwnOf(b);
         });
 
         await Assert.ThrowsAsync<CryptographicException>(
@@ -259,7 +244,7 @@ public sealed class PeerIdentityLoadTests : IDisposable
 
         // The forgetting is a continuation, so give it the moment it needs —
         // bounded, never a bare sleep.
-        X509Certificate2? cert = null;
+        PeerIdentity.Own? cert = null;
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
         while (cert is null && DateTime.UtcNow < deadline)
         {
@@ -279,13 +264,13 @@ public sealed class PeerIdentityLoadTests : IDisposable
         using var _ = PeerIdentity.UseLoaderForTests(b =>
         {
             Interlocked.Increment(ref calls);
-            return X509CertificateLoader.LoadPkcs12(b, null, X509KeyStorageFlags.Exportable);
+            return PeerIdentity.OwnOf(b);
         });
 
         PeerIdentity.Warm();
-        var cert = await PeerIdentity.HandshakeCertificateAsync(CancellationToken.None);
+        var own = await PeerIdentity.HandshakeCertificateAsync(CancellationToken.None);
 
-        Assert.True(cert.HasPrivateKey);
+        Assert.True(own.Key.IsPrivate);
         Assert.Equal(1, calls);
         Assert.True(PeerIdentity.HandshakeWait > TimeSpan.Zero && PeerIdentity.HandshakeWait < PeerIdentity.WarmWait);
     }

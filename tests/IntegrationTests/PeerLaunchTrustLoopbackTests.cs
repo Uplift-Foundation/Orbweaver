@@ -117,7 +117,7 @@ public class PeerLaunchTrustLoopbackTests : IDisposable
         using var stranger = X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
 
         var (client, _, sender) = await Pair(PeerLaunchClient.TrustSignerFor(
-            m => PeerIdentity.PeerFor(m)?.Pin, message => Task.FromResult(PeerIdentity.Sign(stranger, message))));
+            m => PeerIdentity.PeerFor(m)?.Pin, message => Task.FromResult(PeerTestIdentity.Sign(stranger, message))));
 
         var asked = await client.LaunchAsync("receiver", Spec, CancellationToken.None);
         Assert.Equal(PeerLaunchCodes.TrustNeeded, asked.Code);
