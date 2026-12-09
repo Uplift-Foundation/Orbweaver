@@ -131,6 +131,26 @@ public class MarkdownVectorContractTests
     }
 
     [Fact]
+    public void A_changed_span_emphasis_is_caught_and_names_the_case()
+    {
+        var doc = Doc();
+        var c = FirstCase(doc, c => Spans(c).Any(s => s.ContainsKey("emphasis")));
+        Spans(c).First(s => s.ContainsKey("emphasis"))["emphasis"] = "italic";
+
+        AssertFailsNaming(doc, c["name"]!.GetValue<string>(), "emphasis");
+    }
+
+    [Fact]
+    public void An_emphasis_the_vectors_lost_is_caught_too()
+    {
+        var doc = Doc();
+        var c = FirstCase(doc, c => Spans(c).Any(s => s.ContainsKey("emphasis")));
+        Spans(c).First(s => s.ContainsKey("emphasis")).Remove("emphasis");
+
+        AssertFailsNaming(doc, c["name"]!.GetValue<string>(), "emphasis");
+    }
+
+    [Fact]
     public void A_url_the_vectors_lost_is_caught_too()
     {
         // The two cases CB-363 changed are exactly this shape: the file says a

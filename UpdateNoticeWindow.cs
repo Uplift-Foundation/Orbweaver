@@ -490,7 +490,9 @@ namespace Orbweaver
             {
                 var run = new Avalonia.Controls.Documents.Run(span.Text);
 
-                switch (span.Style)
+                // A link inside bold or italic (CB-543) keeps the emphasis and
+                // nothing else: still no link arm below.
+                switch (span.Style == ChatMarkdown.MdStyle.Link ? span.Emphasis : span.Style)
                 {
                     case ChatMarkdown.MdStyle.Bold:
                         run.FontWeight = FontWeight.SemiBold;

@@ -2,10 +2,10 @@
   "_source": {
     "generated_by": "Orbweaver-Mobile contracts/markdown-vectors-gen, compiling Uplift-Foundation/Orbweaver ChatMarkdown.cs, CloudSessionLink.cs and FileLink.cs",
     "orbweaver_sha": "86504898",
-    "ticket": "CB-338",
+    "ticket": "CB-338, CB-543",
     "encoding": "every non-ASCII character is written as a \\uXXXX escape, so nothing invisible hides in this file; strings are compared after JSON decoding"
   },
-  "_rules": "blocks = ChatMarkdown.Parse(input). Each block is {kind, text, marker, depth}; kind is one of paragraph, heading, bullet, ordered, code, quote, table. marker is the bullet glyph or the ordered item\u0027s number as written for a list item, the fence\u0027s language for a code block or a fenced table, and empty otherwise. depth is the heading level (1 to 6) for a heading, the nesting depth (0 to 3) for a list item, and 0 otherwise. spans = ChatMarkdown.Inline(block.text), present on every kind except code and table, whose text is drawn verbatim and never parsed inline. A span is {text, style} with style one of normal, bold, italic, boldItalic, code, link; a link span also carries url, and no other span does. A port passes when, for every case and every streaming prefix, it produces the same blocks in the same order with the same kind, text, marker, depth and spans. streaming.prefixes[n] is the parse of the first n characters of streaming.source, which is ASCII.",
+  "_rules": "blocks = ChatMarkdown.Parse(input). Each block is {kind, text, marker, depth}; kind is one of paragraph, heading, bullet, ordered, code, quote, table. marker is the bullet glyph or the ordered item\u0027s number as written for a list item, the fence\u0027s language for a code block or a fenced table, and empty otherwise. depth is the heading level (1 to 6) for a heading, the nesting depth (0 to 3) for a list item, and 0 otherwise. spans = ChatMarkdown.Inline(block.text), present on every kind except code and table, whose text is drawn verbatim and never parsed inline. A span is {text, style} with style one of normal, bold, italic, boldItalic, code, link; a link span also carries url, and no other span does; a link span inside an emphasis run (CB-543) also carries emphasis, one of bold, italic or boldItalic, and a link outside one has no emphasis key. A port passes when, for every case and every streaming prefix, it produces the same blocks in the same order with the same kind, text, marker, depth and spans. streaming.prefixes[n] is the parse of the first n characters of streaming.source, which is ASCII.",
   "character_classes": {
     "_note": "Inclusive ranges of UTF-16 code units, in hex, as .NET classifies them. whitespace is what Trim, TrimStart and a blank line mean, and what ends a bare URL; control and format are used by the link rules only. A bare URL does not start after a letter or digit, which is Unicode general category L* or Nd.",
     "whitespace": [
@@ -3611,7 +3611,7 @@
       ]
     },
     {
-      "name": "inline_link_label_markup_is_literal",
+      "name": "inline_link_label_markup_is_stripped",
       "group": "link",
       "input": "[**bold** label](https://example.com/x)",
       "blocks": [
@@ -3622,7 +3622,7 @@
           "depth": 0,
           "spans": [
             {
-              "text": "**bold** label",
+              "text": "bold label",
               "style": "link",
               "url": "https://example.com/x"
             }
@@ -6147,7 +6147,7 @@
       ]
     },
     {
-      "name": "url_in_bold_is_bold",
+      "name": "url_in_bold_is_a_bold_link",
       "group": "link",
       "input": "**https://example.com/a**",
       "blocks": [
@@ -6159,14 +6159,16 @@
           "spans": [
             {
               "text": "https://example.com/a",
-              "style": "bold"
+              "style": "link",
+              "url": "https://example.com/a",
+              "emphasis": "bold"
             }
           ]
         }
       ]
     },
     {
-      "name": "link_in_bold_is_bold_text",
+      "name": "link_in_bold_is_a_bold_link",
       "group": "link",
       "input": "**[label](https://example.com/x)**",
       "blocks": [
@@ -6177,15 +6179,17 @@
           "depth": 0,
           "spans": [
             {
-              "text": "[label](https://example.com/x)",
-              "style": "bold"
+              "text": "label",
+              "style": "link",
+              "url": "https://example.com/x",
+              "emphasis": "bold"
             }
           ]
         }
       ]
     },
     {
-      "name": "link_in_italic_is_italic_text",
+      "name": "link_in_italic_is_an_italic_link",
       "group": "link",
       "input": "*see [label](https://example.com/x)*",
       "blocks": [
@@ -6196,8 +6200,699 @@
           "depth": 0,
           "spans": [
             {
-              "text": "see [label](https://example.com/x)",
+              "text": "see ",
               "style": "italic"
+            },
+            {
+              "text": "label",
+              "style": "link",
+              "url": "https://example.com/x",
+              "emphasis": "italic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_link_in_bold",
+      "group": "link",
+      "input": "**[Reply v3 (18 pages)](file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf)**",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**[Reply v3 (18 pages)](file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf)**",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "Reply v3 (18 pages)",
+              "style": "link",
+              "url": "file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf",
+              "emphasis": "bold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_link_in_italic",
+      "group": "link",
+      "input": "*[Reply v3 (18 pages)](file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf)*",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "*[Reply v3 (18 pages)](file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf)*",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "Reply v3 (18 pages)",
+              "style": "link",
+              "url": "file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf",
+              "emphasis": "italic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_link_in_bold_italic",
+      "group": "link",
+      "input": "***[Reply v3 (18 pages)](file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf)***",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "***[Reply v3 (18 pages)](file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf)***",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "Reply v3 (18 pages)",
+              "style": "link",
+              "url": "file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf",
+              "emphasis": "boldItalic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "web_link_in_bold",
+      "group": "link",
+      "input": "**[label](https://example.com/x)**",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**[label](https://example.com/x)**",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "label",
+              "style": "link",
+              "url": "https://example.com/x",
+              "emphasis": "bold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "web_link_in_italic",
+      "group": "link",
+      "input": "*[label](https://example.com/x)*",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "*[label](https://example.com/x)*",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "label",
+              "style": "link",
+              "url": "https://example.com/x",
+              "emphasis": "italic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "web_link_in_bold_italic",
+      "group": "link",
+      "input": "***[label](https://example.com/x)***",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "***[label](https://example.com/x)***",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "label",
+              "style": "link",
+              "url": "https://example.com/x",
+              "emphasis": "boldItalic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "autolink_in_bold",
+      "group": "link",
+      "input": "**\u003Chttps://example.com/a\u003E**",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**\u003Chttps://example.com/a\u003E**",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "https://example.com/a",
+              "style": "link",
+              "url": "https://example.com/a",
+              "emphasis": "bold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "autolink_in_italic",
+      "group": "link",
+      "input": "*\u003Chttps://example.com/a\u003E*",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "*\u003Chttps://example.com/a\u003E*",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "https://example.com/a",
+              "style": "link",
+              "url": "https://example.com/a",
+              "emphasis": "italic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "autolink_in_bold_italic",
+      "group": "link",
+      "input": "***\u003Chttps://example.com/a\u003E***",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "***\u003Chttps://example.com/a\u003E***",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "https://example.com/a",
+              "style": "link",
+              "url": "https://example.com/a",
+              "emphasis": "boldItalic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bare_url_in_italic",
+      "group": "link",
+      "input": "*https://example.com/a*",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "*https://example.com/a*",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "https://example.com/a",
+              "style": "link",
+              "url": "https://example.com/a",
+              "emphasis": "italic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bare_url_in_bold_italic",
+      "group": "link",
+      "input": "***https://example.com/a***",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "***https://example.com/a***",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "https://example.com/a",
+              "style": "link",
+              "url": "https://example.com/a",
+              "emphasis": "boldItalic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bare_url_in_bold_before_text",
+      "group": "link",
+      "input": "**https://example.com/a and more**",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**https://example.com/a and more**",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "https://example.com/a",
+              "style": "link",
+              "url": "https://example.com/a",
+              "emphasis": "bold"
+            },
+            {
+              "text": " and more",
+              "style": "bold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "link_inside_bold_prose",
+      "group": "link",
+      "input": "**see [the doc](https://example.com/x) now**",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**see [the doc](https://example.com/x) now**",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "see ",
+              "style": "bold"
+            },
+            {
+              "text": "the doc",
+              "style": "link",
+              "url": "https://example.com/x",
+              "emphasis": "bold"
+            },
+            {
+              "text": " now",
+              "style": "bold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file_link_inside_bold_prose",
+      "group": "link",
+      "input": "**opened [Reply v3 (18 pages)](file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf) for you**",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**opened [Reply v3 (18 pages)](file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf) for you**",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "opened ",
+              "style": "bold"
+            },
+            {
+              "text": "Reply v3 (18 pages)",
+              "style": "link",
+              "url": "file:///Users/a/Reply%20v3%20%2818%20pages%29.pdf",
+              "emphasis": "bold"
+            },
+            {
+              "text": " for you",
+              "style": "bold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two_links_inside_one_bold_run",
+      "group": "link",
+      "input": "**[a](https://example.com/a) and [b](https://example.com/b)**",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**[a](https://example.com/a) and [b](https://example.com/b)**",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "link",
+              "url": "https://example.com/a",
+              "emphasis": "bold"
+            },
+            {
+              "text": " and ",
+              "style": "bold"
+            },
+            {
+              "text": "b",
+              "style": "link",
+              "url": "https://example.com/b",
+              "emphasis": "bold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "link_inside_bold_between_plain_spans",
+      "group": "link",
+      "input": "plain **bold [x](https://example.com/x) bold** plain",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "plain **bold [x](https://example.com/x) bold** plain",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "plain ",
+              "style": "normal"
+            },
+            {
+              "text": "bold ",
+              "style": "bold"
+            },
+            {
+              "text": "x",
+              "style": "link",
+              "url": "https://example.com/x",
+              "emphasis": "bold"
+            },
+            {
+              "text": " bold",
+              "style": "bold"
+            },
+            {
+              "text": " plain",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "emphasis_inside_a_label_is_stripped",
+      "group": "link",
+      "input": "[**label**](https://example.com/x)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[**label**](https://example.com/x)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "label",
+              "style": "link",
+              "url": "https://example.com/x"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "emphasis_inside_a_label_among_words",
+      "group": "link",
+      "input": "[a **b** and *c* d](https://example.com/x)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a **b** and *c* d](https://example.com/x)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a b and c d",
+              "style": "link",
+              "url": "https://example.com/x"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "emphasis_inside_a_label_of_a_bolded_link",
+      "group": "link",
+      "input": "**[a *b* c](https://example.com/x)**",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**[a *b* c](https://example.com/x)**",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a b c",
+              "style": "link",
+              "url": "https://example.com/x",
+              "emphasis": "bold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unclosed_star_inside_a_label_is_kept",
+      "group": "link",
+      "input": "[a *b](https://example.com/x)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[a *b](https://example.com/x)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a *b",
+              "style": "link",
+              "url": "https://example.com/x"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "code_stars_inside_a_label_are_kept",
+      "group": "link",
+      "input": "[\u0060a*b*\u0060](https://example.com/x)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "[\u0060a*b*\u0060](https://example.com/x)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "\u0060a*b*\u0060",
+              "style": "link",
+              "url": "https://example.com/x"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "link_in_backticks_is_code",
+      "group": "link",
+      "input": "\u0060[label](https://example.com/x)\u0060",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "\u0060[label](https://example.com/x)\u0060",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "[label](https://example.com/x)",
+              "style": "code"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "link_in_backticks_inside_bold_stays_literal",
+      "group": "link",
+      "input": "**run \u0060[label](https://example.com/x)\u0060 now**",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**run \u0060[label](https://example.com/x)\u0060 now**",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "run \u0060[label](https://example.com/x)\u0060 now",
+              "style": "bold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unclosed_bold_before_a_link_stays_text",
+      "group": "link",
+      "input": "**[label](https://example.com/x)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**[label](https://example.com/x)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "**",
+              "style": "normal"
+            },
+            {
+              "text": "label",
+              "style": "link",
+              "url": "https://example.com/x"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unclosed_italic_before_a_link_stays_text",
+      "group": "link",
+      "input": "*[label](https://example.com/x)",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "*[label](https://example.com/x)",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "*",
+              "style": "normal"
+            },
+            {
+              "text": "label",
+              "style": "link",
+              "url": "https://example.com/x"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "half_closed_bold_around_a_link",
+      "group": "link",
+      "input": "**[label](https://example.com/x)*",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**[label](https://example.com/x)*",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "*",
+              "style": "normal"
+            },
+            {
+              "text": "label",
+              "style": "link",
+              "url": "https://example.com/x",
+              "emphasis": "italic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "refused_destination_inside_bold_is_bold_text",
+      "group": "link",
+      "input": "**[label](javascript:alert(1))**",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**[label](javascript:alert(1))**",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "label",
+              "style": "bold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "refused_relative_destination_inside_italic_is_italic_text",
+      "group": "link",
+      "input": "*see [label](docs/a.md) now*",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "*see [label](docs/a.md) now*",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "see label now",
+              "style": "italic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "refused_destination_beside_a_live_link_inside_bold",
+      "group": "link",
+      "input": "**[bad](ftp://example.com/x) and [good](https://example.com/x)**",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**[bad](ftp://example.com/x) and [good](https://example.com/x)**",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "bad and ",
+              "style": "bold"
+            },
+            {
+              "text": "good",
+              "style": "link",
+              "url": "https://example.com/x",
+              "emphasis": "bold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bold_run_then_bare_url_outside",
+      "group": "link",
+      "input": "**a** https://example.com/a",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "text": "**a** https://example.com/a",
+          "marker": "",
+          "depth": 0,
+          "spans": [
+            {
+              "text": "a",
+              "style": "bold"
+            },
+            {
+              "text": " ",
+              "style": "normal"
+            },
+            {
+              "text": "https://example.com/a",
+              "style": "link",
+              "url": "https://example.com/a"
             }
           ]
         }
