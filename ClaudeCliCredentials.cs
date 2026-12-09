@@ -967,6 +967,10 @@ namespace Orbweaver
                     "the credential store is disabled for this process");
             }
 
+            // The stamp has one-second resolution since CB-547. It is only ever compared
+            // for equality, so a rewrite inside the same second as the cached read
+            // looks unchanged and is picked up when the cached token's expiry sends
+            // the read back here; nothing else depends on its precision.
             var stamp = MacOSKeychain.ModificationStamp(_service);
 
             // Tier 1: in-memory cache — stamp unchanged.

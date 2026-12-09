@@ -31,13 +31,14 @@ namespace Orbweaver
     //   (1.0.17, CB-547): one thread sat in SecItemCopyMatching →
     //   SecKeychainItemCopyContent, a data read of this very item, and four peer TLS
     //   signatures and a certificate import queued behind it inside securityd, so
-    //   the peer link was down for hours. A `security` child parked on the same
-    //   thing is killed after a few seconds (see Timeout) and takes its securityd
-    //   request with it; Orbweaver's own connection to securityd is never in the
-    //   queue. CB-526 had narrowed this to timer-driven reads with
-    //   kSecUseAuthenticationUIFail, which left every deliberate read free to
-    //   prompt; with no read able to prompt the distinction no longer decides
-    //   whether a dialog appears.
+    //   the peer link was down for hours. A `security` child that parks is killed
+    //   after Timeout, and it is a separate process with its own connection to
+    //   securityd, so Orbweaver's own connection is never the one in the queue.
+    //   **Whether killing the child also cancels the request it had queued, or
+    //   dismisses a dialog it raised, is not measured.** CB-526 had narrowed this to
+    //   timer-driven reads with kSecUseAuthenticationUIFail, which left every
+    //   deliberate read free to prompt; with no read able to prompt the distinction
+    //   no longer decides whether a dialog appears.
     //
     // **What was measured, on a real Mac, for this change** (and what was not):
     //
@@ -71,6 +72,13 @@ namespace Orbweaver
     // straight to the data read and raised one dialog. Eight restarts that
     // afternoon (four installs plus relaunches) raised eight, none was answered,
     // and the read never finished, so the cache never refilled.
+    //
+    // **`security` has no option to fail instead of prompting** (`find-generic-password
+    // -h` lists none), so the safety rests on the ACL above. An item whose list does
+    // not name `/usr/bin/security` — one written by another app, or recreated by
+    // something other than `security` — would show SecurityAgent's dialog for up to
+    // Timeout, and may leave it up after the kill. The Claude Code CLI writes its
+    // item through `security`, which is the premise; it is not enforced here.
     //
     // **Not measured here:** what `security -w` does when the *login* keychain is
     // locked in a GUI session. From a Background-session shell a locked keychain
@@ -266,7 +274,8 @@ namespace Orbweaver
         // instead when the value is not one printable line (measured: multi-line
         // text, non-ASCII text and raw bytes). A JSON object starts with '{', which
         // is never a hex digit, so anything else that is all lowercase hex of even
-        // length is the encoded form. Null when the text is not valid UTF-8 once
+        // length is the encoded form. (A value that happens to be all hex digits of
+        // even length would be mis-decoded; real credential JSON cannot be one.) Null when the text is not valid UTF-8 once
         // decoded, or is empty.
         internal static string? DecodeOutput(string output)
         {

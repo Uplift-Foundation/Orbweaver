@@ -101,6 +101,22 @@ public class MacOSKeychainCliTests
     }
 
     [Fact]
+    public void TrailingWhitespaceInAPlainValueSurvivesExceptTheOneNewline()
+    {
+        Assert.Equal("{\"a\":1}  ", MacOSKeychain.DecodeOutput("{\"a\":1}  \n"));
+        Assert.Equal("{\"a\":1}\n", MacOSKeychain.DecodeOutput("{\"a\":1}\n\n"));
+    }
+
+    [Fact]
+    public void NonAsciiJsonComesBackHexEncodedAndIsDecoded()
+    {
+        var original = "{\"name\":\"Ren\u00e9e \u2713\"}";
+        var hex = Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(original)).ToLowerInvariant();
+
+        Assert.Equal(original, MacOSKeychain.DecodeOutput(hex + "\n"));
+    }
+
+    [Fact]
     public void AValueThatIsNotHexIsLeftAlone()
     {
         Assert.Equal("abc", MacOSKeychain.DecodeOutput("abc"));
@@ -255,6 +271,28 @@ public class MacOSKeychainCliProcessTests
             Thread.Sleep(50);
         }
         return false;
+    }
+
+    [UnixModeFact]
+    public void OutputFarLargerThanAPipeBufferDoesNotDeadlock()
+    {
+        var result = new SecurityCliProcess("/bin/sh").Run(
+            new[] { "-c", "head -c 1000000 /dev/zero | tr '\\0' 'a'" }, Plenty);
+
+        Assert.False(result.TimedOut);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(1_000_000, result.Output.Length);
+    }
+
+    [UnixModeFact]
+    public void AChildThatSleepsPastTheTimeoutIsKilledPromptly()
+    {
+        var started = Stopwatch.StartNew();
+
+        var result = new SecurityCliProcess("/bin/sleep").Run(new[] { "60" }, TimeSpan.FromMilliseconds(500));
+
+        Assert.True(result.TimedOut);
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(10));
     }
 
     [Fact]
