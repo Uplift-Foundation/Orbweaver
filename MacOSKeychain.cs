@@ -77,7 +77,7 @@ namespace Orbweaver
     // -h` lists none), and QA measured on the mini what that costs: for an item
     // created with `-T ""`, the `-w` child raised a consent dialog (kcacl:
     // "displaying keychain prompt for /usr/bin/security") and the kill at the timeout
-    // did **not** dismiss it. So the child is prompt-free only when the item's
+    // did **not** dismiss it (a SecurityAgent window was still on screen a minute later). So the child is prompt-free only when the item's
     // decrypt entry trusts `/usr/bin/security`, and ReadGenericPassword **checks that
     // first** (ProbeAccess): `security dump-keychain -a <that item's keychain>` prints
     // each item's access list and no secret, in a child of its own, and the verdict is
@@ -91,13 +91,20 @@ namespace Orbweaver
     // milliseconds without any prompt; whether it can prompt against a locked login
     // keychain in a GUI session is the same unmeasured case as below.
     //
-    // **Not measured here:** what `security -w` does when the *login* keychain is
-    // locked in a GUI session. From a Background-session shell a locked keychain
-    // answers 36 at once with no dialog (throwaway keychain, `show-keychain-info`
-    // and `find -w` both), but that context cannot show one, so it says nothing
-    // about a logged-in desktop. If a child there parks on an unlock dialog it is
-    // killed at Timeout and the read reports NoAnswer; whether the kill also
-    // dismisses the dialog is unmeasured.
+    // **Measured in a GUI session (QA, mini, Aqua):** a locked keychain at an explicit
+    // path made `security find-generic-password -w` exit **152** at once, with no
+    // output and no dialog. The 36 seen earlier was from an SSH or Background shell;
+    // the same lock reads differently by context. 152 was not decoded to an OSStatus,
+    // so it is not named: it falls through to Unreadable, which is not latched and is
+    // retried on every tick exactly as CannotPrompt is (ClaudeCloudApi handles the two
+    // together), so a locked keychain costs nothing and clears itself on unlock.
+    //
+    // **Not measured here:** `dump-keychain -a` and `show-keychain-info` against a
+    // locked login keychain in a GUI session. From a Background shell the access list
+    // of a locked keychain cannot be read ("User interaction is not allowed"), which
+    // makes the probe answer CannotPrompt; whether the same call raises an unlock
+    // dialog in a GUI session is being measured, and the probe is not guarded against
+    // it until that is known.
     //
     // **Custody.** The value crosses one pipe into one string and is handed
     // straight to ClaudeCliCredentials.ParseCredentials. Nothing here logs or

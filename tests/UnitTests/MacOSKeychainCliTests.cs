@@ -182,6 +182,7 @@ public class MacOSKeychainCliTests
     [InlineData(128, nameof(CredentialOutcome.Denied), "refused")]
     [InlineData(1, nameof(CredentialOutcome.Unreadable), "status 1")]
     [InlineData(-1, nameof(CredentialOutcome.Unreadable), "status -1")]
+    [InlineData(152, nameof(CredentialOutcome.Unreadable), "status 152")]   // a locked keychain from Aqua, measured; not decoded
     public void TheExitCodeIsTheOsStatusLowByte(int exit, string expectedName, string detailPart)
     {
         var expected = Enum.Parse<CredentialOutcome>(expectedName);
