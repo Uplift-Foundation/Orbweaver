@@ -160,6 +160,34 @@ public class CodexAppServerTests : IDisposable
     {"id":2,"result":{"rateLimits":{"limitId":"codex","limitName":null,"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1788391232},"secondary":{"usedPercent":38,"windowDurationMins":10080,"resetsAt":1788807866},"credits":{"hasCredits":false,"unlimited":false,"balance":null},"individualLimit":null,"spendControlReached":false,"planType":"team","rateLimitReachedType":"workspace_owner_credits_depleted"},"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1788391232}}}}}
     """;
 
+    // CB-548: the codex-cli 0.167.0 answer shape, `ordinaryUsageAllowed:false`
+    // and a `rateLimitsByLimitId` map beside `rateLimits`. Hand-built from the
+    // ticket's description of the PC's answer; replaced by the capture once
+    // the PC has produced one.
+    private const string Stream0167 = """
+    {"id":1,"result":{"userAgent":"codex_cli_rs/0.167.0"}}
+    {"id":2,"result":{"rateLimits":{"limitId":"codex","limitName":null,"primary":{"usedPercent":41,"windowDurationMins":300,"resetsAt":1788391232},"secondary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":1788807866},"credits":{"hasCredits":false,"unlimited":false,"balance":null},"planType":"plus","ordinaryUsageAllowed":false},"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":41,"windowDurationMins":300,"resetsAt":1788391232},"secondary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":1788807866}}}}}
+    """;
+
+    [Fact]
+    public void The0167AnswerBecomesTwoRings()
+    {
+        var usage = CodexUsageParse.FromRateLimits(
+            CodexAppServerUsage.ResultFrom(Stream0167), "/h/.codex", "codex",
+            DateTimeOffset.Parse("2026-12-09T06:00:00Z"));
+
+        Assert.True(usage!.Available);
+        Assert.Equal(41.0, usage.Session!.Percent);
+        Assert.Equal(12.0, usage.Weekly!.Percent);
+    }
+
+    // Negative control: an error response is not a reading.
+    [Fact]
+    public void An0167ErrorAnswerIsNotAReading()
+    {
+        Assert.Null(CodexAppServerUsage.ResultFrom("{\"id\":2,\"error\":{\"code\":-32601}}"));
+    }
+
     [Fact]
     public void TheAnswerIsPickedOutOfAStreamCarryingOtherRows()
     {

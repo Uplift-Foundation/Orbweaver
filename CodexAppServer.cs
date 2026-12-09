@@ -278,7 +278,11 @@ namespace Orbweaver
                 if (codexHome is not null) psi.Environment["CODEX_HOME"] = codexHome;
 
                 process = Process.Start(psi);
-                if (process is null) return null;
+                if (process is null)
+                {
+                    MirrorLog.SayOnce("codex-usage-ask", "no process started");
+                    return null;
+                }
 
                 // Drained on its own thread before anything blocks: an undrained
                 // stderr can deadlock a chatty child, which is the hazard
@@ -301,10 +305,26 @@ namespace Orbweaver
                     return null;
                 });
 
-                return reader.Wait(TimeoutMs) ? reader.Result : null;
+                if (!reader.Wait(TimeoutMs))
+                {
+                    MirrorLog.SayOnce("codex-usage-ask", $"no answer within {TimeoutMs} ms");
+                    return null;
+                }
+
+                if (reader.Result is null)
+                {
+                    // CB-548: stdout closed without a response carrying the id,
+                    // so the process exited or answered only with an error.
+                    MirrorLog.SayOnce("codex-usage-ask", "output ended with no result");
+                }
+
+                return reader.Result;
             }
-            catch
+            catch (Exception e)
             {
+                // CB-548: the reason used to vanish here. The type only, never
+                // the message, which can carry a path.
+                MirrorLog.SayOnce("codex-usage-ask", $"threw {e.GetType().Name}");
                 return null;
             }
             finally
