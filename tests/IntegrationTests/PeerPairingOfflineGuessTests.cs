@@ -40,7 +40,7 @@ public class PeerPairingOfflineGuessTests
         new(new PeerLink.Seams(
             Deliver: (_, message) => { if (got is not null) lock (got) got.Add(message); return Task.CompletedTask; },
             KnownPeer: _ => null,
-            OwnCertificate: _ => Task.FromResult(cert)));
+            OwnCertificate: _ => Task.FromResult(PeerTestIdentity.Own(cert))));
 
     // Everything the interceptor holds after dialling: both nonces, both pins and
     // the accepting side's proof. All of it was sent to it, none of it needed

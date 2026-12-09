@@ -67,7 +67,7 @@ public class PeerLaunchServerTests
         var f = new LaunchFields(cwd, "claude", "", "", "", message,
             nonce ?? RelayCrypto.Base64Url(RandomNumberGenerator.GetBytes(16)),
             expires ?? w.Desk.Now.ToUnixTimeSeconds() + 120, account);
-        var signed = PeerIdentity.Sign(by ?? Sender, LaunchGate.PeerMessage(receiver ?? OwnPin, LaunchGate.Body(f)));
+        var signed = PeerTestIdentity.Sign(by ?? Sender, LaunchGate.PeerMessage(receiver ?? OwnPin, LaunchGate.Body(f)));
         var sent = tamper?.Invoke(f) ?? f;
         return PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(
             sent.Cwd, sent.Cli, sent.Persona, sent.Model, sent.Account, sent.ParentSessionId, sent.FirstMessage,
@@ -148,7 +148,7 @@ public class PeerLaunchServerTests
         var w = new World();
         var f = new LaunchFields("/w", "claude", "", "", "", "", RelayCrypto.Base64Url(new byte[16]),
             w.Desk.Now.ToUnixTimeSeconds() + 120, "default");
-        var signed = PeerIdentity.Sign(Sender, LaunchGate.Message(LaunchGate.Body(f)));
+        var signed = PeerTestIdentity.Sign(Sender, LaunchGate.Message(LaunchGate.Body(f)));
         var body = PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(f.Cwd, f.Cli, "", "", f.Account, "", "",
             f.Nonce, f.ExpiresAt, RelayCrypto.Base64Url(signed.Sig), Convert.ToBase64String(signed.CertificateDer)));
 

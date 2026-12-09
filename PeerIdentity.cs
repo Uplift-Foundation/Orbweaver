@@ -3,6 +3,15 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Org.BouncyCastle.Asn1.X509;
+using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Crypto.Generators;
+using Org.BouncyCastle.Crypto.Operators;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Pkcs;
+using Org.BouncyCastle.Security;
+using Org.BouncyCastle.X509;
+using BigInteger = Org.BouncyCastle.Math.BigInteger;
 
 namespace Orbweaver
 {
@@ -42,9 +51,12 @@ namespace Orbweaver
         private static readonly object Gate = new();
         private static Stored? _cached;
 
-        // The certificate is stored as PKCS#12 rather than a keypair, because
-        // unlike OpenClaw's raw Ed25519 keys this one has to be handed to
-        // SslStream, which wants an X509Certificate2 with a private key attached.
+        // The certificate is stored as PKCS#12 rather than a keypair. That was
+        // for SslStream, which wanted an X509Certificate2 with a private key
+        // attached; since CB-547 nothing hands it to SslStream, but the format
+        // stays exactly as it was, so an existing identity keeps its pin and
+        // nobody re-pairs, and a downgraded build still reads a file this one
+        // wrote.
         internal sealed record Stored(
             [property: JsonPropertyName("pkcs12")] string Pkcs12Base64,
             [property: JsonPropertyName("peers")] Dictionary<string, Peer> Peers);
@@ -64,42 +76,40 @@ namespace Orbweaver
 
         // --- this machine --------------------------------------------------------
 
+        // This machine's identity as TLS and the launch signature use it: the
+        // private key, the certificate's DER, and the pin of that DER. All of
+        // it parsed out of the stored PKCS#12 by BouncyCastle (CB-547), so the
+        // key never goes near an OS key store.
+        internal sealed record Own(AsymmetricKeyParameter Key, byte[] CertificateDer, string Pin);
+
         // **Loaded once, never under Gate, and never waited on forever (CB-301).**
         //
         // This used to re-import the PKCS#12 on every call, inside `lock (Gate)`
         // — on every announce and every handshake. On macOS an import with a
-        // private key is a keychain operation: .NET creates a fresh temporary
+        // private key was a keychain operation: .NET created a fresh temporary
         // keychain per import (measured, ~130 ms and one `<guid>.keychain` file
-        // in the temp directory each, none of them in the login keychain), and
-        // `EphemeralKeySet`, which would avoid that, throws
-        // PlatformNotSupportedException there. So one import that waited on a
-        // SecurityAgent prompt held Gate indefinitely, and Peers(), PeerFor()
-        // and the dial loop all queued behind it: the whole peer link froze,
-        // with no log line, on the MacBook on 2026-10-30.
+        // in the temp directory each), and one import that waited on a
+        // SecurityAgent prompt held Gate indefinitely; the whole peer link froze
+        // with no log line, on the MacBook on 2026-10-30. CB-547 then removed the
+        // keychain altogether: OwnOf is BouncyCastle, in process memory.
         //
-        // Now: one load per process, started outside Gate through `Loader`,
-        // shared by every caller as a single task. A caller waits at most
-        // `wait`; a stall is logged and that caller gets a TimeoutException,
-        // which both handshakes already catch and log. A stall does *not* start
-        // a second load — that would only queue another keychain operation
-        // behind the stuck one. A load that fails is logged and forgotten, so
-        // the next caller tries again.
-        //
-        // The instance is never disposed: it is handed to every SslStream for
-        // the life of the process, and disposing it would also delete the temp
-        // keychain its key lives in.
-        internal static Func<byte[], X509Certificate2> Loader = DefaultLoader;
-
-        private static X509Certificate2 DefaultLoader(byte[] pkcs12) =>
-            X509CertificateLoader.LoadPkcs12(pkcs12, password: null, X509KeyStorageFlags.Exportable);
+        // The shape stays, because it is still right: one load per process,
+        // started outside Gate through `Loader`, shared by every caller as a
+        // single task, and a caller waits at most `wait`. First run includes
+        // RSA-2048 keygen in managed code, which can take a moment and has no
+        // business on a handshake's clock. A stall is logged and that caller
+        // gets a TimeoutException, which both handshakes already catch and log.
+        // A stall does not start a second load. A load that fails is logged and
+        // forgotten, so the next caller tries again.
+        internal static Func<byte[], Own> Loader = OwnOf;
 
         // Guards only the swap of `_load`. Never held across a load, and never
         // taken while holding Gate.
         private static readonly object LoadGate = new();
-        private static Task<X509Certificate2>? _load;
+        private static Task<Own>? _load;
         private static string? _pin;
 
-        internal static async Task<X509Certificate2> CertificateAsync(
+        internal static async Task<Own> CertificateAsync(
             TimeSpan wait, CancellationToken ct = default)
         {
             try
@@ -124,25 +134,16 @@ namespace Orbweaver
 
         internal static readonly TimeSpan WarmWait = TimeSpan.FromSeconds(30);
 
-        // What a handshake waits for the certificate before giving up on this
-        // attempt. Long enough for a cold import (~130 ms measured, JIT
-        // included); short enough that a stuck one costs a dial tick, not the
-        // link. The load itself carries on, so the next tick may find it done.
+        // What a handshake waits for the identity before giving up on this
+        // attempt. Long enough for a cold load; short enough that a stuck one
+        // costs a dial tick, not the link. The load itself carries on, so the
+        // next tick may find it done.
         internal static readonly TimeSpan HandshakeWait = TimeSpan.FromSeconds(10);
 
-        internal static Task<X509Certificate2> HandshakeCertificateAsync(CancellationToken ct) =>
+        internal static Task<Own> HandshakeCertificateAsync(CancellationToken ct) =>
             CertificateAsync(HandshakeWait, ct);
 
-        // CB-416: forgets the shared certificate so the next handshake imports a
-        // fresh one (a new key in a new temporary keychain). Handshakes already
-        // stuck keep the old one; it is not disposed under them.
-        internal static void RecycleHandshakeCertificate()
-        {
-            lock (LoadGate) _load = null;
-            MirrorLog.Say("peer-identity-recycled", "next handshake imports a fresh certificate");
-        }
-
-        private static Task<X509Certificate2> CurrentLoad()
+        private static Task<Own> CurrentLoad()
         {
             lock (LoadGate)
             {
@@ -162,15 +163,15 @@ namespace Orbweaver
             }
         }
 
-        private static X509Certificate2 LoadNow(Func<byte[], X509Certificate2> loader)
+        private static Own LoadNow(Func<byte[], Own> loader)
         {
             var started = System.Diagnostics.Stopwatch.StartNew();
 
             try
             {
-                var certificate = loader(StoredPkcs12());
+                var own = loader(StoredPkcs12());
                 MirrorLog.Say("peer-identity-loaded", $"ms={started.ElapsedMilliseconds}");
-                return certificate;
+                return own;
             }
             catch (Exception ex)
             {
@@ -180,8 +181,8 @@ namespace Orbweaver
         }
 
         // The stored PKCS#12, creating the identity on first use. File I/O and
-        // (once ever) RSA keygen under Gate, as before — neither touches a
-        // keychain. Only the import moved out.
+        // (once ever) RSA keygen under Gate, as before; neither touches a
+        // keychain.
         private static byte[] StoredPkcs12()
         {
             lock (Gate)
@@ -194,61 +195,112 @@ namespace Orbweaver
         // CB-357: this machine's signature over `message`, with the DER of the
         // certificate whose key made it, so a peer can check the certificate
         // against the pin it paired with and then the signature against the
-        // certificate. RSA PKCS#1 v1.5 with SHA-256 — LaunchGate.PeerSigner
-        // verifies exactly that.
+        // certificate. RSA PKCS#1 v1.5 with SHA-256, which LaunchGate.PeerSigner
+        // verifies.
         //
-        // Uses the one shared certificate rather than importing the key again:
-        // on macOS the key lives in the temporary keychain that load created,
-        // and TLS already signs with it there, so this is the same operation the
-        // handshake performs. Waits as long as a handshake would.
+        // BouncyCastle's SHA256withRSA over the loaded key (CB-547), not .NET's
+        // RSA: on macOS a .NET private key lives in a keychain and signs through
+        // securityd, the very queue the 2026-12-08 outage sat in. PKCS#1 v1.5 is
+        // deterministic, so this is byte-identical to what .NET produced for the
+        // same key and message (measured, and pinned by a golden vector in
+        // PeerIdentitySignTests), and every peer already deployed verifies it
+        // unchanged. Waits as long as a handshake would.
         internal sealed record Signature(byte[] Sig, byte[] CertificateDer);
 
         internal static async Task<Signature> SignAsync(byte[] message, CancellationToken ct = default)
         {
-            var certificate = await HandshakeCertificateAsync(ct).ConfigureAwait(false);
-            return Sign(certificate, message);
+            var own = await HandshakeCertificateAsync(ct).ConfigureAwait(false);
+            return Sign(own, message);
         }
 
-        internal static Signature Sign(X509Certificate2 certificate, byte[] message)
+        internal static Signature Sign(Own own, byte[] message)
         {
-            using var key = certificate.GetRSAPrivateKey()
-                ?? throw new CryptographicException("the peer certificate has no RSA private key");
-            return new Signature(
-                key.SignData(message, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1),
-                certificate.RawData);
+            var signer = SignerUtilities.GetSigner("SHA256withRSA");
+            signer.Init(true, own.Key);
+            signer.BlockUpdate(message, 0, message.Length);
+            return new Signature(signer.GenerateSignature(), own.CertificateDer);
         }
 
         // What the far side will pin us by.
         //
-        // Read straight out of the PKCS#12 bytes rather than through a loaded
-        // certificate: the pin is a hash of the public certificate and needs
-        // no private key, so it has no business importing one. It used to
-        // import one every announce, which is how the announce loop came to be
-        // one of the two threads found holding the keychain.
+        // Read straight out of the PKCS#12 bytes rather than through the shared
+        // load: the announce loop asks for it, and it has no business waiting
+        // on a load. Cached after the first parse.
         internal static string OwnPin()
         {
             if (Volatile.Read(ref _pin) is { } pin) return pin;
 
-            pin = PinOfDer(CertificateDerOf(StoredPkcs12()));
+            pin = OwnOf(StoredPkcs12()).Pin;
             Volatile.Write(ref _pin, pin);
             return pin;
         }
 
-        // The DER of the certificate that carries the private key in a PKCS#12,
-        // parsed by BouncyCastle so that no OS key store is involved at all.
-        // Byte-identical to X509Certificate2.RawData for the same blob, which is
-        // what keeps the pin the same pin it always was.
-        internal static byte[] CertificateDerOf(byte[] pkcs12)
+        // The key, the certificate that carries it, and that certificate's
+        // pin, out of a PKCS#12 with an empty password. BouncyCastle, so no OS
+        // key store is involved at all. The DER is byte-identical to
+        // X509Certificate2.RawData for the same blob, which is what keeps the
+        // pin the same pin it always was.
+        internal static Own OwnOf(byte[] pkcs12)
         {
-            var store = new Org.BouncyCastle.Pkcs.Pkcs12StoreBuilder().Build();
+            var store = new Pkcs12StoreBuilder().Build();
 
             using (var stream = new MemoryStream(pkcs12))
                 store.Load(stream, Array.Empty<char>());
 
             foreach (var alias in store.Aliases)
-                if (store.IsKeyEntry(alias)) return store.GetCertificate(alias).Certificate.GetEncoded();
+            {
+                if (!store.IsKeyEntry(alias)) continue;
+
+                var der = store.GetCertificate(alias).Certificate.GetEncoded();
+                return new Own(store.GetKey(alias).Key, der, PinOfDer(der));
+            }
 
             throw new CryptographicException("the stored identity has no certificate with a private key");
+        }
+
+        // A new identity, as the PKCS#12 bytes that are stored.
+        //
+        // The same certificate .NET's CertificateRequest.CreateSelfSigned made
+        // before CB-547: RSA-2048 (e = 65537), self-signed with SHA256withRSA,
+        // valid from a day ago for ten years, no extensions, an empty password.
+        // Ten years, because this certificate is not trusted for being unexpired
+        // — it is trusted for being the one that was pinned, and an expiry would
+        // only mean re-pairing every machine on a timer.
+        //
+        // In BouncyCastle because CreateSelfSigned was measured dropping a
+        // `.keychain` file in the temp directory on macOS for as long as the
+        // certificate lived. Pure, so it is tested rather than excluded.
+        //
+        // The name is built from the CN oid and the machine's name as a value,
+        // never parsed out of a "CN=..." string, so a machine name with a comma,
+        // a plus or a quote in it cannot break the certificate or add a field.
+        internal static byte[] NewPkcs12(string commonName)
+        {
+            var random = new SecureRandom();
+
+            var keys = new RsaKeyPairGenerator();
+            keys.Init(new RsaKeyGenerationParameters(BigInteger.ValueOf(65537), random, 2048, 100));
+            var pair = keys.GenerateKeyPair();
+
+            var name = new X509Name([X509Name.CN], [commonName]);
+            var now = DateTime.UtcNow;
+
+            var generator = new X509V3CertificateGenerator();
+            generator.SetSerialNumber(new BigInteger(64, random).Add(BigInteger.One));
+            generator.SetIssuerDN(name);
+            generator.SetSubjectDN(name);
+            generator.SetNotBefore(now.AddDays(-1));
+            generator.SetNotAfter(now.AddYears(10));
+            generator.SetPublicKey(pair.Public);
+
+            var certificate = generator.Generate(new Asn1SignatureFactory("SHA256WITHRSA", pair.Private, random));
+
+            var store = new Pkcs12StoreBuilder().Build();
+            store.SetKeyEntry("peer", new AsymmetricKeyEntry(pair.Private), [new X509CertificateEntry(certificate)]);
+
+            using var bytes = new MemoryStream();
+            store.Save(bytes, Array.Empty<char>(), random);
+            return bytes.ToArray();
         }
 
         // The fingerprint of a certificate, as lowercase hex of the SHA-256 over
@@ -399,9 +451,8 @@ namespace Orbweaver
         // deterministic given a certificate and a directory, and the directory
         // already moves with ORBWEAVER_SETTINGS_DIR.
         //
-        // Also forgets the loaded certificate and the pin, which are derived
-        // from `_cached` and would otherwise outlive it. The old certificate is
-        // not disposed: a parallel test may still hold it in a live SslStream.
+        // Also forgets the loaded identity and the pin, which are derived from
+        // `_cached` and would otherwise outlive it.
         internal static void ForgetForTests()
         {
             lock (Gate) _cached = null;
@@ -411,7 +462,7 @@ namespace Orbweaver
 
         // Swaps the loader for one test, and puts it back — and forgets any
         // load made with either — when the returned handle is disposed.
-        internal static IDisposable UseLoaderForTests(Func<byte[], X509Certificate2> loader)
+        internal static IDisposable UseLoaderForTests(Func<byte[], Own> loader)
         {
             var previous = Loader;
             Loader = loader;
@@ -450,22 +501,10 @@ namespace Orbweaver
             }
         }
 
-        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
         private static Stored Create()
         {
-            using var key = RSA.Create(2048);
-
-            var request = new CertificateRequest(
-                $"CN={MachineNames.Mine()}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-
-            // Ten years, because this certificate is not trusted for being
-            // unexpired — it is trusted for being the one that was pinned. An
-            // expiry would only mean re-pairing every machine on a timer.
-            using var certificate = request.CreateSelfSigned(
-                DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
-
             var stored = new Stored(
-                Convert.ToBase64String(certificate.Export(X509ContentType.Pkcs12)),
+                Convert.ToBase64String(NewPkcs12(MachineNames.Mine())),
                 new Dictionary<string, Peer>(StringComparer.OrdinalIgnoreCase));
 
             Save(stored);

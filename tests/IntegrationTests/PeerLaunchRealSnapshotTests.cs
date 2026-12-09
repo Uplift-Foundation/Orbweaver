@@ -80,7 +80,7 @@ public class PeerLaunchRealSnapshotTests
             var f = new LaunchFields(cwd, "claude", "", "", "", "",
                 RelayCrypto.Base64Url(RandomNumberGenerator.GetBytes(16)),
                 DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 120, "default");
-            var signed = PeerIdentity.Sign(sender, LaunchGate.PeerMessage(ownPin, LaunchGate.Body(f)));
+            var signed = PeerTestIdentity.Sign(sender, LaunchGate.PeerMessage(ownPin, LaunchGate.Body(f)));
             var body = PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(
                 f.Cwd, f.Cli, "", "", f.Account, "", "", f.Nonce, f.ExpiresAt,
                 RelayCrypto.Base64Url(signed.Sig), Convert.ToBase64String(signed.CertificateDer)));
@@ -144,7 +144,7 @@ public class PeerLaunchRealSnapshotTests
             var f = new LaunchFields(cwd, "claude", "", "", "", "",
                 RelayCrypto.Base64Url(RandomNumberGenerator.GetBytes(16)),
                 now.ToUnixTimeSeconds() + 120, "default");
-            var signed = PeerIdentity.Sign(sender, LaunchGate.PeerMessage(ownPin, LaunchGate.Body(f)));
+            var signed = PeerTestIdentity.Sign(sender, LaunchGate.PeerMessage(ownPin, LaunchGate.Body(f)));
             var body = PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(
                 f.Cwd, f.Cli, "", "", f.Account, "", "", f.Nonce, f.ExpiresAt,
                 RelayCrypto.Base64Url(signed.Sig), Convert.ToBase64String(signed.CertificateDer)));

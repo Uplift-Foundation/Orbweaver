@@ -112,7 +112,7 @@ public class PeerLaunchTrustWireClientTests
     private static PeerTrustAnswer.Fields Fields(string answer = "trust") =>
         new("TOKEN", answer, "/w", "claude", "default", "LAUNCHNONCE", Nonce, 1_800_000_000);
 
-    private static Task<PeerIdentity.Signature> Sign(byte[] m) => Task.FromResult(PeerIdentity.Sign(Cert, m));
+    private static Task<PeerIdentity.Signature> Sign(byte[] m) => Task.FromResult(PeerTestIdentity.Sign(Cert, m));
 
     private static async Task<(string Sig, string Cert)> Signed(PeerTrustAnswer.Fields f)
     {
@@ -153,7 +153,7 @@ public class PeerLaunchTrustWireClientTests
     {
         var f = Fields();
         var body = PeerTrustAnswer.Body(f);
-        var asLaunch = PeerIdentity.Sign(Cert, LaunchGate.PeerMessage(Receiver, body));
+        var asLaunch = PeerTestIdentity.Sign(Cert, LaunchGate.PeerMessage(Receiver, body));
         Assert.False(PeerTrustAnswer.Verify(PeerIdentity.PinOf(Cert), Receiver, asLaunch.CertificateDer, f, RelayCrypto.Base64Url(asLaunch.Sig)));
 
         var (sig, cert) = await Signed(f);

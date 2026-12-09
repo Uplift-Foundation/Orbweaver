@@ -27,6 +27,8 @@
   <ItemGroup>
     <!-- CB-314: race-free loopback listeners, shared rather than copied (tests/Shared/LoopbackHttp.cs). -->
     <Compile Include="..\Shared\LoopbackHttp.cs" Link="LoopbackHttp.cs" />
+    <!-- CB-547: a fixture certificate as the PeerIdentity.Own the app signs and handshakes with. -->
+    <Compile Include="..\Shared\PeerTestIdentity.cs" Link="PeerTestIdentity.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\Orbweaver.csproj" />

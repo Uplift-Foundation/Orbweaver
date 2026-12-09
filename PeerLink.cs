@@ -1,9 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
-using System.Net.Security;
 using System.Net.Sockets;
-using System.Security.Authentication;
-using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
 
 namespace Orbweaver
@@ -36,35 +33,36 @@ namespace Orbweaver
         internal sealed record Seams(
             Func<string, PeerProtocol.PeerMessage, Task> Deliver,
             Func<string, PeerIdentity.Peer?> KnownPeer,
-            // Awaited, and allowed to time out (CB-301): the certificate is
-            // loaded once and shared, and a load stuck on a keychain prompt
-            // must fail this handshake rather than hold the thread.
-            Func<CancellationToken, Task<X509Certificate2>> OwnCertificate,
-            // The TLS handshakes themselves (CB-411). SslStream's Apple
-            // implementation calls into Security.framework, which can block on
-            // a locked login keychain or a pending keychain prompt and ignores
-            // the token it was handed. Behind a seam so a test can stand in
-            // a handshake that blocks its thread and ignores cancellation; null
-            // means the real SslStream call.
-            Func<SslStream, SslClientAuthenticationOptions, CancellationToken, Task>? ClientHandshake = null,
-            Func<SslStream, SslServerAuthenticationOptions, CancellationToken, Task>? ServerHandshake = null,
+            // Awaited, and allowed to time out (CB-301): the identity is
+            // loaded once and shared, and a load that has not finished must
+            // fail this handshake rather than hold the thread.
+            Func<CancellationToken, Task<PeerIdentity.Own>> OwnCertificate,
+            // The TLS handshakes themselves (CB-411). Null means PeerTls, which
+            // honours its token (CB-547). Behind a seam still, so a test can
+            // stand in a handshake that blocks its thread and ignores
+            // cancellation, which is what SslStream's Apple handshake did
+            // behind a keychain prompt: BoundedHandshakeAsync's safety net is
+            // kept for whatever else might one day do the same.
+            Func<Stream, PeerIdentity.Own, CancellationToken, Task<PeerTls.Session>>? ClientHandshake = null,
+            Func<Stream, PeerIdentity.Own, CancellationToken, Task<PeerTls.Session>>? ServerHandshake = null,
             // The accept call (CB-343). A test makes one accept throw the way a
             // transient EMFILE or ECONNABORTED does; null means the listener's own.
             Func<TcpListener, CancellationToken, ValueTask<TcpClient>>? Accept = null,
-            // Run when MaxStuckHandshakes abandoned handshakes are out (CB-416):
-            // drops the shared certificate and its keychain so the next
-            // handshake starts on a fresh one instead of the one the stuck calls
-            // hold. Null means nothing to recycle.
+            // Run when MaxStuckHandshakes abandoned handshakes are out (CB-416).
+            // It used to drop the shared certificate and its temporary keychain;
+            // since CB-547 there is no keychain to recycle and the app passes
+            // nothing. Kept as the hook the safety net calls. Null means nothing
+            // to recycle.
             Action? RecycleTlsContext = null)
         {
             internal Func<TcpListener, CancellationToken, ValueTask<TcpClient>> AcceptOne =>
                 Accept ?? ((listener, token) => listener.AcceptTcpClientAsync(token));
 
-            internal Func<SslStream, SslClientAuthenticationOptions, CancellationToken, Task> AsClient =>
-                ClientHandshake ?? ((tls, options, token) => tls.AuthenticateAsClientAsync(options, token));
+            internal Func<Stream, PeerIdentity.Own, CancellationToken, Task<PeerTls.Session>> AsClient =>
+                ClientHandshake ?? PeerTls.ConnectAsync;
 
-            internal Func<SslStream, SslServerAuthenticationOptions, CancellationToken, Task> AsServer =>
-                ServerHandshake ?? ((tls, options, token) => tls.AuthenticateAsServerAsync(options, token));
+            internal Func<Stream, PeerIdentity.Own, CancellationToken, Task<PeerTls.Session>> AsServer =>
+                ServerHandshake ?? PeerTls.AcceptAsync;
         }
 
         // Chosen from the unassigned range and fixed rather than negotiated: a
@@ -583,33 +581,27 @@ namespace Orbweaver
             using var setup = CancellationTokenSource.CreateLinkedTokenSource(ct);
             setup.CancelAfter(InboundSetupTimeout);
 
-            SslStream? tls = null;
+            Stream? tls = null;
             var adopted = false;
 
             try
             {
-                // No callback on the constructor: setting one here *and* in the
-                // authentication options below is refused by .NET outright, and
-                // the options are where the client certificate is judged.
+                // The client's certificate is always asked for and an empty one
+                // refused (PeerTls.Server), as ClientCertificateRequired did; its
+                // pin is judged against the name the hello claims.
                 var own = await _seams.OwnCertificate(setup.Token).ConfigureAwait(false);
-                tls = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
-
-                var serverOptions = new SslServerAuthenticationOptions
-                {
-                    ServerCertificate = own,
-                    ClientCertificateRequired = true,
-                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                    RemoteCertificateValidationCallback = (_, cert, _, _) => cert is not null
-                };
-                var serving = tls;
+                var transport = client.GetStream();
+                PeerTls.Session? session = null;
 
                 await BoundedHandshakeAsync(
-                    () => _seams.AsServer(serving, serverOptions, setup.Token), ct, setup.Token,
-                    $"{InboundSetupTimeout.TotalSeconds:0.#}s").ConfigureAwait(false);
+                    async () => session = await _seams.AsServer(transport, own, setup.Token).ConfigureAwait(false),
+                    ct, setup.Token, $"{InboundSetupTimeout.TotalSeconds:0.#}s").ConfigureAwait(false);
 
-                var offered = tls.RemoteCertificate is null
+                tls = session!.Stream;
+
+                var offered = session.RemoteCertificateDer is null
                     ? null
-                    : PeerIdentity.PinOf(X509CertificateLoader.LoadCertificate(tls.RemoteCertificate.GetRawCertData()));
+                    : PeerIdentity.PinOfDer(session.RemoteCertificateDer);
 
                 // Which machine this is comes from `hello`, so the connection is
                 // held unnamed until then; the pin is what will be checked
@@ -625,7 +617,7 @@ namespace Orbweaver
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 // Shutdown, not a failure. Closed off-thread: a handshake left
-                // stuck may hold this very SslStream (CB-411).
+                // stuck may hold this very stream (CB-411).
                 if (!adopted) Discard(tls, client, stalled: true);
             }
             catch (Exception ex)
@@ -661,7 +653,7 @@ namespace Orbweaver
             }
 
             // Before the socket and before the setup clock (CB-411): while an
-            // earlier handshake is still stuck in the keychain, another one would
+            // earlier handshake is still stuck, another one would
             // only strand a second thread, and the far side would be left holding
             // a connection that is never going to speak.
             if (HandshakeBlocked("dial", machine))
@@ -681,7 +673,7 @@ namespace Orbweaver
             setup.CancelAfter(DialTimeout);
 
             TcpClient? client = null;
-            SslStream? tls = null;
+            Stream? tls = null;
             var adopted = false;
 
             try
@@ -695,30 +687,24 @@ namespace Orbweaver
                 client = new TcpClient();
                 await client.ConnectAsync(host, port, setup.Token).ConfigureAwait(false);
 
-                tls = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
-
-                var clientOptions = new SslClientAuthenticationOptions
-                {
-                    TargetHost = machine,
-                    ClientCertificates = new X509Certificate2Collection(own),
-                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-
-                    // The certificate is self-signed and has no meaningful name
-                    // to validate, exactly as the OpenClaw gateway's does. The
-                    // fingerprint is the identity, and it is checked below
-                    // against what we paired with rather than here against a
-                    // chain that was never going to verify.
-                    RemoteCertificateValidationCallback = (_, cert, _, _) => cert is not null
-                };
-                var dialling = tls;
+                // The certificate is self-signed and has no meaningful name to
+                // validate, exactly as the OpenClaw gateway's does. PeerTls
+                // refuses an empty one and accepts any other; the fingerprint is
+                // the identity, and it is checked below against what we paired
+                // with rather than in the handshake against a chain that was
+                // never going to verify.
+                var transport = client.GetStream();
+                PeerTls.Session? session = null;
 
                 await BoundedHandshakeAsync(
-                    () => _seams.AsClient(dialling, clientOptions, setup.Token), ct, setup.Token,
-                    $"{DialTimeout.TotalSeconds:0.#}s", machine).ConfigureAwait(false);
+                    async () => session = await _seams.AsClient(transport, own, setup.Token).ConfigureAwait(false),
+                    ct, setup.Token, $"{DialTimeout.TotalSeconds:0.#}s", machine).ConfigureAwait(false);
 
-                var offered = tls.RemoteCertificate is null
+                tls = session!.Stream;
+
+                var offered = session.RemoteCertificateDer is null
                     ? ""
-                    : PeerIdentity.PinOf(X509CertificateLoader.LoadCertificate(tls.RemoteCertificate.GetRawCertData()));
+                    : PeerIdentity.PinOfDer(session.RemoteCertificateDer);
 
                 var pairing = !string.IsNullOrEmpty(pairingCode);
 
@@ -743,7 +729,7 @@ namespace Orbweaver
                 }
 
                 var pairingNonce = pairing ? PeerIdentity.NewNonce() : null;
-                if (pairing) BeginPairing(machine, PeerIdentity.NormalizeCode(pairingCode)!, PeerIdentity.PinOf(own), pairingNonce!);
+                if (pairing) BeginPairing(machine, PeerIdentity.NormalizeCode(pairingCode)!, own.Pin, pairingNonce!);
 
                 Adopt(machine, tls, offered, ct, endpoint: host + ":" + port);
                 adopted = true;
@@ -813,10 +799,16 @@ namespace Orbweaver
         // --- a handshake that cannot be cancelled (CB-411) ------------------------
 
         // **A locked login keychain hung the peer link for over an hour.**
-        // SslStream's Apple handshake is a native call that never looks at its
+        // SslStream's Apple handshake was a native call that never looked at its
         // token, so `setup.Token` firing did nothing: ConnectAsync never
         // returned, EndDial never ran, and every dial tick after it logged
         // "previous tick still running" with connected=0.
+        //
+        // Since CB-547 the handshake is PeerTls, which closes its transport when
+        // the token fires and so unwinds inside StallGrace: nothing is counted
+        // stuck and none of what follows triggers. It is kept as the safety net
+        // for any handshake that does not honour its token, and the seams let a
+        // test stand one in.
         //
         // The handshake therefore runs on its own pool thread (so a blocking
         // stretch before its first await cannot hold the caller) and is awaited
@@ -825,9 +817,8 @@ namespace Orbweaver
         // the native call, so the abandoned ones are counted: while
         // MaxStuckHandshakes are still out, no new handshake starts
         // (HandshakeBlocked), which bounds the leak to that many threads
-        // instead of one per tick. When the keychain
-        // unlocks the stuck call returns, the count falls, and the next tick
-        // reconnects.
+        // instead of one per tick. When whatever holds the stuck call lets go,
+        // it returns, the count falls, and the next tick reconnects.
         private int _stuckHandshakes;
 
         // Abandoned handshakes are counted per TLS context (CB-416). The cap
@@ -883,7 +874,7 @@ namespace Orbweaver
                 // A handshake that honours its token still needs a moment to
                 // unwind, so IsCompleted is usually false at this instant even
                 // for the ordinary CB-301 shape (a far side that accepts TCP
-                // and never speaks). That is a silent peer, not a keychain:
+                // and never speaks). That is a silent peer, not a stuck call:
                 // give the call a short grace, and only one still running after
                 // it is counted as stuck. A call that finishes within it yields
                 // its own outcome (normally the cancellation), so the callers'
@@ -926,7 +917,7 @@ namespace Orbweaver
                 throw new HandshakeStalled(
                     (machine is null ? "" : $"to={machine} ")
                     + $"tls handshake did not finish within {bound} "
-                    + "\u2014 a locked keychain or pending keychain prompt holds it");
+                    + "and did not stop when cancelled");
             }
         }
 
@@ -957,15 +948,15 @@ namespace Orbweaver
             MirrorLog.SayOnce("peer-handshake-blocked",
                 (machine is null ? "" : $"to={machine} ")
                 + $"{direction} refused: {StuckHandshakes} earlier tls handshakes are still stuck "
-                + "\u2014 a locked keychain or pending keychain prompt holds it");
+                + "and did not stop when cancelled");
 
             return true;
         }
 
         // Closes a connection that never became a link. After a stall the
-        // SslStream is closed off this thread: it may be the very object the
-        // stuck native call holds, and disposing it must not take the caller down with it.
-        internal static void Discard(SslStream? tls, TcpClient? client, bool stalled)
+        // stream is closed off this thread: it may be the very object a stuck
+        // call holds, and disposing it must not take the caller down with it.
+        internal static void Discard(Stream? tls, TcpClient? client, bool stalled)
         {
             if (!stalled)
             {
@@ -1260,7 +1251,7 @@ namespace Orbweaver
                 // Nothing is remembered, renamed or closed yet (CB-346). This
                 // side proves it holds the code first, and the connection stays
                 // unnamed until the dialler's proof has been checked.
-                var ownPin = PeerIdentity.PinOf(await _seams.OwnCertificate(CancellationToken.None).ConfigureAwait(false));
+                var ownPin = (await _seams.OwnCertificate(CancellationToken.None).ConfigureAwait(false)).Pin;
                 var serverNonce = PeerIdentity.NewNonce();
 
                 lock (_gate)

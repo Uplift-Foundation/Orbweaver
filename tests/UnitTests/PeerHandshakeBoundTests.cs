@@ -1,10 +1,11 @@
-using System.Net.Security;
 using Xunit;
 
 namespace Orbweaver.UnitTests;
 
 // CB-411: the decisions behind the keychain-hang fix, with no socket and no
-// certificate. PeerLink.BoundedHandshakeAsync is what ConnectAsync and
+// certificate. Since CB-547 the real handshake (PeerTls) honours its token, so
+// nothing here is reachable through it; this is the safety net for a handshake
+// that does not, driven through a stand-in. PeerLink.BoundedHandshakeAsync is what ConnectAsync and
 // HandshakeInboundAsync (both [ExcludeFromCodeCoverage]) hand their handshake
 // to, so the bound, the cap and the dial bound are covered here rather than
 // excluded. The wiring through real sockets is PeerLinkKeychainHangTests.
@@ -27,9 +28,9 @@ public class PeerHandshakeBoundTests
     }
 
     // A handshake that has not returned when the setup clock fires is abandoned
-    // as a stall, whose message names the keychain; the cap goes up.
+    // as a stall, whose message says it ignored its cancellation; the cap goes up.
     [Fact]
-    public async Task AHandshakeThatIgnoresItsTokenIsAbandonedAsAKeychainStall()
+    public async Task AHandshakeThatIgnoresItsTokenIsAbandonedAsAStall()
     {
         using var link = Link();
         var gate = Gate();
@@ -39,7 +40,8 @@ public class PeerHandshakeBoundTests
             link.BoundedHandshakeAsync(() => gate.Task, CancellationToken.None, setup.Token, "0.1s", "mini"));
 
         Assert.Contains("to=mini", stalled.Message);
-        Assert.Contains("keychain", stalled.Message);
+        Assert.Contains("did not stop when cancelled", stalled.Message);
+        Assert.DoesNotContain("keychain", stalled.Message); // CB-547: no longer true
         Assert.Contains("0.1s", stalled.Message);
         Assert.Equal(1, link.StuckHandshakes);
 
@@ -90,7 +92,7 @@ public class PeerHandshakeBoundTests
         Assert.Equal(0, link.StuckHandshakes);
     }
 
-    // Shutdown during a hang is a cancellation, not a "keychain" stall. The
+    // Shutdown during a hang is a cancellation, not a stall. The
     // thread is still stuck in the native call, though, so it is still counted:
     // reporting it as free would let a new handshake strand a second thread.
     [Fact]
@@ -114,9 +116,9 @@ public class PeerHandshakeBoundTests
     // The ordinary CB-301 shape: a far side that accepts TCP and never speaks.
     // The real handshake honours its token but takes a moment to unwind, so
     // IsCompleted is still false when the clock fires. That is a silent peer,
-    // not a keychain, and it must neither say so nor take the cap.
+    // not a stuck call, and it must neither say so nor take the cap.
     [Fact]
-    public async Task ACooperativeHandshakeThatUnwindsAfterTheClockIsNotAKeychainStall()
+    public async Task ACooperativeHandshakeThatUnwindsAfterTheClockIsNotAStall()
     {
         using var link = Link();
         link.StallGrace = TimeSpan.FromSeconds(5); // far longer than the 100 ms unwind
@@ -439,18 +441,24 @@ public class PeerHandshakeBoundTests
 
     // --- HandshakeBlocked / the seam defaults ---------------------------------------
 
+    // CB-547: with no seam, the handshakes are BouncyCastle's (PeerTls), not
+    // SslStream's.
     [Fact]
-    public void TheRealSslStreamCallsAreTheDefaults()
+    public void ThePeerTlsHandshakesAreTheDefaults()
     {
         var seams = new PeerLink.Seams(
             Deliver: (_, _) => Task.CompletedTask, KnownPeer: _ => null,
             OwnCertificate: _ => throw new InvalidOperationException());
 
-        Assert.NotNull(seams.AsClient);
-        Assert.NotNull(seams.AsServer);
+        Func<Stream, PeerIdentity.Own, CancellationToken, Task<PeerTls.Session>> connect = PeerTls.ConnectAsync;
+        Func<Stream, PeerIdentity.Own, CancellationToken, Task<PeerTls.Session>> accept = PeerTls.AcceptAsync;
+        Assert.Equal(connect, seams.AsClient);
+        Assert.Equal(accept, seams.AsServer);
 
-        Func<SslStream, SslClientAuthenticationOptions, CancellationToken, Task> mine = (_, _, _) => Task.CompletedTask;
+        Func<Stream, PeerIdentity.Own, CancellationToken, Task<PeerTls.Session>> mine =
+            (s, _, _) => Task.FromResult(new PeerTls.Session(s, null));
         Assert.Same(mine, (seams with { ClientHandshake = mine }).AsClient);
+        Assert.Same(mine, (seams with { ServerHandshake = mine }).AsServer);
     }
 
     // --- closing what never became a link -------------------------------------------
@@ -460,28 +468,26 @@ public class PeerHandshakeBoundTests
     [InlineData(true)]
     public async Task DiscardClosesTheStreamWhetherOrNotTheHandshakeStalled(bool stalled)
     {
-        var inner = new Tracked();
-        var tls = new SslStream(inner, leaveInnerStreamOpen: false);
+        var tls = new Tracked();
 
         PeerLink.Discard(tls, client: null, stalled);
 
-        await Until(() => inner.Disposed);
+        await Until(() => tls.Disposed);
     }
 
-    // Shutdown while a handshake is stuck: the SslStream the stuck call holds may
+    // Shutdown while a handshake is stuck: the stream the stuck call holds may
     // block on Dispose, and closing it must not take the caller with it.
     [Fact]
     public async Task DiscardAfterAStallDoesNotBlockOnADisposeThatBlocks()
     {
         using var release = new ManualResetEventSlim();
-        var inner = new BlocksOnDispose(release);
-        var tls = new SslStream(inner, leaveInnerStreamOpen: false);
+        var tls = new BlocksOnDispose(release);
 
         await Task.Run(() => PeerLink.Discard(tls, client: null, stalled: true)).WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.False(inner.Disposed);   // still blocked inside Dispose, off-thread
+        Assert.False(tls.Disposed);   // still blocked inside Dispose, off-thread
         release.Set();
-        await Until(() => inner.Disposed);
+        await Until(() => tls.Disposed);
     }
 
     private sealed class BlocksOnDispose(ManualResetEventSlim release) : MemoryStream
