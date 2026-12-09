@@ -1,347 +1,286 @@
 using System;
-using System.Diagnostics.CodeAnalysis;
-using System.Runtime.InteropServices;
-using System.Linq;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Orbweaver
 {
-    // Reading the Claude Code CLI's stored login out of the macOS login Keychain.
+    // Reading the Claude Code CLI's stored login out of the macOS login Keychain,
+    // through `/usr/bin/security` in a child process (CB-547). **There is no
+    // in-process Keychain call left on this path.**
     //
-    // **This is a P/Invoke into Security.framework and not a shell out to
-    // `security find-generic-password`, and the difference is the entire user
-    // grant.** The consent dialog macOS raises names the *calling binary*. Going
-    // through the command-line tool would put "security" on that screen, and an
-    // "Always Allow" answered there would grant `/usr/bin/security` — every
-    // script on the machine — rather than Orbweaver. CB-164 rejected minting
-    // our own OAuth token precisely because the consent screen would have named
-    // the wrong application; reaching the Keychain through a helper binary is the
-    // same mistake wearing different clothes, and it would be worse, because the
-    // grant it hands out is broader than the one the user thinks they are giving.
+    // This file used to argue the opposite, and the argument deserves to be
+    // answered rather than deleted. It was a P/Invoke into Security.framework
+    // because the consent dialog names the *calling binary*: a shell-out would
+    // put "security" on that screen, and an "Always Allow" would grant
+    // `/usr/bin/security` to every script on the machine. That reasoning assumed
+    // the read had to ask for consent. It does not:
     //
-    // MacOSScreenLock is the precedent for the mechanics: DllImport against the
-    // framework's absolute path, CoreFoundation objects released by hand, the
-    // whole class excluded from coverage because a CI runner has neither the item
-    // nor anyone to answer the prompt.
+    // * **The CLI creates and rewrites the item through `/usr/bin/security`**, so
+    //   that binary is already on the item's access list. Reading through it grants
+    //   nothing new and needs no consent; no dialog is raised and none can be
+    //   answered wrongly.
+    // * **The native read is the one that prompts.** It names Orbweaver, which the
+    //   CLI's rewrite drops from the list on every token refresh (CB-259), so every
+    //   refresh turned the next native read into a consent dialog. On an unattended
+    //   Mac that dialog is never answered and the call never returns.
+    // * **A child that hangs can only wedge itself.** Measured on a Mac mini
+    //   (1.0.17, CB-547): one thread sat in SecItemCopyMatching →
+    //   SecKeychainItemCopyContent, a data read of this very item, and four peer TLS
+    //   signatures and a certificate import queued behind it inside securityd, so
+    //   the peer link was down for hours. A `security` child parked on the same
+    //   thing is killed after a few seconds (see Timeout) and takes its securityd
+    //   request with it; Orbweaver's own connection to securityd is never in the
+    //   queue. CB-526 had narrowed this to timer-driven reads with
+    //   kSecUseAuthenticationUIFail, which left every deliberate read free to
+    //   prompt; with no read able to prompt the distinction no longer decides
+    //   whether a dialog appears.
     //
-    // Two queries, deliberately separate:
+    // **What was measured, on a real Mac, for this change** (and what was not):
     //
-    // * **Attributes only** (kSecReturnAttributes) for the modification date. It
-    //   returns no secret material, so it is not the query the consent prompt
-    //   guards, and a poll can use it every tick to notice a re-login without
-    //   ever asking the user anything.
-    // * **Data** (kSecReturnData) for the credential itself. This is the one that
-    //   prompts, and it is called only when a stamp change or a deliberate action
-    //   says it is worth asking.
+    // * Exit status is the low byte of the OSStatus: 0 success, 44 =
+    //   errSecItemNotFound (−25300), 36 = errSecInteractionNotAllowed (−25308,
+    //   seen from a locked keychain and from an SSH session). 51 and 128 follow from
+    //   errSecAuthFailed (−25293) and errSecUserCanceled (−128) by the same rule and
+    //   were *not* produced here; they are mapped because the rule is established,
+    //   and any other status becomes Unreadable.
+    // * `-w` prints the value and a newline, **but hex-encodes the value when it is
+    //   not a single printable line**: multi-line text, non-ASCII text and raw bytes
+    //   all came back as lowercase hex. The credential is JSON, which never starts
+    //   with a hex digit, so DecodeOutput tells the two apart without guessing.
+    // * Without `-w`, stdout carries the attributes, among them
+    //   `"mdat"<timedate>=0x…  "20261209002134Z\000"`. It has one-second
+    //   resolution where the old CFDate had sub-second, so two rewrites inside one
+    //   second look like one. The CLI refreshes at most once an hour, and a missed
+    //   change only delays picking up a token that the expiry check re-reads anyway.
     //
-    // **That split is load-bearing rather than an optimisation, and the second
-    // query can block forever.** Measured on a real Mac during CB-164: in a
-    // context with no window server session, `SecItemCopyMatching` with
-    // kSecReturnData **does not return** — killed at 30 seconds and at 60, on two
-    // separately built binaries, so it is not code identity. The attributes-only
-    // query answers instantly in the same context, every time. Earlier the same
-    // day the data query had succeeded from the same kind of context, and between
-    // the two the item's modification stamp moved, i.e. the CLI refreshed its
-    // token.
+    // **Not measured:** the secret read against the real item. Reading it from a
+    // session that cannot answer a dialog is exactly the experiment that hangs, so
+    // the claim that `/usr/bin/security` is on the item's access list is the CLI's
+    // behaviour as the ticket reports it, not something checked here. If it is
+    // wrong the child blocks, is killed at Timeout and the read answers NoAnswer,
+    // which is the same outcome the in-process call produced after the supervisor
+    // gave up on it, minus the leaked thread and the stalled securityd queue.
     //
-    // **The mechanism is not established and nothing here is written as though it
-    // were.** A rewrite resetting the item's ACL fits the timing; so does an
-    // earlier grant having lapsed. What is established is that it blocks, that it
-    // is reproducible, and that the secret read is the half it happens to.
-    //
-    // The consequence for the mapping below: **OutcomeForStatus assumes the API
-    // returns.** errSecInteractionNotAllowed (−25308) is exactly the code for
-    // "wanted to prompt, could not", and mapping it to Denied is right — when it
-    // arrives. In this context it never arrives, so no OSStatus is produced and
-    // no branch below runs. That gap cannot be closed here, because there is no
-    // status to map; it is closed one level up, by
-    // ClaudeCliCredentials.ReadWithinAsync, which waits on this call from another
-    // thread and reports CredentialOutcome.NoAnswer when it does not come back.
-    // The P/Invoke and the mapping are unchanged on purpose — neither was wrong.
-    //
-    // There is a plausible fix at this level and it is deliberately not applied:
-    // kSecUseAuthenticationUI set to kSecUseAuthenticationUIFail forces the call
-    // to return errSecInteractionNotAllowed rather than wait for a UI it cannot
-    // show. It is not applied because it would suppress the consent prompt in the
-    // *windowed* case too, and that prompt is the entire user grant this file
-    // exists to put in front of the right binary. Applying it only when there is
-    // no window server session would need the mechanism proven first. Evaluate it
-    // if and when somebody pins the cause down.
-    //
-    // **Update (CB-526): the fix above is now applied, to the reads nobody asked
-    // for only.** A timer-driven read (cloud session polling) passes
-    // CredentialReadIntent.Background and gets kSecUseAuthenticationUIFail, so it
-    // returns errSecInteractionNotAllowed at once instead of parking on a prompt
-    // that nobody answers, which also wedged every other Keychain call in the
-    // process. A deliberate, user-initiated read keeps the prompt: that prompt is
-    // the user's grant. The decision is KeychainReadPolicy, outside this
-    // uncovered file.
-    //
-    // Nothing here logs, caches or stores what it reads. The JSON comes back as a
-    // string handed straight to the caller; see the custody rules in
-    // ClaudeCliCredentials for what that string may and may not be used for, and
-    // for the honest note that it cannot be zeroed afterwards.
-    // Whether a Keychain data read may raise the consent prompt. Kept out of the
-    // excluded native file so the decision is tested.
-    internal static class KeychainReadPolicy
+    // **Custody.** The value crosses one pipe into one string and is handed
+    // straight to ClaudeCliCredentials.ParseCredentials. Nothing here logs or
+    // keeps it, no detail string carries any of it, and stderr is drained and
+    // dropped unread. The argument vector holds the service and account names,
+    // which are not secrets. See the custody rules in ClaudeCliCredentials for the
+    // honest note that the string cannot be zeroed afterwards.
+
+    // What one run of a command-line tool produced, without the means to produce it.
+    internal sealed record SecurityCliResult(bool Started, bool TimedOut, int ExitCode, string Output)
     {
-        internal static bool MayPrompt(CredentialReadIntent intent) =>
-            intent == CredentialReadIntent.Deliberate;
+        internal static readonly SecurityCliResult NotStarted = new(false, false, -1, "");
+        internal static readonly SecurityCliResult Hung = new(true, true, -1, "");
     }
 
-    [ExcludeFromCodeCoverage]
+    // Runs a command-line tool and reports what came back. A seam so the exit-code
+    // mapping, the timeout path and the decoding are tested against a fake, and the
+    // real child is covered by an integration test.
+    internal interface ISecurityCli
+    {
+        SecurityCliResult Run(IReadOnlyList<string> arguments, TimeSpan timeout);
+    }
+
+    // The real child. Absolute path, ArgumentList (no shell, so a service name
+    // can never be parsed as anything but one argument), stdin closed at once so
+    // nothing waits on input, stdout captured, stderr drained. A child that is
+    // still running at the timeout is killed with its whole tree.
+    internal sealed class SecurityCliProcess : ISecurityCli
+    {
+        internal const string SecurityPath = "/usr/bin/security";
+
+        // How long to wait for a killed child to be reaped, and for its pipe to
+        // close, before giving up on both. A killed process is gone at once; this
+        // only bounds a stray grandchild holding the pipe open.
+        private static readonly TimeSpan Grace = TimeSpan.FromSeconds(2);
+
+        private readonly string _executable;
+
+        internal SecurityCliProcess(string executable = SecurityPath) => _executable = executable;
+
+        public SecurityCliResult Run(IReadOnlyList<string> arguments, TimeSpan timeout)
+        {
+            var start = new ProcessStartInfo(_executable)
+            {
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            foreach (var argument in arguments) start.ArgumentList.Add(argument);
+
+            Process child;
+            try
+            {
+                child = Process.Start(start)!;
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
+            {
+                return SecurityCliResult.NotStarted;
+            }
+
+            using (child)
+            {
+                child.StandardInput.Close();
+                var output = child.StandardOutput.ReadToEndAsync();
+                _ = child.StandardError.ReadToEndAsync();
+
+                if (!child.WaitForExit(timeout))
+                {
+                    child.Kill(entireProcessTree: true);
+                    child.WaitForExit(Grace);
+                    return SecurityCliResult.Hung;
+                }
+
+                // WaitForExit(timeout) says the process ended, not that its pipe
+                // drained; a bounded wait for the text keeps a stray holder of the
+                // pipe from becoming a second way to hang.
+                return new SecurityCliResult(true, false, child.ExitCode,
+                    output.Wait(Grace) ? output.Result : "");
+            }
+        }
+    }
+
     internal static class MacOSKeychain
     {
-        private const string Security =
-            "/System/Library/Frameworks/Security.framework/Security";
+        // About five seconds, because the tool answers in milliseconds — the
+        // incident's `security` processes each finished in single-digit
+        // milliseconds, and a locked keychain answers 36 at once — so anything
+        // still running after five seconds is waiting on something that will not
+        // come. Short enough that a stuck read is reported on the next tick, long
+        // enough that a heavily loaded Mac or a first read after unlock is not
+        // mistaken for one. It is also well inside the caller's own budget, so the
+        // child is killed by this, not by the caller walking away from it.
+        internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 
-        private const string CoreFoundation =
-            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+        // The status the CLI's own exit code carries, named: the low byte of
+        // the OSStatus in SecBase.h.
+        private const int ExitSuccess = 0;
+        private const int ExitItemNotFound = 44;          // errSecItemNotFound -25300
+        private const int ExitInteractionNotAllowed = 36; // errSecInteractionNotAllowed -25308
+        private const int ExitAuthFailed = 51;            // errSecAuthFailed -25293
+        private const int ExitUserCanceled = 128;         // errSecUserCanceled -128
 
-        // OSStatus values, from SecBase.h. Named rather than inlined because the
-        // mapping below is the part a reader needs to check.
-        private const int ErrSecSuccess = 0;
-        private const int ErrSecItemNotFound = -25300;
-        private const int ErrSecAuthFailed = -25293;
-        private const int ErrSecUserCanceled = -128;
-        private const int ErrSecInteractionNotAllowed = -25308;
+        private static readonly Regex Modified = new(
+            "\"mdat\"<timedate>=(?:0x[0-9A-Fa-f]+\\s+)?\"(?<value>[^\"]*)\"", RegexOptions.Compiled);
 
-        [DllImport(Security)]
-        private static extern int SecItemCopyMatching(IntPtr query, out IntPtr result);
+        private static readonly Regex Hex = new("^(?:[0-9a-f]{2})+$", RegexOptions.Compiled);
 
-        [DllImport(CoreFoundation)]
-        private static extern IntPtr CFDictionaryCreate(IntPtr allocator, IntPtr[] keys,
-            IntPtr[] values, long count, IntPtr keyCallBacks, IntPtr valueCallBacks);
-
-        [DllImport(CoreFoundation)]
-        private static extern IntPtr CFDictionaryGetValue(IntPtr dictionary, IntPtr key);
-
-        [DllImport(CoreFoundation)]
-        private static extern IntPtr CFStringCreateWithCString(IntPtr allocator,
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string value, uint encoding);
-
-        [DllImport(CoreFoundation)]
-        private static extern IntPtr CFDataGetBytePtr(IntPtr data);
-
-        [DllImport(CoreFoundation)]
-        private static extern long CFDataGetLength(IntPtr data);
-
-        [DllImport(CoreFoundation)]
-        private static extern double CFDateGetAbsoluteTime(IntPtr date);
-
-        [DllImport(CoreFoundation)]
-        private static extern long CFGetTypeID(IntPtr reference);
-
-        [DllImport(CoreFoundation)]
-        private static extern long CFDataGetTypeID();
-
-        [DllImport(CoreFoundation)]
-        private static extern long CFDateGetTypeID();
-
-        [DllImport(CoreFoundation)]
-        private static extern void CFRelease(IntPtr reference);
-
-        private const uint KCFStringEncodingUtf8 = 0x08000100;
-
-        // The framework constants are exported *variables* holding CFStringRefs,
-        // so the symbol's address has to be dereferenced to get the string. The
-        // dictionary callback tables are exported structs, where the address
-        // itself is what CFDictionaryCreate wants — hence the two helpers rather
-        // than one.
-        private static IntPtr ConstantValue(string library, string symbol)
-        {
-            var handle = NativeLibrary.Load(library);
-            return Marshal.ReadIntPtr(NativeLibrary.GetExport(handle, symbol));
-        }
-
-        private static IntPtr ConstantAddress(string library, string symbol)
-        {
-            var handle = NativeLibrary.Load(library);
-            return NativeLibrary.GetExport(handle, symbol);
-        }
-
-        // Read the credential. **This is the call that prompts.**
-        //
-        // Returns the stored blob verbatim; parsing is ClaudeCliCredentials' job,
-        // so the untestable half and the testable half stay apart.
+        // Read the credential. Returns the stored blob verbatim; parsing is
+        // ClaudeCliCredentials' job, so the process half and the parsing half stay
+        // apart. `account` defaults to the signed-in user, which is what the CLI
+        // writes the item under (read off a real machine).
         internal static (CredentialOutcome Outcome, string? Json, string? Detail)
-            ReadGenericPassword(string service, bool mayPrompt = true)
+            ReadGenericPassword(string service, ISecurityCli? cli = null, string? account = null)
         {
-            if (!OperatingSystem.IsMacOS())
+            var result = (cli ?? new SecurityCliProcess()).Run(
+                Arguments(service, account, includeSecret: true), Timeout);
+
+            if (!result.Started)
             {
-                return (CredentialOutcome.Unreadable, null, "not macOS");
+                return (CredentialOutcome.Unreadable, null, "the security tool could not be started");
             }
 
-            var query = IntPtr.Zero;
-            var serviceString = IntPtr.Zero;
-            var result = IntPtr.Zero;
-
-            try
+            if (result.TimedOut)
             {
-                serviceString = CFStringCreateWithCString(IntPtr.Zero, service, KCFStringEncodingUtf8);
-                if (serviceString == IntPtr.Zero)
-                {
-                    return (CredentialOutcome.Unreadable, null, "could not build the query");
-                }
-
-                query = BuildQuery(serviceString,
-                    ConstantValue(Security, "kSecReturnData"), failInsteadOfPrompting: !mayPrompt);
-                if (query == IntPtr.Zero)
-                {
-                    return (CredentialOutcome.Unreadable, null, "could not build the query");
-                }
-
-                var status = SecItemCopyMatching(query, out result);
-                if (status != ErrSecSuccess)
-                {
-                    return (OutcomeForStatus(status), null, DetailForStatus(status));
-                }
-
-                if (result == IntPtr.Zero || CFGetTypeID(result) != CFDataGetTypeID())
-                {
-                    return (CredentialOutcome.Malformed, null,
-                        "the Keychain item is not the kind of data expected");
-                }
-
-                var length = CFDataGetLength(result);
-                var bytes = CFDataGetBytePtr(result);
-                if (length <= 0 || bytes == IntPtr.Zero)
-                {
-                    return (CredentialOutcome.Malformed, null, "the Keychain item is empty");
-                }
-
-                var buffer = new byte[length];
-                Marshal.Copy(bytes, buffer, 0, (int)length);
-                return (CredentialOutcome.Found, Encoding.UTF8.GetString(buffer), null);
+                return (CredentialOutcome.NoAnswer, null, "the security tool did not answer");
             }
-            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+
+            if (result.ExitCode != ExitSuccess)
             {
-                // A future macOS that moved or renamed any of this. Degrading to
-                // "we could not read it" is right; there are no cloud orbs and
-                // nothing else in the app is affected.
-                return (CredentialOutcome.Unreadable, null, "the Keychain API is unavailable");
+                return (OutcomeForExit(result.ExitCode), null, DetailForExit(result.ExitCode));
             }
-            finally
-            {
-                if (result != IntPtr.Zero) CFRelease(result);
-                if (query != IntPtr.Zero) CFRelease(query);
-                if (serviceString != IntPtr.Zero) CFRelease(serviceString);
-            }
+
+            return DecodeOutput(result.Output) is { Length: > 0 } json
+                ? (CredentialOutcome.Found, json, null)
+                : (CredentialOutcome.Malformed, null, "the Keychain item is empty or not text");
         }
 
-        // The attributes-only query: a change detector that never returns secret
-        // material and therefore never prompts.
-        //
-        // kSecAttrModificationDate is a CFDate in CoreFoundation's absolute time
-        // base. The value is only ever compared with a previous one, so it is
-        // rendered as the raw seconds rather than converted — there is nothing to
-        // be gained by pretending it is a wall clock.
-        internal static string? ModificationStamp(string service)
+        // The attributes-only query: a change detector that carries no secret.
+        // Rendered as the tool prints it, because the value is only ever compared
+        // with a previous one.
+        internal static string? ModificationStamp(string service, ISecurityCli? cli = null,
+            string? account = null)
         {
-            if (!OperatingSystem.IsMacOS()) return null;
+            var result = (cli ?? new SecurityCliProcess()).Run(
+                Arguments(service, account, includeSecret: false), Timeout);
 
-            var query = IntPtr.Zero;
-            var serviceString = IntPtr.Zero;
-            var result = IntPtr.Zero;
-
-            try
-            {
-                serviceString = CFStringCreateWithCString(IntPtr.Zero, service, KCFStringEncodingUtf8);
-                if (serviceString == IntPtr.Zero) return null;
-
-                query = BuildQuery(serviceString,
-                    ConstantValue(Security, "kSecReturnAttributes"));
-                if (query == IntPtr.Zero) return null;
-
-                if (SecItemCopyMatching(query, out result) != ErrSecSuccess) return null;
-                if (result == IntPtr.Zero) return null;
-
-                var modified = CFDictionaryGetValue(result,
-                    ConstantValue(Security, "kSecAttrModificationDate"));
-                if (modified == IntPtr.Zero || CFGetTypeID(modified) != CFDateGetTypeID()) return null;
-
-                return CFDateGetAbsoluteTime(modified)
-                    .ToString("R", System.Globalization.CultureInfo.InvariantCulture);
-            }
-            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
-            {
-                return null;
-            }
-            finally
-            {
-                if (result != IntPtr.Zero) CFRelease(result);
-                if (query != IntPtr.Zero) CFRelease(query);
-                if (serviceString != IntPtr.Zero) CFRelease(serviceString);
-            }
+            return result is { Started: true, TimedOut: false, ExitCode: ExitSuccess }
+                ? StampFrom(result.Output)
+                : null;
         }
 
-        // { kSecClass: kSecClassGenericPassword, kSecAttrService: <service>,
-        //   kSecMatchLimit: kSecMatchLimitOne, <returnKey>: true }
-        //
-        // kSecAttrAccount is deliberately not constrained. The CLI writes one item
-        // under this service and the account name it uses is not something we
-        // measured, so pinning it would be an assumption that fails silently with
-        // ItemNotFound the day it is wrong.
-        private static IntPtr BuildQuery(IntPtr serviceString, IntPtr returnKey,
-            bool failInsteadOfPrompting = false)
+        internal static IReadOnlyList<string> Arguments(string service, string? account,
+            bool includeSecret)
         {
-            var keys = new[]
+            var arguments = new List<string>
             {
-                ConstantValue(Security, "kSecClass"),
-                ConstantValue(Security, "kSecAttrService"),
-                ConstantValue(Security, "kSecMatchLimit"),
-                returnKey,
+                "find-generic-password", "-a", account ?? Environment.UserName, "-s", service,
             };
-
-            var values = new[]
-            {
-                ConstantValue(Security, "kSecClassGenericPassword"),
-                serviceString,
-                ConstantValue(Security, "kSecMatchLimitOne"),
-                ConstantValue(CoreFoundation, "kCFBooleanTrue"),
-            };
-
-            // CB-526: a read nobody asked for must fail with
-            // errSecInteractionNotAllowed rather than wait on a dialog nobody will
-            // answer. See KeychainReadPolicy for which reads those are.
-            if (failInsteadOfPrompting)
-            {
-                keys = keys.Append(ConstantValue(Security, "kSecUseAuthenticationUI")).ToArray();
-                values = values.Append(ConstantValue(Security, "kSecUseAuthenticationUIFail")).ToArray();
-            }
-
-            foreach (var pointer in keys)
-            {
-                if (pointer == IntPtr.Zero) return IntPtr.Zero;
-            }
-
-            return CFDictionaryCreate(IntPtr.Zero, keys, values, keys.Length,
-                ConstantAddress(CoreFoundation, "kCFTypeDictionaryKeyCallBacks"),
-                ConstantAddress(CoreFoundation, "kCFTypeDictionaryValueCallBacks"));
+            if (includeSecret) arguments.Add("-w");
+            return arguments;
         }
 
-        // The mapping CB-164 specified. Denied covers both halves of "the user
-        // said no": an explicit cancel, and an authorisation failure. The case
-        // where macOS wanted to prompt and could not — a background or pre-login
-        // context — is CannotPrompt: nobody refused, no dialog exists, and the
-        // failure is instant, so it is neither a decline to latch nor a prompt
-        // storm to fear.
-        private static CredentialOutcome OutcomeForStatus(int status) => status switch
+        // 0 is handled by the caller. The exit status is the OSStatus low byte, so
+        // 44 and 36 are the two measured; the rest follow the same rule.
+        internal static CredentialOutcome OutcomeForExit(int exitCode) => exitCode switch
         {
-            ErrSecItemNotFound => CredentialOutcome.NotLoggedIn,
-            ErrSecUserCanceled => CredentialOutcome.Denied,
-            ErrSecAuthFailed => CredentialOutcome.Denied,
-            ErrSecInteractionNotAllowed => CredentialOutcome.CannotPrompt,
+            ExitItemNotFound => CredentialOutcome.NotLoggedIn,
+            ExitInteractionNotAllowed => CredentialOutcome.CannotPrompt,
+            ExitUserCanceled or ExitAuthFailed => CredentialOutcome.Denied,
             _ => CredentialOutcome.Unreadable,
         };
 
-        private static string DetailForStatus(int status) => status switch
+        private static string DetailForExit(int exitCode) => exitCode switch
         {
-            ErrSecItemNotFound => "no Claude Code login is stored in the Keychain",
-            ErrSecUserCanceled => "the Keychain prompt was declined",
-            ErrSecAuthFailed => "the Keychain refused access",
-            ErrSecInteractionNotAllowed => "the Keychain could not prompt in this context",
-            _ => $"the Keychain returned OSStatus {status}",
+            ExitItemNotFound => "no Claude Code login is stored in the Keychain",
+            ExitInteractionNotAllowed => "the Keychain is locked or cannot be used in this context",
+            ExitUserCanceled or ExitAuthFailed => "the Keychain refused access",
+            _ => $"the security tool exited with status {exitCode}",
         };
+
+        // `-w` prints the value and a newline, and prints the *hex of the bytes*
+        // instead when the value is not one printable line (measured: multi-line
+        // text, non-ASCII text and raw bytes). A JSON object starts with '{', which
+        // is never a hex digit, so anything else that is all lowercase hex of even
+        // length is the encoded form. Null when the text is not valid UTF-8 once
+        // decoded, or is empty.
+        internal static string? DecodeOutput(string output)
+        {
+            var text = output.EndsWith('\n') ? output[..^1] : output;
+            if (text.Length == 0) return null;
+            if (!Hex.IsMatch(text)) return text;
+
+            try
+            {
+                var decoded = new UTF8Encoding(false, throwOnInvalidBytes: true)
+                    .GetString(Convert.FromHexString(text));
+                return decoded.Length == 0 ? null : decoded;
+            }
+            catch (ArgumentException)
+            {
+                // Not valid UTF-8: raw bytes are not a credential we can parse.
+                return null;
+            }
+        }
+
+        // The quoted date from the `"mdat"` attribute line, without the NUL the
+        // tool prints as the four characters \000.
+        internal static string? StampFrom(string attributes)
+        {
+            var match = Modified.Match(attributes);
+            if (!match.Success) return null;
+
+            var value = match.Groups["value"].Value.Replace("\\000", "", StringComparison.Ordinal);
+            return value.Length == 0 ? null : value;
+        }
     }
 }
