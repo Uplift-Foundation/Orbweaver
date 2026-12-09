@@ -121,7 +121,7 @@ public class PeerTlsFrameTimingTests(ITestOutputHelper output)
     [Fact]
     public async Task OneLargeFrameOverEachTransport()
     {
-        if (Environment.GetEnvironmentVariable("ORBWEAVER_TLS_TIMING") != "1") return;
+        if (BrandEnv.Get(BrandEnv.TlsTiming) != "1") return;
 
         output.WriteLine(System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier);
         foreach (var chars in FrameChars)

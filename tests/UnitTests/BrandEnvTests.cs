@@ -38,10 +38,11 @@ namespace Orbweaver.Tests
         // CB-394 adds HOOK_LOOKUP_TIMEOUT_DS, the status hook's lookup deadline.
         // CB-443 adds PAPERCLIP_LIVE, the opt-in gate on the chat panel's live proof.
         // CB-382 adds TEST_STALL_SECONDS, WATCHDOG_SELFTEST_HANG and WATCHDOG_REPORT, the test host watchdog's three.
+        // CB-547 adds TLS_TIMING, the opt-in gate on the peer TLS frame timing.
         [Fact]
         public void TheListHoldsThirtyTwoDistinctVariables()
         {
-            Assert.Equal(38, BrandEnv.All.Count);
+            Assert.Equal(39, BrandEnv.All.Count);
             Assert.Equal(BrandEnv.All.Count, BrandEnv.All.Distinct().Count());
         }
 

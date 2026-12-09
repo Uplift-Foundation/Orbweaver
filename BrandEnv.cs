@@ -127,6 +127,11 @@ namespace Orbweaver
         internal const string WatchdogSelftestHang = "WATCHDOG_SELFTEST_HANG";
         internal const string WatchdogReport = "WATCHDOG_REPORT";
 
+        // CB-547: opt-in gate on the peer TLS frame timing
+        // (PeerTlsFrameTimingTests), a measurement rather than a test, since
+        // wall-clock numbers depend on the machine. CI must never set it.
+        internal const string TlsTiming = "TLS_TIMING";
+
         internal static readonly IReadOnlyList<string> All =
         [
             SettingsDir, LogDir, StatusRoot, BundleRoot, ProfileRoot,
@@ -139,6 +144,7 @@ namespace Orbweaver
             HookLookupTimeoutDs, PaperclipLive,
             InstallPing, InternalInstall, InstallPingUrl,
             TestStallSeconds, WatchdogSelftestHang, WatchdogReport,
+            TlsTiming,
         ];
 
         // Pure: the environment is a parameter, so the precedence is a test
