@@ -4735,16 +4735,9 @@ namespace Orbweaver
                     switch (ChatLinks.StyleOf(span, _filesLive))
                     {
                         case ChatMarkdown.MdStyle.Bold:
-                            run.FontWeight = FontWeight.SemiBold;
-                            break;
-
                         case ChatMarkdown.MdStyle.Italic:
-                            run.FontStyle = FontStyle.Italic;
-                            break;
-
                         case ChatMarkdown.MdStyle.BoldItalic:
-                            run.FontWeight = FontWeight.SemiBold;
-                            run.FontStyle = FontStyle.Italic;
+                            Emphasize(run, span.Style);
                             break;
 
                         // Avalonia's Run has no background, so inline code is
@@ -4758,6 +4751,10 @@ namespace Orbweaver
                         case ChatMarkdown.MdStyle.Link:
                             run.Foreground = LinkInk;
                             run.TextDecorations = TextDecorations.Underline;
+
+                            // A link inside bold or italic is the same link,
+                            // drawn in that emphasis (CB-543).
+                            Emphasize(run, span.Emphasis);
                             break;
                     }
 
@@ -4765,6 +4762,15 @@ namespace Orbweaver
                 }
 
                 return block;
+            }
+
+            private static void Emphasize(Run run, ChatMarkdown.MdStyle style)
+            {
+                if (style is ChatMarkdown.MdStyle.Bold or ChatMarkdown.MdStyle.BoldItalic)
+                    run.FontWeight = FontWeight.SemiBold;
+
+                if (style is ChatMarkdown.MdStyle.Italic or ChatMarkdown.MdStyle.BoldItalic)
+                    run.FontStyle = FontStyle.Italic;
             }
 
             // An I-beam over text a person can drag across, because nothing else

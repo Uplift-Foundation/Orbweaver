@@ -171,10 +171,12 @@ internal static class MarkdownVectorContract
                 var span = spans[s];
                 var sat = $"{at} span {s}";
                 var wantUrl = ws.TryGetProperty("url", out var u) ? u.GetString() : null;
+                var wantEmphasis = ws.TryGetProperty("emphasis", out var e) ? e.GetString() : null;
 
                 diff = Field(sat, "text", ws.GetProperty("text").GetString(), span.Text)
                     ?? Field(sat, "style", ws.GetProperty("style").GetString(), Style(span.Style))
-                    ?? Field(sat, "url", wantUrl, span.Url);
+                    ?? Field(sat, "url", wantUrl, span.Url)
+                    ?? Field(sat, "emphasis", wantEmphasis, span.Emphasis == MdStyle.Normal ? null : Style(span.Emphasis));
                 if (diff is not null) return diff;
             }
         }

@@ -41,8 +41,15 @@ namespace Orbweaver
     //    to a browser. Anything else — a relative path, file:, a scheme some
     //    installed program registered — keeps its label as plain text, so
     //    nothing on screen looks clickable that a click would not open.
-    //  * Spans do not nest, so a URL inside **bold** or *italic* stays part
-    //    of the emphasis and is not a link.
+    //  * Spans do not nest, with one exception (CB-543): a link inside
+    //    **bold** or *italic* is still a link. "**[x](y)**", "**see [x](y)
+    //    now**", "*<https://…>*" and a bare URL in bold are Link spans that
+    //    carry the run's emphasis, and the words around them take the run's
+    //    style. Emphasis inside a label ("[**x**](y)") has its markers
+    //    stripped and is a plain link. Inside a run a code span stays
+    //    literal text of the run and "*" starts nothing, and the destination
+    //    rules are the same as outside one, so emphasis never makes a refused
+    //    destination clickable.
     public static class ChatMarkdown
     {
         public enum MdKind { Paragraph, Heading, Bullet, Ordered, Code, Quote, Table }
@@ -54,13 +61,16 @@ namespace Orbweaver
         public enum MdStyle { Normal, Bold, Italic, BoldItalic, Code, Link }
 
         // Url is where a Link span goes, and it is null on every other style.
+        // Emphasis (CB-543) is the run a Link span sits inside, Bold, Italic or
+        // BoldItalic, and Normal everywhere else: the link is clickable exactly
+        // as an unbolded one and is drawn in that emphasis.
         //
         // The contract is that a Link span always carries one: a destination
         // the launcher would refuse (CloudSessionLink.IsOpenable) is not made
         // into a Link span in the first place, so a span that looks clickable
         // and a span that is clickable are the same set. Defaulted so the
         // styles that have no destination do not have to say so.
-        public sealed record MdSpan(string Text, MdStyle Style, string? Url = null);
+        public sealed record MdSpan(string Text, MdStyle Style, string? Url = null, MdStyle Emphasis = MdStyle.Normal);
 
         // --- blocks ---
 
@@ -366,7 +376,14 @@ namespace Orbweaver
         // is text: half-written emphasis is normal in a reply being streamed,
         // and swallowing the rest of the paragraph looking for a closer that
         // never comes is worse than showing an asterisk.
-        public static List<MdSpan> Inline(string text)
+        public static List<MdSpan> Inline(string text) => Inline(text, MdStyle.Normal);
+
+        // emphasis is Normal at the top of a paragraph and the run's own style
+        // when text is the inside of an emphasis run (CB-543): there a link,
+        // an autolink or a bare URL is still found and carries the emphasis,
+        // the words around it take the run's style, and neither "*" nor a code
+        // span starts anything, so a backtick stretch stays literal text.
+        private static List<MdSpan> Inline(string text, MdStyle emphasis)
         {
             var spans = new List<MdSpan>();
             if (string.IsNullOrEmpty(text)) return spans;
@@ -377,7 +394,7 @@ namespace Orbweaver
             {
                 if (plain.Length == 0) return;
 
-                spans.Add(new MdSpan(plain.ToString(), MdStyle.Normal));
+                spans.Add(new MdSpan(plain.ToString(), emphasis));
                 plain.Clear();
             }
 
@@ -392,13 +409,21 @@ namespace Orbweaver
                     var close = text.IndexOf('`', i + 1);
                     if (close > i + 1)
                     {
-                        Flush();
-                        spans.Add(new MdSpan(text[(i + 1)..close], MdStyle.Code));
+                        if (emphasis != MdStyle.Normal)
+                        {
+                            plain.Append(text, i, close + 1 - i);
+                        }
+                        else
+                        {
+                            Flush();
+                            spans.Add(new MdSpan(text[(i + 1)..close], MdStyle.Code));
+                        }
+
                         i = close + 1;
                         continue;
                     }
                 }
-                else if (c == '*')
+                else if (c == '*' && emphasis == MdStyle.Normal)
                 {
                     var run = 1;
                     while (i + run < text.Length && text[i + run] == '*' && run < 3) run++;
@@ -417,7 +442,7 @@ namespace Orbweaver
                             _ => MdStyle.BoldItalic
                         };
 
-                        spans.Add(new MdSpan(text[(i + run)..close], style));
+                        spans.AddRange(Inline(text[(i + run)..close], style));
                         i = close + run;
                         continue;
                     }
@@ -437,7 +462,7 @@ namespace Orbweaver
                         else
                         {
                             Flush();
-                            spans.Add(new MdSpan(link.Value.Label, MdStyle.Link, link.Value.Url));
+                            spans.Add(new MdSpan(StripEmphasis(link.Value.Label), MdStyle.Link, link.Value.Url, emphasis));
                         }
 
                         i = link.Value.Next;
@@ -455,7 +480,7 @@ namespace Orbweaver
                         if (CloudSessionLink.IsOpenable(inner))
                         {
                             Flush();
-                            spans.Add(new MdSpan(inner, MdStyle.Link, inner));
+                            spans.Add(new MdSpan(inner, MdStyle.Link, inner, emphasis));
                             i = close + 1;
                             continue;
                         }
@@ -467,7 +492,7 @@ namespace Orbweaver
                     if (CloudSessionLink.IsOpenable(url))
                     {
                         Flush();
-                        spans.Add(new MdSpan(url, MdStyle.Link, url));
+                        spans.Add(new MdSpan(url, MdStyle.Link, url, emphasis));
                         i += url.Length;
                         continue;
                     }
@@ -479,6 +504,48 @@ namespace Orbweaver
 
             Flush();
             return spans;
+        }
+
+        // A link's label keeps its words and loses its own "*" markers
+        // (CB-543), because a link is one run, drawn plain. A code span is
+        // copied whole, backticks and all, so a "*" inside one is not a marker;
+        // an unpaired "*" is text.
+        private static string StripEmphasis(string label)
+        {
+            var o = new System.Text.StringBuilder();
+            var i = 0;
+            while (i < label.Length)
+            {
+                var c = label[i];
+                if (c == '`')
+                {
+                    var close = label.IndexOf('`', i + 1);
+                    if (close > i + 1)
+                    {
+                        o.Append(label, i, close + 1 - i);
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                else if (c == '*')
+                {
+                    var run = 1;
+                    while (i + run < label.Length && label[i + run] == '*' && run < 3) run++;
+
+                    var close = label.IndexOf(new string('*', run), i + run, StringComparison.Ordinal);
+                    if (close > i + run)
+                    {
+                        o.Append(label, i + run, close - i - run);
+                        i = close + run;
+                        continue;
+                    }
+                }
+
+                o.Append(c);
+                i++;
+            }
+
+            return o.ToString();
         }
 
         // "[label](dest)": the label, and the destination when a browser

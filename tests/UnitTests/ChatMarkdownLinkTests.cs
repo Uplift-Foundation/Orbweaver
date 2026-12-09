@@ -294,13 +294,59 @@ public class ChatMarkdownLinkTests
 
     // --- known limits -------------------------------------------------------
 
-    // Spans do not nest, so a URL inside emphasis is emphasis. Pinned so that
-    // changing it is a decision rather than an accident.
+    // CB-543 reversed the old limit: a URL inside emphasis is a link, drawn
+    // in that emphasis. The vectors pin every shape; these are the ones
+    // worth reading beside the rule.
     [Fact]
-    public void AUrlInsideBoldIsNotLinked()
+    public void AUrlInsideBoldIsALinkDrawnBold()
     {
-        Assert.Equal("Bold:https://example.com/a", Render("**https://example.com/a**"));
+        var span = Assert.Single(ChatMarkdown.Inline("**https://example.com/a**"));
+
+        Assert.Equal("Link:https://example.com/a->https://example.com/a", Render("**https://example.com/a**"));
+        Assert.Equal(ChatMarkdown.MdStyle.Bold, span.Emphasis);
     }
+
+    [Theory]
+    [InlineData("*<https://a.b>*", "Italic")]
+    [InlineData("***<https://a.b>***", "BoldItalic")]
+    [InlineData("**<https://a.b>**", "Bold")]
+    public void AnAutolinkInsideEmphasisCarriesIt(string text, string emphasis)
+    {
+        var span = Assert.Single(ChatMarkdown.Inline(text));
+
+        Assert.Equal(ChatMarkdown.MdStyle.Link, span.Style);
+        Assert.Equal(emphasis, span.Emphasis.ToString());
+    }
+
+    [Fact]
+    public void AnUnemphasisedLinkHasNoEmphasis() =>
+        Assert.All(ChatMarkdown.Inline("[x](https://a.b) <https://c.d> https://e.f"),
+            s => Assert.Equal(ChatMarkdown.MdStyle.Normal, s.Emphasis));
+
+    [Fact]
+    public void EmphasisInsideALabelIsStrippedAndTheLinkIsPlain()
+    {
+        Assert.Equal("Link:x and y->https://a.b", Render("[**x** and *y*](https://a.b)"));
+        Assert.Equal("Link:a *b->https://a.b", Render("[a *b](https://a.b)"));
+        Assert.Equal("Link:`a*b*`->https://a.b", Render("[`a*b*`](https://a.b)"));
+        Assert.All(ChatMarkdown.Inline("[**x**](https://a.b)"), s => Assert.Equal(ChatMarkdown.MdStyle.Normal, s.Emphasis));
+    }
+
+    [Fact]
+    public void CodeInsideBoldStaysLiteralAndAStarInsideARunStartsNothing()
+    {
+        Assert.Equal("Bold:run `[x](https://a.b)` now", Render("**run `[x](https://a.b)` now**"));
+        Assert.Equal("Code:[x](https://a.b)", Render("`[x](https://a.b)`"));
+        Assert.Equal("Bold:a *b* c", Render("**a *b* c**"));
+    }
+
+    [Fact]
+    public void ARefusedDestinationInsideBoldIsBoldTextAndNeverALink() =>
+        Assert.Equal("Bold:see x now", Render("**see [x](javascript:alert(1)) now**"));
+
+    [Fact]
+    public void HalfWrittenEmphasisBeforeALinkStaysText() =>
+        Assert.Equal("Normal:** | Link:x->https://a.b", Render("**[x](https://a.b)"));
 
     // --- QA's adversarial list (CB-284) -------------------------------------
 
@@ -334,11 +380,10 @@ public class ChatMarkdownLinkTests
         Assert.Equal("Normal:x", Render("[x](<https://a.b/c d>)"));
     }
 
-    // Spans do not nest: emphasis wins over the link inside it. No text lost.
     [Fact]
-    public void ALinkInsideBoldIsBoldText()
+    public void ALinkInsideBoldIsALinkAndTheBracketsAreGone()
     {
-        Assert.Equal("Bold:[x](https://a.b)", Render("**[x](https://a.b)**"));
+        Assert.Equal("Link:x->https://a.b", Render("**[x](https://a.b)**"));
     }
 
     [Fact]
