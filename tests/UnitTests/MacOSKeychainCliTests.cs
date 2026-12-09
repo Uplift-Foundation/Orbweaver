@@ -71,6 +71,19 @@ public class MacOSKeychainCliTests
     private static string Dump(string service, string account, string entries) =>
         $"keychain: \"/Users/x/Library/Keychains/login.keychain-db\"\nversion: 256\nclass: \"genp\"\nattributes:\n    \"acct\"<blob>=\"{account}\"\n    \"svce\"<blob>=\"{service}\"\naccess: 3 entries\n{entries}\n";
 
+    private sealed class FakeLock(KeychainLockState state = KeychainLockState.Unlocked) : IKeychainLockProbe
+    {
+        internal List<string> Asked { get; } = new();
+        public KeychainLockState Check(string keychainPath) { Asked.Add(keychainPath); return state; }
+    }
+
+    // Every read goes through the lock gate; unless a test says otherwise the
+    // keychain is unlocked.
+    private static (CredentialOutcome Outcome, string? Json, string? Detail) Reading(string service,
+        ISecurityCli cli, string account, ItemAccessCache? cache = null, string? stamp = null,
+        IKeychainLockProbe? locks = null) =>
+        MacOSKeychain.ReadGenericPassword(service, cli, account, cache, stamp, locks ?? new FakeLock());
+
     private static SecurityCliResult Exit(int code, string output = "") => new(true, false, code, output);
 
     [Fact]
@@ -78,7 +91,7 @@ public class MacOSKeychainCliTests
     {
         var cli = new FakeCli(Exit(0, "{}\n"), account: "someone");
 
-        MacOSKeychain.ReadGenericPassword("svc", cli, "someone");
+        Reading("svc", cli, "someone");
 
         Assert.Equal(new[] { "find-generic-password", "-a", "someone", "-s", "svc", "-w" }, cli.Find);
         Assert.Equal(MacOSKeychain.Timeout, cli.Timeout);
@@ -89,7 +102,7 @@ public class MacOSKeychainCliTests
     {
         var cli = new FakeCli(Exit(0, "{}\n"), account: Environment.UserName);
 
-        MacOSKeychain.ReadGenericPassword("svc", cli);
+        Reading("svc", cli, Environment.UserName);
 
         Assert.Equal(Environment.UserName, cli.Find[2]);
     }
@@ -115,7 +128,7 @@ public class MacOSKeychainCliTests
     [Fact]
     public void APlainValueIsReturnedWithoutItsTrailingNewline()
     {
-        var (outcome, json, detail) = MacOSKeychain.ReadGenericPassword("svc",
+        var (outcome, json, detail) = Reading("svc",
             new FakeCli(Exit(0, "{\"a\":1}\n")), "u");
 
         Assert.Equal(CredentialOutcome.Found, outcome);
@@ -129,7 +142,7 @@ public class MacOSKeychainCliTests
         var original = "{\n  \"name\": \"h\u00e9llo\"\n}";
         var hex = Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(original)).ToLowerInvariant();
 
-        var (outcome, json, _) = MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(0, hex + "\n")), "u");
+        var (outcome, json, _) = Reading("svc", new FakeCli(Exit(0, hex + "\n")), "u");
 
         Assert.Equal(CredentialOutcome.Found, outcome);
         Assert.Equal(original, json);
@@ -141,7 +154,7 @@ public class MacOSKeychainCliTests
     [InlineData("ff\n")]         // hex of a lone 0xff: not UTF-8
     public void AnEmptyOrNonTextValueIsMalformed(string output)
     {
-        var (outcome, json, detail) = MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(0, output)), "u");
+        var (outcome, json, detail) = Reading("svc", new FakeCli(Exit(0, output)), "u");
 
         Assert.Equal(CredentialOutcome.Malformed, outcome);
         Assert.Null(json);
@@ -186,7 +199,7 @@ public class MacOSKeychainCliTests
     public void TheExitCodeIsTheOsStatusLowByte(int exit, string expectedName, string detailPart)
     {
         var expected = Enum.Parse<CredentialOutcome>(expectedName);
-        var (outcome, json, detail) = MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(exit, "leaked")), "u");
+        var (outcome, json, detail) = Reading("svc", new FakeCli(Exit(exit, "leaked")), "u");
 
         Assert.Equal(expected, outcome);
         Assert.Equal(expected, MacOSKeychain.OutcomeForExit(exit));
@@ -198,7 +211,7 @@ public class MacOSKeychainCliTests
     [Fact]
     public void AChildThatDidNotAnswerIsNoAnswerAndNothingElse()
     {
-        var (outcome, json, detail) = MacOSKeychain.ReadGenericPassword("svc", new FakeCli(SecurityCliResult.Hung), "u");
+        var (outcome, json, detail) = Reading("svc", new FakeCli(SecurityCliResult.Hung), "u");
 
         Assert.Equal(CredentialOutcome.NoAnswer, outcome);
         Assert.Null(json);
@@ -208,7 +221,7 @@ public class MacOSKeychainCliTests
     [Fact]
     public void AToolThatCouldNotBeStartedIsUnreadable()
     {
-        var (outcome, _, detail) = MacOSKeychain.ReadGenericPassword("svc", new FakeCli(SecurityCliResult.NotStarted), "u");
+        var (outcome, _, detail) = Reading("svc", new FakeCli(SecurityCliResult.NotStarted), "u");
 
         Assert.Equal(CredentialOutcome.Unreadable, outcome);
         Assert.Contains("could not be started", detail);
@@ -220,7 +233,7 @@ public class MacOSKeychainCliTests
         string service = "svc", string account = "u", int dumpExit = 0)
     {
         var cli = new FakeCli(Exit(0, "{\"a\":1}\n"), new SecurityCliResult(true, false, dumpExit, Dump(service, account, entries)));
-        var (outcome, _, detail) = MacOSKeychain.ReadGenericPassword("svc", cli, "u");
+        var (outcome, _, detail) = Reading("svc", cli, "u");
         return (outcome, detail, cli);
     }
 
@@ -239,7 +252,7 @@ public class MacOSKeychainCliTests
     public void TheProbeNeverAsksForSecrets()
     {
         var cli = new FakeCli(Exit(0, "{}\n"));
-        MacOSKeychain.ReadGenericPassword("svc", cli, "u");
+        Reading("svc", cli, "u");
 
         var dump = cli.Calls.Single(c => c[0] == "dump-keychain");
         Assert.DoesNotContain("-d", dump);
@@ -333,7 +346,7 @@ public class MacOSKeychainCliTests
         var dump = "keychain: \"/x\"\nclass: \"genp\"\nattributes:\n    \"acct\"<blob>=\"u\"\n    \"svce\"<blob>=\"svc\"\n";
         var cli = new FakeCli(Exit(0, "{}\n"), new SecurityCliResult(true, false, 1, dump));
 
-        var (outcome, _, detail) = MacOSKeychain.ReadGenericPassword("svc", cli, "u");
+        var (outcome, _, detail) = Reading("svc", cli, "u");
 
         Assert.Equal(CredentialOutcome.CannotPrompt, outcome);
         Assert.Contains("access list", detail);
@@ -345,11 +358,11 @@ public class MacOSKeychainCliTests
     {
         var other = new SecurityCliResult(true, false, 0, Dump("other-service", "u", TrustsSecurity));
         Assert.Equal(CredentialOutcome.NotLoggedIn,
-            MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(0, "x"), other), "u").Outcome);
+            Reading("svc", new FakeCli(Exit(0, "x"), other), "u").Outcome);
 
         var failed = new SecurityCliResult(true, false, 36, "");
         Assert.Equal(CredentialOutcome.CannotPrompt,
-            MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(0, "x"), failed), "u").Outcome);
+            Reading("svc", new FakeCli(Exit(0, "x"), failed), "u").Outcome);
     }
 
     [Fact]
@@ -358,19 +371,90 @@ public class MacOSKeychainCliTests
         // The attributes query says the item is not there: that is the answer, and no
         // keychain is dumped.
         var gone = new FakeCli(Exit(44, ""));
-        Assert.Equal(CredentialOutcome.NotLoggedIn, MacOSKeychain.ReadGenericPassword("svc", gone, "u").Outcome);
+        Assert.Equal(CredentialOutcome.NotLoggedIn, Reading("svc", gone, "u").Outcome);
         Assert.DoesNotContain(gone.Calls, c => c[0] == "dump-keychain");
 
         // It answers but names no keychain: nothing is dumped and nothing is read.
         var unnamed = new FakeCli(Exit(0, "x"), attributes: new SecurityCliResult(true, false, 0, "class: \"genp\"\n"));
-        Assert.Equal(CredentialOutcome.CannotPrompt, MacOSKeychain.ReadGenericPassword("svc", unnamed, "u").Outcome);
+        Assert.Equal(CredentialOutcome.CannotPrompt, Reading("svc", unnamed, "u").Outcome);
         Assert.DoesNotContain(unnamed.Calls, c => c[0] == "dump-keychain");
         Assert.False(unnamed.Read);
 
         Assert.Equal(CredentialOutcome.NoAnswer,
-            MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.Hung), "u").Outcome);
+            Reading("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.Hung), "u").Outcome);
         Assert.Equal(CredentialOutcome.Unreadable,
-            MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.NotStarted), "u").Outcome);
+            Reading("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.NotStarted), "u").Outcome);
+    }
+
+    // ---- the lock gate ---------------------------------------------------------
+
+    [Theory]
+    [InlineData(nameof(KeychainLockState.Locked), "locked")]
+    [InlineData(nameof(KeychainLockState.Unknown), "lock state")]
+    public void ALockedOrUnreadableKeychainIsNeverDumpedOrReadAndRetriesLater(string stateName, string word)
+    {
+        var locks = new FakeLock(Enum.Parse<KeychainLockState>(stateName));
+        var cli = new FakeCli(Exit(0, "{\"a\":1}\n"));
+
+        var (outcome, json, detail) = Reading("svc", cli, "u", locks: locks);
+
+        Assert.Equal(CredentialOutcome.CannotPrompt, outcome);
+        Assert.Null(json);
+        Assert.Contains(word, detail);
+        Assert.DoesNotContain(cli.Calls, c => c[0] == "dump-keychain");
+        Assert.False(cli.Read);
+        Assert.Equal(new[] { LoginKeychain }, locks.Asked);   // the keychain the attributes query named
+    }
+
+    [Fact]
+    public void TheLockIsCheckedOnEveryReadEvenWithACachedVerdict()
+    {
+        var cache = new ItemAccessCache();
+        var locks = new FakeLock();
+        var cli = new FakeCli(Exit(0, "{\"a\":1}\n"));
+
+        Reading("svc", cli, "u", cache, "s", locks);
+        Reading("svc", cli, "u", cache, "s", locks);
+        Assert.Equal(2, locks.Asked.Count);
+        Assert.Equal(1, cli.Calls.Count(c => c[0] == "dump-keychain"));
+        Assert.Equal(1, cli.Calls.Count(c => c[0] == "find-generic-password" && !c.Contains("-w")));   // path came from the cache
+
+        // The keychain locks between two reads: the second must not run the child.
+        var relocked = new FakeLock(KeychainLockState.Locked);
+        var again = Reading("svc", cli, "u", cache, "s", relocked);
+        Assert.Equal(CredentialOutcome.CannotPrompt, again.Outcome);
+        Assert.Equal(2, cli.Calls.Count(c => c.Contains("-w")));
+    }
+
+    private sealed class FakeInner(Func<string, KeychainLockState> answer) : IKeychainLockProbe
+    {
+        public KeychainLockState Check(string keychainPath) => answer(keychainPath);
+    }
+
+    [Fact]
+    public void ABoundedProbePassesAnswersThroughAndMakesHangsAndFailuresUnknown()
+    {
+        Assert.Equal(KeychainLockState.Locked,
+            new BoundedLockProbe(new FakeInner(_ => KeychainLockState.Locked), TimeSpan.FromSeconds(5)).Check("/k"));
+
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            Assert.Equal(KeychainLockState.Unknown, new BoundedLockProbe(
+                new FakeInner(_ => { release.Wait(); return KeychainLockState.Unlocked; }),
+                TimeSpan.FromMilliseconds(100)).Check("/k"));
+        }
+        finally { release.Set(); }
+
+        Assert.Equal(KeychainLockState.Unknown, new BoundedLockProbe(
+            new FakeInner(_ => throw new InvalidOperationException("boom")), TimeSpan.FromSeconds(5)).Check("/k"));
+    }
+
+    [Fact]
+    public void TheProductionProbeIsBoundedAndShort()
+    {
+        Assert.IsType<BoundedLockProbe>(BoundedLockProbe.ForThisMachine);
+        Assert.True(BoundedLockProbe.DefaultTimeout <= MacOSKeychain.Timeout);
     }
 
     // ---- the verdict is asked again only when the stamp moves -----------------
@@ -382,11 +466,11 @@ public class MacOSKeychainCliTests
         var cli = new FakeCli(Exit(0, "{\"a\":1}\n"));
 
         for (var i = 0; i < 3; i++)
-            Assert.Equal(CredentialOutcome.Found, MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, "stamp-1").Outcome);
+            Assert.Equal(CredentialOutcome.Found, Reading("svc", cli, "u", cache, "stamp-1").Outcome);
         Assert.Equal(1, cli.Calls.Count(c => c[0] == "dump-keychain"));
         Assert.Equal(3, cli.Calls.Count(c => c.Contains("-w")));
 
-        MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, "stamp-2");
+        Reading("svc", cli, "u", cache, "stamp-2");
         Assert.Equal(2, cli.Calls.Count(c => c[0] == "dump-keychain"));
     }
 
@@ -397,7 +481,7 @@ public class MacOSKeychainCliTests
         var cli = new FakeCli(Exit(0, "x"), new SecurityCliResult(true, false, 0, Dump("svc", "u", NoApps)));
 
         for (var i = 0; i < 3; i++)
-            Assert.Equal(CredentialOutcome.NoAnswer, MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, "s").Outcome);
+            Assert.Equal(CredentialOutcome.NoAnswer, Reading("svc", cli, "u", cache, "s").Outcome);
 
         Assert.Equal(1, cli.Calls.Count(c => c[0] == "dump-keychain"));
         Assert.False(cli.Read);
@@ -410,8 +494,8 @@ public class MacOSKeychainCliTests
         var noList = "keychain: \"/x\"\nattributes:\n    \"acct\"<blob>=\"u\"\n    \"svce\"<blob>=\"svc\"\n";
         var cli = new FakeCli(Exit(0, "x"), new SecurityCliResult(true, false, 1, noList));
 
-        MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, "s");
-        MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, "s");
+        Reading("svc", cli, "u", cache, "s");
+        Reading("svc", cli, "u", cache, "s");
 
         Assert.Equal(2, cli.Calls.Count(c => c[0] == "dump-keychain"));
     }
@@ -422,8 +506,8 @@ public class MacOSKeychainCliTests
         var cache = new ItemAccessCache();
         var cli = new FakeCli(Exit(0, "{}\n"));
 
-        MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, null);
-        MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, null);
+        Reading("svc", cli, "u", cache, null);
+        Reading("svc", cli, "u", cache, null);
 
         Assert.Equal(2, cli.Calls.Count(c => c[0] == "dump-keychain"));
     }
@@ -440,11 +524,11 @@ public class MacOSKeychainCliTests
     public void AHungOrUnstartableProbeNeverReachesTheRead()
     {
         var hung = new FakeCli(Exit(0, "x"), SecurityCliResult.Hung);
-        Assert.Equal(CredentialOutcome.NoAnswer, MacOSKeychain.ReadGenericPassword("svc", hung, "u").Outcome);
+        Assert.Equal(CredentialOutcome.NoAnswer, Reading("svc", hung, "u").Outcome);
         Assert.False(hung.Read);
 
         var missing = new FakeCli(Exit(0, "x"), SecurityCliResult.NotStarted);
-        Assert.Equal(CredentialOutcome.Unreadable, MacOSKeychain.ReadGenericPassword("svc", missing, "u").Outcome);
+        Assert.Equal(CredentialOutcome.Unreadable, Reading("svc", missing, "u").Outcome);
         Assert.False(missing.Read);
     }
 

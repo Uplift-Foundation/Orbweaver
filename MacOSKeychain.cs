@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 
 namespace Orbweaver
 {
@@ -221,30 +222,56 @@ namespace Orbweaver
         // writes the item under (read off a real machine).
         internal static (CredentialOutcome Outcome, string? Json, string? Detail)
             ReadGenericPassword(string service, ISecurityCli? cli = null, string? account = null,
-                ItemAccessCache? verdicts = null, string? stamp = null)
+                ItemAccessCache? verdicts = null, string? stamp = null,
+                IKeychainLockProbe? locks = null)
         {
             cli ??= new SecurityCliProcess();
             account ??= Environment.UserName;
+            locks ??= BoundedLockProbe.ForThisMachine;
 
-            // The ACL gate (CB-547). The child is prompt-free only when the item's
-            // decrypt entry trusts /usr/bin/security; measured on the mini, an item
-            // without that raised a consent dialog for the child and the kill did
-            // not dismiss it. So the access list is read first, metadata only, and
-            // the `-w` child runs only when it says it will not prompt. The verdict
-            // is remembered against the item's modification stamp, so the probe runs
-            // again only when the stamp moves (or there is no verdict yet), not on
-            // every read.
-            (CredentialOutcome, string?, string?)? refusal;
-            if (verdicts is not null && verdicts.TryGet(stamp, out var known))
+            // Where the item lives, and what its access list said last time. A
+            // remembered verdict (good for this stamp) brings its keychain path with
+            // it; otherwise the attributes query names the keychain.
+            string keychain;
+            ItemAccess? known = null;
+            if (verdicts is not null && verdicts.TryGet(stamp, out var remembered, out var path))
             {
-                refusal = known == ItemAccess.PromptFree ? null : WouldPromptRefusal;
+                keychain = path;
+                known = remembered;
             }
             else
             {
-                refusal = ProbeAccess(service, account, cli, out var access);
+                var located = Locate(service, account, cli, out var found);
+                if (located is { } notFound) return notFound;
+                keychain = found!;
+            }
+
+            // **The lock gate (CB-547).** A locked keychain is the one state in which
+            // the `security` child (and the access-list dump) can ask for an unlock
+            // dialog in a GUI session, and the kill does not dismiss it. It is checked
+            // before *both*, on every read, because lock state changes under a cached
+            // verdict. The check cannot prompt (see IKeychainLockProbe); locked or
+            // unknown answers CannotPrompt quietly and is retried on the next tick.
+            if (LockRefusal(service, keychain, locks) is { } locked) return locked;
+
+            // **The ACL gate.** The child is prompt-free only when the item's decrypt
+            // entry trusts /usr/bin/security; measured on the mini, an item without
+            // that raised a consent dialog for the child and the kill did not
+            // dismiss it. So the access list is read first, metadata only, and the
+            // `-w` child runs only when it says it will not prompt. The verdict is
+            // remembered against the item's modification stamp, so the probe runs
+            // again only when the stamp moves (or there is no verdict yet).
+            (CredentialOutcome, string?, string?)? refusal;
+            if (known is { } settled)
+            {
+                refusal = settled == ItemAccess.PromptFree ? null : WouldPromptRefusal;
+            }
+            else
+            {
+                refusal = ProbeAccess(service, account, keychain, cli, out var access);
                 if (verdicts is not null && access is ItemAccess.PromptFree or ItemAccess.WouldPrompt)
                 {
-                    verdicts.Remember(stamp, access);
+                    verdicts.Remember(stamp, access, keychain);
                 }
             }
 
@@ -312,10 +339,10 @@ namespace Orbweaver
         // Null means go ahead and read. Anything else is the answer to give instead,
         // quietly: no dialog, one mirror-log line, and the caller's NoAnswer latch
         // retries when the stamp moves.
-        private static (CredentialOutcome, string?, string?)? ProbeAccess(string service,
-            string account, ISecurityCli cli, out ItemAccess access)
+        private static (CredentialOutcome, string?, string?)? Locate(string service, string account,
+            ISecurityCli cli, out string? keychain)
         {
-            access = ItemAccess.Unknown;
+            keychain = null;
 
             var located = cli.Run(Arguments(service, account, includeSecret: false), Timeout);
             if (!located.Started)
@@ -334,11 +361,36 @@ namespace Orbweaver
                 return (OutcomeForExit(located.ExitCode), null, DetailForExit(located.ExitCode));
             }
 
-            if (KeychainFrom(located.Output) is not { } keychain)
+            keychain = KeychainFrom(located.Output);
+            if (keychain is null)
             {
                 MirrorLog.Say("claude-credentials", $"{service}: the item's keychain could not be named; not reading");
                 return (CredentialOutcome.CannotPrompt, null, UnknownAccessDetail);
             }
+
+            return null;
+        }
+
+        private static (CredentialOutcome, string?, string?)? LockRefusal(string service, string keychain,
+            IKeychainLockProbe locks)
+        {
+            switch (locks.Check(keychain))
+            {
+                case KeychainLockState.Unlocked:
+                    return null;
+                case KeychainLockState.Locked:
+                    MirrorLog.Say("claude-credentials", $"{service}: the keychain is locked; not reading");
+                    return (CredentialOutcome.CannotPrompt, null, "the Keychain is locked");
+                default:
+                    MirrorLog.Say("claude-credentials", $"{service}: the keychain's lock state could not be read; not reading");
+                    return (CredentialOutcome.CannotPrompt, null, "the Keychain's lock state could not be read");
+            }
+        }
+
+        private static (CredentialOutcome, string?, string?)? ProbeAccess(string service,
+            string account, string keychain, ISecurityCli cli, out ItemAccess access)
+        {
+            access = ItemAccess.Unknown;
 
             var dump = cli.Run(DumpArguments.Append(keychain).ToArray(), Timeout);
             if (!dump.Started)
@@ -531,25 +583,53 @@ namespace Orbweaver
     {
         private readonly object _gate = new();
         private string? _stamp;
+        private string? _keychain;
         private MacOSKeychain.ItemAccess _access;
 
-        internal bool TryGet(string? stamp, out MacOSKeychain.ItemAccess access)
+        internal bool TryGet(string? stamp, out MacOSKeychain.ItemAccess access, out string keychain)
         {
             lock (_gate)
             {
                 access = _access;
-                return stamp is not null && _stamp is not null
+                keychain = _keychain ?? "";
+                return stamp is not null && _stamp is not null && _keychain is not null
                     && string.Equals(stamp, _stamp, StringComparison.Ordinal);
             }
         }
 
-        internal void Remember(string? stamp, MacOSKeychain.ItemAccess access)
+        internal void Remember(string? stamp, MacOSKeychain.ItemAccess access, string keychain)
         {
             lock (_gate)
             {
                 _stamp = stamp;
                 _access = access;
+                _keychain = keychain;
             }
+        }
+    }
+
+    // Whether a keychain is unlocked, asked without any possibility of a dialog.
+    internal enum KeychainLockState { Unlocked, Locked, Unknown }
+
+    internal interface IKeychainLockProbe
+    {
+        KeychainLockState Check(string keychainPath);
+    }
+
+    // Puts a time limit on a lock probe that is a call into securityd, so a wedged
+    // securityd costs one pool thread and an Unknown answer, never the caller.
+    internal sealed class BoundedLockProbe(IKeychainLockProbe inner, TimeSpan timeout) : IKeychainLockProbe
+    {
+        internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(3);
+
+        internal static IKeychainLockProbe ForThisMachine { get; } =
+            new BoundedLockProbe(new MacOSKeychainLock(), DefaultTimeout);
+
+        public KeychainLockState Check(string keychainPath)
+        {
+            var work = Task.Run(() => inner.Check(keychainPath));
+            try { return work.Wait(timeout) ? work.Result : KeychainLockState.Unknown; }
+            catch (AggregateException) { return KeychainLockState.Unknown; }
         }
     }
 }
