@@ -223,11 +223,12 @@ namespace Orbweaver
         internal static (CredentialOutcome Outcome, string? Json, string? Detail)
             ReadGenericPassword(string service, ISecurityCli? cli = null, string? account = null,
                 ItemAccessCache? verdicts = null, string? stamp = null,
-                IKeychainLockProbe? locks = null)
+                IKeychainLockProbe? locks = null, IItemAclReader? acls = null)
         {
             cli ??= new SecurityCliProcess();
             account ??= Environment.UserName;
             locks ??= BoundedLockProbe.ForThisMachine;
+            acls ??= BoundedAclReader.ForThisMachine;
 
             // Where the item lives, and what its access list said last time. A
             // remembered verdict (good for this stamp) brings its keychain path with
@@ -268,7 +269,7 @@ namespace Orbweaver
             }
             else
             {
-                refusal = ProbeAccess(service, account, keychain, cli, out var access);
+                refusal = ProbeAccess(service, account, keychain, acls, out var access);
                 if (verdicts is not null && access is ItemAccess.PromptFree or ItemAccess.WouldPrompt)
                 {
                     verdicts.Remember(stamp, access, keychain);
@@ -316,29 +317,9 @@ namespace Orbweaver
             Unknown,
         }
 
-        internal static readonly string[] DumpArguments = { "dump-keychain", "-a" };
-
-        // `security dump-keychain -a <keychain>` prints every item's attributes and
-        // **access list** and no secret (that is `-d`). It runs in a child, so it
-        // cannot wedge this process either, and it is the metadata-only route:
-        // measured on throwaway keychains, it listed an ordinary item, a `-T ""` item
-        // and a `-T /usr/bin/true` item without any prompt, in 30 ms. It exits 1 when
-        // some item's list cannot be read ("User interaction is not allowed", seen on
-        // a locked login keychain from a Background session), so the exit code is not
-        // used when the output names the item.
-        //
-        // **What the output describes is every item in that keychain, so it is held
-        // to a short leash.** It is parsed in memory, only the target item's block is
-        // looked at, and none of it is written to disk, the mirror log, an exception
-        // or a detail string: a refusal's log line names the service and the reason.
-        // **The keychain is named explicitly**, taken from the `keychain:` line the
-        // attributes query prints for the item, so the probe never walks the whole
-        // search list. The tool cannot dump one item, so that keychain's other items
-        // are still printed to us; that is the residual exposure.
-        //
-        // Null means go ahead and read. Anything else is the answer to give instead,
-        // quietly: no dialog, one mirror-log line, and the caller's NoAnswer latch
-        // retries when the stamp moves.
+        // The attributes query names the keychain the item lives in (its `keychain:`
+        // line) and says whether the item exists, and it reads no secret. Null means
+        // carry on with `keychain` set; anything else is the answer to give instead.
         private static (CredentialOutcome, string?, string?)? Locate(string service, string account,
             ISecurityCli cli, out string? keychain)
         {
@@ -387,24 +368,14 @@ namespace Orbweaver
             }
         }
 
+        // The ACL gate: one item's access list, read in-process and bounded (see
+        // IItemAclReader). Null means go ahead and read; anything else is the answer
+        // to give instead, quietly: no dialog, one mirror-log line naming the service
+        // and the reason, and the caller's NoAnswer latch retries when the stamp moves.
         private static (CredentialOutcome, string?, string?)? ProbeAccess(string service,
-            string account, string keychain, ISecurityCli cli, out ItemAccess access)
+            string account, string keychain, IItemAclReader acls, out ItemAccess access)
         {
-            access = ItemAccess.Unknown;
-
-            var dump = cli.Run(DumpArguments.Append(keychain).ToArray(), Timeout);
-            if (!dump.Started)
-            {
-                return (CredentialOutcome.Unreadable, null, "the security tool could not be started");
-            }
-
-            if (dump.TimedOut)
-            {
-                MirrorLog.Say("claude-credentials", $"{service}: the access-list probe did not answer; not reading");
-                return (CredentialOutcome.NoAnswer, null, "the security tool did not answer");
-            }
-
-            access = AccessFrom(dump.Output, service, account);
+            access = ItemAclJudge.Judge(acls.Read(keychain, service, account));
             switch (access)
             {
                 case ItemAccess.PromptFree:
@@ -417,10 +388,8 @@ namespace Orbweaver
                     MirrorLog.Say("claude-credentials", $"{service}: the item's access list could not be read; not reading");
                     return (CredentialOutcome.CannotPrompt, null, UnknownAccessDetail);
                 default:
-                    // Not in the dump after the attributes query found it: the dump
-                    // failing is why.
-                    return (OutcomeForExit(dump.ExitCode == ExitSuccess ? ExitItemNotFound : dump.ExitCode),
-                        null, DetailForExit(dump.ExitCode == ExitSuccess ? ExitItemNotFound : dump.ExitCode));
+                    // The attributes query found it a moment ago and the ACL read did not.
+                    return (CredentialOutcome.NotLoggedIn, null, DetailForExit(ExitItemNotFound));
             }
         }
 
@@ -435,64 +404,6 @@ namespace Orbweaver
         // The keychain file the attributes query found the item in.
         internal static string? KeychainFrom(string attributes) =>
             KeychainLine.Match(attributes) is { Success: true } m ? m.Groups["path"].Value : null;
-
-        private static readonly Regex Service = new("\"svce\"<blob>=\"(?<v>[^\"]*)\"", RegexOptions.Compiled);
-        private static readonly Regex Account = new("\"acct\"<blob>=\"(?<v>[^\"]*)\"", RegexOptions.Compiled);
-        private static readonly Regex Authorizations = new("^\\s*authorizations \\(\\d+\\):(?<v>.*)$", RegexOptions.Compiled);
-        private static readonly Regex TrustedApp = new("^\\s*\\d+: (?<path>.+?) \\((?<status>[^)]*)\\)", RegexOptions.Compiled);
-
-        // The first item in the dump with this service and account, judged by its
-        // access entries. A decrypt entry makes a `security` read prompt-free when it
-        // does not require the password and either lists /usr/bin/security as a
-        // trusted application that validates, or lists no application restriction at
-        // all (`applications: <null>` means any caller).
-        internal static ItemAccess AccessFrom(string dump, string service, string account)
-        {
-            foreach (var block in dump.Split("keychain: \"", StringSplitOptions.RemoveEmptyEntries))
-            {
-                if (Service.Match(block) is not { Success: true } s || s.Groups["v"].Value != service) continue;
-                if (Account.Match(block) is not { Success: true } a || a.Groups["v"].Value != account) continue;
-                return JudgeEntries(block);
-            }
-
-            return ItemAccess.Absent;
-        }
-
-        private static ItemAccess JudgeEntries(string block)
-        {
-            var sawAccess = false;
-            var decrypts = false;
-            var anyApp = false;
-            var trusted = false;
-            var needsPassword = false;
-            var inApplications = false;
-            var allowed = false;
-
-            void Close()
-            {
-                if (decrypts && !needsPassword && (anyApp || trusted)) allowed = true;
-                decrypts = anyApp = trusted = needsPassword = inApplications = false;
-            }
-
-            foreach (var raw in block.Split('\n'))
-            {
-                var line = raw.TrimEnd('\r');
-                if (line.StartsWith("access:", StringComparison.Ordinal)) sawAccess = true;
-                else if (line.TrimStart().StartsWith("entry ", StringComparison.Ordinal)) Close();
-                else if (Authorizations.Match(line) is { Success: true } auth)
-                    decrypts = auth.Groups["v"].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("decrypt");
-                else if (line.Trim() == "require-password") needsPassword = true;
-                else if (line.Trim() == "applications: <null>") anyApp = true;
-                else if (line.Trim().StartsWith("applications (", StringComparison.Ordinal)) inApplications = true;
-                else if (inApplications && TrustedApp.Match(line) is { Success: true } app
-                         && app.Groups["path"].Value == SecurityCliProcess.SecurityPath
-                         && app.Groups["status"].Value == "OK")
-                    trusted = true;
-            }
-
-            Close();
-            return !sawAccess ? ItemAccess.Unknown : allowed ? ItemAccess.PromptFree : ItemAccess.WouldPrompt;
-        }
 
         // The attributes-only query: a change detector that carries no secret.
         // Rendered as the tool prints it, because the value is only ever compared
@@ -616,14 +527,33 @@ namespace Orbweaver
         KeychainLockState Check(string keychainPath);
     }
 
-    // Puts a time limit on a lock probe that is a call into securityd, so a wedged
-    // securityd costs one pool thread and an Unknown answer, never the caller.
+    // Runs a call into securityd with a time limit and at most one call in flight.
     //
-    // **At most one probe is in flight.** If securityd is wedged the call never
-    // returns, and every tick would otherwise park one more pool thread in it for
-    // ever: starvation within minutes. While a probe is still running, a new check
-    // answers Unknown at once without starting another; when the stuck one finally
-    // returns, the next check starts fresh.
+    // **At most one in flight.** If securityd is wedged the call never returns, and
+    // every tick would otherwise park one more pool thread in it for ever: starvation
+    // within minutes. While a call is still running, a new one answers the fallback at
+    // once without starting another; when the stuck one finally returns, the next call
+    // starts fresh. The cost of a hang is one parked thread and one fallback answer,
+    // never the caller.
+    internal sealed class BoundedCall<T>(TimeSpan timeout, T fallback)
+    {
+        private readonly object _gate = new();
+        private Task<T>? _inFlight;
+
+        internal T Run(Func<T> work)
+        {
+            Task<T> started;
+            lock (_gate)
+            {
+                if (_inFlight is { IsCompleted: false }) return fallback;
+                started = _inFlight = Task.Run(work);
+            }
+
+            try { return started.Wait(timeout) ? started.Result : fallback; }
+            catch (AggregateException) { return fallback; }
+        }
+    }
+
     internal sealed class BoundedLockProbe(IKeychainLockProbe inner, TimeSpan timeout) : IKeychainLockProbe
     {
         internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(3);
@@ -631,20 +561,60 @@ namespace Orbweaver
         internal static IKeychainLockProbe ForThisMachine { get; } =
             new BoundedLockProbe(new MacOSKeychainLock(), DefaultTimeout);
 
-        private readonly object _gate = new();
-        private Task<KeychainLockState>? _inFlight;
+        private readonly BoundedCall<KeychainLockState> _call = new(timeout, KeychainLockState.Unknown);
 
-        public KeychainLockState Check(string keychainPath)
+        public KeychainLockState Check(string keychainPath) => _call.Run(() => inner.Check(keychainPath));
+    }
+
+    // One ACL entry of a keychain item, as the Security framework reports it.
+    internal sealed record AclEntry(bool Decrypt, bool AnyApplication,
+        IReadOnlyList<string> Applications, bool RequiresPassphrase);
+
+    internal enum AclReadStatus { Read, Absent, Failed }
+
+    internal sealed record AclRead(AclReadStatus Status, IReadOnlyList<AclEntry> Entries)
+    {
+        internal static readonly AclRead Failed = new(AclReadStatus.Failed, Array.Empty<AclEntry>());
+        internal static readonly AclRead Absent = new(AclReadStatus.Absent, Array.Empty<AclEntry>());
+    }
+
+    // One item's access list, read without its data and without any dialog (CB-547).
+    // The whole-keychain `dump-keychain -a` this replaced took over eight seconds on a
+    // real login keychain (96 KiB, 56 items, none of them ours), so a gate built on it
+    // would have answered NoAnswer every time and starved every real read.
+    internal interface IItemAclReader
+    {
+        AclRead Read(string keychainPath, string service, string account);
+    }
+
+    internal sealed class BoundedAclReader(IItemAclReader inner, TimeSpan timeout) : IItemAclReader
+    {
+        internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(3);
+
+        internal static IItemAclReader ForThisMachine { get; } =
+            new BoundedAclReader(new MacOSKeychainItemAcl(), DefaultTimeout);
+
+        private readonly BoundedCall<AclRead> _call = new(timeout, AclRead.Failed);
+
+        public AclRead Read(string keychainPath, string service, string account) =>
+            _call.Run(() => inner.Read(keychainPath, service, account));
+    }
+
+    // What the access entries say about a read by /usr/bin/security. A decrypt entry
+    // makes it prompt-free when it does not require the passphrase and either lists
+    // /usr/bin/security as a trusted application or has no application restriction at
+    // all (a NULL application list means any caller). An entry that does not authorize
+    // decrypt, such as encrypt-only, never counts.
+    internal static class ItemAclJudge
+    {
+        internal static MacOSKeychain.ItemAccess Judge(AclRead read) => read.Status switch
         {
-            Task<KeychainLockState> work;
-            lock (_gate)
-            {
-                if (_inFlight is { IsCompleted: false }) return KeychainLockState.Unknown;
-                work = _inFlight = Task.Run(() => inner.Check(keychainPath));
-            }
-
-            try { return work.Wait(timeout) ? work.Result : KeychainLockState.Unknown; }
-            catch (AggregateException) { return KeychainLockState.Unknown; }
-        }
+            AclReadStatus.Absent => MacOSKeychain.ItemAccess.Absent,
+            AclReadStatus.Read when read.Entries.Any(e => e.Decrypt && !e.RequiresPassphrase
+                    && (e.AnyApplication || e.Applications.Contains(SecurityCliProcess.SecurityPath)))
+                => MacOSKeychain.ItemAccess.PromptFree,
+            AclReadStatus.Read => MacOSKeychain.ItemAccess.WouldPrompt,
+            _ => MacOSKeychain.ItemAccess.Unknown,
+        };
     }
 }

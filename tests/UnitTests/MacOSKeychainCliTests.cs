@@ -10,11 +10,10 @@ namespace Orbweaver.Tests;
 // message: values are compared, never printed.
 public class MacOSKeychainCliTests
 {
-    // Answers the access-list probe (dump-keychain) and the read separately, since
-    // every read now makes both calls. By default the probe says the item is
-    // prompt-free for `service`/`account`.
-    private sealed class FakeCli(SecurityCliResult result, SecurityCliResult? dump = null,
-        string service = "svc", string account = "u", SecurityCliResult? attributes = null) : ISecurityCli
+    // Answers the attributes query and the read separately. A result that already
+    // looks like attributes (the stamp tests) is used as is, otherwise a plain
+    // located-in-login answer.
+    private sealed class FakeCli(SecurityCliResult result, SecurityCliResult? attributes = null) : ISecurityCli
     {
         internal List<IReadOnlyList<string>> Calls { get; } = new();
         internal TimeSpan? Timeout { get; private set; }
@@ -25,14 +24,7 @@ public class MacOSKeychainCliTests
         {
             Calls.Add(arguments);
             Timeout = timeout;
-            if (arguments[0] == "dump-keychain")
-            {
-                return dump ?? new SecurityCliResult(true, false, 0, Dump(service, account, TrustsSecurity));
-            }
 
-            // The attributes query that names the keychain: a result that already
-            // looks like attributes (the stamp tests) is used as is, otherwise a
-            // plain located-in-login answer.
             if (arguments[0] == "find-generic-password" && !arguments.Contains("-w") && attributes is not null)
             {
                 return attributes;
@@ -48,28 +40,17 @@ public class MacOSKeychainCliTests
     private const string LoginKeychain = "/Users/x/Library/Keychains/login.keychain-db";
     private const string LoginKeychainLine = "keychain: \"" + LoginKeychain + "\"\nclass: \"genp\"\n";
 
-    private const string TrustsSecurity = """
-            entry 0:
-                authorizations (6): decrypt derive export_clear export_wrapped mac sign
-                don't-require-password
-                description: d
-                applications (1):
-                    0: /usr/bin/security (OK)
-                        requirement: identifier "com.apple.security" and anchor apple
-            entry 1:
-                authorizations (1): encrypt
-                don't-require-password
-                description: d
-                applications: <null>
-            entry 2:
-                authorizations (1): change_acl
-                don't-require-password
-                description: d
-                applications (0):
-        """;
+    private static readonly AclEntry TrustsSecurityEntry = new(true, false, new[] { "/usr/bin/security" }, false);
 
-    private static string Dump(string service, string account, string entries) =>
-        $"keychain: \"/Users/x/Library/Keychains/login.keychain-db\"\nversion: 256\nclass: \"genp\"\nattributes:\n    \"acct\"<blob>=\"{account}\"\n    \"svce\"<blob>=\"{service}\"\naccess: 3 entries\n{entries}\n";
+    private sealed class FakeAcl(AclRead? answer = null) : IItemAclReader
+    {
+        internal List<(string Keychain, string Service, string Account)> Asked { get; } = new();
+        public AclRead Read(string keychainPath, string service, string account)
+        {
+            Asked.Add((keychainPath, service, account));
+            return answer ?? new AclRead(AclReadStatus.Read, new[] { TrustsSecurityEntry });
+        }
+    }
 
     private sealed class FakeLock(KeychainLockState state = KeychainLockState.Unlocked) : IKeychainLockProbe
     {
@@ -77,19 +58,19 @@ public class MacOSKeychainCliTests
         public KeychainLockState Check(string keychainPath) { Asked.Add(keychainPath); return state; }
     }
 
-    // Every read goes through the lock gate; unless a test says otherwise the
-    // keychain is unlocked.
+    // Every read goes through the lock gate and the ACL gate; unless a test says
+    // otherwise the keychain is unlocked and the item trusts /usr/bin/security.
     private static (CredentialOutcome Outcome, string? Json, string? Detail) Reading(string service,
         ISecurityCli cli, string account, ItemAccessCache? cache = null, string? stamp = null,
-        IKeychainLockProbe? locks = null) =>
-        MacOSKeychain.ReadGenericPassword(service, cli, account, cache, stamp, locks ?? new FakeLock());
+        IKeychainLockProbe? locks = null, IItemAclReader? acls = null) =>
+        MacOSKeychain.ReadGenericPassword(service, cli, account, cache, stamp, locks ?? new FakeLock(), acls ?? new FakeAcl());
 
     private static SecurityCliResult Exit(int code, string output = "") => new(true, false, code, output);
 
     [Fact]
     public void TheReadAsksForTheSecretByAccountAndServiceWithoutAShell()
     {
-        var cli = new FakeCli(Exit(0, "{}\n"), account: "someone");
+        var cli = new FakeCli(Exit(0, "{}\n"));
 
         Reading("svc", cli, "someone");
 
@@ -100,7 +81,7 @@ public class MacOSKeychainCliTests
     [Fact]
     public void TheAccountDefaultsToTheSignedInUser()
     {
-        var cli = new FakeCli(Exit(0, "{}\n"), account: Environment.UserName);
+        var cli = new FakeCli(Exit(0, "{}\n"));
 
         Reading("svc", cli, Environment.UserName);
 
@@ -229,97 +210,55 @@ public class MacOSKeychainCliTests
 
     // ---- the access-list gate -------------------------------------------------
 
-    private static (CredentialOutcome Outcome, string? Detail, FakeCli Cli) ReadWithEntries(string entries,
-        string service = "svc", string account = "u", int dumpExit = 0)
+    private static AclRead Entries(params AclEntry[] entries) => new(AclReadStatus.Read, entries);
+
+    private static (CredentialOutcome Outcome, string? Detail, FakeCli Cli, FakeAcl Acl) ReadWith(AclRead acl)
     {
-        var cli = new FakeCli(Exit(0, "{\"a\":1}\n"), new SecurityCliResult(true, false, dumpExit, Dump(service, account, entries)));
-        var (outcome, _, detail) = Reading("svc", cli, "u");
-        return (outcome, detail, cli);
+        var cli = new FakeCli(Exit(0, "{\"a\":1}\n"));
+        var reader = new FakeAcl(acl);
+        var (outcome, _, detail) = Reading("svc", cli, "u", acls: reader);
+        return (outcome, detail, cli, reader);
     }
 
     [Fact]
     public void AnItemThatTrustsSecurityIsReadAfterTheProbe()
     {
-        var (outcome, _, cli) = ReadWithEntries(TrustsSecurity);
+        var (outcome, _, cli, acl) = ReadWith(Entries(TrustsSecurityEntry));
 
         Assert.Equal(CredentialOutcome.Found, outcome);
         Assert.Equal(new[] { "find-generic-password", "-a", "u", "-s", "svc" }, cli.Calls[0]);
-        Assert.Equal(new[] { "dump-keychain", "-a", LoginKeychain }, cli.Calls[1]);
-        Assert.Equal("-w", cli.Calls[2][^1]);
+        Assert.Equal("-w", cli.Calls[1][^1]);
+        // The ACL is read for that one item, in the keychain the attributes query named.
+        Assert.Equal(new[] { (LoginKeychain, "svc", "u") }, acl.Asked);
     }
 
     [Fact]
-    public void TheProbeNeverAsksForSecrets()
+    public void NoDumpOfAnyKindIsEverRun()
     {
         var cli = new FakeCli(Exit(0, "{}\n"));
         Reading("svc", cli, "u");
 
-        var dump = cli.Calls.Single(c => c[0] == "dump-keychain");
-        Assert.DoesNotContain("-d", dump);
-        Assert.Equal(new[] { "dump-keychain", "-a", LoginKeychain }, dump);   // named, never the whole search list
+        Assert.DoesNotContain(cli.Calls, c => c[0] == "dump-keychain");
     }
 
-    private const string NoApps = """
-            entry 0:
-                authorizations (6): decrypt derive export_clear export_wrapped mac sign
-                don't-require-password
-                description: d
-                applications (0):
-            entry 1:
-                authorizations (1): encrypt
-                don't-require-password
-                description: d
-                applications: <null>
-        """;
-
-    private const string OtherApp = """
-            entry 0:
-                authorizations (6): decrypt derive export_clear export_wrapped mac sign
-                don't-require-password
-                description: d
-                applications (1):
-                    0: /usr/bin/true (OK)
-        """;
-
-    private const string AnyApp = """
-            entry 0:
-                authorizations (6): decrypt derive export_clear export_wrapped mac sign
-                don't-require-password
-                description: d
-                applications: <null>
-        """;
-
-    private const string NeedsPassword = """
-            entry 0:
-                authorizations (6): decrypt derive export_clear export_wrapped mac sign
-                require-password
-                description: d
-                applications: <null>
-        """;
-
-    private const string StaleTrust = """
-            entry 0:
-                authorizations (6): decrypt derive export_clear export_wrapped mac sign
-                don't-require-password
-                description: d
-                applications (1):
-                    0: /usr/bin/security (invalid)
-        """;
-
     [Theory]
-    [InlineData(nameof(NoApps))]
-    [InlineData(nameof(OtherApp))]
-    [InlineData(nameof(NeedsPassword))]
-    [InlineData(nameof(StaleTrust))]
+    [InlineData("no-apps")]
+    [InlineData("other-app")]
+    [InlineData("needs-passphrase")]
+    [InlineData("encrypt-only-any-app")]
+    [InlineData("no-entries")]
     public void AnItemThatWouldPromptIsNeverRead(string which)
     {
-        var entries = which switch
+        var acl = which switch
         {
-            nameof(NoApps) => NoApps, nameof(OtherApp) => OtherApp,
-            nameof(NeedsPassword) => NeedsPassword, _ => StaleTrust,
+            "no-apps" => Entries(new AclEntry(true, false, Array.Empty<string>(), false)),
+            "other-app" => Entries(new AclEntry(true, false, new[] { "/usr/bin/true" }, false)),
+            "needs-passphrase" => Entries(new AclEntry(true, true, Array.Empty<string>(), true)),
+            "encrypt-only-any-app" => Entries(new AclEntry(false, true, Array.Empty<string>(), false)),
+            _ => Entries(),
         };
 
-        var (outcome, detail, cli) = ReadWithEntries(entries);
+        var (outcome, detail, cli, _) = ReadWith(acl);
 
         Assert.Equal(CredentialOutcome.NoAnswer, outcome);
         Assert.Contains("would ask", detail);
@@ -329,24 +268,32 @@ public class MacOSKeychainCliTests
     [Fact]
     public void AnyApplicationEntryMeansTheChildWillNotPrompt()
     {
-        Assert.Equal(CredentialOutcome.Found, ReadWithEntries(AnyApp).Outcome);
+        Assert.Equal(CredentialOutcome.Found,
+            ReadWith(Entries(new AclEntry(true, true, Array.Empty<string>(), false))).Outcome);
     }
 
     [Fact]
-    public void AnEncryptOnlyAnyAppEntryDoesNotCountAsDecrypt()
+    public void AnyOneQualifyingEntryIsEnough()
     {
-        // NoApps carries an any-app *encrypt* entry; it must not satisfy the gate.
-        Assert.Equal(MacOSKeychain.ItemAccess.WouldPrompt, MacOSKeychain.AccessFrom(Dump("svc", "u", NoApps), "svc", "u"));
+        var acl = Entries(new AclEntry(true, false, new[] { "/usr/bin/true" }, false),
+            new AclEntry(false, true, Array.Empty<string>(), false), TrustsSecurityEntry);
+
+        Assert.Equal(CredentialOutcome.Found, ReadWith(acl).Outcome);
     }
 
     [Fact]
-    public void AnItemWhoseAccessListCouldNotBeReadIsNotReadAndRetriesLater()
+    public void ItemAclJudgeAnswersEachStatus()
     {
-        // The block is there with attributes, but the tool printed no access list.
-        var dump = "keychain: \"/x\"\nclass: \"genp\"\nattributes:\n    \"acct\"<blob>=\"u\"\n    \"svce\"<blob>=\"svc\"\n";
-        var cli = new FakeCli(Exit(0, "{}\n"), new SecurityCliResult(true, false, 1, dump));
+        Assert.Equal(MacOSKeychain.ItemAccess.Absent, ItemAclJudge.Judge(AclRead.Absent));
+        Assert.Equal(MacOSKeychain.ItemAccess.Unknown, ItemAclJudge.Judge(AclRead.Failed));
+        Assert.Equal(MacOSKeychain.ItemAccess.PromptFree, ItemAclJudge.Judge(Entries(TrustsSecurityEntry)));
+        Assert.Equal(MacOSKeychain.ItemAccess.WouldPrompt, ItemAclJudge.Judge(Entries()));
+    }
 
-        var (outcome, _, detail) = Reading("svc", cli, "u");
+    [Fact]
+    public void AnAccessListThatCouldNotBeReadIsNotReadAndRetriesLater()
+    {
+        var (outcome, detail, cli, _) = ReadWith(AclRead.Failed);
 
         Assert.Equal(CredentialOutcome.CannotPrompt, outcome);
         Assert.Contains("access list", detail);
@@ -354,36 +301,77 @@ public class MacOSKeychainCliTests
     }
 
     [Fact]
-    public void AnItemAbsentFromTheDumpIsNotLoggedInOrTheDumpsOwnFailure()
+    public void AnItemThatVanishedBetweenTheQueriesIsNotLoggedIn()
     {
-        var other = new SecurityCliResult(true, false, 0, Dump("other-service", "u", TrustsSecurity));
-        Assert.Equal(CredentialOutcome.NotLoggedIn,
-            Reading("svc", new FakeCli(Exit(0, "x"), other), "u").Outcome);
+        var (outcome, _, cli, _) = ReadWith(AclRead.Absent);
 
-        var failed = new SecurityCliResult(true, false, 36, "");
-        Assert.Equal(CredentialOutcome.CannotPrompt,
-            Reading("svc", new FakeCli(Exit(0, "x"), failed), "u").Outcome);
+        Assert.Equal(CredentialOutcome.NotLoggedIn, outcome);
+        Assert.False(cli.Read);
     }
 
     [Fact]
-    public void WithoutAnItemOrAKeychainNameTheDumpIsNotRun()
+    public void WithoutAnItemOrAKeychainNameTheAclIsNotRead()
     {
-        // The attributes query says the item is not there: that is the answer, and no
-        // keychain is dumped.
+        // The attributes query says the item is not there: that is the answer.
+        var acl = new FakeAcl();
         var gone = new FakeCli(Exit(44, ""));
-        Assert.Equal(CredentialOutcome.NotLoggedIn, Reading("svc", gone, "u").Outcome);
-        Assert.DoesNotContain(gone.Calls, c => c[0] == "dump-keychain");
+        Assert.Equal(CredentialOutcome.NotLoggedIn, Reading("svc", gone, "u", acls: acl).Outcome);
 
-        // It answers but names no keychain: nothing is dumped and nothing is read.
+        // It answers but names no keychain: nothing is read and nothing is run.
         var unnamed = new FakeCli(Exit(0, "x"), attributes: new SecurityCliResult(true, false, 0, "class: \"genp\"\n"));
-        Assert.Equal(CredentialOutcome.CannotPrompt, Reading("svc", unnamed, "u").Outcome);
-        Assert.DoesNotContain(unnamed.Calls, c => c[0] == "dump-keychain");
+        Assert.Equal(CredentialOutcome.CannotPrompt, Reading("svc", unnamed, "u", acls: acl).Outcome);
         Assert.False(unnamed.Read);
 
         Assert.Equal(CredentialOutcome.NoAnswer,
-            Reading("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.Hung), "u").Outcome);
+            Reading("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.Hung), "u", acls: acl).Outcome);
         Assert.Equal(CredentialOutcome.Unreadable,
-            Reading("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.NotStarted), "u").Outcome);
+            Reading("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.NotStarted), "u", acls: acl).Outcome);
+        Assert.Empty(acl.Asked);
+    }
+
+    private sealed class SlowAcl(Func<AclRead> answer) : IItemAclReader
+    {
+        public AclRead Read(string keychainPath, string service, string account) => answer();
+    }
+
+    [Fact]
+    public void ABoundedAclReaderPassesAnswersThroughAndMakesHangsAndFailuresFailed()
+    {
+        Assert.Equal(AclReadStatus.Read, new BoundedAclReader(new FakeAcl(), TimeSpan.FromSeconds(5)).Read("/k", "s", "a").Status);
+
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            Assert.Equal(AclReadStatus.Failed, new BoundedAclReader(
+                new SlowAcl(() => { release.Wait(); return AclRead.Absent; }), TimeSpan.FromMilliseconds(100)).Read("/k", "s", "a").Status);
+        }
+        finally { release.Set(); }
+
+        Assert.Equal(AclReadStatus.Failed, new BoundedAclReader(
+            new SlowAcl(() => throw new InvalidOperationException("boom")), TimeSpan.FromSeconds(5)).Read("/k", "s", "a").Status);
+    }
+
+    [Fact]
+    public void AtMostOneAclReadIsEverInFlightWhileSecuritydIsWedged()
+    {
+        using var release = new ManualResetEventSlim();
+        var calls = 0;
+        var reader = new BoundedAclReader(
+            new SlowAcl(() => { Interlocked.Increment(ref calls); release.Wait(); return AclRead.Absent; }),
+            TimeSpan.FromMilliseconds(50));
+        try
+        {
+            for (var i = 0; i < 20; i++) Assert.Equal(AclReadStatus.Failed, reader.Read("/k", "s", "a").Status);
+            Assert.Equal(1, calls);
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public void TheProductionAclReaderIsBoundedAndShort()
+    {
+        Assert.IsType<BoundedAclReader>(BoundedAclReader.ForThisMachine);
+        Assert.True(BoundedAclReader.DefaultTimeout <= MacOSKeychain.Timeout);
     }
 
     // ---- the lock gate ---------------------------------------------------------
@@ -391,17 +379,18 @@ public class MacOSKeychainCliTests
     [Theory]
     [InlineData(nameof(KeychainLockState.Locked), "locked")]
     [InlineData(nameof(KeychainLockState.Unknown), "lock state")]
-    public void ALockedOrUnreadableKeychainIsNeverDumpedOrReadAndRetriesLater(string stateName, string word)
+    public void ALockedOrUnreadableKeychainIsNeverProbedOrReadAndRetriesLater(string stateName, string word)
     {
         var locks = new FakeLock(Enum.Parse<KeychainLockState>(stateName));
         var cli = new FakeCli(Exit(0, "{\"a\":1}\n"));
+        var acl = new FakeAcl();
 
-        var (outcome, json, detail) = Reading("svc", cli, "u", locks: locks);
+        var (outcome, json, detail) = Reading("svc", cli, "u", locks: locks, acls: acl);
+        Assert.Empty(acl.Asked);   // the ACL is not read from a locked keychain either
 
         Assert.Equal(CredentialOutcome.CannotPrompt, outcome);
         Assert.Null(json);
         Assert.Contains(word, detail);
-        Assert.DoesNotContain(cli.Calls, c => c[0] == "dump-keychain");
         Assert.False(cli.Read);
         Assert.Equal(new[] { LoginKeychain }, locks.Asked);   // the keychain the attributes query named
     }
@@ -412,16 +401,17 @@ public class MacOSKeychainCliTests
         var cache = new ItemAccessCache();
         var locks = new FakeLock();
         var cli = new FakeCli(Exit(0, "{\"a\":1}\n"));
+        var acl = new FakeAcl();
 
-        Reading("svc", cli, "u", cache, "s", locks);
-        Reading("svc", cli, "u", cache, "s", locks);
+        Reading("svc", cli, "u", cache, "s", locks, acl);
+        Reading("svc", cli, "u", cache, "s", locks, acl);
         Assert.Equal(2, locks.Asked.Count);
-        Assert.Equal(1, cli.Calls.Count(c => c[0] == "dump-keychain"));
+        Assert.Single(acl.Asked);
         Assert.Equal(1, cli.Calls.Count(c => c[0] == "find-generic-password" && !c.Contains("-w")));   // path came from the cache
 
         // The keychain locks between two reads: the second must not run the child.
         var relocked = new FakeLock(KeychainLockState.Locked);
-        var again = Reading("svc", cli, "u", cache, "s", relocked);
+        var again = Reading("svc", cli, "u", cache, "s", relocked, acl);
         Assert.Equal(CredentialOutcome.CannotPrompt, again.Outcome);
         Assert.Equal(2, cli.Calls.Count(c => c.Contains("-w")));
     }
@@ -492,26 +482,28 @@ public class MacOSKeychainCliTests
     {
         var cache = new ItemAccessCache();
         var cli = new FakeCli(Exit(0, "{\"a\":1}\n"));
+        var acl = new FakeAcl();
 
         for (var i = 0; i < 3; i++)
-            Assert.Equal(CredentialOutcome.Found, Reading("svc", cli, "u", cache, "stamp-1").Outcome);
-        Assert.Equal(1, cli.Calls.Count(c => c[0] == "dump-keychain"));
+            Assert.Equal(CredentialOutcome.Found, Reading("svc", cli, "u", cache, "stamp-1", acls: acl).Outcome);
+        Assert.Single(acl.Asked);
         Assert.Equal(3, cli.Calls.Count(c => c.Contains("-w")));
 
-        Reading("svc", cli, "u", cache, "stamp-2");
-        Assert.Equal(2, cli.Calls.Count(c => c[0] == "dump-keychain"));
+        Reading("svc", cli, "u", cache, "stamp-2", acls: acl);
+        Assert.Equal(2, acl.Asked.Count);
     }
 
     [Fact]
     public void ARefusalIsRememberedForTheStampAndStaysQuiet()
     {
         var cache = new ItemAccessCache();
-        var cli = new FakeCli(Exit(0, "x"), new SecurityCliResult(true, false, 0, Dump("svc", "u", NoApps)));
+        var cli = new FakeCli(Exit(0, "x"));
+        var acl = new FakeAcl(Entries());
 
         for (var i = 0; i < 3; i++)
-            Assert.Equal(CredentialOutcome.NoAnswer, Reading("svc", cli, "u", cache, "s").Outcome);
+            Assert.Equal(CredentialOutcome.NoAnswer, Reading("svc", cli, "u", cache, "s", acls: acl).Outcome);
 
-        Assert.Equal(1, cli.Calls.Count(c => c[0] == "dump-keychain"));
+        Assert.Single(acl.Asked);
         Assert.False(cli.Read);
     }
 
@@ -519,13 +511,13 @@ public class MacOSKeychainCliTests
     public void AnUnsettledAnswerIsNotRemembered()
     {
         var cache = new ItemAccessCache();
-        var noList = "keychain: \"/x\"\nattributes:\n    \"acct\"<blob>=\"u\"\n    \"svce\"<blob>=\"svc\"\n";
-        var cli = new FakeCli(Exit(0, "x"), new SecurityCliResult(true, false, 1, noList));
+        var cli = new FakeCli(Exit(0, "x"));
+        var acl = new FakeAcl(AclRead.Failed);
 
-        Reading("svc", cli, "u", cache, "s");
-        Reading("svc", cli, "u", cache, "s");
+        Reading("svc", cli, "u", cache, "s", acls: acl);
+        Reading("svc", cli, "u", cache, "s", acls: acl);
 
-        Assert.Equal(2, cli.Calls.Count(c => c[0] == "dump-keychain"));
+        Assert.Equal(2, acl.Asked.Count);
     }
 
     [Fact]
@@ -533,11 +525,12 @@ public class MacOSKeychainCliTests
     {
         var cache = new ItemAccessCache();
         var cli = new FakeCli(Exit(0, "{}\n"));
+        var acl = new FakeAcl();
 
-        Reading("svc", cli, "u", cache, null);
-        Reading("svc", cli, "u", cache, null);
+        Reading("svc", cli, "u", cache, null, acls: acl);
+        Reading("svc", cli, "u", cache, null, acls: acl);
 
-        Assert.Equal(2, cli.Calls.Count(c => c[0] == "dump-keychain"));
+        Assert.Equal(2, acl.Asked.Count);
     }
 
     [Fact]
@@ -558,17 +551,6 @@ public class MacOSKeychainCliTests
         var missing = new FakeCli(Exit(0, "x"), SecurityCliResult.NotStarted);
         Assert.Equal(CredentialOutcome.Unreadable, Reading("svc", missing, "u").Outcome);
         Assert.False(missing.Read);
-    }
-
-    [Fact]
-    public void OnlyTheMatchingServiceAndAccountAreJudged()
-    {
-        // A prompt-free item under another account must not vouch for ours.
-        var dump = Dump("svc", "someone-else", TrustsSecurity) + Dump("svc", "u", NoApps);
-
-        Assert.Equal(MacOSKeychain.ItemAccess.WouldPrompt, MacOSKeychain.AccessFrom(dump, "svc", "u"));
-        Assert.Equal(MacOSKeychain.ItemAccess.PromptFree, MacOSKeychain.AccessFrom(dump, "svc", "someone-else"));
-        Assert.Equal(MacOSKeychain.ItemAccess.Absent, MacOSKeychain.AccessFrom(dump, "nope", "u"));
     }
 
     private const string Attributes = """
@@ -752,9 +734,7 @@ public class MacOSKeychainRealToolTests : IDisposable
         {
             Verbs.Add(arguments[0]);
             if (arguments.Contains("-w")) ReadSecret = true;
-            // The production dump already names the keychain it was told to.
-            return new SecurityCliProcess().Run(
-                arguments[0] == "dump-keychain" ? arguments : arguments.Append(keychain).ToArray(), timeout);
+            return new SecurityCliProcess().Run(arguments.Append(keychain).ToArray(), timeout);
         }
     }
 
@@ -852,7 +832,7 @@ public class MacOSKeychainRealToolTests : IDisposable
         var ordinary = new InKeychain(KeychainPath);
         var found = MacOSKeychain.ReadGenericPassword("svc-ordinary", ordinary, Account);
         Assert.Equal(CredentialOutcome.Found, found.Outcome);
-        Assert.Equal(new[] { "find-generic-password", "dump-keychain", "find-generic-password" }, ordinary.Verbs);
+        Assert.Equal(new[] { "find-generic-password", "find-generic-password" }, ordinary.Verbs);
 
         foreach (var service in new[] { "svc-empty-acl", "svc-other-app" })
         {
@@ -864,7 +844,7 @@ public class MacOSKeychainRealToolTests : IDisposable
             Assert.Equal(CredentialOutcome.NoAnswer, read.Outcome);
             Assert.Null(read.Json);
             Assert.False(cli.ReadSecret, $"{service}: the -w child must not run");
-            Assert.Equal(new[] { "find-generic-password", "dump-keychain" }, cli.Verbs);
+            Assert.Equal(new[] { "find-generic-password" }, cli.Verbs);   // located, then refused by the ACL gate
             Assert.True(started.Elapsed < TimeSpan.FromSeconds(4), "the probe answers at once, it did not wait on a dialog");
         }
     }
@@ -911,6 +891,45 @@ public class MacOSKeychainRealToolTests : IDisposable
 
         // A path that is not a keychain is Unknown, never a read.
         Assert.Equal(KeychainLockState.Unknown, production.Check(Path.Combine(_dir, "missing", "nope.keychain-db")));
+    }
+
+    // The per-item ACL read, measured where no dialog can be seen and with UI turned
+    // off first, to show it needs none: an ordinary item trusts /usr/bin/security, an
+    // item made with `-T ""` and one with `-T /usr/bin/true` do not, and an unknown
+    // item is Absent. Through the raw reader, the bounded production reader and the
+    // judge.
+    [ScratchKeychainFact]
+    public void PerItemAclSaysWhichItemsTrustSecurityWithoutNeedingInteraction()
+    {
+        Make();
+        Add("svc-ordinary", "v1");
+        Add("svc-empty-acl", "v2", "-T", "");
+        Add("svc-other-app", "v3", "-T", "/usr/bin/true");
+
+        SecKeychainSetUserInteractionAllowed(0);
+        try
+        {
+            var raw = new MacOSKeychainItemAcl();
+            var bounded = BoundedAclReader.ForThisMachine;
+            foreach (var reader in new IItemAclReader[] { raw, bounded })
+            {
+                Assert.Equal(MacOSKeychain.ItemAccess.PromptFree,
+                    ItemAclJudge.Judge(reader.Read(KeychainPath, "svc-ordinary", Account)));
+                Assert.Equal(MacOSKeychain.ItemAccess.WouldPrompt,
+                    ItemAclJudge.Judge(reader.Read(KeychainPath, "svc-empty-acl", Account)));
+                Assert.Equal(MacOSKeychain.ItemAccess.WouldPrompt,
+                    ItemAclJudge.Judge(reader.Read(KeychainPath, "svc-other-app", Account)));
+                Assert.Equal(MacOSKeychain.ItemAccess.Absent,
+                    ItemAclJudge.Judge(reader.Read(KeychainPath, "svc-nope", Account)));
+            }
+
+            Assert.Equal(AclReadStatus.Failed,
+                raw.Read(Path.Combine(_dir, "missing", "nope.keychain-db"), "svc-ordinary", Account).Status);
+        }
+        finally
+        {
+            SecKeychainSetUserInteractionAllowed(1);
+        }
     }
 
     private const string SecurityLib = "/System/Library/Frameworks/Security.framework/Security";
