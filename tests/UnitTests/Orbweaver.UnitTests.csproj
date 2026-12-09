@@ -38,6 +38,8 @@
     <!-- CB-521: the scrubbed chat.subscribe records of the one real Muse send. -->
     <Content Include="Fixtures\muse\*" Link="MuseFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\pages\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- CB-547: a launch signature made by .NET, which BouncyCastle must reproduce byte for byte. -->
+    <Content Include="Fixtures\peer-sign\*" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-308: the real GitHub releases API responses and SHA256SUMS.txt, captured 2026-11-06. -->
     <Content Include="Fixtures\update\*" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-512: a real Claude Code transcript tail after an Escape interrupt. -->

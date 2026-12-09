@@ -3,6 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Generators;
@@ -203,7 +204,7 @@ namespace Orbweaver
         // securityd, the very queue the 2026-12-08 outage sat in. PKCS#1 v1.5 is
         // deterministic, so this is byte-identical to what .NET produced for the
         // same key and message (measured, and pinned by a golden vector in
-        // PeerIdentitySignTests), and every peer already deployed verifies it
+        // PeerIdentityKeychainFreeTests), and every peer already deployed verifies it
         // unchanged. Waits as long as a handshake would.
         internal sealed record Signature(byte[] Sig, byte[] CertificateDer);
 
@@ -271,9 +272,12 @@ namespace Orbweaver
         // `.keychain` file in the temp directory on macOS for as long as the
         // certificate lived. Pure, so it is tested rather than excluded.
         //
-        // The name is built from the CN oid and the machine's name as a value,
-        // never parsed out of a "CN=..." string, so a machine name with a comma,
-        // a plus or a quote in it cannot break the certificate or add a field.
+        // The name is built from the CN oid and the machine's name as a UTF-8
+        // value, never parsed out of a "CN=..." string, so a machine name with
+        // a comma, a plus or a quote in it cannot break the certificate or add
+        // a field. Built as DER rather than through X509Name's (oids, values)
+        // constructor, because that one still converts each value: a leading
+        // '#' is read as hex-encoded DER and a leading '\' is dropped.
         internal static byte[] NewPkcs12(string commonName)
         {
             var random = new SecureRandom();
@@ -282,7 +286,8 @@ namespace Orbweaver
             keys.Init(new RsaKeyGenerationParameters(BigInteger.ValueOf(65537), random, 2048, 100));
             var pair = keys.GenerateKeyPair();
 
-            var name = new X509Name([X509Name.CN], [commonName]);
+            var name = X509Name.GetInstance(new DerSequence(
+                new DerSet(new DerSequence(X509Name.CN, new DerUtf8String(commonName)))));
             var now = DateTime.UtcNow;
 
             var generator = new X509V3CertificateGenerator();

@@ -67,6 +67,32 @@ public class PeerIdentityLoadRoundTripTests
         Assert.Equal(0, calls);
     }
 
+    // The downgrade path, on both rids: an identity this build writes
+    // (BouncyCastle's PKCS#12) loads in .NET the way 1.0.17's DefaultLoader
+    // loaded it, as the same certificate with the same pin, and .NET signs with
+    // its key exactly as this build does. So a machine that goes back to an
+    // older build keeps its identity and its pairings.
+    [Fact]
+    public void AnIdentityThisBuildWritesLoadsInDotNetForADowngrade()
+    {
+        var pkcs12 = PeerIdentity.NewPkcs12("downgrade, with a comma");
+        var own = PeerIdentity.OwnOf(pkcs12);
+
+        using var loaded = X509CertificateLoader.LoadPkcs12(pkcs12, null, X509KeyStorageFlags.Exportable);
+
+        Assert.True(loaded.HasPrivateKey);
+        Assert.Equal(own.CertificateDer, loaded.RawData);
+        Assert.Equal(own.Pin, PeerIdentity.PinOf(loaded));
+        Assert.Equal("downgrade, with a comma", loaded.GetNameInfo(X509NameType.SimpleName, forIssuer: false));
+
+        using var key = loaded.GetRSAPrivateKey()!;
+        var message = "downgrade"u8.ToArray();
+        Assert.Equal(
+            key.SignData(message, System.Security.Cryptography.HashAlgorithmName.SHA256,
+                System.Security.Cryptography.RSASignaturePadding.Pkcs1),
+            PeerIdentity.Sign(own, message).Sig);
+    }
+
     // The identity file as written, read independently of PeerIdentity.
     private static byte[] StoredPkcs12()
     {
