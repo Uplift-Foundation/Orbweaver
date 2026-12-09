@@ -78,19 +78,27 @@ namespace Orbweaver
     // -h` lists none), and QA measured on the mini what that costs: for an item
     // created with `-T ""`, the `-w` child raised a consent dialog (kcacl:
     // "displaying keychain prompt for /usr/bin/security") and the kill at the timeout
-    // did **not** dismiss it (a SecurityAgent window was still on screen a minute later). So the child is prompt-free only when the item's
-    // decrypt entry trusts `/usr/bin/security`, and ReadGenericPassword **checks that
-    // first** (ProbeAccess): `security dump-keychain -a <that item's keychain>` prints
-    // each item's access list and no secret, in a child of its own, and the verdict is
-    // kept per modification stamp so it is asked again only when the stamp moves. The `-w` child runs only when a
-    // decrypt entry that does not require the password lists `/usr/bin/security (OK)`
-    // or allows any application. Otherwise the read answers NoAnswer quietly (one
-    // mirror-log line, no UI) and the latch retries when the stamp moves; an access
-    // list that cannot be read (a locked keychain) answers CannotPrompt and is
-    // retried on the normal cadence. Measured on throwaway keychains, the probe
-    // lists an ordinary item, a `-T ""` item and a `-T /usr/bin/true` item in tens of
-    // milliseconds without any prompt; whether it can prompt against a locked login
-    // keychain in a GUI session is the same unmeasured case as below.
+    // did **not** dismiss it (a SecurityAgent window was still on screen a minute
+    // later). So the child is prompt-free only when the item's decrypt entry trusts
+    // `/usr/bin/security`, and ReadGenericPassword **checks that first**
+    // (ProbeAccess): one item's access list is read in-process (MacOSKeychainItemAcl;
+    // metadata only, no data requested) behind a three-second bound and at most one
+    // call in flight, and the verdict is kept per modification stamp. A whole-keychain
+    // `dump-keychain -a` was the first design and was dropped: it took 14 s for 155
+    // items on the mini's login keychain, so a gate on it would have starved every
+    // read. The `-w` child runs only when a decrypt entry that does not require the
+    // password lists `/usr/bin/security (OK)` or allows any application. A settled
+    // WouldPrompt answers NoAnswer quietly (one mirror-log line, no UI) and waits for
+    // the stamp to move. Anything that merely did not answer (a hung child, an
+    // unreadable access list) answers CannotPrompt, retried with backoff (10 s,
+    // doubling, capped at five minutes, reset by a good read or a moved stamp), never
+    // latched on the stamp.
+    //
+    // **This is an in-process Keychain call on the read path**, so "no in-process
+    // call" no longer holds. It reads no secret, runs only after the lock gate, and a
+    // wedged securityd costs one parked thread and an Unknown, never the app. The lock
+    // gate and the ACL read narrow the window in which the keychain could lock under
+    // a `-w` read (milliseconds); they do not close it.
     //
     // **Measured in a GUI session (QA, mini, Aqua):** a locked keychain at an explicit
     // path made `security find-generic-password -w` exit **152** at once, with no
@@ -100,12 +108,10 @@ namespace Orbweaver
     // retried on every tick exactly as CannotPrompt is (ClaudeCloudApi handles the two
     // together), so a locked keychain costs nothing and clears itself on unlock.
     //
-    // **Not measured here:** `dump-keychain -a` and `show-keychain-info` against a
-    // locked login keychain in a GUI session. From a Background shell the access list
-    // of a locked keychain cannot be read ("User interaction is not allowed"), which
-    // makes the probe answer CannotPrompt; whether the same call raises an unlock
-    // dialog in a GUI session is being measured, and the probe is not guarded against
-    // it until that is known.
+    // **Not measured on a desktop:** the lock probe (`SecKeychainGetStatus`) and the
+    // per-item ACL read are measured only on CI's macOS runner (see
+    // MacOSKeychainRealToolTests), and neither has been run against a locked login
+    // keychain in a GUI session.
     //
     // **Custody.** The value crosses one pipe into one string and is handed
     // straight to ClaudeCliCredentials.ParseCredentials. Nothing here logs or
@@ -220,10 +226,58 @@ namespace Orbweaver
         // ClaudeCliCredentials' job, so the process half and the parsing half stay
         // apart. `account` defaults to the signed-in user, which is what the CLI
         // writes the item under (read off a real machine).
+        //
+        // **A hang is retried with backoff, never latched.** A child (or ACL read)
+        // that does not answer is reported as CannotPrompt, which the caller retries
+        // every tick, and the attempts themselves are spaced by ItemAccessCache's
+        // backoff so a wedged securityd is not poked every tick. Only a settled
+        // WouldPrompt verdict waits for the stamp to move: an hour of silence on
+        // usage, cloud sessions and Remote Control would be feature loss.
         internal static (CredentialOutcome Outcome, string? Json, string? Detail)
             ReadGenericPassword(string service, ISecurityCli? cli = null, string? account = null,
                 ItemAccessCache? verdicts = null, string? stamp = null,
-                IKeychainLockProbe? locks = null, IItemAclReader? acls = null)
+                IKeychainLockProbe? locks = null, IItemAclReader? acls = null,
+                Func<DateTime>? now = null)
+        {
+            now ??= () => DateTime.UtcNow;
+            if (verdicts is not null && verdicts.InBackoff(stamp, now()))
+            {
+                return (CredentialOutcome.CannotPrompt, null, BackingOffDetail);
+            }
+
+            var result = ReadOnce(service, cli, account, verdicts, stamp, locks, acls);
+
+            if (verdicts is not null)
+            {
+                if (result.Outcome == CredentialOutcome.NoAnswer && result.Detail == HungDetail)
+                {
+                    verdicts.Failed(stamp, now());
+                    return (CredentialOutcome.CannotPrompt, null, HungDetail);
+                }
+
+                if (result is { Outcome: CredentialOutcome.CannotPrompt, Detail: UnknownAccessDetail })
+                {
+                    verdicts.Failed(stamp, now());
+                }
+                else if (result.Outcome == CredentialOutcome.Found)
+                {
+                    verdicts.Recovered();
+                }
+            }
+            else if (result.Outcome == CredentialOutcome.NoAnswer && result.Detail == HungDetail)
+            {
+                return (CredentialOutcome.CannotPrompt, null, HungDetail);
+            }
+
+            return result;
+        }
+
+        private const string HungDetail = "the security tool did not answer";
+        private const string BackingOffDetail = "the Keychain did not answer a moment ago; trying again shortly";
+
+        private static (CredentialOutcome Outcome, string? Json, string? Detail)
+            ReadOnce(string service, ISecurityCli? cli, string? account, ItemAccessCache? verdicts,
+                string? stamp, IKeychainLockProbe? locks, IItemAclReader? acls)
         {
             cli ??= new SecurityCliProcess();
             account ??= Environment.UserName;
@@ -248,7 +302,7 @@ namespace Orbweaver
             }
 
             // **The lock gate (CB-547).** A locked keychain is the one state in which
-            // the `security` child (and the access-list dump) can ask for an unlock
+            // the `security` child  can ask for an unlock
             // dialog in a GUI session, and the kill does not dismiss it. It is checked
             // before *both*, on every read, because lock state changes under a cached
             // verdict. The check cannot prompt (see IKeychainLockProbe); locked or
@@ -287,7 +341,7 @@ namespace Orbweaver
 
             if (result.TimedOut)
             {
-                return (CredentialOutcome.NoAnswer, null, "the security tool did not answer");
+                return (CredentialOutcome.NoAnswer, null, HungDetail);
             }
 
             if (result.ExitCode != ExitSuccess)
@@ -303,7 +357,7 @@ namespace Orbweaver
         // What the item's access list says about a read by /usr/bin/security.
         internal enum ItemAccess
         {
-            // Not in the dump at all.
+            // The keychain has no such item.
             Absent,
 
             // A decrypt entry trusts /usr/bin/security (or anyone) without a password.
@@ -334,7 +388,7 @@ namespace Orbweaver
             if (located.TimedOut)
             {
                 MirrorLog.Say("claude-credentials", $"{service}: the access-list probe did not answer; not reading");
-                return (CredentialOutcome.NoAnswer, null, "the security tool did not answer");
+                return (CredentialOutcome.NoAnswer, null, HungDetail);
             }
 
             if (located.ExitCode != ExitSuccess)
@@ -492,6 +546,46 @@ namespace Orbweaver
     // a failed probe is retried.
     internal sealed class ItemAccessCache
     {
+        // Retry spacing after a failure to get an answer: the next attempt waits
+        // 10 s, then 20, 40 ... never more than five minutes. Reset by a good read
+        // or by the stamp moving.
+        internal static readonly TimeSpan BackoffBase = TimeSpan.FromSeconds(10);
+        internal static readonly TimeSpan BackoffCap = TimeSpan.FromMinutes(5);
+
+        internal static TimeSpan BackoffFor(int failures) =>
+            failures <= 0 ? TimeSpan.Zero
+            : failures > 16 ? BackoffCap
+            : TimeSpan.FromTicks(Math.Min(BackoffCap.Ticks, BackoffBase.Ticks << (failures - 1)));
+
+        private int _failures;
+        private DateTime _retryAt;
+        private string? _failedStamp;
+
+        internal bool InBackoff(string? stamp, DateTime now)
+        {
+            lock (_gate)
+            {
+                if (!string.Equals(stamp, _failedStamp, StringComparison.Ordinal)) { _failures = 0; return false; }
+                return _failures > 0 && now < _retryAt;
+            }
+        }
+
+        internal void Failed(string? stamp, DateTime now)
+        {
+            lock (_gate)
+            {
+                if (!string.Equals(stamp, _failedStamp, StringComparison.Ordinal)) _failures = 0;
+                _failedStamp = stamp;
+                _failures++;
+                _retryAt = now + BackoffFor(_failures);
+            }
+        }
+
+        internal void Recovered()
+        {
+            lock (_gate) { _failures = 0; }
+        }
+
         private readonly object _gate = new();
         private string? _stamp;
         private string? _keychain;

@@ -62,8 +62,8 @@ public class MacOSKeychainCliTests
     // otherwise the keychain is unlocked and the item trusts /usr/bin/security.
     private static (CredentialOutcome Outcome, string? Json, string? Detail) Reading(string service,
         ISecurityCli cli, string account, ItemAccessCache? cache = null, string? stamp = null,
-        IKeychainLockProbe? locks = null, IItemAclReader? acls = null) =>
-        MacOSKeychain.ReadGenericPassword(service, cli, account, cache, stamp, locks ?? new FakeLock(), acls ?? new FakeAcl());
+        IKeychainLockProbe? locks = null, IItemAclReader? acls = null, Func<DateTime>? now = null) =>
+        MacOSKeychain.ReadGenericPassword(service, cli, account, cache, stamp, locks ?? new FakeLock(), acls ?? new FakeAcl(), now);
 
     private static SecurityCliResult Exit(int code, string output = "") => new(true, false, code, output);
 
@@ -190,11 +190,11 @@ public class MacOSKeychainCliTests
     }
 
     [Fact]
-    public void AChildThatDidNotAnswerIsNoAnswerAndNothingElse()
+    public void AChildThatDidNotAnswerIsCannotPromptAndRetriedNotLatched()
     {
         var (outcome, json, detail) = Reading("svc", new FakeCli(SecurityCliResult.Hung), "u");
 
-        Assert.Equal(CredentialOutcome.NoAnswer, outcome);
+        Assert.Equal(CredentialOutcome.CannotPrompt, outcome);
         Assert.Null(json);
         Assert.Contains("did not answer", detail);
     }
@@ -322,7 +322,7 @@ public class MacOSKeychainCliTests
         Assert.Equal(CredentialOutcome.CannotPrompt, Reading("svc", unnamed, "u", acls: acl).Outcome);
         Assert.False(unnamed.Read);
 
-        Assert.Equal(CredentialOutcome.NoAnswer,
+        Assert.Equal(CredentialOutcome.CannotPrompt,
             Reading("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.Hung), "u", acls: acl).Outcome);
         Assert.Equal(CredentialOutcome.Unreadable,
             Reading("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.NotStarted), "u", acls: acl).Outcome);
@@ -372,6 +372,112 @@ public class MacOSKeychainCliTests
     {
         Assert.IsType<BoundedAclReader>(BoundedAclReader.ForThisMachine);
         Assert.True(BoundedAclReader.DefaultTimeout <= MacOSKeychain.Timeout);
+    }
+
+    // ---- backoff -------------------------------------------------------------
+
+    [Fact]
+    public void TheBackoffScheduleDoublesFromTenSecondsAndCapsAtFiveMinutes()
+    {
+        Assert.Equal(TimeSpan.Zero, ItemAccessCache.BackoffFor(0));
+        var seconds = Enumerable.Range(1, 8).Select(n => (int)ItemAccessCache.BackoffFor(n).TotalSeconds).ToArray();
+        Assert.Equal(new[] { 10, 20, 40, 80, 160, 300, 300, 300 }, seconds);
+        Assert.Equal(TimeSpan.FromMinutes(5), ItemAccessCache.BackoffFor(1000));
+    }
+
+    [Fact]
+    public void AHungReadIsNotAttemptedAgainUntilItsBackoffHasPassed()
+    {
+        var clock = new DateTime(2026, 12, 8, 12, 0, 0, DateTimeKind.Utc);
+        var cache = new ItemAccessCache();
+        var hung = new FakeCli(SecurityCliResult.Hung);
+        var asked = () => hung.Calls.Count;
+
+        Assert.Equal(CredentialOutcome.CannotPrompt, Reading("svc", hung, "u", cache, "s", now: () => clock).Outcome);
+        var first = asked();
+
+        // Inside the 10 s window: answered quietly, nothing run.
+        var early = Reading("svc", hung, "u", cache, "s", now: () => clock.AddSeconds(9));
+        Assert.Equal(CredentialOutcome.CannotPrompt, early.Outcome);
+        Assert.Contains("shortly", early.Detail);
+        Assert.Equal(first, asked());
+
+        // After it: tried again, and the second failure doubles the wait to 20 s.
+        Reading("svc", hung, "u", cache, "s", now: () => clock.AddSeconds(10));
+        Assert.True(asked() > first);
+        var second = asked();
+        Reading("svc", hung, "u", cache, "s", now: () => clock.AddSeconds(10 + 19));
+        Assert.Equal(second, asked());
+        Reading("svc", hung, "u", cache, "s", now: () => clock.AddSeconds(10 + 20));
+        Assert.True(asked() > second);
+    }
+
+    [Fact]
+    public void AGoodReadOrAMovedStampResetsTheBackoff()
+    {
+        var clock = new DateTime(2026, 12, 8, 12, 0, 0, DateTimeKind.Utc);
+        var cache = new ItemAccessCache();
+        var hung = new FakeCli(SecurityCliResult.Hung);
+        Reading("svc", hung, "u", cache, "s", now: () => clock);
+        Reading("svc", hung, "u", cache, "s", now: () => clock.AddSeconds(10));   // second failure: 20 s
+
+        // A moved stamp is tried at once.
+        var before = hung.Calls.Count;
+        Reading("svc", hung, "u", cache, "s2", now: () => clock.AddSeconds(11));
+        Assert.True(hung.Calls.Count > before);
+
+        // A good read clears it: the next failure waits 10 s again, not 40.
+        var good = new FakeCli(Exit(0, "{}\n"));
+        Assert.Equal(CredentialOutcome.Found, Reading("svc", good, "u", cache, "s2", now: () => clock.AddSeconds(31)).Outcome);
+        Reading("svc", hung, "u", cache, "s2", now: () => clock.AddSeconds(40));
+        var afterFail = hung.Calls.Count;
+        Reading("svc", hung, "u", cache, "s2", now: () => clock.AddSeconds(50));
+        Assert.True(hung.Calls.Count > afterFail);
+    }
+
+    [Fact]
+    public void AnAccessListThatCannotBeReadAlsoBacksOff()
+    {
+        var clock = new DateTime(2026, 12, 8, 12, 0, 0, DateTimeKind.Utc);
+        var cache = new ItemAccessCache();
+        var acl = new FakeAcl(AclRead.Failed);
+        var cli = new FakeCli(Exit(0, "x"));
+
+        Reading("svc", cli, "u", cache, "s", acls: acl, now: () => clock);
+        Reading("svc", cli, "u", cache, "s", acls: acl, now: () => clock.AddSeconds(5));
+        Assert.Single(acl.Asked);
+        Reading("svc", cli, "u", cache, "s", acls: acl, now: () => clock.AddSeconds(10));
+        Assert.Equal(2, acl.Asked.Count);
+    }
+
+    [Fact]
+    public void AHangWithNoCacheToHoldBackoffStillRetriesRatherThanLatching()
+    {
+        var read = MacOSKeychain.ReadGenericPassword("svc", new FakeCli(SecurityCliResult.Hung), "u",
+            locks: new FakeLock(), acls: new FakeAcl());
+        Assert.Equal(CredentialOutcome.CannotPrompt, read.Outcome);
+    }
+
+    [Fact]
+    public void TwoItemsSharingAServiceAreJudgedByTheirOwnAccounts()
+    {
+        var trusting = new AclRead(AclReadStatus.Read, new[] { TrustsSecurityEntry });
+        var closed = new AclRead(AclReadStatus.Read, new[] { new AclEntry(true, false, Array.Empty<string>(), false) });
+        var acl = new ByAccountAcl(new() { ["me"] = trusting, ["someone-else"] = closed });
+
+        Assert.Equal(CredentialOutcome.Found, Reading("svc", new FakeCli(Exit(0, "{}\n")), "me", acls: acl).Outcome);
+        Assert.Equal(CredentialOutcome.NoAnswer, Reading("svc", new FakeCli(Exit(0, "{}\n")), "someone-else", acls: acl).Outcome);
+        Assert.Equal(new[] { "me", "someone-else" }, acl.Accounts);
+    }
+
+    private sealed class ByAccountAcl(Dictionary<string, AclRead> byAccount) : IItemAclReader
+    {
+        internal List<string> Accounts { get; } = new();
+        public AclRead Read(string keychainPath, string service, string account)
+        {
+            Accounts.Add(account);
+            return byAccount[account];
+        }
     }
 
     // ---- the lock gate ---------------------------------------------------------
@@ -510,14 +616,15 @@ public class MacOSKeychainCliTests
     [Fact]
     public void AnUnsettledAnswerIsNotRemembered()
     {
+        var clock = new DateTime(2026, 12, 8, 12, 0, 0, DateTimeKind.Utc);
         var cache = new ItemAccessCache();
         var cli = new FakeCli(Exit(0, "x"));
         var acl = new FakeAcl(AclRead.Failed);
 
-        Reading("svc", cli, "u", cache, "s", acls: acl);
-        Reading("svc", cli, "u", cache, "s", acls: acl);
+        Reading("svc", cli, "u", cache, "s", acls: acl, now: () => clock);
+        Reading("svc", cli, "u", cache, "s", acls: acl, now: () => clock.AddMinutes(1));
 
-        Assert.Equal(2, acl.Asked.Count);
+        Assert.Equal(2, acl.Asked.Count);   // asked again after the backoff, not remembered
     }
 
     [Fact]
@@ -545,7 +652,7 @@ public class MacOSKeychainCliTests
     public void AHungOrUnstartableProbeNeverReachesTheRead()
     {
         var hung = new FakeCli(Exit(0, "x"), SecurityCliResult.Hung);
-        Assert.Equal(CredentialOutcome.NoAnswer, Reading("svc", hung, "u").Outcome);
+        Assert.Equal(CredentialOutcome.CannotPrompt, Reading("svc", hung, "u").Outcome);
         Assert.False(hung.Read);
 
         var missing = new FakeCli(Exit(0, "x"), SecurityCliResult.NotStarted);
