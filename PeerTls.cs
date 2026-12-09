@@ -26,8 +26,10 @@ namespace Orbweaver
     // dropped: nothing on the other end needs them. Measured on macOS 27.2,
     // where SslStream speaks 1.2 only, in both directions with mutual
     // authentication: ECDHE-RSA AES-GCM, rsa_pkcs1_sha256, each side seeing the
-    // other's exact certificate. Windows (SChannel) is not measured on a desk;
-    // PeerTlsInteropTests runs the same pairs on CI's win-x64 leg.
+    // other's exact certificate. Windows (SChannel) is measured on CI's win-x64
+    // leg by PeerTlsInteropTests, not on a desk: TLS 1.3 with
+    // TLS_AES_256_GCM_SHA384 in both directions, and 1.2 when the far side is
+    // held to it.
     //
     // No SNI. 1.0.17 set TargetHost to the machine name, and an SslStream
     // server with one fixed certificate never reads it.
@@ -39,8 +41,10 @@ namespace Orbweaver
     // (as `cert is not null` did) and records the leaf's DER, which PeerLink
     // pins after the handshake exactly as it did off SslStream. BouncyCastle
     // itself checks that the peer holds that certificate's key (CertificateVerify,
-    // or the ServerKeyExchange signature in 1.2); PeerTlsInteropTests holds it
-    // to that with a certificate presented over the wrong key.
+    // or the ServerKeyExchange signature in 1.2). PeerTlsTests holds it to that
+    // with a certificate presented over the wrong key, by either end and at
+    // either version; PeerTlsInteropTests holds a 1.0.17 peer to the same in
+    // both roles.
     internal static class PeerTls
     {
         // A finished handshake: the stream to talk on, and the DER of the
@@ -116,7 +120,12 @@ namespace Orbweaver
             var registration = ct.Register(() =>
             {
                 Volatile.Write(ref closed, 1);
-                transport.Close();
+
+                // Never throws out of whoever cancelled: a CancelAfter timer or
+                // PeerLink's own Cancel, where nobody would observe it. A
+                // transport that fails to close leaves a handshake that
+                // BoundedHandshakeAsync still bounds and counts.
+                try { transport.Close(); } catch (Exception) { }
             });
 
             try

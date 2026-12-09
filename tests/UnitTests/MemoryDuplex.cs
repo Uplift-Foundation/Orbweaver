@@ -7,12 +7,15 @@ namespace Orbweaver.UnitTests;
 // the other side closed reads as end of stream (0), and closing an end fails a
 // read blocked on it at once, the way disposing a socket does. That last one is
 // how PeerTls.RunAsync cancels a handshake and how Duplex.Dispose releases a
-// reader, so a transport without it cannot test either.
+// reader, so a transport without it cannot test either. Given a capacity, a
+// write blocks while the other end has that much unread, the way a socket's
+// send blocks on a full buffer, so a blocked writer can be tested too.
 internal sealed class MemoryDuplex : Stream
 {
     private sealed class Pipe
     {
         public readonly Queue<byte> Bytes = new();
+        public int Capacity = int.MaxValue;
         public bool WriterClosed;
         public bool ReaderClosed;
     }
@@ -26,10 +29,10 @@ internal sealed class MemoryDuplex : Stream
         _out = @out;
     }
 
-    internal static (MemoryDuplex A, MemoryDuplex B) Pair()
+    internal static (MemoryDuplex A, MemoryDuplex B) Pair(int capacity = int.MaxValue)
     {
-        var ab = new Pipe();
-        var ba = new Pipe();
+        var ab = new Pipe { Capacity = capacity };
+        var ba = new Pipe { Capacity = capacity };
         return (new MemoryDuplex(ba, ab), new MemoryDuplex(ab, ba));
     }
 
@@ -48,6 +51,7 @@ internal sealed class MemoryDuplex : Stream
                 {
                     var n = Math.Min(count, _in.Bytes.Count);
                     for (var i = 0; i < n; i++) buffer[offset + i] = _in.Bytes.Dequeue();
+                    Monitor.PulseAll(_in); // room for a writer waiting on capacity
                     return n;
                 }
 
@@ -67,8 +71,20 @@ internal sealed class MemoryDuplex : Stream
             // lost. BouncyCastle sends its close_notify there on a hangup.
             if (_out.ReaderClosed) return;
 
-            for (var i = 0; i < count; i++) _out.Bytes.Enqueue(buffer[offset + i]);
-            Interlocked.Add(ref Written, count);
+            for (var i = 0; i < count; i++)
+            {
+                while (_out.Bytes.Count >= _out.Capacity)
+                {
+                    Monitor.PulseAll(_out);
+                    Monitor.Wait(_out);
+                    if (_out.WriterClosed) throw new IOException("this end was closed");
+                    if (_out.ReaderClosed) return;
+                }
+
+                _out.Bytes.Enqueue(buffer[offset + i]);
+                Interlocked.Increment(ref Written);
+            }
+
             Monitor.PulseAll(_out);
         }
     }

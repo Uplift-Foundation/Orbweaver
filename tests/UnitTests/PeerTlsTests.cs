@@ -8,7 +8,8 @@ namespace Orbweaver.UnitTests;
 // What is pinned here, and why each one: the signature-algorithm choice is the
 // one negotiation decision that is ours; both versions really work in both
 // directions; Duplex does not reproduce the deadlock BouncyCastle's own Stream
-// was measured having; Dispose releases a reader blocked inside BouncyCastle;
+// was measured having; Dispose releases a reader or a writer blocked inside
+// BouncyCastle;
 // a hangup without close_notify reads as a clean end; and the token really
 // ends a handshake, so the CB-411 safety net in PeerLink never counts one stuck.
 // Against .NET SslStream (the 1.0.17 peer) is PeerTlsInteropTests.
@@ -63,9 +64,9 @@ public class PeerTlsTests
 
     private static async Task<(PeerTls.Session Client, PeerTls.Session Server)> Handshake(
         ProtocolVersion[]? client = null, ProtocolVersion[]? server = null,
-        PeerIdentity.Own? clientOwn = null, PeerIdentity.Own? serverOwn = null)
+        PeerIdentity.Own? clientOwn = null, PeerIdentity.Own? serverOwn = null, int capacity = int.MaxValue)
     {
-        var (a, b) = MemoryDuplex.Pair();
+        var (a, b) = MemoryDuplex.Pair(capacity);
 
         var accepting = server is null
             ? PeerTls.AcceptAsync(b, serverOwn ?? B.Value, CancellationToken.None)
@@ -211,6 +212,51 @@ public class PeerTlsTests
         if (dial) Assert.True(a.Written > 0, "the dial never sent its ClientHello, so nothing was mid-handshake");
     }
 
+    // A transport that throws while it is being closed must not throw out of
+    // whoever cancelled the token: PeerLink's own Cancel, or a CancelAfter
+    // timer, where nothing would ever observe it. The handshake still ends.
+    [Fact]
+    public async Task ATransportThatThrowsOnCloseDoesNotThrowOutOfCancel()
+    {
+        var transport = new ThrowsOnClose();
+        using var cts = new CancellationTokenSource();
+
+        var dialling = PeerTls.ConnectAsync(transport, A.Value, cts.Token);
+        Assert.True(transport.Wrote.Wait(Hang), "the dial never sent its ClientHello, so nothing was mid-handshake");
+
+        Assert.Null(Record.Exception(() => cts.Cancel()));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => dialling.WaitAsync(Hang));
+    }
+
+    private sealed class ThrowsOnClose : Stream
+    {
+        private readonly ManualResetEventSlim _closed = new();
+        public readonly ManualResetEventSlim Wrote = new();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            _closed.Wait();
+            throw new IOException("closed");
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) => Wrote.Set();
+
+        protected override void Dispose(bool disposing)
+        {
+            _closed.Set();
+            if (disposing) throw new InvalidOperationException("closing failed");
+        }
+
+        public override void Flush() { }
+        public override bool CanRead => true;
+        public override bool CanWrite => true;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
     [Fact]
     public async Task AnAlreadyCancelledTokenStartsNothing()
     {
@@ -316,6 +362,24 @@ public class PeerTlsTests
         var (client, _) = await Handshake();
 
         var pending = client.Stream.ReadAsync(new byte[1]).AsTask();
+        await Task.Delay(100);
+        Assert.False(pending.IsCompleted);
+
+        client.Stream.Dispose();
+
+        Assert.Same(pending, await Task.WhenAny(pending, Task.Delay(Hang)));
+        Assert.True(pending.IsFaulted);
+    }
+
+    // ...and a writer: nobody reads the far end, so a write larger than the
+    // pipe blocks inside BouncyCastle's WriteApplicationData until Dispose
+    // closes the socket under it.
+    [Fact]
+    public async Task DisposeReleasesAWriterBlockedInside()
+    {
+        var (client, _) = await Handshake(capacity: 64 * 1024);
+
+        var pending = client.Stream.WriteAsync(new byte[1024 * 1024]).AsTask();
         await Task.Delay(100);
         Assert.False(pending.IsCompleted);
 

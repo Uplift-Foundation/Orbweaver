@@ -21,7 +21,10 @@ namespace Orbweaver.IntegrationTests;
 // negotiated version and suite are written to the test output on each.
 //
 // Each pair is also run with the old side forced to TLS 1.2, which is every
-// 1.0.17 Mac and the floor both builds share. And the refusals that make the
+// 1.0.17 Mac and the floor both builds share, and with this build's side
+// holding each identity it can have: one .NET exported on this OS, which is
+// what every machine that upgrades already holds, and one NewPkcs12 made, which
+// is what a fresh install holds. And the refusals that make the
 // link safe are held to here against a real far side: no client certificate,
 // a certificate presented over a key that is not its own, and a certificate
 // nobody paired with.
@@ -33,16 +36,26 @@ public class PeerTlsInteropTests(ITestOutputHelper output)
     // then, loaded the way its DefaultLoader loaded it.
     private static readonly Lazy<X509Certificate2> Old = new(() => DotNetCert("old"));
 
-    // This build's side: made and parsed the way the app now does.
+    // This build's side, as a fresh install makes and parses it.
     private static readonly Lazy<PeerIdentity.Own> New = new(() => PeerIdentity.OwnOf(PeerIdentity.NewPkcs12("new")));
 
-    private static X509Certificate2 DotNetCert(string cn)
+    // This build's side on a machine that upgraded: the identity 1.0.17 wrote
+    // on this OS, parsed the way the app now does.
+    private static readonly Lazy<PeerIdentity.Own> Upgraded = new(() => PeerIdentity.OwnOf(Pkcs12As1017("upgraded")));
+
+    private static PeerIdentity.Own Ours(bool upgraded) => upgraded ? Upgraded.Value : New.Value;
+
+    // PeerIdentity.Create as 1.0.17 had it, line for line.
+    private static byte[] Pkcs12As1017(string cn)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest($"CN={cn}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
-        return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
+        return certificate.Export(X509ContentType.Pkcs12);
     }
+
+    private static X509Certificate2 DotNetCert(string cn) =>
+        X509CertificateLoader.LoadPkcs12(Pkcs12As1017(cn), null, X509KeyStorageFlags.Exportable);
 
     private static SslProtocols Versions(bool only12) =>
         only12 ? SslProtocols.Tls12 : SslProtocols.Tls12 | SslProtocols.Tls13;
@@ -96,65 +109,87 @@ public class PeerTlsInteropTests(ITestOutputHelper output)
     // --- both directions ------------------------------------------------------------
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ANewDiallerConnectsToAnOldListener(bool only12)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ANewDiallerConnectsToAnOldListener(bool only12, bool upgraded)
     {
+        var ours = Ours(upgraded);
         var (dialler, accepted) = await Sockets();
         using var _d = dialler;
         using var _a = accepted;
         await using var old = new SslStream(accepted.GetStream());
 
         var serving = old.AuthenticateAsServerAsync(OldServer(only12));
-        var session = await PeerTls.ConnectAsync(dialler.GetStream(), New.Value, CancellationToken.None).WaitAsync(Hang);
+        var session = await PeerTls.ConnectAsync(dialler.GetStream(), ours, CancellationToken.None).WaitAsync(Hang);
         await serving.WaitAsync(Hang);
-        Negotiated($"old listener, only12={only12}", old);
+        Negotiated($"old listener, only12={only12}, upgraded={upgraded}", old);
 
         Assert.Equal(Old.Value.RawData, session.RemoteCertificateDer);
-        Assert.Equal(New.Value.CertificateDer, old.RemoteCertificate!.GetRawCertData());
+        Assert.Equal(ours.CertificateDer, old.RemoteCertificate!.GetRawCertData());
         if (only12) Assert.Equal(SslProtocols.Tls12, old.SslProtocol);
         await FrameEachWay(session.Stream, old);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AnOldDiallerConnectsToANewListener(bool only12)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task AnOldDiallerConnectsToANewListener(bool only12, bool upgraded)
     {
+        var ours = Ours(upgraded);
         var (dialler, accepted) = await Sockets();
         using var _d = dialler;
         using var _a = accepted;
         await using var old = new SslStream(dialler.GetStream());
 
-        var accepting = PeerTls.AcceptAsync(accepted.GetStream(), New.Value, CancellationToken.None);
+        var accepting = PeerTls.AcceptAsync(accepted.GetStream(), ours, CancellationToken.None);
         await old.AuthenticateAsClientAsync(OldClient(only12)).WaitAsync(Hang);
         var session = await accepting.WaitAsync(Hang);
-        Negotiated($"old dialler, only12={only12}", old);
+        Negotiated($"old dialler, only12={only12}, upgraded={upgraded}", old);
 
         Assert.Equal(Old.Value.RawData, session.RemoteCertificateDer);
-        Assert.Equal(New.Value.CertificateDer, old.RemoteCertificate!.GetRawCertData());
+        Assert.Equal(ours.CertificateDer, old.RemoteCertificate!.GetRawCertData());
         if (only12) Assert.Equal(SslProtocols.Tls12, old.SslProtocol);
         await FrameEachWay(session.Stream, old);
     }
 
     // An old peer closing its socket (SslStream.Dispose sends no close_notify)
-    // is a clean hangup on a real socket too: BouncyCastle answers the EOF with
-    // its own close_notify, which the OS accepts after a FIN, and the read is 0.
-    [Fact]
-    public async Task AnOldPeerHangingUpReadsAsTheEnd()
+    // is a clean hangup on a real socket too, in either role: BouncyCastle
+    // answers the EOF with its own close_notify, which the OS accepts after a
+    // FIN, and the read is 0 rather than an IOException. CI runs this on both
+    // rids, since Windows resets a socket differently from macOS.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOldPeerHangingUpReadsAsTheEnd(bool newDials)
     {
         var (dialler, accepted) = await Sockets();
-        using var _d = dialler;
-        var old = new SslStream(accepted.GetStream());
+        var (ourSocket, oldSocket) = newDials ? (dialler, accepted) : (accepted, dialler);
+        using var _o = ourSocket;
+        var old = new SslStream(oldSocket.GetStream());
 
-        var serving = old.AuthenticateAsServerAsync(OldServer(only12: false));
-        var session = await PeerTls.ConnectAsync(dialler.GetStream(), New.Value, CancellationToken.None).WaitAsync(Hang);
-        await serving.WaitAsync(Hang);
+        PeerTls.Session session;
+        if (newDials)
+        {
+            var serving = old.AuthenticateAsServerAsync(OldServer(only12: false));
+            session = await PeerTls.ConnectAsync(ourSocket.GetStream(), New.Value, CancellationToken.None).WaitAsync(Hang);
+            await serving.WaitAsync(Hang);
+        }
+        else
+        {
+            var accepting = PeerTls.AcceptAsync(ourSocket.GetStream(), New.Value, CancellationToken.None);
+            await old.AuthenticateAsClientAsync(OldClient(only12: false)).WaitAsync(Hang);
+            session = await accepting.WaitAsync(Hang);
+        }
 
         await old.DisposeAsync();
-        accepted.Dispose();
+        oldSocket.Dispose();
 
         Assert.Null(await PeerProtocol.ReadAsync(session.Stream).WaitAsync(Hang));
+        Assert.Equal(0, session.Stream.Read(new byte[1], 0, 1));
     }
 
     // --- refusals -------------------------------------------------------------------

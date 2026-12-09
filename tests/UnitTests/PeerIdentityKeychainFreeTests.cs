@@ -18,7 +18,7 @@ namespace Orbweaver.UnitTests;
 // whatever this machine's .NET does today. And a new identity must be the
 // certificate .NET used to make: RSA-2048, self-signed, ten years, no
 // extensions, with the machine's name intact however odd it is.
-public class PeerIdentityKeychainFreeTests
+public class PeerIdentityKeychainFreeTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     // --- the signature ---------------------------------------------------------------
 
@@ -123,6 +123,28 @@ public class PeerIdentityKeychainFreeTests
         verifier.Init(false, publicKey);
         verifier.BlockUpdate([5, 6, 7], 0, 3);
         Assert.True(verifier.VerifySignature(signed.Sig));
+    }
+
+    // First run makes an RSA-2048 key in managed code, under PeerIdentity's
+    // Gate, where Peers() and PeerFor() wait for it. How long that takes on
+    // each rid is written to the output (CI's trx carries it). The bound is a
+    // hang guard, far above anything a person would notice once in a
+    // machine's life, not a target.
+    [Fact]
+    public void HowLongANewIdentityTakesToMake()
+    {
+        var times = new List<double>();
+        for (var i = 0; i < 5; i++)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            Assert.NotEmpty(PeerIdentity.NewPkcs12("timed"));
+            times.Add(watch.Elapsed.TotalMilliseconds);
+        }
+
+        times.Sort();
+        output.WriteLine($"NewPkcs12 on {System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier}: " +
+                         $"median {times[2]:0} ms, max {times[4]:0} ms (runs {string.Join(", ", times.Select(t => t.ToString("0")))})");
+        Assert.True(times[2] < 10_000, $"median {times[2]:0} ms");
     }
 
     [Fact]

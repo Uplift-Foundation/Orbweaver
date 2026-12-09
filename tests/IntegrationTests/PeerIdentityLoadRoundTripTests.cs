@@ -67,6 +67,38 @@ public class PeerIdentityLoadRoundTripTests
         Assert.Equal(0, calls);
     }
 
+    // The upgrade path, on both rids, stated on its own so a failure names it:
+    // every machine that upgrades holds a PKCS#12 that .NET exported on its own
+    // OS (CNG on Windows, Security.framework on macOS), and until CB-547 the app
+    // only ever read the certificate out of it. Now the key bag is read too,
+    // by BouncyCastle, and must sign what .NET verifies against that
+    // certificate. The recipe is 1.0.17's PeerIdentity.Create, line for line.
+    [Fact]
+    public void AKeyFromAPkcs12DotNetExportedOnThisOsSignsWhatDotNetVerifies()
+    {
+        using var rsa = System.Security.Cryptography.RSA.Create(2048);
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=upgraded", rsa, System.Security.Cryptography.HashAlgorithmName.SHA256,
+            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        using var certificate = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
+
+        var own = PeerIdentity.OwnOf(certificate.Export(X509ContentType.Pkcs12));
+
+        Assert.True(own.Key.IsPrivate);
+        Assert.Equal(certificate.RawData, own.CertificateDer);
+
+        var message = "upgrade"u8.ToArray();
+        var signature = PeerIdentity.Sign(own, message).Sig;
+        using var publicKey = certificate.GetRSAPublicKey()!;
+        Assert.True(publicKey.VerifyData(message, signature,
+            System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1));
+
+        // The control: the same signature over another message is refused.
+        Assert.False(publicKey.VerifyData("upgradf"u8.ToArray(), signature,
+            System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1));
+    }
+
     // The downgrade path, on both rids: an identity this build writes
     // (BouncyCastle's PKCS#12) loads in .NET the way 1.0.17's DefaultLoader
     // loaded it, as the same certificate with the same pin, and .NET signs with
