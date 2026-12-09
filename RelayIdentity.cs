@@ -6,7 +6,7 @@ namespace Orbweaver
     // This desktop's identity at the phone relay, and its memory of the phones
     // paired with it (CB-314 plan §4). Kept in relay-identity.json beside
     // peer-identity.json and settings.json, with the private keys and the
-    // token held by an IRelaySecretStore — the file itself on macOS, DPAPI on
+    // token held by an IRelaySecretStore — the Keychain on macOS, DPAPI on
     // Windows — and only a reference to each in the file.
     //
     // What it remembers about each phone is exactly what the session needs and
@@ -16,10 +16,9 @@ namespace Orbweaver
     // frame goes out under a new one, which is why it lives here rather than
     // in memory.
     //
-    // Every method takes the one lock; nothing here does network IO. The one-time
-    // move of old Keychain items (CB-547) is bounded by a timeout and never
-    // prompts, but callers still keep this off the UI thread — RelayClient loads
-    // it on its own task.
+    // Every method takes the one lock; nothing here does network IO. Keychain
+    // calls can in principle wait on a consent prompt, so callers keep this off
+    // the UI thread — RelayClient loads it on its own task.
     internal sealed class RelayIdentity
     {
         internal const string FileName = SecretFiles.RelayIdentity;
@@ -421,49 +420,7 @@ namespace Orbweaver
                 _unavailable = ex.Message;
                 MirrorLog.Say("relay-identity", ex.Message + "; leaving keys and pairings untouched");
             }
-
-            MoveOffTheKeychain();
         }
-
-        // CB-547: secrets an earlier build left in the login Keychain are
-        // rewritten as references the store now writes (the owner-only file), and
-        // only after the file holds them are the items deleted. Anything the
-        // store would still answer with a `keychain:` reference is left alone, so
-        // this does nothing on Windows, where the store never reads one.
-        private void MoveOffTheKeychain()
-        {
-            if (_identity is null || _agreement is null) return;
-
-            var moved = new List<string>();
-            if (Rehome("identity", _stored.IdPrivate, _identity.Private) is { } id)
-            {
-                moved.Add(_stored.IdPrivate!);
-                _stored.IdPrivate = id;
-            }
-            if (Rehome("agreement", _stored.KaPrivate, _agreement.Private) is { } ka)
-            {
-                moved.Add(_stored.KaPrivate!);
-                _stored.KaPrivate = ka;
-            }
-            if (_token is not null
-                && Rehome("token", _stored.Token, System.Text.Encoding.UTF8.GetBytes(_token)) is { } tk)
-            {
-                moved.Add(_stored.Token!);
-                _stored.Token = tk;
-            }
-
-            if (moved.Count == 0 || !Save()) return;
-            MirrorLog.Say("relay-identity", $"moved {moved.Count} relay secret(s) out of the Keychain into {FileName}, owner-only");
-            foreach (var old in moved) ForgetSecret(old);
-        }
-
-        private string? Rehome(string name, string? reference, byte[] secret) =>
-            reference is not null
-            && reference.StartsWith(RelaySecrets.KeychainPrefix, StringComparison.Ordinal)
-            && _store.Protect(name, secret) is { } replacement
-            && !replacement.StartsWith(RelaySecrets.KeychainPrefix, StringComparison.Ordinal)
-                ? replacement
-                : null;
 
         private RelayCrypto.KeyPair? OpenPair(string? privateRef, string? publicHex)
         {

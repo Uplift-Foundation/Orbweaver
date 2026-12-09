@@ -57,13 +57,28 @@ namespace Orbweaver
     //   second look like one. The CLI refreshes at most once an hour, and a missed
     //   change only delays picking up a token that the expiry check re-reads anyway.
     //
-    // **Not measured:** the secret read against the real item. Reading it from a
-    // session that cannot answer a dialog is exactly the experiment that hangs, so
-    // the claim that `/usr/bin/security` is on the item's access list is the CLI's
-    // behaviour as the ticket reports it, not something checked here. If it is
-    // wrong the child blocks, is killed at Timeout and the read answers NoAnswer,
-    // which is the same outcome the in-process call produced after the supervisor
-    // gave up on it, minus the leaked thread and the stalled securityd queue.
+    // **The item's access list, read from securityd's kcacl log on the Mac mini
+    // during CB-547** (item `Claude Code-credentials-1345574f`). The decrypt entry
+    // is `ThresholdAclSubject(1 of 2)[CodeSignatureAclSubject path:/usr/bin/security
+    // requirement:identifier "com.apple.security" and anchor apple]
+    // [KeychainPromptAclSubject]`: a read by `/usr/bin/security` satisfies the first
+    // subject and raises no prompt; every other caller, Orbweaver included, falls
+    // to the prompt subject and gets the dialog.
+    //
+    // **That is also why a restart made it worse, not just a token refresh.** Each
+    // new Orbweaver process starts with an empty in-memory cache, and the disk
+    // cache is stale once the CLI has rewritten the item, so every launch went
+    // straight to the data read and raised one dialog. Eight restarts that
+    // afternoon (four installs plus relaunches) raised eight, none was answered,
+    // and the read never finished, so the cache never refilled.
+    //
+    // **Not measured here:** what `security -w` does when the *login* keychain is
+    // locked in a GUI session. From a Background-session shell a locked keychain
+    // answers 36 at once with no dialog (throwaway keychain, `show-keychain-info`
+    // and `find -w` both), but that context cannot show one, so it says nothing
+    // about a logged-in desktop. If a child there parks on an unlock dialog it is
+    // killed at Timeout and the read reports NoAnswer; whether the kill also
+    // dismisses the dialog is unmeasured.
     //
     // **Custody.** The value crosses one pipe into one string and is handed
     // straight to ClaudeCliCredentials.ParseCredentials. Nothing here logs or
