@@ -14,22 +14,39 @@ public class MacOSKeychainCliTests
     // every read now makes both calls. By default the probe says the item is
     // prompt-free for `service`/`account`.
     private sealed class FakeCli(SecurityCliResult result, SecurityCliResult? dump = null,
-        string service = "svc", string account = "u") : ISecurityCli
+        string service = "svc", string account = "u", SecurityCliResult? attributes = null) : ISecurityCli
     {
         internal List<IReadOnlyList<string>> Calls { get; } = new();
         internal TimeSpan? Timeout { get; private set; }
-        internal IReadOnlyList<string> Find => Calls.Single(c => c[0] == "find-generic-password");
+        internal IReadOnlyList<string> Find => Calls.Single(c => c[0] == "find-generic-password" && c.Contains("-w"));
         internal bool Read => Calls.Any(c => c[0] == "find-generic-password" && c.Contains("-w"));
 
         public SecurityCliResult Run(IReadOnlyList<string> arguments, TimeSpan timeout)
         {
             Calls.Add(arguments);
             Timeout = timeout;
-            return arguments[0] == "dump-keychain"
-                ? dump ?? new SecurityCliResult(true, false, 0, Dump(service, account, TrustsSecurity))
+            if (arguments[0] == "dump-keychain")
+            {
+                return dump ?? new SecurityCliResult(true, false, 0, Dump(service, account, TrustsSecurity));
+            }
+
+            // The attributes query that names the keychain: a result that already
+            // looks like attributes (the stamp tests) is used as is, otherwise a
+            // plain located-in-login answer.
+            if (arguments[0] == "find-generic-password" && !arguments.Contains("-w") && attributes is not null)
+            {
+                return attributes;
+            }
+
+            return arguments[0] == "find-generic-password" && !arguments.Contains("-w")
+                ? (result.Output.Contains("\"mdat\"") || result.ExitCode != 0 || !result.Started || result.TimedOut
+                    ? result : new SecurityCliResult(true, false, 0, LoginKeychainLine))
                 : result;
         }
     }
+
+    private const string LoginKeychain = "/Users/x/Library/Keychains/login.keychain-db";
+    private const string LoginKeychainLine = "keychain: \"" + LoginKeychain + "\"\nclass: \"genp\"\n";
 
     private const string TrustsSecurity = """
             entry 0:
@@ -84,7 +101,7 @@ public class MacOSKeychainCliTests
 
         MacOSKeychain.ModificationStamp("svc", cli, "someone");
 
-        Assert.Equal(new[] { "find-generic-password", "-a", "someone", "-s", "svc" }, cli.Find);
+        Assert.Equal(new[] { "find-generic-password", "-a", "someone", "-s", "svc" }, cli.Calls.Single());
         Assert.Equal(MacOSKeychain.Timeout, cli.Timeout);
     }
 
@@ -212,8 +229,9 @@ public class MacOSKeychainCliTests
         var (outcome, _, cli) = ReadWithEntries(TrustsSecurity);
 
         Assert.Equal(CredentialOutcome.Found, outcome);
-        Assert.Equal(new[] { "dump-keychain", "-a" }, cli.Calls[0]);
-        Assert.Equal("find-generic-password", cli.Calls[1][0]);
+        Assert.Equal(new[] { "find-generic-password", "-a", "u", "-s", "svc" }, cli.Calls[0]);
+        Assert.Equal(new[] { "dump-keychain", "-a", LoginKeychain }, cli.Calls[1]);
+        Assert.Equal("-w", cli.Calls[2][^1]);
     }
 
     [Fact]
@@ -222,8 +240,9 @@ public class MacOSKeychainCliTests
         var cli = new FakeCli(Exit(0, "{}\n"));
         MacOSKeychain.ReadGenericPassword("svc", cli, "u");
 
-        Assert.DoesNotContain("-d", cli.Calls[0]);
-        Assert.Equal(new[] { "dump-keychain", "-a" }, cli.Calls[0]);
+        var dump = cli.Calls.Single(c => c[0] == "dump-keychain");
+        Assert.DoesNotContain("-d", dump);
+        Assert.Equal(new[] { "dump-keychain", "-a", LoginKeychain }, dump);   // named, never the whole search list
     }
 
     private const string NoApps = """
@@ -330,6 +349,90 @@ public class MacOSKeychainCliTests
         var failed = new SecurityCliResult(true, false, 36, "");
         Assert.Equal(CredentialOutcome.CannotPrompt,
             MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(0, "x"), failed), "u").Outcome);
+    }
+
+    [Fact]
+    public void WithoutAnItemOrAKeychainNameTheDumpIsNotRun()
+    {
+        // The attributes query says the item is not there: that is the answer, and no
+        // keychain is dumped.
+        var gone = new FakeCli(Exit(44, ""));
+        Assert.Equal(CredentialOutcome.NotLoggedIn, MacOSKeychain.ReadGenericPassword("svc", gone, "u").Outcome);
+        Assert.DoesNotContain(gone.Calls, c => c[0] == "dump-keychain");
+
+        // It answers but names no keychain: nothing is dumped and nothing is read.
+        var unnamed = new FakeCli(Exit(0, "x"), attributes: new SecurityCliResult(true, false, 0, "class: \"genp\"\n"));
+        Assert.Equal(CredentialOutcome.CannotPrompt, MacOSKeychain.ReadGenericPassword("svc", unnamed, "u").Outcome);
+        Assert.DoesNotContain(unnamed.Calls, c => c[0] == "dump-keychain");
+        Assert.False(unnamed.Read);
+
+        Assert.Equal(CredentialOutcome.NoAnswer,
+            MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.Hung), "u").Outcome);
+        Assert.Equal(CredentialOutcome.Unreadable,
+            MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(0, "x"), attributes: SecurityCliResult.NotStarted), "u").Outcome);
+    }
+
+    // ---- the verdict is asked again only when the stamp moves -----------------
+
+    [Fact]
+    public void TheProbeRunsOnceForAStampAndAgainOnlyWhenItMoves()
+    {
+        var cache = new ItemAccessCache();
+        var cli = new FakeCli(Exit(0, "{\"a\":1}\n"));
+
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(CredentialOutcome.Found, MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, "stamp-1").Outcome);
+        Assert.Equal(1, cli.Calls.Count(c => c[0] == "dump-keychain"));
+        Assert.Equal(3, cli.Calls.Count(c => c.Contains("-w")));
+
+        MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, "stamp-2");
+        Assert.Equal(2, cli.Calls.Count(c => c[0] == "dump-keychain"));
+    }
+
+    [Fact]
+    public void ARefusalIsRememberedForTheStampAndStaysQuiet()
+    {
+        var cache = new ItemAccessCache();
+        var cli = new FakeCli(Exit(0, "x"), new SecurityCliResult(true, false, 0, Dump("svc", "u", NoApps)));
+
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(CredentialOutcome.NoAnswer, MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, "s").Outcome);
+
+        Assert.Equal(1, cli.Calls.Count(c => c[0] == "dump-keychain"));
+        Assert.False(cli.Read);
+    }
+
+    [Fact]
+    public void AnUnsettledAnswerIsNotRemembered()
+    {
+        var cache = new ItemAccessCache();
+        var noList = "keychain: \"/x\"\nattributes:\n    \"acct\"<blob>=\"u\"\n    \"svce\"<blob>=\"svc\"\n";
+        var cli = new FakeCli(Exit(0, "x"), new SecurityCliResult(true, false, 1, noList));
+
+        MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, "s");
+        MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, "s");
+
+        Assert.Equal(2, cli.Calls.Count(c => c[0] == "dump-keychain"));
+    }
+
+    [Fact]
+    public void WithNoStampThereIsNothingToKeyTheVerdictOn()
+    {
+        var cache = new ItemAccessCache();
+        var cli = new FakeCli(Exit(0, "{}\n"));
+
+        MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, null);
+        MacOSKeychain.ReadGenericPassword("svc", cli, "u", cache, null);
+
+        Assert.Equal(2, cli.Calls.Count(c => c[0] == "dump-keychain"));
+    }
+
+    [Fact]
+    public void TheKeychainIsNamedFromTheAttributesLine()
+    {
+        Assert.Equal("/Users/x/Library/Keychains/login.keychain-db",
+            MacOSKeychain.KeychainFrom("keychain: \"/Users/x/Library/Keychains/login.keychain-db\"\nclass: \"genp\""));
+        Assert.Null(MacOSKeychain.KeychainFrom("class: \"genp\""));
     }
 
     [Fact]
@@ -519,7 +622,9 @@ public class MacOSKeychainRealToolTests : IDisposable
         {
             Verbs.Add(arguments[0]);
             if (arguments.Contains("-w")) ReadSecret = true;
-            return new SecurityCliProcess().Run(arguments.Append(keychain).ToArray(), timeout);
+            // The production dump already names the keychain it was told to.
+            return new SecurityCliProcess().Run(
+                arguments[0] == "dump-keychain" ? arguments : arguments.Append(keychain).ToArray(), timeout);
         }
     }
 
@@ -597,7 +702,7 @@ public class MacOSKeychainRealToolTests : IDisposable
         var ordinary = new InKeychain(KeychainPath);
         var found = MacOSKeychain.ReadGenericPassword("svc-ordinary", ordinary, Account);
         Assert.Equal(CredentialOutcome.Found, found.Outcome);
-        Assert.Equal(new[] { "dump-keychain", "find-generic-password" }, ordinary.Verbs);
+        Assert.Equal(new[] { "find-generic-password", "dump-keychain", "find-generic-password" }, ordinary.Verbs);
 
         foreach (var service in new[] { "svc-empty-acl", "svc-other-app" })
         {
@@ -609,7 +714,7 @@ public class MacOSKeychainRealToolTests : IDisposable
             Assert.Equal(CredentialOutcome.NoAnswer, read.Outcome);
             Assert.Null(read.Json);
             Assert.False(cli.ReadSecret, $"{service}: the -w child must not run");
-            Assert.Equal(new[] { "dump-keychain" }, cli.Verbs);
+            Assert.Equal(new[] { "find-generic-password", "dump-keychain" }, cli.Verbs);
             Assert.True(started.Elapsed < TimeSpan.FromSeconds(4), "the probe answers at once, it did not wait on a dialog");
         }
     }

@@ -79,8 +79,9 @@ namespace Orbweaver
     // "displaying keychain prompt for /usr/bin/security") and the kill at the timeout
     // did **not** dismiss it. So the child is prompt-free only when the item's
     // decrypt entry trusts `/usr/bin/security`, and ReadGenericPassword **checks that
-    // first** (ProbeAccess): `security dump-keychain -a` prints each item's access
-    // list and no secret, in a child of its own. The `-w` child runs only when a
+    // first** (ProbeAccess): `security dump-keychain -a <that item's keychain>` prints
+    // each item's access list and no secret, in a child of its own, and the verdict is
+    // kept per modification stamp so it is asked again only when the stamp moves. The `-w` child runs only when a
     // decrypt entry that does not require the password lists `/usr/bin/security (OK)`
     // or allows any application. Otherwise the read answers NoAnswer quietly (one
     // mirror-log line, no UI) and the latch retries when the stamp moves; an access
@@ -212,7 +213,8 @@ namespace Orbweaver
         // apart. `account` defaults to the signed-in user, which is what the CLI
         // writes the item under (read off a real machine).
         internal static (CredentialOutcome Outcome, string? Json, string? Detail)
-            ReadGenericPassword(string service, ISecurityCli? cli = null, string? account = null)
+            ReadGenericPassword(string service, ISecurityCli? cli = null, string? account = null,
+                ItemAccessCache? verdicts = null, string? stamp = null)
         {
             cli ??= new SecurityCliProcess();
             account ??= Environment.UserName;
@@ -221,8 +223,25 @@ namespace Orbweaver
             // decrypt entry trusts /usr/bin/security; measured on the mini, an item
             // without that raised a consent dialog for the child and the kill did
             // not dismiss it. So the access list is read first, metadata only, and
-            // the `-w` child runs only when it says it will not prompt.
-            if (ProbeAccess(service, account, cli) is { } refusal) return refusal;
+            // the `-w` child runs only when it says it will not prompt. The verdict
+            // is remembered against the item's modification stamp, so the probe runs
+            // again only when the stamp moves (or there is no verdict yet), not on
+            // every read.
+            (CredentialOutcome, string?, string?)? refusal;
+            if (verdicts is not null && verdicts.TryGet(stamp, out var known))
+            {
+                refusal = known == ItemAccess.PromptFree ? null : WouldPromptRefusal;
+            }
+            else
+            {
+                refusal = ProbeAccess(service, account, cli, out var access);
+                if (verdicts is not null && access is ItemAccess.PromptFree or ItemAccess.WouldPrompt)
+                {
+                    verdicts.Remember(stamp, access);
+                }
+            }
+
+            if (refusal is { } declined) return declined;
 
             var result = cli.Run(Arguments(service, account, includeSecret: true), Timeout);
 
@@ -265,22 +284,56 @@ namespace Orbweaver
 
         internal static readonly string[] DumpArguments = { "dump-keychain", "-a" };
 
-        // `security dump-keychain -a` prints every item's attributes and **access
-        // list** and no secret (that is `-d`). It runs in a child, so it cannot wedge
-        // this process either, and it is the metadata-only route: measured on
-        // throwaway keychains, it listed an ordinary item, a `-T ""` item and a `-T
-        // /usr/bin/true` item without any prompt, in 30 ms. It exits 1 when some
-        // item's list cannot be read ("User interaction is not allowed", seen on a
-        // locked login keychain from a Background session), so the exit code is not
+        // `security dump-keychain -a <keychain>` prints every item's attributes and
+        // **access list** and no secret (that is `-d`). It runs in a child, so it
+        // cannot wedge this process either, and it is the metadata-only route:
+        // measured on throwaway keychains, it listed an ordinary item, a `-T ""` item
+        // and a `-T /usr/bin/true` item without any prompt, in 30 ms. It exits 1 when
+        // some item's list cannot be read ("User interaction is not allowed", seen on
+        // a locked login keychain from a Background session), so the exit code is not
         // used when the output names the item.
+        //
+        // **What the output describes is every item in that keychain, so it is held
+        // to a short leash.** It is parsed in memory, only the target item's block is
+        // looked at, and none of it is written to disk, the mirror log, an exception
+        // or a detail string: a refusal's log line names the service and the reason.
+        // **The keychain is named explicitly**, taken from the `keychain:` line the
+        // attributes query prints for the item, so the probe never walks the whole
+        // search list. The tool cannot dump one item, so that keychain's other items
+        // are still printed to us; that is the residual exposure.
         //
         // Null means go ahead and read. Anything else is the answer to give instead,
         // quietly: no dialog, one mirror-log line, and the caller's NoAnswer latch
         // retries when the stamp moves.
         private static (CredentialOutcome, string?, string?)? ProbeAccess(string service,
-            string account, ISecurityCli cli)
+            string account, ISecurityCli cli, out ItemAccess access)
         {
-            var dump = cli.Run(DumpArguments, Timeout);
+            access = ItemAccess.Unknown;
+
+            var located = cli.Run(Arguments(service, account, includeSecret: false), Timeout);
+            if (!located.Started)
+            {
+                return (CredentialOutcome.Unreadable, null, "the security tool could not be started");
+            }
+
+            if (located.TimedOut)
+            {
+                MirrorLog.Say("claude-credentials", $"{service}: the access-list probe did not answer; not reading");
+                return (CredentialOutcome.NoAnswer, null, "the security tool did not answer");
+            }
+
+            if (located.ExitCode != ExitSuccess)
+            {
+                return (OutcomeForExit(located.ExitCode), null, DetailForExit(located.ExitCode));
+            }
+
+            if (KeychainFrom(located.Output) is not { } keychain)
+            {
+                MirrorLog.Say("claude-credentials", $"{service}: the item's keychain could not be named; not reading");
+                return (CredentialOutcome.CannotPrompt, null, UnknownAccessDetail);
+            }
+
+            var dump = cli.Run(DumpArguments.Append(keychain).ToArray(), Timeout);
             if (!dump.Started)
             {
                 return (CredentialOutcome.Unreadable, null, "the security tool could not be started");
@@ -288,30 +341,41 @@ namespace Orbweaver
 
             if (dump.TimedOut)
             {
-                MirrorLog.Say("claude-credentials", "the access-list probe did not answer; not reading");
+                MirrorLog.Say("claude-credentials", $"{service}: the access-list probe did not answer; not reading");
                 return (CredentialOutcome.NoAnswer, null, "the security tool did not answer");
             }
 
-            switch (AccessFrom(dump.Output, service, account))
+            access = AccessFrom(dump.Output, service, account);
+            switch (access)
             {
                 case ItemAccess.PromptFree:
                     return null;
                 case ItemAccess.WouldPrompt:
                     MirrorLog.Say("claude-credentials",
-                        "the item does not let /usr/bin/security read it without asking; not reading");
-                    return (CredentialOutcome.NoAnswer, null,
-                        "the Keychain item would ask for permission, so it was not read");
+                        $"{service}: the item does not let /usr/bin/security read it without asking; not reading");
+                    return WouldPromptRefusal;
                 case ItemAccess.Unknown:
-                    MirrorLog.Say("claude-credentials", "the item's access list could not be read; not reading");
-                    return (CredentialOutcome.CannotPrompt, null,
-                        "the Keychain item's access list could not be read in this context");
+                    MirrorLog.Say("claude-credentials", $"{service}: the item's access list could not be read; not reading");
+                    return (CredentialOutcome.CannotPrompt, null, UnknownAccessDetail);
                 default:
-                    // Nothing in the dump: the dump failing is why, or the item is gone.
-                    return dump.ExitCode == ExitSuccess
-                        ? (CredentialOutcome.NotLoggedIn, null, DetailForExit(ExitItemNotFound))
-                        : (OutcomeForExit(dump.ExitCode), null, DetailForExit(dump.ExitCode));
+                    // Not in the dump after the attributes query found it: the dump
+                    // failing is why.
+                    return (OutcomeForExit(dump.ExitCode == ExitSuccess ? ExitItemNotFound : dump.ExitCode),
+                        null, DetailForExit(dump.ExitCode == ExitSuccess ? ExitItemNotFound : dump.ExitCode));
             }
         }
+
+        private const string UnknownAccessDetail =
+            "the Keychain item's access list could not be read in this context";
+
+        private static readonly (CredentialOutcome, string?, string?) WouldPromptRefusal =
+            (CredentialOutcome.NoAnswer, null, "the Keychain item would ask for permission, so it was not read");
+
+        private static readonly Regex KeychainLine = new("^keychain: \"(?<path>[^\"]+)\"", RegexOptions.Multiline | RegexOptions.Compiled);
+
+        // The keychain file the attributes query found the item in.
+        internal static string? KeychainFrom(string attributes) =>
+            KeychainLine.Match(attributes) is { Success: true } m ? m.Groups["path"].Value : null;
 
         private static readonly Regex Service = new("\"svce\"<blob>=\"(?<v>[^\"]*)\"", RegexOptions.Compiled);
         private static readonly Regex Account = new("\"acct\"<blob>=\"(?<v>[^\"]*)\"", RegexOptions.Compiled);
@@ -449,6 +513,36 @@ namespace Orbweaver
 
             var value = match.Groups["value"].Value.Replace("\\000", "", StringComparison.Ordinal);
             return value.Length == 0 ? null : value;
+        }
+    }
+
+    // The access verdict for one item, good for one modification stamp (CB-547).
+    // The probe is the dearer half of a read, so it is asked again only when the
+    // stamp has moved. Only a settled answer is kept: an unreadable access list or
+    // a failed probe is retried.
+    internal sealed class ItemAccessCache
+    {
+        private readonly object _gate = new();
+        private string? _stamp;
+        private MacOSKeychain.ItemAccess _access;
+
+        internal bool TryGet(string? stamp, out MacOSKeychain.ItemAccess access)
+        {
+            lock (_gate)
+            {
+                access = _access;
+                return stamp is not null && _stamp is not null
+                    && string.Equals(stamp, _stamp, StringComparison.Ordinal);
+            }
+        }
+
+        internal void Remember(string? stamp, MacOSKeychain.ItemAccess access)
+        {
+            lock (_gate)
+            {
+                _stamp = stamp;
+                _access = access;
+            }
         }
     }
 }

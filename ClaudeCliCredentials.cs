@@ -945,6 +945,9 @@ namespace Orbweaver
         private CredentialRead? _cached;
         private string? _cachedStamp;
 
+        // Whether `security` can read the item without asking, per stamp (CB-547).
+        private readonly ItemAccessCache _access = new();
+
         internal KeychainCredentialSource(string? service = null) =>
             _service = service ?? ClaudeCliCredentials.KeychainService;
 
@@ -1024,7 +1027,8 @@ namespace Orbweaver
 
             // Tier 3: the real keychain read, through a `security` child (CB-547).
             // It cannot raise a dialog, so the caller's intent no longer matters here.
-            var (outcome, json, detail) = MacOSKeychain.ReadGenericPassword(_service);
+            var (outcome, json, detail) = MacOSKeychain.ReadGenericPassword(
+                _service, verdicts: _access, stamp: stamp);
             if (outcome != CredentialOutcome.Found)
             {
                 return new CredentialRead(outcome, null, null,
