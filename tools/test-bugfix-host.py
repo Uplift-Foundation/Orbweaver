@@ -4235,9 +4235,11 @@ class PoolUsagePublishTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertRegex(p.stdout, r"c1 80%; c2 80%")
         calls = [json.loads(l) for l in open(log)]
+        # --strict-mcp-config with no --mcp-config: a usage probe starts no MCP
+        # server, so eight probes every five minutes spawn no `npx -y …@latest`.
         self.assertEqual(calls[0][0], ["-p", "--verbose", "--no-session-persistence", "--settings",
-                                       '{"disableAllHooks":true}', "--input-format", "stream-json",
-                                       "--output-format", "stream-json"])
+                                       '{"disableAllHooks":true}', "--strict-mcp-config",
+                                       "--input-format", "stream-json", "--output-format", "stream-json"])
         self.assertEqual(calls[0][1], os.path.expanduser("~/.claude-loginid"))
         self.assertIsNone(calls[1][1], "the default login must not inherit CLAUDE_CONFIG_DIR")
         self.assertIn('"subtype":"get_usage"', calls[0][2])

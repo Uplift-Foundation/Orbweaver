@@ -8,7 +8,9 @@ its sign-in (`claude setup-token`) grants user:inference only, and the usage
 API answers 403 to that. Each account's own Claude Code login on this host
 holds a full-scope token, so this asks every account the way Orbweaver's
 account orbs do (UsagePoller.cs: one `claude -p` per config dir, a `get_usage`
-control request on stdin, no model call) and writes the answers to a file in
+control request on stdin, no model call, and `--strict-mcp-config` so no MCP server
+starts: eight probes every five minutes must not each spawn the account's
+`npx -y …@latest` servers) and writes the answers to a file in
 Paperclip's folder, where the router plugin
 (paperclip/bugfix-org/host/pool-router) reads it. It runs outside the Paperclip
 sandbox under launchd, beside the warden, and is deliberately separate from it:
@@ -118,7 +120,7 @@ def run_claude(config_dir):
     try:
         return subprocess.run(
             ["claude", "-p", "--verbose", "--no-session-persistence",
-             "--settings", '{"disableAllHooks":true}',
+             "--settings", '{"disableAllHooks":true}', "--strict-mcp-config",
              "--input-format", "stream-json", "--output-format", "stream-json"],
             input=CONTROL_REQUEST, capture_output=True, text=True, timeout=TIMEOUT,
             env=usage_env(config_dir), cwd=tempfile.gettempdir()).stdout
