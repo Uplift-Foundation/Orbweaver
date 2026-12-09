@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -62,6 +63,12 @@ namespace Orbweaver
         public AclRead Read(string keychainPath, string service, string account)
         {
             if (!OperatingSystem.IsMacOS()) return AclRead.Failed;
+
+            // SecKeychainOpen hands back a reference for a path that does not exist,
+            // and the find then reports the item as not found (measured on CI), which
+            // would read as a clean Absent. A keychain file that is not there is a
+            // read that could not be done, not an item that is not there.
+            if (!File.Exists(keychainPath)) return AclRead.Failed;
 
             IntPtr keychain = IntPtr.Zero, item = IntPtr.Zero, access = IntPtr.Zero, acls = IntPtr.Zero;
             try
