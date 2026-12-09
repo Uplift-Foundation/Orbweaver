@@ -720,6 +720,23 @@ public class MacOSKeychainCliProcessTests
 // and the `-w` encoding asserted above are checked against the tool, not only
 // against a fake of what it was seen to do. The runner is wrapped to append the
 // keychain path, which the production vector never carries.
+// Throwaway keychains are made, locked and deleted only where nobody can see a
+// dialog: CI's runner, or a developer who sets ORBWEAVER_KEYCHAIN_TESTS=1 knowing
+// what it does. A locked keychain in the user's search list is a dialog for any app
+// that searches it, so these tests take theirs out of the list before they lock it
+// and put the original list back in a finally. Same shape as the CB-246
+// OpenArgumentDeliveryTests gate.
+public sealed class ScratchKeychainFactAttribute : FactAttribute
+{
+    public ScratchKeychainFactAttribute()
+    {
+        if (!OperatingSystem.IsMacOS()) Skip = "the Keychain exists only on macOS";
+        else if (Environment.GetEnvironmentVariable("CI") != "true"
+                 && BrandEnv.Get(BrandEnv.KeychainTests) != "1")
+            Skip = $"makes and locks a throwaway keychain; runs on CI, or set {BrandEnv.Name(BrandEnv.KeychainTests)}=1";
+    }
+}
+
 public class MacOSKeychainRealToolTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "cb547-kc-" + Guid.NewGuid().ToString("N"));
@@ -747,10 +764,24 @@ public class MacOSKeychainRealToolTests : IDisposable
         return result is { Started: true, TimedOut: false, ExitCode: 0 };
     }
 
+    private string[]? _originalList;
+
+    private string[] UserSearchList()
+    {
+        var result = new SecurityCliProcess().Run(new[] { "list-keychains", "-d", "user" }, TimeSpan.FromSeconds(30));
+        Assert.True(result is { Started: true, TimedOut: false, ExitCode: 0 });
+        return result.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(l => l.Trim('"')).ToArray();
+    }
+
     private void Make()
     {
         Directory.CreateDirectory(_dir);
+        _originalList = UserSearchList();
         Assert.True(Security("create-keychain", "-p", "pw", KeychainPath));
+        // create-keychain adds the new file to the search list. Take it out again
+        // before anything locks it.
+        Assert.True(Security(new[] { "list-keychains", "-d", "user", "-s" }.Concat(_originalList).ToArray()));
         Assert.True(Security("unlock-keychain", "-p", "pw", KeychainPath));
     }
 
@@ -760,11 +791,17 @@ public class MacOSKeychainRealToolTests : IDisposable
 
     public void Dispose()
     {
-        if (OperatingSystem.IsMacOS()) Security("delete-keychain", KeychainPath);
+        if (_originalList is not null)
+        {
+            // Restore the exact list the test found, whatever happened in between.
+            Security(new[] { "list-keychains", "-d", "user", "-s" }.Concat(_originalList).ToArray());
+            Security("delete-keychain", KeychainPath);
+            Security(new[] { "list-keychains", "-d", "user", "-s" }.Concat(_originalList).ToArray());
+        }
         try { Directory.Delete(_dir, recursive: true); } catch { }
     }
 
-    [MacOnlyFact]
+    [ScratchKeychainFact]
     public void ReadsStampsAndMapsTheRealExitCodes()
     {
         Make();
@@ -804,7 +841,7 @@ public class MacOSKeychainRealToolTests : IDisposable
     // access list does not trust it raises a consent dialog that the kill does not
     // dismiss. The probe must say so from metadata alone and the child must never
     // run. The probe itself returns at once on both kinds of item.
-    [MacOnlyFact]
+    [ScratchKeychainFact]
     public void AnItemThatDoesNotTrustSecurityIsNeverReadAndTheProbeIsPromptFree()
     {
         Make();
@@ -830,5 +867,74 @@ public class MacOSKeychainRealToolTests : IDisposable
             Assert.Equal(new[] { "find-generic-password", "dump-keychain" }, cli.Verbs);
             Assert.True(started.Elapsed < TimeSpan.FromSeconds(4), "the probe answers at once, it did not wait on a dialog");
         }
+    }
+
+    // The measurement the lock gate rests on, taken where no dialog can be seen: does
+    // SecKeychainGetStatus answer a locked and an unlocked keychain correctly with UI
+    // disabled, and never with errSecInteractionNotAllowed? Then the same through
+    // the production probe. A GetStatus that needed UI would show here as a failure
+    // or a hang on a runner with nobody at the screen.
+    [ScratchKeychainFact]
+    public void GetStatusTellsLockedFromUnlockedWithoutNeedingInteraction()
+    {
+        Make();
+        var production = new MacOSKeychainLock();
+
+        SecKeychainSetUserInteractionAllowed(0);
+        try
+        {
+            var unlocked = RawStatus(KeychainPath);
+            Assert.Equal((0, 0), (unlocked.Open, unlocked.Get));
+            Assert.Equal(1u, unlocked.Bits & 1u);
+            Assert.Equal(KeychainLockState.Unlocked, production.Check(KeychainPath));
+
+            Assert.True(Security("lock-keychain", KeychainPath));
+
+            var locked = RawStatus(KeychainPath);
+            Assert.NotEqual(-25308, locked.Open);
+            Assert.NotEqual(-25308, locked.Get);
+            Assert.Equal((0, 0), (locked.Open, locked.Get));
+            Assert.Equal(0u, locked.Bits & 1u);
+            Assert.Equal(KeychainLockState.Locked, production.Check(KeychainPath));
+            Assert.Equal(KeychainLockState.Locked, BoundedLockProbe.ForThisMachine.Check(KeychainPath));
+        }
+        finally
+        {
+            SecKeychainSetUserInteractionAllowed(1);
+        }
+
+        // With interaction allowed again, the unlocked case reads the same.
+        Assert.True(Security("unlock-keychain", "-p", "pw", KeychainPath));
+        var again = RawStatus(KeychainPath);
+        Assert.Equal((0, 0), (again.Open, again.Get));
+        Assert.Equal(1u, again.Bits & 1u);
+
+        // A path that is not a keychain is Unknown, never a read.
+        Assert.Equal(KeychainLockState.Unknown, production.Check(Path.Combine(_dir, "missing", "nope.keychain-db")));
+    }
+
+    private const string SecurityLib = "/System/Library/Frameworks/Security.framework/Security";
+    private const string CoreFoundationLib = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+
+    [System.Runtime.InteropServices.DllImport(SecurityLib)]
+    private static extern int SecKeychainSetUserInteractionAllowed(byte allowed);
+
+    [System.Runtime.InteropServices.DllImport(SecurityLib)]
+    private static extern int SecKeychainOpen(
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path,
+        out IntPtr keychain);
+
+    [System.Runtime.InteropServices.DllImport(SecurityLib)]
+    private static extern int SecKeychainGetStatus(IntPtr keychain, out uint status);
+
+    [System.Runtime.InteropServices.DllImport(CoreFoundationLib)]
+    private static extern void CFRelease(IntPtr reference);
+
+    private static (int Open, int Get, uint Bits) RawStatus(string path)
+    {
+        var open = SecKeychainOpen(path, out var keychain);
+        if (open != 0) return (open, -1, 0);
+        try { return (open, SecKeychainGetStatus(keychain, out var bits), bits); }
+        finally { CFRelease(keychain); }
     }
 }
