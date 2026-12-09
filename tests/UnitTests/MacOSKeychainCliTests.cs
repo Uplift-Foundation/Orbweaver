@@ -10,40 +10,71 @@ namespace Orbweaver.Tests;
 // message: values are compared, never printed.
 public class MacOSKeychainCliTests
 {
-    private sealed class FakeCli(SecurityCliResult result) : ISecurityCli
+    // Answers the access-list probe (dump-keychain) and the read separately, since
+    // every read now makes both calls. By default the probe says the item is
+    // prompt-free for `service`/`account`.
+    private sealed class FakeCli(SecurityCliResult result, SecurityCliResult? dump = null,
+        string service = "svc", string account = "u") : ISecurityCli
     {
         internal List<IReadOnlyList<string>> Calls { get; } = new();
         internal TimeSpan? Timeout { get; private set; }
+        internal IReadOnlyList<string> Find => Calls.Single(c => c[0] == "find-generic-password");
+        internal bool Read => Calls.Any(c => c[0] == "find-generic-password" && c.Contains("-w"));
 
         public SecurityCliResult Run(IReadOnlyList<string> arguments, TimeSpan timeout)
         {
             Calls.Add(arguments);
             Timeout = timeout;
-            return result;
+            return arguments[0] == "dump-keychain"
+                ? dump ?? new SecurityCliResult(true, false, 0, Dump(service, account, TrustsSecurity))
+                : result;
         }
     }
+
+    private const string TrustsSecurity = """
+            entry 0:
+                authorizations (6): decrypt derive export_clear export_wrapped mac sign
+                don't-require-password
+                description: d
+                applications (1):
+                    0: /usr/bin/security (OK)
+                        requirement: identifier "com.apple.security" and anchor apple
+            entry 1:
+                authorizations (1): encrypt
+                don't-require-password
+                description: d
+                applications: <null>
+            entry 2:
+                authorizations (1): change_acl
+                don't-require-password
+                description: d
+                applications (0):
+        """;
+
+    private static string Dump(string service, string account, string entries) =>
+        $"keychain: \"/Users/x/Library/Keychains/login.keychain-db\"\nversion: 256\nclass: \"genp\"\nattributes:\n    \"acct\"<blob>=\"{account}\"\n    \"svce\"<blob>=\"{service}\"\naccess: 3 entries\n{entries}\n";
 
     private static SecurityCliResult Exit(int code, string output = "") => new(true, false, code, output);
 
     [Fact]
     public void TheReadAsksForTheSecretByAccountAndServiceWithoutAShell()
     {
-        var cli = new FakeCli(Exit(0, "{}\n"));
+        var cli = new FakeCli(Exit(0, "{}\n"), account: "someone");
 
         MacOSKeychain.ReadGenericPassword("svc", cli, "someone");
 
-        Assert.Equal(new[] { "find-generic-password", "-a", "someone", "-s", "svc", "-w" }, cli.Calls.Single());
+        Assert.Equal(new[] { "find-generic-password", "-a", "someone", "-s", "svc", "-w" }, cli.Find);
         Assert.Equal(MacOSKeychain.Timeout, cli.Timeout);
     }
 
     [Fact]
     public void TheAccountDefaultsToTheSignedInUser()
     {
-        var cli = new FakeCli(Exit(0, "{}\n"));
+        var cli = new FakeCli(Exit(0, "{}\n"), account: Environment.UserName);
 
         MacOSKeychain.ReadGenericPassword("svc", cli);
 
-        Assert.Equal(Environment.UserName, cli.Calls.Single()[2]);
+        Assert.Equal(Environment.UserName, cli.Find[2]);
     }
 
     [Fact]
@@ -53,7 +84,7 @@ public class MacOSKeychainCliTests
 
         MacOSKeychain.ModificationStamp("svc", cli, "someone");
 
-        Assert.Equal(new[] { "find-generic-password", "-a", "someone", "-s", "svc" }, cli.Calls.Single());
+        Assert.Equal(new[] { "find-generic-password", "-a", "someone", "-s", "svc" }, cli.Find);
         Assert.Equal(MacOSKeychain.Timeout, cli.Timeout);
     }
 
@@ -163,6 +194,165 @@ public class MacOSKeychainCliTests
 
         Assert.Equal(CredentialOutcome.Unreadable, outcome);
         Assert.Contains("could not be started", detail);
+    }
+
+    // ---- the access-list gate -------------------------------------------------
+
+    private static (CredentialOutcome Outcome, string? Detail, FakeCli Cli) ReadWithEntries(string entries,
+        string service = "svc", string account = "u", int dumpExit = 0)
+    {
+        var cli = new FakeCli(Exit(0, "{\"a\":1}\n"), new SecurityCliResult(true, false, dumpExit, Dump(service, account, entries)));
+        var (outcome, _, detail) = MacOSKeychain.ReadGenericPassword("svc", cli, "u");
+        return (outcome, detail, cli);
+    }
+
+    [Fact]
+    public void AnItemThatTrustsSecurityIsReadAfterTheProbe()
+    {
+        var (outcome, _, cli) = ReadWithEntries(TrustsSecurity);
+
+        Assert.Equal(CredentialOutcome.Found, outcome);
+        Assert.Equal(new[] { "dump-keychain", "-a" }, cli.Calls[0]);
+        Assert.Equal("find-generic-password", cli.Calls[1][0]);
+    }
+
+    [Fact]
+    public void TheProbeNeverAsksForSecrets()
+    {
+        var cli = new FakeCli(Exit(0, "{}\n"));
+        MacOSKeychain.ReadGenericPassword("svc", cli, "u");
+
+        Assert.DoesNotContain("-d", cli.Calls[0]);
+        Assert.Equal(new[] { "dump-keychain", "-a" }, cli.Calls[0]);
+    }
+
+    private const string NoApps = """
+            entry 0:
+                authorizations (6): decrypt derive export_clear export_wrapped mac sign
+                don't-require-password
+                description: d
+                applications (0):
+            entry 1:
+                authorizations (1): encrypt
+                don't-require-password
+                description: d
+                applications: <null>
+        """;
+
+    private const string OtherApp = """
+            entry 0:
+                authorizations (6): decrypt derive export_clear export_wrapped mac sign
+                don't-require-password
+                description: d
+                applications (1):
+                    0: /usr/bin/true (OK)
+        """;
+
+    private const string AnyApp = """
+            entry 0:
+                authorizations (6): decrypt derive export_clear export_wrapped mac sign
+                don't-require-password
+                description: d
+                applications: <null>
+        """;
+
+    private const string NeedsPassword = """
+            entry 0:
+                authorizations (6): decrypt derive export_clear export_wrapped mac sign
+                require-password
+                description: d
+                applications: <null>
+        """;
+
+    private const string StaleTrust = """
+            entry 0:
+                authorizations (6): decrypt derive export_clear export_wrapped mac sign
+                don't-require-password
+                description: d
+                applications (1):
+                    0: /usr/bin/security (invalid)
+        """;
+
+    [Theory]
+    [InlineData(nameof(NoApps))]
+    [InlineData(nameof(OtherApp))]
+    [InlineData(nameof(NeedsPassword))]
+    [InlineData(nameof(StaleTrust))]
+    public void AnItemThatWouldPromptIsNeverRead(string which)
+    {
+        var entries = which switch
+        {
+            nameof(NoApps) => NoApps, nameof(OtherApp) => OtherApp,
+            nameof(NeedsPassword) => NeedsPassword, _ => StaleTrust,
+        };
+
+        var (outcome, detail, cli) = ReadWithEntries(entries);
+
+        Assert.Equal(CredentialOutcome.NoAnswer, outcome);
+        Assert.Contains("would ask", detail);
+        Assert.False(cli.Read);
+    }
+
+    [Fact]
+    public void AnyApplicationEntryMeansTheChildWillNotPrompt()
+    {
+        Assert.Equal(CredentialOutcome.Found, ReadWithEntries(AnyApp).Outcome);
+    }
+
+    [Fact]
+    public void AnEncryptOnlyAnyAppEntryDoesNotCountAsDecrypt()
+    {
+        // NoApps carries an any-app *encrypt* entry; it must not satisfy the gate.
+        Assert.Equal(MacOSKeychain.ItemAccess.WouldPrompt, MacOSKeychain.AccessFrom(Dump("svc", "u", NoApps), "svc", "u"));
+    }
+
+    [Fact]
+    public void AnItemWhoseAccessListCouldNotBeReadIsNotReadAndRetriesLater()
+    {
+        // The block is there with attributes, but the tool printed no access list.
+        var dump = "keychain: \"/x\"\nclass: \"genp\"\nattributes:\n    \"acct\"<blob>=\"u\"\n    \"svce\"<blob>=\"svc\"\n";
+        var cli = new FakeCli(Exit(0, "{}\n"), new SecurityCliResult(true, false, 1, dump));
+
+        var (outcome, _, detail) = MacOSKeychain.ReadGenericPassword("svc", cli, "u");
+
+        Assert.Equal(CredentialOutcome.CannotPrompt, outcome);
+        Assert.Contains("access list", detail);
+        Assert.False(cli.Read);
+    }
+
+    [Fact]
+    public void AnItemAbsentFromTheDumpIsNotLoggedInOrTheDumpsOwnFailure()
+    {
+        var other = new SecurityCliResult(true, false, 0, Dump("other-service", "u", TrustsSecurity));
+        Assert.Equal(CredentialOutcome.NotLoggedIn,
+            MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(0, "x"), other), "u").Outcome);
+
+        var failed = new SecurityCliResult(true, false, 36, "");
+        Assert.Equal(CredentialOutcome.CannotPrompt,
+            MacOSKeychain.ReadGenericPassword("svc", new FakeCli(Exit(0, "x"), failed), "u").Outcome);
+    }
+
+    [Fact]
+    public void AHungOrUnstartableProbeNeverReachesTheRead()
+    {
+        var hung = new FakeCli(Exit(0, "x"), SecurityCliResult.Hung);
+        Assert.Equal(CredentialOutcome.NoAnswer, MacOSKeychain.ReadGenericPassword("svc", hung, "u").Outcome);
+        Assert.False(hung.Read);
+
+        var missing = new FakeCli(Exit(0, "x"), SecurityCliResult.NotStarted);
+        Assert.Equal(CredentialOutcome.Unreadable, MacOSKeychain.ReadGenericPassword("svc", missing, "u").Outcome);
+        Assert.False(missing.Read);
+    }
+
+    [Fact]
+    public void OnlyTheMatchingServiceAndAccountAreJudged()
+    {
+        // A prompt-free item under another account must not vouch for ours.
+        var dump = Dump("svc", "someone-else", TrustsSecurity) + Dump("svc", "u", NoApps);
+
+        Assert.Equal(MacOSKeychain.ItemAccess.WouldPrompt, MacOSKeychain.AccessFrom(dump, "svc", "u"));
+        Assert.Equal(MacOSKeychain.ItemAccess.PromptFree, MacOSKeychain.AccessFrom(dump, "svc", "someone-else"));
+        Assert.Equal(MacOSKeychain.ItemAccess.Absent, MacOSKeychain.AccessFrom(dump, "nope", "u"));
     }
 
     private const string Attributes = """
@@ -322,8 +512,15 @@ public class MacOSKeychainRealToolTests : IDisposable
 
     private sealed class InKeychain(string keychain) : ISecurityCli
     {
-        public SecurityCliResult Run(IReadOnlyList<string> arguments, TimeSpan timeout) =>
-            new SecurityCliProcess().Run(arguments.Append(keychain).ToArray(), timeout);
+        internal List<string> Verbs { get; } = new();
+        internal bool ReadSecret { get; private set; }
+
+        public SecurityCliResult Run(IReadOnlyList<string> arguments, TimeSpan timeout)
+        {
+            Verbs.Add(arguments[0]);
+            if (arguments.Contains("-w")) ReadSecret = true;
+            return new SecurityCliProcess().Run(arguments.Append(keychain).ToArray(), timeout);
+        }
     }
 
     private bool Security(params string[] args)
@@ -339,8 +536,9 @@ public class MacOSKeychainRealToolTests : IDisposable
         Assert.True(Security("unlock-keychain", "-p", "pw", KeychainPath));
     }
 
-    private void Add(string service, string password) =>
-        Assert.True(Security("add-generic-password", "-a", Account, "-s", service, "-w", password, KeychainPath));
+    private void Add(string service, string password, params string[] trust) =>
+        Assert.True(Security(new[] { "add-generic-password", "-a", Account, "-s", service, "-w", password }
+            .Concat(trust).Append(KeychainPath).ToArray()));
 
     public void Dispose()
     {
@@ -382,5 +580,37 @@ public class MacOSKeychainRealToolTests : IDisposable
         var locked = MacOSKeychain.ReadGenericPassword("svc-json", cli, Account);
         Assert.Equal(CredentialOutcome.CannotPrompt, locked.Outcome);
         Assert.True(started.Elapsed < MacOSKeychain.Timeout);
+    }
+
+    // QA measured on the mini that a `security -w` child reading an item whose
+    // access list does not trust it raises a consent dialog that the kill does not
+    // dismiss. The probe must say so from metadata alone and the child must never
+    // run. The probe itself returns at once on both kinds of item.
+    [MacOnlyFact]
+    public void AnItemThatDoesNotTrustSecurityIsNeverReadAndTheProbeIsPromptFree()
+    {
+        Make();
+        Add("svc-ordinary", "{\"a\":1}");
+        Add("svc-empty-acl", "{\"b\":2}", "-T", "");
+        Add("svc-other-app", "{\"c\":3}", "-T", "/usr/bin/true");
+
+        var ordinary = new InKeychain(KeychainPath);
+        var found = MacOSKeychain.ReadGenericPassword("svc-ordinary", ordinary, Account);
+        Assert.Equal(CredentialOutcome.Found, found.Outcome);
+        Assert.Equal(new[] { "dump-keychain", "find-generic-password" }, ordinary.Verbs);
+
+        foreach (var service in new[] { "svc-empty-acl", "svc-other-app" })
+        {
+            var cli = new InKeychain(KeychainPath);
+            var started = Stopwatch.StartNew();
+
+            var read = MacOSKeychain.ReadGenericPassword(service, cli, Account);
+
+            Assert.Equal(CredentialOutcome.NoAnswer, read.Outcome);
+            Assert.Null(read.Json);
+            Assert.False(cli.ReadSecret, $"{service}: the -w child must not run");
+            Assert.Equal(new[] { "dump-keychain" }, cli.Verbs);
+            Assert.True(started.Elapsed < TimeSpan.FromSeconds(4), "the probe answers at once, it did not wait on a dialog");
+        }
     }
 }

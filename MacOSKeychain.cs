@@ -74,11 +74,21 @@ namespace Orbweaver
     // and the read never finished, so the cache never refilled.
     //
     // **`security` has no option to fail instead of prompting** (`find-generic-password
-    // -h` lists none), so the safety rests on the ACL above. An item whose list does
-    // not name `/usr/bin/security` — one written by another app, or recreated by
-    // something other than `security` — would show SecurityAgent's dialog for up to
-    // Timeout, and may leave it up after the kill. The Claude Code CLI writes its
-    // item through `security`, which is the premise; it is not enforced here.
+    // -h` lists none), and QA measured on the mini what that costs: for an item
+    // created with `-T ""`, the `-w` child raised a consent dialog (kcacl:
+    // "displaying keychain prompt for /usr/bin/security") and the kill at the timeout
+    // did **not** dismiss it. So the child is prompt-free only when the item's
+    // decrypt entry trusts `/usr/bin/security`, and ReadGenericPassword **checks that
+    // first** (ProbeAccess): `security dump-keychain -a` prints each item's access
+    // list and no secret, in a child of its own. The `-w` child runs only when a
+    // decrypt entry that does not require the password lists `/usr/bin/security (OK)`
+    // or allows any application. Otherwise the read answers NoAnswer quietly (one
+    // mirror-log line, no UI) and the latch retries when the stamp moves; an access
+    // list that cannot be read (a locked keychain) answers CannotPrompt and is
+    // retried on the normal cadence. Measured on throwaway keychains, the probe
+    // lists an ordinary item, a `-T ""` item and a `-T /usr/bin/true` item in tens of
+    // milliseconds without any prompt; whether it can prompt against a locked login
+    // keychain in a GUI session is the same unmeasured case as below.
     //
     // **Not measured here:** what `security -w` does when the *login* keychain is
     // locked in a GUI session. From a Background-session shell a locked keychain
@@ -204,8 +214,17 @@ namespace Orbweaver
         internal static (CredentialOutcome Outcome, string? Json, string? Detail)
             ReadGenericPassword(string service, ISecurityCli? cli = null, string? account = null)
         {
-            var result = (cli ?? new SecurityCliProcess()).Run(
-                Arguments(service, account, includeSecret: true), Timeout);
+            cli ??= new SecurityCliProcess();
+            account ??= Environment.UserName;
+
+            // The ACL gate (CB-547). The child is prompt-free only when the item's
+            // decrypt entry trusts /usr/bin/security; measured on the mini, an item
+            // without that raised a consent dialog for the child and the kill did
+            // not dismiss it. So the access list is read first, metadata only, and
+            // the `-w` child runs only when it says it will not prompt.
+            if (ProbeAccess(service, account, cli) is { } refusal) return refusal;
+
+            var result = cli.Run(Arguments(service, account, includeSecret: true), Timeout);
 
             if (!result.Started)
             {
@@ -225,6 +244,131 @@ namespace Orbweaver
             return DecodeOutput(result.Output) is { Length: > 0 } json
                 ? (CredentialOutcome.Found, json, null)
                 : (CredentialOutcome.Malformed, null, "the Keychain item is empty or not text");
+        }
+
+        // What the item's access list says about a read by /usr/bin/security.
+        internal enum ItemAccess
+        {
+            // Not in the dump at all.
+            Absent,
+
+            // A decrypt entry trusts /usr/bin/security (or anyone) without a password.
+            PromptFree,
+
+            // The list was read and no decrypt entry does: the child would prompt.
+            WouldPrompt,
+
+            // The item is there but its access list could not be read (a locked
+            // keychain, an error): nothing can be promised, so nothing is read.
+            Unknown,
+        }
+
+        internal static readonly string[] DumpArguments = { "dump-keychain", "-a" };
+
+        // `security dump-keychain -a` prints every item's attributes and **access
+        // list** and no secret (that is `-d`). It runs in a child, so it cannot wedge
+        // this process either, and it is the metadata-only route: measured on
+        // throwaway keychains, it listed an ordinary item, a `-T ""` item and a `-T
+        // /usr/bin/true` item without any prompt, in 30 ms. It exits 1 when some
+        // item's list cannot be read ("User interaction is not allowed", seen on a
+        // locked login keychain from a Background session), so the exit code is not
+        // used when the output names the item.
+        //
+        // Null means go ahead and read. Anything else is the answer to give instead,
+        // quietly: no dialog, one mirror-log line, and the caller's NoAnswer latch
+        // retries when the stamp moves.
+        private static (CredentialOutcome, string?, string?)? ProbeAccess(string service,
+            string account, ISecurityCli cli)
+        {
+            var dump = cli.Run(DumpArguments, Timeout);
+            if (!dump.Started)
+            {
+                return (CredentialOutcome.Unreadable, null, "the security tool could not be started");
+            }
+
+            if (dump.TimedOut)
+            {
+                MirrorLog.Say("claude-credentials", "the access-list probe did not answer; not reading");
+                return (CredentialOutcome.NoAnswer, null, "the security tool did not answer");
+            }
+
+            switch (AccessFrom(dump.Output, service, account))
+            {
+                case ItemAccess.PromptFree:
+                    return null;
+                case ItemAccess.WouldPrompt:
+                    MirrorLog.Say("claude-credentials",
+                        "the item does not let /usr/bin/security read it without asking; not reading");
+                    return (CredentialOutcome.NoAnswer, null,
+                        "the Keychain item would ask for permission, so it was not read");
+                case ItemAccess.Unknown:
+                    MirrorLog.Say("claude-credentials", "the item's access list could not be read; not reading");
+                    return (CredentialOutcome.CannotPrompt, null,
+                        "the Keychain item's access list could not be read in this context");
+                default:
+                    // Nothing in the dump: the dump failing is why, or the item is gone.
+                    return dump.ExitCode == ExitSuccess
+                        ? (CredentialOutcome.NotLoggedIn, null, DetailForExit(ExitItemNotFound))
+                        : (OutcomeForExit(dump.ExitCode), null, DetailForExit(dump.ExitCode));
+            }
+        }
+
+        private static readonly Regex Service = new("\"svce\"<blob>=\"(?<v>[^\"]*)\"", RegexOptions.Compiled);
+        private static readonly Regex Account = new("\"acct\"<blob>=\"(?<v>[^\"]*)\"", RegexOptions.Compiled);
+        private static readonly Regex Authorizations = new("^\\s*authorizations \\(\\d+\\):(?<v>.*)$", RegexOptions.Compiled);
+        private static readonly Regex TrustedApp = new("^\\s*\\d+: (?<path>.+?) \\((?<status>[^)]*)\\)", RegexOptions.Compiled);
+
+        // The first item in the dump with this service and account, judged by its
+        // access entries. A decrypt entry makes a `security` read prompt-free when it
+        // does not require the password and either lists /usr/bin/security as a
+        // trusted application that validates, or lists no application restriction at
+        // all (`applications: <null>` means any caller).
+        internal static ItemAccess AccessFrom(string dump, string service, string account)
+        {
+            foreach (var block in dump.Split("keychain: \"", StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (Service.Match(block) is not { Success: true } s || s.Groups["v"].Value != service) continue;
+                if (Account.Match(block) is not { Success: true } a || a.Groups["v"].Value != account) continue;
+                return JudgeEntries(block);
+            }
+
+            return ItemAccess.Absent;
+        }
+
+        private static ItemAccess JudgeEntries(string block)
+        {
+            var sawAccess = false;
+            var decrypts = false;
+            var anyApp = false;
+            var trusted = false;
+            var needsPassword = false;
+            var inApplications = false;
+            var allowed = false;
+
+            void Close()
+            {
+                if (decrypts && !needsPassword && (anyApp || trusted)) allowed = true;
+                decrypts = anyApp = trusted = needsPassword = inApplications = false;
+            }
+
+            foreach (var raw in block.Split('\n'))
+            {
+                var line = raw.TrimEnd('\r');
+                if (line.StartsWith("access:", StringComparison.Ordinal)) sawAccess = true;
+                else if (line.TrimStart().StartsWith("entry ", StringComparison.Ordinal)) Close();
+                else if (Authorizations.Match(line) is { Success: true } auth)
+                    decrypts = auth.Groups["v"].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("decrypt");
+                else if (line.Trim() == "require-password") needsPassword = true;
+                else if (line.Trim() == "applications: <null>") anyApp = true;
+                else if (line.Trim().StartsWith("applications (", StringComparison.Ordinal)) inApplications = true;
+                else if (inApplications && TrustedApp.Match(line) is { Success: true } app
+                         && app.Groups["path"].Value == SecurityCliProcess.SecurityPath
+                         && app.Groups["status"].Value == "OK")
+                    trusted = true;
+            }
+
+            Close();
+            return !sawAccess ? ItemAccess.Unknown : allowed ? ItemAccess.PromptFree : ItemAccess.WouldPrompt;
         }
 
         // The attributes-only query: a change detector that carries no secret.
