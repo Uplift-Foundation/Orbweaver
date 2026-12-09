@@ -41,6 +41,11 @@ namespace Orbweaver
                     if (_looked) return _path;
                     _looked = true;
                     _path = Locate();
+                    // Once per process: the answer is cached, so this line is the
+                    // whole story of which binary the usage read will start (CB-548).
+                    MirrorLog.Say("codex-usage-ask", _path is null
+                        ? "no codex binary found"
+                        : $"codex binary {_path}");
                     return _path;
                 }
             }
@@ -54,9 +59,11 @@ namespace Orbweaver
         };
 
         // Windows resolves a bare name through PATHEXT; every other platform has
-        // exactly one form. The empty string first so a real extensionless
-        // binary still wins on a Windows machine that has one.
-        internal static readonly string[] WindowsExtensions = { "", ".exe", ".cmd", ".bat" };
+        // exactly one form. The executable forms lead and the bare name is the
+        // last resort: npm writes an extensionless `codex` shell shim beside
+        // `codex.cmd`, Windows cannot start it, and Process.Start throws
+        // (CB-548). A bare name that is all a directory holds still resolves.
+        internal static readonly string[] WindowsExtensions = { ".exe", ".cmd", ".bat", "" };
         internal static readonly string[] UnixExtensions = { "" };
 
         private static string[] DefaultExtensions =>
