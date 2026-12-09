@@ -310,15 +310,36 @@ internal sealed class RelayStub : IAsyncDisposable
     // The next frame the desktop sent whose `t` (or, for an envelope, class)
     // matches, within a deadline that bounds a failure and never a pass (long
     // enough for a loaded CI runner; a frame that arrives returns at once).
+    //
+    // Bounded twice (CB-542): by `seconds` for this call, and by a budget shared by every Next on this stub, so a
+    // test that waits for many frames cannot add up their deadlines into the job's. Either one fails naming itself
+    // (a bare cancelled read names nothing, and a hung job names no test).
+    private long _waitedTicks;
+    internal TimeSpan WaitBudget { get; set; } = TimeSpan.FromMinutes(3);
+
     public async Task<JsonElement> Next(Func<JsonElement, bool> match, int seconds = 60)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
-        while (true)
+        var left = WaitBudget - TimeSpan.FromTicks(Interlocked.Read(ref _waitedTicks));
+        var allowed = TimeSpan.FromSeconds(seconds) < left ? TimeSpan.FromSeconds(seconds) : left;
+        if (allowed <= TimeSpan.Zero)
+            throw new TimeoutException($"RelayStub: Next had no wait budget left (the stub's {WaitBudget.TotalSeconds:0.##} s were spent on earlier waits)");
+        var started = DateTime.UtcNow;
+        using var cts = new CancellationTokenSource(allowed);
+        try
         {
-            var text = await Received.Reader.ReadAsync(cts.Token);
-            var e = JsonDocument.Parse(text).RootElement;
-            if (match(e)) return e;
+            while (true)
+            {
+                var text = await Received.Reader.ReadAsync(cts.Token);
+                var e = JsonDocument.Parse(text).RootElement;
+                if (match(e)) return e;
+            }
         }
+        catch (OperationCanceledException ex) when (cts.IsCancellationRequested)
+        {
+            // Still an OperationCanceledException: tests that expect no frame catch exactly that.
+            throw new OperationCanceledException($"RelayStub: Next saw no matching frame in {allowed.TotalSeconds:0.##} s", ex, cts.Token);
+        }
+        finally { Interlocked.Add(ref _waitedTicks, (DateTime.UtcNow - started).Ticks); }
     }
 
     public Task<JsonElement> NextT(string t, int seconds = 60) =>

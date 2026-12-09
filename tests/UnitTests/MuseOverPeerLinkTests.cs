@@ -649,10 +649,16 @@ public class MuseOverPeerLinkTests
         int Medias() { lock (link.ToServer) return link.ToServer.Count(f => f.Type == MirrorProtocol.Media); }
         link.Client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(200);
         link.DropReplies = true;
+        // The first request is held on the near side until the second ask has joined it. Its deadline is set before
+        // the send, so once the hold opens the wait ends at once and fails: no clock decides whether the second ask
+        // arrives before the first one's failure.
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        link.BeforeServe = f => f.Type == MirrorProtocol.Media ? held.Task : Task.CompletedTask;
 
         var first = link.Client.FetchMuseMediaAsync(Chat, id);
         await MuseWorld.WaitAsync(() => Medias() == 1);
         var second = link.Client.FetchMuseMediaAsync(Chat, id);   // shares the first
+        held.SetResult();
         Assert.Null(await first);
         Assert.Null(await second);
         Assert.Equal(1, Medias());

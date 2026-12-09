@@ -893,7 +893,7 @@ namespace Orbweaver
             var mine = new ChatTurn { Role = ChatRole.User, Text = text, IsComplete = true };
             Add(mine);
 
-            if (!OrbweaverSettings.PeerLinkEnabled)
+            if (!PeerLinkOn)
             {
                 Note(RemoteControlOffNote);
                 return ChatSendOutcome.Failed;
@@ -949,7 +949,7 @@ namespace Orbweaver
 
             var mine = new ChatTurn { Role = ChatRole.User, Text = line, IsComplete = true };
 
-            if (!OrbweaverSettings.PeerLinkEnabled)
+            if (!PeerLinkOn)
             {
                 Add(mine);
                 Note(RemoteControlOffNote);

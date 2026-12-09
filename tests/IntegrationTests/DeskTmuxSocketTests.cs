@@ -237,14 +237,16 @@ public class DeskTmuxSocketTests : IDisposable
         // screen (a loaded runner shows the shell's blank or "-" screen before the echo lands).
         async Task<string?> Read(string pane, string needle)
         {
+            // One deadline for the whole wait, not a count of reads: a read is a process spawn of unknown
+            // length, and callers nest this in loops of their own (CB-542: 30 x 300 reads is a 30-minute hang).
             string? screen = null;
-            for (var i = 0; i < 300; i++)
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (true)
             {
                 screen = await LaunchRunner.ReadPane(pane);
-                if ((screen ?? "").Contains(needle)) return screen;
+                if ((screen ?? "").Contains(needle) || DateTime.UtcNow > deadline) return screen;
                 await Task.Delay(100);
             }
-            return screen;
         }
 
         // Read: each pane answers with its own text.
@@ -258,8 +260,7 @@ public class DeskTmuxSocketTests : IDisposable
         // Press: a key through the real seam reaches only the desk pane (cat echoes it; a digit is a key the seam presses).
         var pressed = await LaunchRunner.PressKey(desk, "7", _ => true);
         Assert.True(pressed.Pressed);
-        var after = "";
-        for (var i = 0; i < 30 && !after.Contains('7'); i++) { await Task.Delay(100); after = await Read(desk, "7") ?? ""; }
+        var after = await Read(desk, "7") ?? "";
         Assert.Contains("7", after);
         Assert.DoesNotContain("7", await Read("%0", "DEFAULT-TEXT") ?? "");
 
