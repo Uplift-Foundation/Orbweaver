@@ -262,12 +262,24 @@ public class PeerLaunchLoopbackTests : IDisposable
     public async Task AnInfoThatCannotBeBuiltCostsOnlyThatAnswer()
     {
         var boom = true;
+        var tried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var source = new PeerLaunchInfoSource(new PeerLaunchInfoSource.Seams(
-            () => boom ? throw new InvalidOperationException("boom") : true,
+            () =>
+            {
+                if (!boom) return true;
+                tried.TrySetResult();
+                throw new InvalidOperationException("boom");
+            },
             () => "macos", () => "/Users/a", () => true, _ => true, () => [], () => []));
-        var (_, client) = await Pair(source, Decide, infoWait: TimeSpan.FromMilliseconds(400));
+        var (_, client) = await Pair(source, Decide);
 
-        Assert.Null(await client.InfoAsync("receiver", CancellationToken.None));
+        // The far side never answers, so the ask ends when the test says so: once the far side has tried to build
+        // the answer and failed, not after a delay a slow runner could outrun on the control below.
+        using var gaveUp = new CancellationTokenSource();
+        var ask = client.InfoAsync("receiver", gaveUp.Token);
+        await tried.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        gaveUp.Cancel();
+        Assert.Null(await ask);
 
         // Control: with the fault gone the same query is answered, and a launch
         // on the same connection still gets through.

@@ -2819,14 +2819,13 @@ public partial class MirrorRoundTripTests : IDisposable
             WaitingNow = () => false,
             PromptLog = (_, _) => { },
             Delay = (_, _) => Task.Delay(5),
+            // Not the real setting: this class is not in the Settings collection, so flipping it races the classes that are.
+            PeerLinkOnSeam = () => true,
         };
         session.AssumeMirroringForTests();
         session.PanelOpened();
 
-        var was = OrbweaverSettings.PeerLinkEnabled;
-        OrbweaverSettings.PeerLinkEnabled = true;
-        try { Assert.Equal(ChatSendOutcome.Sent, await session.SendAsync("/exit")); }
-        finally { OrbweaverSettings.PeerLinkEnabled = was; }
+        Assert.Equal(ChatSendOutcome.Sent, await session.SendAsync("/exit"));
 
         harness.Screen = screenAfter;
         for (var i = 0; i < 200 && session.Prompt is null; i++) await Task.Delay(5);
