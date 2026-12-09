@@ -16,24 +16,24 @@ namespace Orbweaver
             // 1 to 3: rate, shape, a local CLI session of this desk (Paperclip and Muse rows have no files).
             if (!_fileRate.TryAccept(phoneId, _seams.Now().ToUnixTimeMilliseconds()))
             {
-                Err(phoneId, r.Ref, RelayReplies.RateLimited, r.SessionId);
+                FileErr(phoneId, r, RelayReplies.RateLimited);
                 return;
             }
             if (!r.ShapeOk)
             {
-                Err(phoneId, r.Ref, RelayReplies.BadFrame, r.SessionId);
+                FileErr(phoneId, r, RelayReplies.BadFrame);
                 return;
             }
             if (Local(r.SessionId!) is not { } status)
             {
-                Err(phoneId, r.Ref, RelayReplies.UnknownSession, r.SessionId);
+                FileErr(phoneId, r, RelayReplies.UnknownSession);
                 return;
             }
 
             // 4: one batch per phone.
             if (_fileGate.TryBegin(phoneId) is not { } lease)
             {
-                Err(phoneId, r.Ref, FileFrames.Busy, r.SessionId);
+                FileErr(phoneId, r, FileFrames.Busy);
                 return;
             }
 
@@ -49,13 +49,20 @@ namespace Orbweaver
             }
         }
 
+        // One log line per refusal, in the peer path's shape: the ref and the code, never the path or the why.
+        private void FileErr(string phoneId, FileRequest r, string code, string? why = null)
+        {
+            _seams.Log($"file {RelayLink.Safe(r.Ref)} -> err code={code}");
+            ErrReply(phoneId, r.Ref, code, r.SessionId, why);
+        }
+
         private async Task ServeFileAsync(string phoneId, FileRequest r, SessionStatus status, PeerFileGate.PeerFileLease lease)
         {
             // A desk with nothing to share shares no file either, as list_dir answers it.
             if (_seams.Browse is not { } browse)
             {
                 lease.Release();
-                Err(phoneId, r.Ref, RelayReplies.ForbiddenPath, r.SessionId);
+                FileErr(phoneId, r, RelayReplies.ForbiddenPath);
                 return;
             }
 
@@ -75,20 +82,21 @@ namespace Orbweaver
                 // seam did not name. The thread it is blocked on cannot be taken back; the rate limit bounds how many.
                 _seams.Log($"file {RelayLink.Safe(r.Ref)} {e.GetType().Name}");
                 lease.Release();
-                Err(phoneId, r.Ref, RelayReplies.Unreadable, r.SessionId);
+                ErrReply(phoneId, r.Ref, RelayReplies.Unreadable, r.SessionId, null);
                 return;
             }
 
             if (outcome.Err is { } code)
             {
                 lease.Release();
-                Err(phoneId, r.Ref, code, r.SessionId, outcome.Why);
+                FileErr(phoneId, r, code, outcome.Why);
                 return;
             }
             if (outcome.Same)
             {
                 lease.Release();
-                Ok(phoneId, r.Ref, FileFrames.Same, r.SessionId!);
+                _seams.Log($"file {RelayLink.Safe(r.Ref)} -> same");
+                OkReply(phoneId, r.Ref, FileFrames.Same, r.SessionId!);
                 return;
             }
 

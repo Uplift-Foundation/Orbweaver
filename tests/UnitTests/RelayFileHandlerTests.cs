@@ -158,7 +158,77 @@ public class RelayFileHandlerTests
         var body = Assert.Single(h.Sent.Replies).Body;
         Assert.Equal((FileFrames.NotOpenable, "s1", FileFrames.KindWhy),
             (body.GetProperty("code").GetString(), body.GetProperty("session_id").GetString(), body.GetProperty("why").GetString()));
-        Assert.Equal("err R1 not_openable", Assert.Single(h.Log));
+        Assert.Equal("file R1 -> err code=not_openable", Assert.Single(h.Log));
+    }
+
+    // CB-544: exactly one log line per outcome, in the peer path's shape, and never the path.
+    private const string Token = "zq7distinct";
+
+
+    [Theory]
+    [InlineData("bad_frame")]
+    [InlineData("unknown_session")]
+    [InlineData("forbidden_path")]
+    [InlineData("no_browse")]
+    [InlineData("not_found")]
+    [InlineData("not_openable")]
+    [InlineData("same")]
+    public async Task Every_refusal_and_same_logs_one_line_with_the_ref_and_the_code_and_never_the_path(string arm)
+    {
+        var h = new Harness(browse: arm != "no_browse");
+        var path = arm switch
+        {
+            "forbidden_path" => "/etc/" + Token,
+            "not_found" => App + "/" + Token + ".pdf",
+            "not_openable" => App + "/run.sh",   // the one non-document kind the browse fixture lists; an unlisted .sh is not_found
+            _ => Pdf,
+        };
+        if (arm == "bad_frame") await h.Remote.HandleAsync("ph", [], new FileRequest("R1", "s1", path, 0, null, false));
+        else await h.Ask("R1", path, session: arm == "unknown_session" ? "gone" : "s1", stamp: arm == "same" ? $"{h.Reader.MtimeMs}-14" : null);
+
+        var expected = arm switch
+        {
+            "bad_frame" => "file R1 -> err code=bad_frame",
+            "unknown_session" => "file R1 -> err code=unknown_session",
+            "no_browse" or "forbidden_path" => "file R1 -> err code=forbidden_path",
+            "same" => "file R1 -> same",
+            _ => $"file R1 -> err code={arm}",
+        };
+        Assert.Equal(expected, Assert.Single(h.Log));
+        Assert.DoesNotContain(h.Log, l => l.Contains(Token) || l.Contains("run.sh") || l.Contains("Source") || l.Contains("/etc"));
+    }
+
+    [Fact]
+    public async Task A_file_over_the_cap_logs_one_too_large_line_and_never_the_path()
+    {
+        var h = new Harness();
+        h.Reader.StatSize = FileFrames.MaxBytes + 1;
+        await h.Ask("R1");
+        Assert.Equal(FileFrames.TooLarge, h.Code(0));
+        Assert.Equal("file R1 -> err code=too_large", Assert.Single(h.Log));
+        Assert.DoesNotContain(h.Log, l => l.Contains(Pdf));
+    }
+
+    [Fact]
+    public async Task A_rate_limited_request_and_a_busy_one_each_log_one_line()
+    {
+        var h = new Harness();
+        for (var i = 0; i < 8; i++)
+            await h.Remote.HandleAsync("ph", [], new FileRequest("B" + i, "s1", null, 0, null, false));
+        h.Log.Clear();
+        await h.Ask("R9", "/etc/" + Token);
+        Assert.Equal("file R9 -> err code=rate_limited", Assert.Single(h.Log));
+
+        var busy = new Harness();
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource();
+        busy.Reader.OpenOverride = _ => { entered.TrySetResult(); release.Wait(); return new MemoryStream("%PDF-1.7 hello"u8.ToArray()); };
+        var first = busy.Ask("R1");
+        await entered.Task;
+        await busy.Ask("R2", "/etc/" + Token);
+        Assert.Equal("file R2 -> err code=busy", Assert.Single(busy.Log));
+        release.Set();
+        await first;
     }
 
     [Fact]
@@ -207,7 +277,7 @@ public class RelayFileHandlerTests
         h.Reader.OpenOverride = _ => { release.Wait(); return null; };
         await h.Ask("R1");
         Assert.Equal(RelayReplies.Unreadable, h.Code(0));
-        Assert.Contains("file R1 TimeoutException", h.Log);
+        Assert.Equal("file R1 TimeoutException", Assert.Single(h.Log));
 
         h.Reader.OpenOverride = null;
         release.Set();

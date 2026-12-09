@@ -600,6 +600,12 @@ namespace Orbweaver
         private void Err(string phoneId, string reference, string code, string? sessionId = null, string? why = null, bool logWhy = false)
         {
             _seams.Log($"err {RelayLink.Safe(reference)} {code}{(logWhy ? LogText.Why(why) : "")}");
+            ErrReply(phoneId, reference, code, sessionId, why);
+        }
+
+        // The reply alone, for a caller that writes its own log line (CB-544: a file request logs in the peer path's shape).
+        private void ErrReply(string phoneId, string reference, string code, string? sessionId, string? why)
+        {
             _send.Reply(phoneId, sessionId is not null && (Local(sessionId) is not null || Listed(sessionId)) ? sessionId : null,
                 RelayReplies.Err(reference, code, sessionId, why));
         }
@@ -607,6 +613,11 @@ namespace Orbweaver
         private void Ok(string phoneId, string reference, string code, string sessionId, long? total = null)
         {
             _seams.Log($"ok {RelayLink.Safe(reference)} {code}");
+            OkReply(phoneId, reference, code, sessionId, total);
+        }
+
+        private void OkReply(string phoneId, string reference, string code, string sessionId, long? total = null)
+        {
             _send.Reply(phoneId, sessionId, RelayReplies.Ok(reference, code, sessionId, total));
         }
 
