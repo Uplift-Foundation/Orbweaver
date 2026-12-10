@@ -136,12 +136,11 @@ public class HiddenOrbsScreenshots
         }
     }
 
-    // A room is not a team lead for hiding, so hiding the room takes only the
-    // room: its members stay, and wear no lead, so they draw as ordinary orbs
-    // rather than as members of a room that is not on screen. Captured before
-    // and after, because the difference is the whole claim.
+    // An orb drawn as a member of a room hides with it (CB-539), so hiding the
+    // room takes its members too. The member is captured while the room shows;
+    // after the hide there is no window left to capture.
     [AvaloniaFact]
-    public void AnOpenClawMemberStandsAloneAfterItsRoomIsHidden()
+    public void AnOpenClawMemberHidesWithItsRoom()
     {
         var dir = Directory.CreateTempSubdirectory("hidden-room-").FullName;
         var wasEnabled = OrbweaverSettings.OpenClawEnabled;
@@ -179,9 +178,7 @@ public class HiddenOrbsScreenshots
             manager.ScanAndUpdate();
 
             Assert.DoesNotContain(room, windows.Keys);
-            Assert.Contains(member, windows.Keys);
-            Assert.True(string.IsNullOrEmpty(manager.StatusFor(member)!.Lead));
-            ScreenshotHelper.Capture(windows[member], "orb-openclaw-member-room-hidden.png");
+            Assert.DoesNotContain(member, windows.Keys);
         }
         finally
         {

@@ -95,23 +95,68 @@ public class HiddenOrbsTests
     // --- PropagatingLead -----------------------------------------------------
 
     [Theory]
-    [InlineData(SessionSource.ClaudeCode, "lead")]
-    [InlineData(SessionSource.RemoteControl, "lead")]
-    [InlineData(SessionSource.Codex, "")]
-    [InlineData(SessionSource.Grok, "")]
-    [InlineData(SessionSource.OpenClaw, "")]      // the lead field is the room
-    [InlineData(SessionSource.ClaudeCloud, "")]
-    [InlineData(SessionSource.Paperclip, "")]     // CB-421: a company's reporting line is not a team to hide
-    [InlineData(SessionSource.Muse, "")]          // CB-521: side chats point at the main chat; that is not a team to hide
-    public void OnlyAgentTeamsPropagateAHide(SessionSource source, string expected)
+    [InlineData(SessionSource.ClaudeCode)]
+    [InlineData(SessionSource.RemoteControl)]
+    [InlineData(SessionSource.Codex)]
+    [InlineData(SessionSource.Grok)]
+    [InlineData(SessionSource.OpenClaw)]      // a room's members hide with the room (CB-539)
+    [InlineData(SessionSource.ClaudeCloud)]
+    [InlineData(SessionSource.Paperclip)]     // a Paperclip report hides with its lead (CB-539, replaces CB-421)
+    [InlineData(SessionSource.Muse)]          // a Muse side chat hides with its main chat (CB-539, replaces CB-521)
+    public void EverySourcePropagatesAHide(SessionSource source)
     {
-        Assert.Equal(expected, HiddenOrbs.PropagatingLead(source, "lead"));
+        Assert.Equal("lead", HiddenOrbs.PropagatingLead(source, "lead"));
+    }
+
+    // CB-539: a lead and seven members, each member's lead read the way the scan reads it.
+    private static HashSet<string> EffectiveThroughSource(
+        SessionSource source, string leadId, string[] explicitIds, string memberPrefix = "m")
+    {
+        var sessions = new List<(string, string?)> { (leadId, "") };
+        for (var i = 0; i < 7; i++)
+            sessions.Add((memberPrefix + i, HiddenOrbs.PropagatingLead(source, leadId)));
+        return HiddenOrbs.Effective(explicitIds, sessions);
+    }
+
+    [Theory]
+    [InlineData(SessionSource.Muse, "muse:main")]
+    [InlineData(SessionSource.OpenClaw, "openclaw:room:discord:1")]
+    [InlineData(SessionSource.Paperclip, "paperclip:lead")]
+    public void HidingALeadHidesAllSevenMembersOfAnyLeadSource(SessionSource source, string leadId)
+    {
+        var hidden = EffectiveThroughSource(source, leadId, new[] { leadId });
+        Assert.Equal(8, hidden.Count);
+        Assert.Contains(leadId, hidden);
+        for (var i = 0; i < 7; i++) Assert.Contains("m" + i, hidden);
+    }
+
+    [Theory]
+    [InlineData(SessionSource.Muse, "muse:main")]
+    [InlineData(SessionSource.OpenClaw, "openclaw:room:discord:1")]
+    [InlineData(SessionSource.Paperclip, "paperclip:lead")]
+    public void HidingOneMemberHidesOnlyThatMember(SessionSource source, string leadId)
+    {
+        var hidden = EffectiveThroughSource(source, leadId, new[] { "m3" });
+        Assert.Equal(new[] { "m3" }, hidden.ToArray());
+    }
+
+    [Theory]
+    [InlineData(SessionSource.Muse, "muse:main")]
+    [InlineData(SessionSource.OpenClaw, "openclaw:room:discord:1")]
+    [InlineData(SessionSource.Paperclip, "paperclip:lead")]
+    public void RestoringTheLeadIsWhatBringsAHiddenMemberBack(SessionSource source, string leadId)
+    {
+        var leadOf = new Dictionary<string, string>();
+        for (var i = 0; i < 7; i++) leadOf["m" + i] = HiddenOrbs.PropagatingLead(source, leadId);
+
+        Assert.Equal(leadId, HiddenOrbs.ExplicitHider("m5", new[] { leadId }, leadOf));
+        Assert.Null(HiddenOrbs.ExplicitHider("m5", Array.Empty<string>(), leadOf));
     }
 
     [Fact]
     public void EverySourceIsCoveredByThePropagationCases()
     {
-        // Fails when a source is added without deciding whether it has teams.
+        // Fails when a source is added without deciding whether it propagates a hide.
         Assert.Equal(8, Enum.GetValues<SessionSource>().Length);
     }
 

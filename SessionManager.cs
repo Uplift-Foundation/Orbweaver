@@ -1353,8 +1353,8 @@ namespace Orbweaver
         // CB-276: the lead a hide propagates through, as the pass can read it
         // before its main loop assigns status.Lead. A Claude Code session's is
         // the probe's team read (the duplicate rule's own reading); a Remote
-        // Control session's is already the lead's own orb key; nothing else
-        // has a lead that propagates — see HiddenOrbs.PropagatingLead.
+        // Control session's is already the lead's own orb key; every other
+        // source's is its own Lead — see HiddenOrbs.PropagatingLead.
         private static string HideRuleLead(ScanEntry entry, ScanProbes probes) =>
             entry.Status.Source == SessionSource.ClaudeCode
                 ? DuplicateRuleLead(entry, probes)
@@ -3493,19 +3493,6 @@ namespace Orbweaver
                 {
                     status.Lead = membership.Lead == sessionId ? "" : membership.Lead;
                     status.Agent = string.IsNullOrEmpty(status.Lead) ? "" : membership.Name;
-                }
-
-                // A room member whose room is hidden stands alone. The room is
-                // not a team lead for hiding (HiddenOrbs.PropagatingLead), so
-                // the member stays; but its Lead still names the room, and an
-                // orb whose lead is not on screen would draw itself as a member
-                // of nothing. Cleared before the reflow check below, so the
-                // change of lead moves it.
-                if (status.Source == SessionSource.OpenClaw
-                    && !string.IsNullOrEmpty(status.Lead)
-                    && hidden.Contains(status.Lead))
-                {
-                    status.Lead = "";
                 }
 
                 // What shape of session this is, and whether anything is on the

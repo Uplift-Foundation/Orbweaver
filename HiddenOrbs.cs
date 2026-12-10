@@ -92,21 +92,18 @@ namespace Orbweaver
             return null;
         }
 
-        // Which lead propagates a hide. Agent teams only: a Claude Code team,
-        // and the same team seen from another machine. An OpenClaw session's
-        // Lead field holds its *room*, and a room is not a team lead for this
-        // purpose — hiding a room hides the room orb and leaves its members
-        // standing, which is the requester's decision 4.
+        // Which lead propagates a hide: every source's. The rule follows the
+        // drawing (CB-539): an orb drawn as a member of a lead hides with it,
+        // whether it is a Claude Code or remote team member, a Muse side chat
+        // under its main chat, an OpenClaw room's member, or a Paperclip report.
+        // A member hidden on its own still hides nobody above or beside it.
         //
-        // A Paperclip company is not one either (CB-421): its agents are the
-        // user's colleagues in someone else's org chart, and hiding the lead
-        // orb to tidy the screen must not silently hide everyone who reports to
-        // it. A decision made when the source was added, as the test below makes
-        // every new source do.
+        // This replaces the earlier carve-outs (OpenClaw decision 4, CB-421 for
+        // Paperclip, CB-521 for Muse), each of which left members on screen.
+        // The enum-exhaustiveness test stays, so a source added later is still
+        // looked at on purpose.
         internal static string PropagatingLead(SessionSource source, string? lead) =>
-            source is SessionSource.ClaudeCode or SessionSource.RemoteControl
-                ? lead ?? ""
-                : "";
+            lead ?? "";
 
         // What Settings shows for a session, captured as it is hidden.
         internal static HiddenOrb Describe(
