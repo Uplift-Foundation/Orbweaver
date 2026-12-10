@@ -380,6 +380,19 @@ class FakeGH:
         self.runs, self.reran = runs or {}, []
         self.push_runs = push_runs or {}
         self.failures = {}
+        self.job_ends = {}        # (run id, attempt) -> conclusions of its failed jobs (CB-541)
+        self.develop_sha = "abc"  # develop's head; None raises, like a failed read
+
+    def develop_head(self):
+        if self.develop_sha is UNREADABLE:
+            raise subprocess.CalledProcessError(1, ["gh", "api"])
+        return self.develop_sha
+
+    def failed_job_conclusions(self, run_id, attempt):
+        got = self.job_ends.get((run_id, attempt), [])
+        if got is UNREADABLE:
+            raise subprocess.CalledProcessError(1, ["gh", "api"])
+        return list(got)
 
     def latest_ci_run(self, sha, event="pull_request"):
         return (self.push_runs if event == "push" else self.runs).get(sha)
@@ -608,6 +621,8 @@ class FakePC:
         return company in self.paused_cos if company else self.paused
 
     def all_issues(self, company):
+        if getattr(self, "truncated", False):
+            raise warden.IssueListTruncated("50000 issues and the last page was still full")
         if self.fail_reads:
             raise OSError("listing failed")
         return self.all_by.get(company, self.all)
@@ -1018,6 +1033,346 @@ class DevelopRerunTests(unittest.TestCase):
         self.assertTrue(paused)
 
 
+class DevelopRedPauseTests(unittest.TestCase):
+    """CB-541: a pause for a red develop lifts itself when develop's push CI is
+    green at its head, and until then reruns flake-shaped red a bounded number
+    of times. Everything else stays a person's."""
+    SHA = "a" * 40
+    REASON = "PR 7: develop CI red on a bot merge: build (macos-latest, osx-arm64)"
+
+    def world(self, conclusion="failure", reasons=None, record=True, status="completed"):
+        state = {"warden_pause": {"at": 10_000, "reasons": reasons or [self.REASON]}} if record else {}
+        gh = FakeGH(push_runs={self.SHA: ci_run(self.SHA, run_id=55, conclusion=conclusion, status=status)})
+        gh.develop_sha = self.SHA
+        return gh, FakePC(paused=True), state
+
+    def test_a_green_head_resumes_and_restarts_the_stopped_work(self):
+        gh, pc, state = self.world("success")
+        state["stop_blocked"] = ["i1"]
+        _, paused, logs = tick(gh=gh, pc=pc, state=state)
+        self.assertFalse(paused)
+        self.assertFalse(pc.paused)
+        self.assertIn("RESUMED: develop green at aaaaaaaaa", logs)
+        self.assertNotIn("warden_pause", state)
+        self.assertNotIn("stop_blocked", state, "the not-paused branch ran restart_stopped")
+
+    def test_controls_that_stay_manual_even_when_develop_is_green(self):
+        cases = {
+            "a person's pause (no record)": dict(record=False),
+            "a mixed-reason pause": dict(reasons=[self.REASON, "bot PR merged with no QA comment naming both rids"]),
+            "the release brake alone": dict(reasons=[warden.PAPERCLIP_BRAKE]),
+            "no reasons recorded": dict(reasons=[None], ),
+        }
+        for name, kw in cases.items():
+            gh, pc, state = self.world("success", **kw)
+            if name == "no reasons recorded":
+                state["warden_pause"]["reasons"] = []
+            _, paused, logs = tick(gh=gh, pc=pc, state=state)
+            self.assertTrue(paused, name)
+            self.assertTrue(pc.paused, name)
+            self.assertFalse(any("RESUMED" in l for l in logs), name)
+
+    def test_no_green_run_no_resume(self):
+        for conclusion, status in (("success", "in_progress"), ("skipped", "completed")):
+            gh, pc, state = self.world(conclusion, status=status)
+            _, paused, _ = tick(gh=gh, pc=pc, state=state)
+            self.assertTrue(paused, (conclusion, status))
+            self.assertEqual(gh.reran, [])
+        gh, pc, state = self.world("success")
+        gh.push_runs = {}
+        self.assertTrue(tick(gh=gh, pc=pc, state=state)[1], "no run at the head")
+        gh.develop_sha = None
+        self.assertTrue(tick(gh=gh, pc=pc, state=state)[1], "no head at all")
+
+    def test_an_unreadable_head_logs_and_stays_paused(self):
+        gh, pc, state = self.world("success")
+        gh.develop_sha = UNREADABLE
+        _, paused, logs = tick(gh=gh, pc=pc, state=state)
+        self.assertTrue(paused)
+        self.assertTrue(any("develop head unreadable" in l and "CalledProcessError" in l for l in logs), logs)
+
+    def test_a_failed_resume_logs_and_stays_paused(self):
+        gh, pc, state = self.world("success")
+        pc.fail_writes = True
+        _, paused, logs = tick(gh=gh, pc=pc, state=state)
+        self.assertTrue(paused)
+        self.assertTrue(any("could not resume after develop went green" in l for l in logs), logs)
+        self.assertIn("warden_pause", state)
+        pc.fail_writes = False
+        _, paused, logs = tick(gh=gh, pc=pc, state=state)
+        self.assertFalse(paused, "retried on the next tick")
+        self.assertIn("RESUMED: develop green at aaaaaaaaa", logs)
+        self.assertNotIn("warden_pause", state)
+
+    def test_flake_shaped_red_is_rerun_hourly_at_most_three_times(self):
+        gh, pc, state = self.world()
+        gh.failures = {(55, 1): ["A"], (55, 2): ["B"], (55, 3): ["C"], (55, 4): ["D"]}
+        _, paused, logs = tick(gh=gh, pc=pc, state=state, now=10_000)
+        self.assertTrue(paused)
+        self.assertEqual(gh.reran, [55])
+        self.assertTrue(any("paused rerun 1 of 3" in l for l in logs), logs)
+        tick(gh=gh, pc=pc, state=state, now=10_000 + 59 * 60)
+        self.assertEqual(gh.reran, [55], "not within the hour")
+        tick(gh=gh, pc=pc, state=state, now=10_000 + 3600)
+        tick(gh=gh, pc=pc, state=state, now=10_000 + 7200)
+        self.assertEqual(gh.reran, [55, 55, 55])
+        _, paused, logs = tick(gh=gh, pc=pc, state=state, now=10_000 + 3 * 3600)
+        self.assertTrue(paused)
+        self.assertEqual(gh.reran, [55, 55, 55], "three is the end of it")
+
+    def test_a_rerun_in_flight_is_left_alone_and_a_new_head_restarts_the_count(self):
+        gh, pc, state = self.world()
+        gh.failures = {(55, 1): ["A"]}
+        tick(gh=gh, pc=pc, state=state, now=10_000)
+        gh.push_runs[self.SHA]["status"] = "in_progress"
+        tick(gh=gh, pc=pc, state=state, now=10_000 + 7200)
+        self.assertEqual(gh.reran, [55])
+        other = "b" * 40
+        gh.develop_sha = other
+        gh.push_runs[other] = ci_run(other, run_id=66)
+        gh.failures[(66, 1)] = ["Z"]
+        tick(gh=gh, pc=pc, state=state, now=10_000 + 7300)
+        self.assertEqual(gh.reran, [55, 66])
+        self.assertEqual(state["develop_red_reruns"]["sha"], other)
+        self.assertEqual(state["develop_red_reruns"]["count"], 1)
+
+    def test_a_head_that_moved_to_a_red_run_is_not_resumed_and_the_count_survives_a_reload(self):
+        gh, pc, state = self.world("failure")
+        gh.failures = {(55, 1): ["A"]}
+        tick(gh=gh, pc=pc, state=state, now=10_000)
+        state = json.loads(json.dumps(state))
+        tick(gh=gh, pc=pc, state=state, now=10_060)
+        self.assertEqual(gh.reran, [55], "the hour gap survives a state reload")
+        self.assertTrue(pc.paused)
+
+    def test_the_same_test_failing_twice_ends_the_reruns(self):
+        gh, pc, state = self.world()
+        gh.failures = {(55, 1): ["A"], (55, 2): ["A", "B"]}
+        gh.push_runs[self.SHA]["run_attempt"] = 2
+        _, paused, logs = tick(gh=gh, pc=pc, state=state)
+        self.assertTrue(paused)
+        self.assertEqual(gh.reran, [])
+        self.assertTrue(any("not rerunning (failed twice: A)" in l for l in logs), logs)
+
+    def test_a_build_error_is_never_rerun(self):
+        gh, pc, state = self.world()
+        gh.job_ends = {(55, 1): ["failure"]}
+        _, paused, logs = tick(gh=gh, pc=pc, state=state)
+        self.assertTrue(paused)
+        self.assertEqual(gh.reran, [])
+        self.assertTrue(any("something other than a test" in l for l in logs), logs)
+
+    def test_a_timeout_attempt_counts_as_a_flake_and_is_rerun(self):
+        gh, pc, state = self.world()
+        gh.job_ends = {(55, 1): ["cancelled"]}
+        tick(gh=gh, pc=pc, state=state)
+        self.assertEqual(gh.reran, [55])
+        self.assertEqual(list(state["develop_red_reruns"]["attempts"].values()),
+                         [["<cancelled runner job, attempt 1>"]])
+
+    def test_a_rerun_call_that_raises_logs_and_stays_paused_without_counting(self):
+        gh, pc, state = self.world()
+        gh.failures = {(55, 1): ["A"]}
+
+        def boom(run_id):
+            raise subprocess.CalledProcessError(1, ["gh", "api"])
+        gh.rerun_failed = boom
+        _, paused, logs = tick(gh=gh, pc=pc, state=state)
+        self.assertTrue(paused)
+        self.assertTrue(any("rerun of red develop at aaaaaaaaa failed" in l for l in logs), logs)
+        self.assertEqual(state["develop_red_reruns"]["count"], 0, "a failed call is not a rerun")
+
+    def test_a_failed_rerun_call_or_log_read_logs_and_stays_paused(self):
+        gh, pc, state = self.world()
+        gh.failures = {(55, 1): UNREADABLE}
+        _, paused, logs = tick(gh=gh, pc=pc, state=state)
+        self.assertTrue(paused)
+        self.assertEqual(gh.reran, [])
+        self.assertTrue(any("rerun of red develop at aaaaaaaaa failed" in l for l in logs), logs)
+
+
+class TimeoutFlakeTests(unittest.TestCase):
+    """CB-541: the bot-merge path counts a timed-out attempt as a flake."""
+    RED = DevelopRerunTests.RED
+
+    def gh(self, failures, ends):
+        gh = FakeGH(merged=[merged_pr()], comments={7: ["osx-arm64 win-x64"]},
+                    checks={"abc": dict(self.RED)}, push_runs={"abc": ci_run("abc", run_id=55)})
+        gh.failures, gh.job_ends = failures, ends
+        return gh
+
+    def test_a_timeout_then_two_unrelated_tests_is_rerun_again_not_paused(self):
+        """The 2026-12-08 incident: a 30-minute cancel, then two unrelated failures."""
+        gh, state = self.gh({(55, 2): ["A"]}, {(55, 1): ["cancelled"]}), {}
+        tick(gh=gh, pc=FakePC(), state=state)
+        self.assertEqual(gh.reran, [55], "the first red is always rerun")
+        pc = FakePC()
+        _, paused, logs = tick(gh=gh, pc=pc, state=state)
+        self.assertFalse(paused, pc.pauses)
+        self.assertEqual(gh.reran, [55, 55])
+
+    def test_a_timed_out_job_is_a_flake_but_a_failure_beside_it_is_not(self):
+        for ends, expect_pause in ((["timed_out"], False), (["cancelled", "timed_out"], False),
+                                   (["failure"], True), (["cancelled", "failure"], True)):
+            gh, state = self.gh({(55, 2): ["A"]}, {(55, 1): ends}), {}
+            tick(gh=gh, pc=FakePC(), state=state)
+            pc = FakePC()
+            _, paused, _ = tick(gh=gh, pc=pc, state=state)
+            self.assertEqual(paused, expect_pause, ends)
+            if expect_pause:
+                self.assertIn("other than a test", pc.pauses[0])
+
+    def test_an_unreadable_job_list_stays_a_stop(self):
+        gh, state = self.gh({(55, 2): ["A"]}, {(55, 1): UNREADABLE}), {}
+        tick(gh=gh, pc=FakePC(), state=state)
+        pc = FakePC()
+        _, paused, _ = tick(gh=gh, pc=pc, state=state)
+        self.assertTrue(paused)
+        self.assertIn("could not read which tests failed", pc.pauses[0])
+
+    def test_the_rule_and_the_predicate(self):
+        self.assertIsNone(warden.develop_flake_problem([["<m 1>"], ["A"], ["B"]]))
+        self.assertEqual(warden.develop_flake_problem([["A"], ["A"]]), "failed twice: A")
+        self.assertIn("other than a test", warden.develop_flake_problem([["A"], []]))
+        self.assertTrue(warden.is_develop_red([DevelopRedPauseTests.REASON, DevelopRedPauseTests.REASON + " (x)"]))
+        self.assertFalse(warden.is_develop_red([]))
+        self.assertFalse(warden.is_develop_red(None))
+        self.assertFalse(warden.is_develop_red([DevelopRedPauseTests.REASON, warden.PAPERCLIP_BRAKE]))
+
+
+class GhSeamTests(unittest.TestCase):
+    """CB-541: the two new GitHub reads, with `api` faked."""
+
+    def gh(self, reply):
+        asked = []
+
+        class G(warden.GhCli):
+            def api(self, path, method="GET"):
+                asked.append(path)
+                return reply
+        return G("o/r", "develop"), asked
+
+    def test_develop_head_is_the_full_sha(self):
+        gh, asked = self.gh({"sha": "c" * 40})
+        self.assertEqual(gh.develop_head(), "c" * 40)
+        self.assertEqual(asked, ["repos/o/r/commits/develop"])
+        self.assertIsNone(self.gh(None)[0].develop_head())
+
+    def test_failed_job_conclusions_skip_passes_and_the_gate_jobs(self):
+        jobs = [{"name": "unit-package (osx-arm64)", "conclusion": "cancelled"},
+                {"name": "ui (osx-arm64)", "conclusion": "timed_out"},
+                {"name": "build (macos-latest, osx-arm64)", "conclusion": "failure"},
+                {"name": "checks", "conclusion": "success"},
+                {"name": "x", "conclusion": "skipped"}, {"name": "y", "conclusion": None}]
+        gh, asked = self.gh({"jobs": jobs})
+        self.assertEqual(gh.failed_job_conclusions(55, 2), ["cancelled", "timed_out"])
+        self.assertEqual(asked, ["repos/o/r/actions/runs/55/attempts/2/jobs?per_page=100"])
+        self.assertEqual(self.gh(None)[0].failed_job_conclusions(1, 1), [])
+
+
+class RealRunJobsTests(unittest.TestCase):
+    """CB-541: run 48013896677's job lists, as the API gave them. The Windows gate
+    job fails whenever any suite is not green, even with every Windows suite green."""
+    A1 = [{"name": "unit-package (osx-arm64)", "conclusion": "cancelled"},
+          {"name": "build (macos-latest, osx-arm64)", "conclusion": "cancelled"},
+          {"name": "build (windows-latest, win-x64)", "conclusion": "failure"},
+          {"name": "checks (win-x64)", "conclusion": "success"}]
+    A2 = [{"name": "unit-package (osx-arm64)", "conclusion": "failure"},
+          {"name": "build (macos-latest, osx-arm64)", "conclusion": "failure"},
+          {"name": "build (windows-latest, win-x64)", "conclusion": "failure"}]
+
+    def test_attempt_one_is_a_flake_and_attempt_two_is_not(self):
+        class G(warden.GhCli):
+            def api(self, path, method="GET"):
+                return {"jobs": RealRunJobsTests.A1 if "/attempts/1/" in path else RealRunJobsTests.A2}
+        gh = G("o/r")
+        self.assertEqual(gh.failed_job_conclusions(1, 1), ["cancelled"])
+        self.assertEqual(gh.failed_job_conclusions(1, 2), ["failure"])
+
+        class W(FakeGH):
+            failed_job_conclusions = G.failed_job_conclusions
+            api = G.api
+            repo = "o/r"
+        w = W()
+        w.failures = {(55, 1): [], (55, 2): ["A", "B"]}
+        cache = {}
+        warden_ = warden.Warden({}, w, FakeMinter(), FakePC(), {}, 0, lambda m: None)
+        got = warden_.attempt_failures({"id": 55, "run_attempt": 1}, cache)
+        self.assertEqual(got, [["<cancelled runner job, attempt 1>"]])
+        got = warden_.attempt_failures({"id": 55, "run_attempt": 2}, cache)
+        self.assertEqual(got[1], ["A", "B"], "tests named: not a timeout")
+        self.assertIsNone(warden.develop_flake_problem(got))
+
+    def test_a_failure_job_besides_a_cancelled_one_is_not_a_flake(self):
+        class W(FakeGH):
+            def failed_job_conclusions(self, run_id, attempt):
+                return warden.GhCli.failed_job_conclusions(self, run_id, attempt)
+
+            def api(self, path, method="GET"):
+                return {"jobs": [{"name": "unit-package (osx-arm64)", "conclusion": "cancelled"},
+                                 {"name": "ui (win-x64)", "conclusion": "failure"}]}
+            repo = "o/r"
+        w = W()
+        cache = {}
+        warden_ = warden.Warden({}, w, FakeMinter(), FakePC(), {}, 0, lambda m: None)
+        self.assertEqual(warden_.attempt_failures({"id": 1, "run_attempt": 1}, cache), [[]])
+
+
+class IssuePagingTests(unittest.TestCase):
+    """CB-541: all_issues reads every page; truncation and errors skip the sweeps."""
+
+    def client(self, pages):
+        c = object.__new__(warden.PaperclipHttp)
+        c.asked = []
+
+        def call(method, path, body=None):
+            c.asked.append(path)
+            got = pages[len(c.asked) - 1]
+            if isinstance(got, Exception):
+                raise got
+            return got
+        c.call = call
+        return c
+
+    def rows(self, n, start=0):
+        return [{"id": str(start + k)} for k in range(n)]
+
+    def test_pages_until_a_short_one(self):
+        c = self.client([self.rows(1000), self.rows(1000, 1000), self.rows(5, 2000)])
+        got = c.all_issues("co")
+        self.assertEqual(len(got), 2005)
+        self.assertEqual(c.asked, [f"/api/companies/co/issues?limit=1000&offset={o}" for o in (0, 1000, 2000)])
+
+    def test_one_short_page_and_an_empty_or_wrapped_one(self):
+        self.assertEqual(len(self.client([self.rows(3)]).all_issues("co")), 3)
+        self.assertEqual(self.client([None]).all_issues("co"), [])
+        self.assertEqual(self.client([{"issues": [{"id": "x"}]}]).all_issues("co"), [{"id": "x"}])
+
+    def test_an_exact_multiple_costs_one_empty_page_not_a_guess(self):
+        c = self.client([self.rows(1000), []])
+        self.assertEqual(len(c.all_issues("co")), 1000)
+        self.assertEqual(len(c.asked), 2)
+
+    def test_the_cap_raises_instead_of_pretending(self):
+        c = self.client([self.rows(1000, 1000 * k) for k in range(warden.ISSUE_PAGE_CAP)])
+        with self.assertRaises(warden.IssueListTruncated):
+            c.all_issues("co")
+        self.assertEqual(len(c.asked), warden.ISSUE_PAGE_CAP)
+
+    def test_a_server_ignoring_offset_stops_at_the_second_page(self):
+        same = self.rows(1000)
+        c = self.client([same, same, same])
+        with self.assertRaises(warden.IssueListTruncated) as cm:
+            c.all_issues("co")
+        self.assertIn("offset is not honoured", str(cm.exception))
+        self.assertEqual(len(c.asked), 2)
+
+    def test_an_error_on_a_later_page_propagates_not_a_partial_list(self):
+        c = self.client([self.rows(1000), OSError("down")])
+        with self.assertRaises(OSError):
+            c.all_issues("co")
+
+
 class StopWorkTests(unittest.TestCase):
     def test_pause_cancels_active_runs_and_blocks_in_progress_issues(self):
         pc = FakePC(active=["run-aaaaaaaa", "run-bbbbbbbb"], issues=["iss-11111111"])
@@ -1056,13 +1411,17 @@ class StopWorkTests(unittest.TestCase):
         self.assertFalse(paused)
         self.assertEqual((pc.cancelled, pc.blocked), ([], []))
 
-    def test_warden_resumes_only_through_the_release_brake_cool_off(self):
-        # CB-484 gave the warden one way to resume; the PATCH to active must
-        # stay in that one place.
+    def test_warden_resumes_only_through_the_brake_cool_off_and_a_green_develop(self):
+        # CB-484 gave the warden one way to resume; CB-541 added the second, a
+        # develop-red pause once develop is green. The PATCH to active must
+        # stay in those two places: resume_brake and watch_develop_red.
         self.assertFalse(hasattr(warden.Warden, "resume"))
         src = open(os.path.join(ROOT, "host/warden.py")).read()
         self.assertEqual(src.count('"status": "active"'), 1)
-        self.assertEqual(src.count("self.pc.resume()"), 1)
+        self.assertEqual(src.count("self.pc.resume()"), 2)
+        for fn in ("resume_brake", "watch_develop_red"):
+            body = src.split(f"    def {fn}(", 1)[1].split("\n    def ", 1)[0]
+            self.assertIn("self.pc.resume()", body, fn)
 
     def test_a_refused_block_is_logged_once_per_issue_per_pause(self):
         # CB-484: one issue's 422 was logged on every tick of a 13-hour pause.
@@ -2458,15 +2817,32 @@ class UnstickTickTests(unittest.TestCase):
         self.assertTrue(any("unstick sweep failed for company co: KeyError" in l for l in logs))
         self.assertEqual(state["last_mint"], NOW, "the rest of the tick ran and its state is kept")
 
-    def test_a_full_listing_page_skips_the_company(self):
-        pc = self.pc(released_pass() + [I(f"n{k}", "done", idle=3600) for k in range(996)])
+    def test_a_truncated_listing_skips_the_company(self):
+        pc = self.pc(released_pass())
         pc.said = {"P": NOW}
+        pc.truncated = True
         _, _, logs = self.run_tick(pc, {})
         self.assertEqual(pc.statuses, [])
         self.assertTrue(any("listing may be truncated" in l for l in logs))
-        pc.all = pc.all[:-1]
+        pc.truncated = False
         self.run_tick(pc, {})
-        self.assertEqual(pc.statuses, [("P", "done")], "control: one row under the page acts")
+        self.assertEqual(pc.statuses, [("P", "done")], "control: a whole listing acts")
+
+    def test_a_listing_that_fails_to_page_skips_the_company_as_unreadable(self):
+        pc = self.pc(released_pass())
+        pc.said = {"P": NOW}
+        pc.fail_reads = True
+        _, _, logs = self.run_tick(pc, {})
+        self.assertEqual(pc.statuses, [])
+        self.assertTrue(any("unstick sweep unreadable" in l for l in logs), logs)
+        self.assertFalse(any("truncated" in l for l in logs))
+
+    def test_a_big_company_is_no_longer_skipped_for_its_size(self):
+        pc = self.pc(released_pass() + [I(f"n{k}", "done", idle=3600) for k in range(996)])
+        pc.said = {"P": NOW}
+        _, _, logs = self.run_tick(pc, {})
+        self.assertEqual(pc.statuses, [("P", "done")])
+        self.assertFalse(any("truncated" in l for l in logs))
 
     def test_a_failed_cancel_is_not_left_on_the_exclusion_list(self):
         state = {"unstick": {"cancelled": ["older"],
@@ -3859,9 +4235,11 @@ class PoolUsagePublishTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertRegex(p.stdout, r"c1 80%; c2 80%")
         calls = [json.loads(l) for l in open(log)]
+        # --strict-mcp-config with no --mcp-config: a usage probe starts no MCP
+        # server, so eight probes every five minutes spawn no `npx -y …@latest`.
         self.assertEqual(calls[0][0], ["-p", "--verbose", "--no-session-persistence", "--settings",
-                                       '{"disableAllHooks":true}', "--input-format", "stream-json",
-                                       "--output-format", "stream-json"])
+                                       '{"disableAllHooks":true}', "--strict-mcp-config",
+                                       "--input-format", "stream-json", "--output-format", "stream-json"])
         self.assertEqual(calls[0][1], os.path.expanduser("~/.claude-loginid"))
         self.assertIsNone(calls[1][1], "the default login must not inherit CLAUDE_CONFIG_DIR")
         self.assertIn('"subtype":"get_usage"', calls[0][2])
@@ -4718,6 +5096,15 @@ class WorktreeCleanTests(unittest.TestCase):
 
     def exists(self, base, rel):
         return os.path.exists(os.path.join(base, rel))
+
+    def test_a_truncated_listing_cleans_nothing_and_says_so(self):
+        base = self.tree("pc-share-the-nuget-cache")
+        pc = FakePC()
+        pc.all, pc.truncated = [self.issue("done")], True
+        _, _, logs = tick(pc=pc, cfg={"worktrees_root": self.root, "company_id": "co"}, now=NOW)
+        self.assertTrue(self.exists(base, "src/App/bin/Release/App.dll"))
+        self.assertTrue(any("worktree clean skipped" in l and "truncated" in l for l in logs), logs)
+        shutil.rmtree(base)
 
     def test_settled_ticket_loses_bin_and_obj_beside_a_csproj_only(self):
         for status in ("done", "cancelled"):

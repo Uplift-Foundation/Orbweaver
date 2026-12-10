@@ -165,6 +165,26 @@ public class ChatPanelFileLinkTests : IDisposable
         Assert.Null(turn.FileNote);
     }
 
+    // CB-543: the same link inside bold is drawn bold, shows its label alone,
+    // and a click opens exactly what the unbolded one does.
+    [AvaloniaFact]
+    public void AClickOnABoldFileLinkOpensItAndTheRunIsBold()
+    {
+        var path = File();
+        var (panel, _, _) = Open($"here: **[the report (v3)]({Url(path)})** for you");
+        var block = BlockSaying(panel, "the report (v3)");
+
+        Assert.DoesNotContain("[", Rendered(block));
+        var run = block.Inlines!.OfType<Avalonia.Controls.Documents.Run>().Single(r => r.Text == "the report (v3)");
+        Assert.Equal(Avalonia.Media.FontWeight.SemiBold, run.FontWeight);
+        Assert.NotNull(run.TextDecorations);
+
+        new Mouse(panel, block).Click(At(panel, block, "the report (v3)", 3));
+
+        Assert.Equal(new[] { path }, _opened);
+        Assert.Empty(_web);
+    }
+
     [AvaloniaFact]
     public void AClickOnAWebLinkStillGoesToTheBrowserAndNeverToTheFileOpener_Control()
     {

@@ -124,8 +124,17 @@ namespace Orbweaver
         // header comment gives: the pid is reused, the socket path is not, and
         // a caller matching a key to an entry must match on the thing that is
         // actually unique to this run.
-        internal static string KeyFileName(int pid, string socketPath) =>
-            $"{pid}.{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(socketPath)))}.key";
+        //
+        // CB-546: on Windows Claude Code hashes the LOWERCASED pipe path (a
+        // pipe namespace is case-insensitive). Measured on 2 of 2 real Windows
+        // sessions: `\\.\pipe\LOCAL\cc-msg-e1581a26...` as-is hashes to a file that does
+        // not exist, lowercased to the real key file. Unix paths are hashed as
+        // they are (case-sensitive filesystem).
+        internal static string KeyFileName(int pid, string socketPath)
+        {
+            var hashed = PipeNameOf(socketPath) is null ? socketPath : socketPath.ToLowerInvariant();
+            return $"{pid}.{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(hashed)))}.key";
+        }
 
         // Every registration under every config root — one Claude Code account
         // can be running several background sessions at once, and a machine
@@ -239,16 +248,24 @@ namespace Orbweaver
         }
 
         // Whether this entry is something SessionMessenger can actually write
-        // to: a protocol version this build understands, a socket path that
-        // is present, and not a Windows named pipe. Claude Code on Windows
-        // names its socket `\\.\pipe\...`, which .NET's UnixDomainSocketEndPoint
-        // cannot dial — a different transport, not merely a different path
-        // string — so it is refused here rather than failing later inside a
-        // real connect attempt.
+        // to: a protocol version this build understands and a socket path that
+        // is present. Claude Code on Windows names its endpoint
+        // `\\.\pipe\LOCAL\cc-msg-<hex>`, a named pipe rather than a Unix
+        // socket; SessionMessenger.WriteToSocket dials either (CB-546), so a
+        // pipe path speaks too. Before CB-546 it was refused here because
+        // .NET's UnixDomainSocketEndPoint cannot dial it.
         internal static bool Speaks(Entry e) =>
             e.PeerProtocol == SupportedPeerProtocol
-            && !string.IsNullOrEmpty(e.SocketPath)
-            && !e.SocketPath.StartsWith(@"\\.\pipe\", StringComparison.Ordinal);
+            && !string.IsNullOrEmpty(e.SocketPath);
+
+        private const string PipePrefix = @"\\.\pipe\";
+
+        // The pipe's name after `\\.\pipe\`, or null for a Unix socket path
+        // (or an empty one): the one decision WriteToSocket branches on.
+        internal static string? PipeNameOf(string? socketPath) =>
+            !string.IsNullOrEmpty(socketPath) && socketPath.StartsWith(PipePrefix, StringComparison.Ordinal)
+                ? socketPath[PipePrefix.Length..]
+                : null;
 
         private static string? Str(JsonElement element, string name) =>
             element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String

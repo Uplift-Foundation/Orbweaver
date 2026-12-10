@@ -233,20 +233,25 @@ public class DeskTmuxSocketTests : IDisposable
         Assert.Equal("%0", PaneIds(tmux));
 
         string Contains(string? screen, string needle) => (screen ?? "").Contains(needle) ? needle : "-";
-        async Task<string?> Read(string pane)
+        // Poll until the pane holds the text the test wrote, so the assert never sees an earlier
+        // screen (a loaded runner shows the shell's blank or "-" screen before the echo lands).
+        async Task<string?> Read(string pane, string needle)
         {
-            for (var i = 0; i < 30; i++)
+            // One deadline for the whole wait, not a count of reads: a read is a process spawn of unknown
+            // length, and callers nest this in loops of their own (CB-542: 30 x 300 reads is a 30-minute hang).
+            string? screen = null;
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (true)
             {
-                var screen = await LaunchRunner.ReadPane(pane);
-                if (!string.IsNullOrWhiteSpace(screen)) return screen;
+                screen = await LaunchRunner.ReadPane(pane);
+                if ((screen ?? "").Contains(needle) || DateTime.UtcNow > deadline) return screen;
                 await Task.Delay(100);
             }
-            return null;
         }
 
         // Read: each pane answers with its own text.
-        var deskScreen = await Read(desk);
-        var defaultScreen = await Read("%0");
+        var deskScreen = await Read(desk, "DESK-TEXT");
+        var defaultScreen = await Read("%0", "DEFAULT-TEXT");
         Assert.Equal("DESK-TEXT", Contains(deskScreen, "DESK-TEXT"));
         Assert.Equal("-", Contains(deskScreen, "DEFAULT-TEXT"));
         Assert.Equal("DEFAULT-TEXT", Contains(defaultScreen, "DEFAULT-TEXT"));
@@ -255,10 +260,9 @@ public class DeskTmuxSocketTests : IDisposable
         // Press: a key through the real seam reaches only the desk pane (cat echoes it; a digit is a key the seam presses).
         var pressed = await LaunchRunner.PressKey(desk, "7", _ => true);
         Assert.True(pressed.Pressed);
-        var after = "";
-        for (var i = 0; i < 30 && !after.Contains('7'); i++) { await Task.Delay(100); after = await Read(desk) ?? ""; }
+        var after = await Read(desk, "7") ?? "";
         Assert.Contains("7", after);
-        Assert.DoesNotContain("7", await Read("%0") ?? "");
+        Assert.DoesNotContain("7", await Read("%0", "DEFAULT-TEXT") ?? "");
 
         // Close: the real seam kills the desk pane only. The default server's %0 survives, and
         // the desk server keeps its other window.
@@ -266,7 +270,7 @@ public class DeskTmuxSocketTests : IDisposable
         for (var i = 0; i < 30 && PaneIds(tmux, "-L", "orbweaver").Split(',', StringSplitOptions.RemoveEmptyEntries).Length > 1; i++) await Task.Delay(100);
         Assert.Equal("%0", PaneIds(tmux));
         Assert.Single(PaneIds(tmux, "-L", "orbweaver").Split(',', StringSplitOptions.RemoveEmptyEntries));
-        Assert.Contains("DEFAULT-TEXT", await Read("%0") ?? "");
+        Assert.Contains("DEFAULT-TEXT", await Read("%0", "DEFAULT-TEXT") ?? "");
     }
 
     // Rafaela's #2, through the real PlaceForPhone: a session literally named `orbweaver` on the

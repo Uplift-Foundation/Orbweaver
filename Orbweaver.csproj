@@ -24,7 +24,7 @@
          Version flows into AssemblyInformationalVersion, which is what
          actually shows the prerelease label. Version must stay a literal
          element here: the packaging scripts and release.yml parse it. -->
-    <Version>1.0.17</Version>
+    <Version>1.0.18</Version>
     <AssemblyVersion>$(Version.Split('-')[0]).0</AssemblyVersion>
     <FileVersion>$(Version.Split('-')[0]).0</FileVersion>
     <Product>Orbweaver</Product>
@@ -33,7 +33,8 @@
     <PackageProjectUrl>https://github.com/Uplift-Foundation/Orbweaver</PackageProjectUrl>
     <RepositoryUrl>https://github.com/Uplift-Foundation/Orbweaver</RepositoryUrl>
     <!-- Run on whatever newer runtime is installed (e.g. .NET 10 SDK only) -->
-    <RollForward>LatestMajor</RollForward>
+    <!-- CB-351: Major, not LatestMajor: run on the .NET 10 the app ships wherever it is installed, and only roll forward on a box with nothing older. RollForwardGuardTests refuses LatestMajor here. -->
+    <RollForward>Major</RollForward>
     <!-- Single-file, self-contained output when publishing; pick the RID on
          the command line: dotnet publish -c Release -r win-x64|osx-arm64|osx-x64 -->
     <!-- Embedded as the Win32 icon resource, so Orbweaver.exe has a real icon

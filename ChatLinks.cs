@@ -45,13 +45,14 @@ namespace Orbweaver
         internal static bool IsFileUrl(string? url) => FileLink.TryParse(url) is not null;
 
         // The style a span is drawn in: its own, except that a Link span with
-        // nothing openable behind it is drawn as plain text — the same rule
+        // nothing openable behind it is drawn as plain text (in its emphasis,
+        // when it sits inside bold or italic, CB-543) — the same rule
         // the click handler uses, so what looks like a link is exactly what
         // opens one. The parser never emits such a span today; this is the arm
         // that keeps a dead link off the screen if it ever does, and it lives
         // here rather than inline in the renderer so it is a unit case.
         internal static ChatMarkdown.MdStyle StyleOf(ChatMarkdown.MdSpan span, bool files = true) =>
-            span.Style == ChatMarkdown.MdStyle.Link && !IsLive(span, files) ? ChatMarkdown.MdStyle.Normal : span.Style;
+            span.Style == ChatMarkdown.MdStyle.Link && !IsLive(span, files) ? span.Emphasis : span.Style;
 
         // The link ranges of a line, in the same character offsets the block's
         // text layout reports: each span's text is concatenated into Runs in

@@ -139,6 +139,34 @@ public class ChatLinksTests
         Assert.Equal(new ChatLinks.LinkRange(13 + Other.Length, Other.Length, Other), ranges[1]);
     }
 
+    // CB-543: what the click hit-test reads for a link inside bold. The range
+    // is the label alone (the markers are gone from the span text), after the
+    // bold words that precede it, and it is the destination that comes back.
+    [Fact]
+    public void ABoldLinkHasARangeOverItsLabelAndEmphasisDoesNotShiftOffsets()
+    {
+        var spans = ChatMarkdown.Inline("a **see [Reply v3 (18 pages)](file:///Users/a/Reply%20v3.pdf) now** b");
+
+        var range = Assert.Single(ChatLinks.RangesOf(spans));
+
+        // "a " (2) + "see " (4) puts the label at 6; the label is 19 long.
+        Assert.Equal(new ChatLinks.LinkRange(6, 19, "file:///Users/a/Reply%20v3.pdf"), range);
+        Assert.Equal("Reply v3 (18 pages)", string.Concat(spans.Select(s => s.Text))[range.Start..(range.Start + range.Length)]);
+        Assert.Equal("file:///Users/a/Reply%20v3.pdf", ChatLinks.UrlAt(new[] { range }, 6));
+        Assert.Null(ChatLinks.UrlAt(new[] { range }, 5));
+    }
+
+    [Fact]
+    public void AnEmphasisedLinkTheFilesFlagRefusesIsDrawnInItsEmphasisAndIsNoRange()
+    {
+        var spans = ChatMarkdown.Inline("**[x](/Users/a/b.pdf)**");
+
+        Assert.Empty(ChatLinks.RangesOf(spans, files: false));
+        Assert.Equal(MdStyle.Bold, ChatLinks.StyleOf(spans[0], files: false));
+        Assert.Equal(MdStyle.Link, ChatLinks.StyleOf(spans[0], files: true));
+        Assert.Equal(MdStyle.Bold, spans[0].Emphasis);
+    }
+
     [Fact]
     public void ADeadLinkSpanTakesUpRoomButIsNoRange()
     {

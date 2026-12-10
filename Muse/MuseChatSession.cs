@@ -138,22 +138,69 @@ namespace Orbweaver
                 await _loadGate.WaitAsync(ct);
                 try
                 {
-                    var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, 20), ct)).Result();
+                    var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, PageSize), ct)).Result();
                     // A send may have started while the read was out: its message is in this result.
                     if (Volatile.Read(ref _sending) > 0) return;
-                    var fresh = MuseHistory.Parse(result, out _).Where(m => m.Seq > _newest).ToList();
+                    var newest = MuseHistory.Parse(result, out var more).ToList();
+                    var rawOldest = MuseHistory.OldestSeq(result);
+                    more = more && rawOldest != long.MaxValue;
+                    // More events than a page since the last tick (status, task and delta events count): reach back to what is
+                    // shown by the rule the phone path uses, or start over past its limit.
+                    var reached = await MuseCatchUp.ReachBackAsync(gw, _muse, PageSize, _newest > 0 ? _newest : -1, newest, more, rawOldest, ct);
+                    if (Volatile.Read(ref _sending) > 0) return;
+                    if (reached.Reset)
+                    {
+                        await ReloadAsync(gw, ct);
+                        EndPollFailure();
+                        return;
+                    }
+                    EndPollFailure();
+                    var held = _newest;
+                    var fresh = reached.Messages.Where(m => m.Seq > held).ToList();
                     if (fresh.Count == 0) return;
                     _newest = fresh.Max(m => m.Seq);
                     foreach (var m in fresh)
                     {
-                        if (m.MessageId.Length > 0 && !_shown.Add(m.MessageId)) continue;
-                        if (MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct)) is { } t) Add(t);
+                        if (m.MessageId.Length > 0 && !_shown.Add(m.MessageId))
+                        {
+                            // The same message id again with a higher seq is the message re-sent: update its turn in place.
+                            if (_byId.TryGetValue(m.MessageId, out var seen) && m.Seq > seen.Seq
+                                && MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct)) is { } again)
+                            {
+                                seen.Turn.Text = again.Text;
+                                _byId[m.MessageId] = (m.Seq, seen.Turn);
+                                _post(() => TurnUpdated?.Invoke(seen.Turn));
+                            }
+                            continue;
+                        }
+                        if (MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct)) is { } t)
+                        {
+                            if (m.MessageId.Length > 0) _byId[m.MessageId] = (m.Seq, t);
+                            Add(t);
+                        }
                     }
                 }
                 finally { _loadGate.Release(); }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception) { }   // a failed poll is tried again at the next tick
+            catch (Exception)
+            {
+                // Tried again at the next tick; until a poll succeeds the panel is told it is behind.
+                _pollFailed = true;
+                SetState(RemoteChatState.Error);
+            }
+        }
+
+        // A failed poll shows as State Error; the next good poll puts it back.
+        private bool _pollFailed;
+        // What the panel shows for a message id: its seq and its turn, so a re-send can update it.
+        private readonly Dictionary<string, (long Seq, ChatTurn Turn)> _byId = new(StringComparer.Ordinal);
+
+        private void EndPollFailure()
+        {
+            if (!_pollFailed) return;
+            _pollFailed = false;
+            SetState(RemoteChatState.Connected);
         }
 
         private void SetState(RemoteChatState s)
@@ -177,12 +224,8 @@ namespace Orbweaver
             SetState(RemoteChatState.Connecting);
             try
             {
-                _oldestRaw = long.MaxValue;
-                var turns = await ReadTurnsAsync(gw, null, ct);
-                _history.Clear();
-                _history.AddRange(turns);
+                await ReloadAsync(gw, ct);
                 SetState(RemoteChatState.Connected);
-                _post(() => HistoryReplaced?.Invoke());
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             catch (Exception)
@@ -190,6 +233,18 @@ namespace Orbweaver
                 SetState(RemoteChatState.Error);
             }
             finally { _loadGate.Release(); }
+        }
+
+        // The newest screenful read afresh and put in place of what is held (the load gate is held by the caller).
+        private async Task ReloadAsync(IMuseGateway gw, CancellationToken ct)
+        {
+            _oldestRaw = long.MaxValue;
+            _newest = 0;
+            _byId.Clear();
+            var turns = await ReadTurnsAsync(gw, null, ct);
+            _history.Clear();
+            _history.AddRange(turns);
+            _post(() => HistoryReplaced?.Invoke());
         }
 
         public async Task<bool> LoadOlderAsync(CancellationToken ct)
@@ -243,7 +298,11 @@ namespace Orbweaver
             foreach (var m in messages) if (m.MessageId.Length > 0) _shown.Add(m.MessageId);
             var turns = new List<ChatTurn>();
             foreach (var m in messages)
-                if (MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct)) is { } t) turns.Add(t);
+                if (MuseHistory.ToTurn(m, await FirstImageAsync(gw, m, ct)) is { } t)
+                {
+                    turns.Add(t);
+                    if (m.MessageId.Length > 0) _byId[m.MessageId] = (m.Seq, t);
+                }
             return turns;
         }
 
@@ -339,8 +398,12 @@ namespace Orbweaver
                 while (_now() < deadline)
                 {
                     await _delay(PollEvery, ct);
-                    var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, 20), ct)).Result();
-                    var fresh = MuseHistory.Parse(result, out _).Where(m => m.Seq > seen).ToList();
+                    var result = (await gw.RequestAsync(MuseRoutes.ChatHistory(_muse, PageSize), ct)).Result();
+                    var page = MuseHistory.Parse(result, out var more).ToList();
+                    var rawOldest = MuseHistory.OldestSeq(result);
+                    // The reply may sit past a page of events from the baseline: reach back to it (past the limit, the newest page stands).
+                    var reached = await MuseCatchUp.ReachBackAsync(gw, _muse, PageSize, seen, page, more && rawOldest != long.MaxValue, rawOldest, ct);
+                    var fresh = reached.Messages.Where(m => m.Seq > seen).ToList();
                     if (fresh.Count == 0) continue;
                     seen = fresh.Max(m => m.Seq);
                     _newest = Math.Max(_newest, seen);

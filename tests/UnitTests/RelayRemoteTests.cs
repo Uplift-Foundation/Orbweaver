@@ -293,6 +293,29 @@ public class RelayRemoteTests
         Assert.Empty(w.Sent.Windows);
     }
 
+    // CB-546: RelayRemote hands the phone's session id to the input, so the messaging
+    // fallback's log names it even though a real status carries neither id nor title.
+    [Fact]
+    public async Task An_input_over_the_messaging_socket_logs_the_phones_session_id()
+    {
+        var w = new World();
+        var relayLog = new List<string>();
+        var delivered = new List<string>();
+        var input = new RelayInput(new RelayInput.Seams(_ => TerminalTyping.Route.None, _ => Task.FromResult<string?>(null),
+            (_, _) => Task.FromResult(true), _ => Task.CompletedTask, null, _ => true,
+            (_, t) => { delivered.Add(t); return Task.FromResult(new DeliveryReceipt(DeliveryResult.Accepted, null)); }, relayLog.Add));
+        var remote = new RelayRemote(new RelayRemote.Seams(() => w.Now, _ => Task.CompletedTask,
+            s => new TranscriptWatcher.Seams(() => null, _ => null, _ => null),
+            input, new RelayRemote.LaunchSeams(false, _ => null, _ => true, () => "", (_, _) => (null, null), _ => null),
+            w.Log.Add), w.Sent, w.Nonces);
+        remote.OnStatuses([("866649fe-real", new SessionStatus { Source = SessionSource.ClaudeCode, State = "idle", Cwd = "/w" })]);
+
+        await remote.HandleAsync("ph", [], new InputRequest("r", "866649fe-real", "go"));
+
+        Assert.Equal(["go"], delivered);
+        Assert.Equal(["input n=866649fe-real -> ok via=message"], relayLog);
+    }
+
     [Fact]
     public async Task A_page_sends_windows_and_changes_no_subscription()
     {

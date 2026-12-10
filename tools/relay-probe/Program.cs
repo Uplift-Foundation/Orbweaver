@@ -150,6 +150,19 @@ if (args.Contains("--prompt-desktop"))
     return 0;
 }
 
+// ---- serve-desk mode (CB-363) -----------------------------------------------
+// A stand-in desk with one session and a real transcript, serving file_request: see ServeDesk.cs for the flags.
+// Scratch identity on PlainSecretStore, so the installed app's Keychain pairing is never touched.
+if (args.Contains("--serve-desk"))
+{
+    if (ServeDesk.Parse(baseUrl, args, out var serveError) is not { } serveOptions) { Console.WriteLine(serveError); return 2; }
+    using var serveStop = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) => { e.Cancel = true; serveStop.Cancel(); };
+    await using var desk = new ServeDesk(serveOptions, new WebSocketRelayTransport(), l => Console.WriteLine($"{DateTimeOffset.UtcNow:HH:mm:ss.fff} {l}"));
+    desk.Client.Logged += note => Console.WriteLine($"{DateTimeOffset.UtcNow:HH:mm:ss.fff} note {note}");
+    return await desk.RunAsync(Console.In, serveStop.Token);
+}
+
 // ---- desktop-only mode -----------------------------------------------------
 // For pairing a real phone client (surface C's LiveClient in a test harness)
 // against the shipped desktop client: print the QR text, Allow the first

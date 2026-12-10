@@ -450,6 +450,12 @@ namespace Orbweaver
         // hands one over, so a test of the transport needs no process-wide state.
         internal Func<RemoteMirrorClient?>? ClientSeam { get; set; }
 
+        // Whether the peer link is on. Settings are process-wide, so a test that flips the real setting races every
+        // test that reloads settings; a test sets this instead and leaves the setting alone.
+        internal Func<bool>? PeerLinkOnSeam { get; set; }
+
+        private bool PeerLinkOn => PeerLinkOnSeam is { } seam ? seam() : OrbweaverSettings.PeerLinkEnabled;
+
         private RemoteMirrorClient? Link() =>
             ClientSeam is { } seam ? seam() : RemoteControlSessions.MirrorClientFor(_account);
 

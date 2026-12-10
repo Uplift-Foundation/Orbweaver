@@ -55,6 +55,7 @@
     <Content Include="Fixtures\screens\*" Link="ScreenReadFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\mcp-approval\*" Link="McpApprovalFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\headless-ask-form\*" Link="HeadlessAskFormFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\headless-ask-form-footer-cb508\*" Link="HeadlessAskFormFooterFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\mcp-auth-approval\*" Link="McpAuthApprovalFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
@@ -79,6 +80,9 @@
          changes what both runners check. See each file's header for why the
          suite exists; the short version is that OrbGlyph was wrong for a year
          and the transcript parsers read formats nobody here controls. -->
+    <!-- CB-363 (frames-v24): the stand-in phone's acceptance rules for a file fetch, compiled in so the same checks
+         relay-probe holds a real desk's windows to are run here against windows the desk's own code built. -->
+    <Compile Include="..\..\tools\relay-probe\PhoneFileTransfer.cs" Link="PhoneFileTransfer.cs" />
     <Compile Include="..\GlyphTests\GlyphSuite.cs" />
     <Compile Include="..\TranscriptTests\TranscriptSuite.cs" />
     <Compile Include="..\TranscriptTests\PaneFixtures.cs" />

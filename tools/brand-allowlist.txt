@@ -125,3 +125,5 @@ tools/install-macos-hooks.sh	11	legacy arm: names the pre-rename thing a phase 2
 tools/install-windows-hooks.ps1	16	legacy arm: names the pre-rename thing a phase 2 migration recognises (legacy folder, strip pattern, settings fallback) and the CLAUDE_BUDDY_ shim
 tools/stop-installed-buddy.sh	6	legacy arm: stops the legacy executable path too, and the CLAUDE_BUDDY_ shim
 tools/test-build-macos-app.py	7	legacy fixtures: the three executable paths (legacy bundle, phase 2 bundle, current) the install tail must handle
+tests/TranscriptTests/Captures/cb373/real-w60/session-transcript-answered.jsonl	2	unedited real capture (CB-373): the session's agent listing names the legacy product in a teammate description
+tests/TranscriptTests/Captures/cb373/real-w60/session-transcript.jsonl	2	unedited real capture (CB-373): the session's agent listing names the legacy product in a teammate description

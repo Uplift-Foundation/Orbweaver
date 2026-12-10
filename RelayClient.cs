@@ -241,6 +241,9 @@ namespace Orbweaver
             public bool ChatImageWindow(string phoneId, string hash, string plaintext) =>
                 client.Dispatch(() => client._link.SendChatImageWindow(phoneId, hash, plaintext));
 
+            public bool FileWindow(string phoneId, string reference, string plaintext) =>
+                client.Dispatch(() => client._link.SendFileWindow(phoneId, reference, plaintext));
+
             public void Run(string phoneId, string sessionId, string plaintext) =>
                 client.Dispatch(() => client._link.SendRun(phoneId, sessionId, plaintext));
         }
@@ -253,7 +256,16 @@ namespace Orbweaver
         private static void RelayLog(string line) => MirrorLog.Say("relay", line);
 
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
-        internal static RelayRemote.Seams DefaultRemoteSeams(Func<DateTimeOffset> now) => new(
+        internal static RelayRemote.Seams DefaultRemoteSeams(Func<DateTimeOffset> now)
+        {
+            // CB-546: the same registry lookup and messenger the peer mirror wires.
+            var messenger = new SessionMessenger(SessionMessenger.Live(ClaudeConfigRoots.All()));
+            var fromName = SessionMessenger.FromName("phone");
+            return DefaultRemoteSeams(now, messenger, fromName);
+        }
+
+        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
+        private static RelayRemote.Seams DefaultRemoteSeams(Func<DateTimeOffset> now, SessionMessenger messenger, string fromName) => new(
             now,
             Task.Delay,
             TranscriptWatcher.For,
@@ -262,7 +274,12 @@ namespace Orbweaver
                 status => ScreenReaders.For(status)?.ReadAsync(status) ?? Task.FromResult<string?>(null),
                 TerminalFocuser.SendTextAndSubmit,
                 Task.Delay,
-                TerminalFocuser.TmuxPaneHolds)),
+                TerminalFocuser.TmuxPaneHolds,
+                status => RemoteMirrorServer.RegistryEntryFor(status) is { } entry && SessionRegistry.Speaks(entry),
+                async (status, text) => RemoteMirrorServer.RegistryEntryFor(status) is { } entry
+                    ? await messenger.DeliverAsync(entry.SessionId, fromName, text, CancellationToken.None).ConfigureAwait(false)
+                    : new DeliveryReceipt(DeliveryResult.NoRegistryEntry, null),
+                RelayLog)),
             LaunchRunner.DefaultLaunchSeams(RelayLog),
             RelayLog)
         {
