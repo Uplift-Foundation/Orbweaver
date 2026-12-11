@@ -401,4 +401,67 @@ public class ChatPanelScrollTests : IDisposable
             panel,
             "a picture finishing decode after the initial settle should still leave the view at the bottom");
     }
+
+    // --- CB-552: pictures that arrive after the panel has settled ---
+    //
+    // qa-win's F-A1: a chat whose pictures resolve after the panel opened (a path read off disk, a MEDIA fetch from
+    // another machine) opened at the bottom, then each picture row appeared about 227 px tall after the settle loop
+    // had stopped, and the view was left in the middle of the history. A panel that was showing its newest turn keeps
+    // showing it as pictures land; one the user has scrolled up in is left where it is.
+
+    private static (FakeChatSession Session, List<ChatTurn> Pictures) WithDeferredPictures(string tag, int count)
+    {
+        var turns = Transcript(30, tag);
+        var paths = Enumerable.Range(1, count).Select(i => $"/Users/w/pics/{tag}-{i:D2}.png").ToList();
+        var reply = new ChatTurn { Role = ChatRole.Assistant, Text = "Here:\n" + string.Join("\n", paths), IsComplete = true };
+        var pictures = ChatPicturePaths.PictureTurns(reply.Text, reply.At);
+        turns.Add(reply);
+        turns.AddRange(pictures);
+        return (new FakeChatSession(turns) { SessionId = $"{tag}-{Guid.NewGuid()}" }, pictures);
+    }
+
+    private static async Task Arrive(ChatPanel panel, List<ChatTurn> pictures)
+    {
+        var bytes = CliPicturesTests.Png(320, 240, new SkiaSharp.SKColor(40, 130, 90));
+        foreach (var p in pictures) p.ImageBytes = bytes;
+        // Decoding is off the UI thread, as for real: wait for every thumbnail, then let layout settle.
+        for (var i = 0; i < 200; i++)
+        {
+            Flush();
+            if (panel.FindControl<ItemsControl>("Turns")!.GetVisualDescendants().OfType<Image>()
+                    .Count(im => im.Width == 228 && im.Source is not null) >= pictures.Count) break;
+            await Task.Delay(10);
+        }
+        Flush();
+    }
+
+    [AvaloniaFact]
+    public async Task PicturesArrivingAfterThePanelSettledKeepItAtTheNewestTurn()
+    {
+        var (session, pictures) = WithDeferredPictures("late-pictures", 12);
+        var panel = Open(session);
+        AssertAtBottom(panel, "opened at the bottom before any picture arrived");
+        var before = BottomOf(panel);
+
+        await Arrive(panel, pictures);
+
+        Assert.True(BottomOf(panel) > before + 1000, "twelve pictures should have grown the transcript");
+        AssertAtBottom(panel, "pictures landing above the bottom should not leave the panel mid-history");
+    }
+
+    [AvaloniaFact]
+    public async Task PicturesArrivingDoNotPullAReaderWhoScrolledUpBackDown()
+    {
+        var (session, pictures) = WithDeferredPictures("late-pictures-reader", 12);
+        var panel = Open(session);
+        panel.Scroll.Offset = panel.Scroll.Offset.WithY(BottomOf(panel) / 3);
+        Flush();
+        var reading = panel.Scroll.Offset.Y;
+
+        await Arrive(panel, pictures);
+
+        Assert.True(Math.Abs(panel.Scroll.Offset.Y - reading) < 1,
+            $"a reader scrolled up should stay put: {reading:F0} became {panel.Scroll.Offset.Y:F0}");
+        Assert.True(panel.Scroll.Offset.Y < BottomOf(panel) - 1);
+    }
 }

@@ -73,6 +73,13 @@ namespace Orbweaver
         // and unsubscribe rather than assuming it is still the only one.
         private int _scrollSettleGeneration;
 
+        // CB-552 (qa-win F-A1): whether the view is following the newest turn. Set whenever the panel scrolls itself to
+        // the end; afterwards only a scroll that moved the offset without the content or the viewport changing (the
+        // user's own) decides it, by where that scroll left the view. While it is set, content that grows (a picture
+        // resolved off disk or fetched from another machine after the settle loop below has stopped) scrolls the panel
+        // to the end again, so a chat opened at its newest turn stays there as its pictures land.
+        private bool _followBottom;
+
         // The panel that dismiss-on-deactivate still applies to, if there is
         // one. Every caller that used to say "the panel" and mean the singleton
         // means this: an orb about to move under it, an arrangement animation,
@@ -541,6 +548,17 @@ namespace Orbweaver
                 if (Scroll.Offset.Y > 24) return;
 
                 _ = LoadOlderAsync();
+            };
+
+            // CB-552: keep a panel that was showing its newest turn there while rows above it grow.
+            Scroll.ScrollChanged += (_, e) =>
+            {
+                if (e.ExtentDelta.Y > 0 || e.ViewportDelta.Y != 0)
+                {
+                    if (_followBottom && !IsPinnedToBottom) Scroll.ScrollToEnd();
+                    return;
+                }
+                if (e.OffsetDelta.Y != 0) _followBottom = IsPinnedToBottom;
             };
 
             // Whatever closes this window, the registry stops holding it. On
@@ -4141,6 +4159,7 @@ namespace Orbweaver
         private void ScrollToEndAfterLayout()
         {
             var generation = ++_scrollSettleGeneration;
+            _followBottom = true;
 
             Dispatcher.UIThread.Post(() =>
             {
