@@ -82,7 +82,8 @@ namespace Orbweaver
         // one line into something that touches the keychain or a socket;
         // MachinesFrom and PeerLaunchClient.SignerFor are what is tested.
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
-        private static PeerLaunchClient LaunchClientFor(PeerMirrorHost host) => new(new PeerLaunchClient.Seams(
+        // Internal so tools/peer-probe's launch verb signs exactly as New Chat does.
+        internal static PeerLaunchClient LaunchClientFor(PeerMirrorHost host) => new(new PeerLaunchClient.Seams(
             host.Link.SendAsync,
             () => MachinesFrom(PeerIdentity.Peers().Keys, host.Link.IsConnected),
             PeerLaunchClient.SignerFor(
