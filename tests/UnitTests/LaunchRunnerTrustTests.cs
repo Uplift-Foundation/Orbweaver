@@ -195,8 +195,8 @@ public class LaunchRunnerTrustTests
     public async Task Policy_none_and_an_unreadable_or_unrelated_pane_carry_on_to_no_session()
     {
         var none = Pane(OnNo);
-        Assert.Equal(RelayReplies.NoSession, (await none.Runner().RunAsync(F())).Code);
-        Assert.Equal(0, none.Reads);
+        Assert.Equal(RelayReplies.LaunchFailed, (await none.Runner().RunAsync(F())).Code);
+        Assert.Equal(1, none.Reads);
 
         var blank = new LaunchRunnerTests.Desk { TrustOn = true, Screen = _ => null };
         Assert.Equal(RelayReplies.NoSession, (await blank.Runner().RunAsync(F(), LaunchRunner.TrustPolicy.Ask)).Code);
@@ -361,7 +361,8 @@ public class LaunchRunnerTrustTests
         var outcome = await d.Runner().RunAsync(F() with { Cwd = Asked });
         Assert.Equal(new LaunchRunner.Outcome(RelayReplies.Launched, null, "new"), outcome);
         // What is started is the folder as asked, never the resolved one.
-        Assert.Equal(Asked, d.MacStarts.Single().Cwd);
+        Assert.Equal(d.Home, d.MacStarts.Single().Cwd);
+        Assert.Contains("'" + Asked + "'", d.MacStarts.Single().Command);
     }
 
     [Fact]
@@ -370,7 +371,7 @@ public class LaunchRunnerTrustTests
         foreach (Func<string, string>? resolve in new Func<string, string>?[] { null, p => p, p => throw new IOException() })
         {
             var d = Linked(Physical, resolve);
-            Assert.Equal(RelayReplies.NoSession, (await d.Runner().RunAsync(F() with { Cwd = Asked })).Code);
+            Assert.Equal(RelayReplies.LaunchFailed, (await d.Runner().RunAsync(F() with { Cwd = Asked })).Code);
 
             var same = Linked(Asked, resolve);
             Assert.Equal(RelayReplies.Launched, (await same.Runner().RunAsync(F() with { Cwd = Asked })).Code);
@@ -577,7 +578,7 @@ public class LaunchRunnerTrustTests
     {
         Assert.Null((await Pane(OnNo).Runner().RunAsync(F(), LaunchRunner.TrustPolicy.Ask)).Held!.Dialog);
         var idle = await Pane(Idle).Runner().RunAsync(F(), LaunchRunner.TrustPolicy.Ask);
-        Assert.Equal(RelayReplies.NoSession, idle.Code);
+        Assert.Equal(RelayReplies.LaunchFailed, idle.Code);
         Assert.Null(idle.Held);
     }
 

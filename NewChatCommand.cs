@@ -177,16 +177,31 @@ namespace Orbweaver
         // arguments, each shell-quoted, run by the user's login shell so a
         // tmux server this app started (with launchd's bare PATH) still finds
         // node for Codex and whatever else the user's profile puts on PATH.
-        internal static string LaunchLine(string shell, string binaryPath, IReadOnlyList<string> args, (NewChatCli Cli, string ConfigDir)? account = null)
+        internal static string LaunchLine(string shell, string binaryPath, IReadOnlyList<string> args, (NewChatCli Cli, string ConfigDir)? account = null, string? cwd = null)
         {
             // An account is the CLI's own profile variable in front of the binary, the same
             // `env VAR=dir binary` the New Chat dialog runs (For above).
             var head = account is { } a
                 ? "env " + NewChatAccountHome.For(a.Cli).EnvVar + "=" + TerminalScripts.ShellQuote(a.ConfigDir) + " " + TerminalScripts.ShellQuote(binaryPath)
                 : TerminalScripts.ShellQuote(binaryPath);
-            var inner = "exec " + head + string.Concat(args.Select(w => " " + TerminalScripts.ShellQuote(w)));
+            var inner = (cwd is not null && ReadsRcFile(shell) ? EnterFolder(shell, cwd) : "") + "exec " + head + string.Concat(args.Select(w => " " + TerminalScripts.ShellQuote(w)));
             return TerminalScripts.ShellQuote(shell) + (ReadsRcFile(shell) ? " -lic " : " -lc ") + TerminalScripts.ShellQuote(inner);
         }
+
+        // CB-550: the folder is entered INSIDE the rc-reading shell, after it has read its rc
+        // file, never before. A shell started in a project folder reads .zshrc there, and
+        // oh-my-zsh's dotenv plugin stops on a `.env` there with "Source it? [y/N/a/e]",
+        // reading the terminal itself (not stdin), so the pane sat on that question with no
+        // error anywhere. zsh: `builtin cd -q` because zoxide's `cd` replacement fell through
+        // to "no match found" on the plain form, and -q skips chpwd hooks (dotenv is one).
+        // bash has neither problem and no -q. Measured on the mini.
+        internal static string EnterFolder(string shell, string cwd) =>
+            (shell.Substring(shell.LastIndexOf('/') + 1) == "zsh" ? "builtin cd -q -- " : "cd -- ")
+            + TerminalScripts.ShellQuote(cwd) + " || exit 1; ";
+
+        // Where tmux and the outer `sh -c` start such a launch: the home folder, so the rc
+        // file is read outside the project. A shell that does not read rc keeps the folder.
+        internal static string StartFolder(string shell, string cwd, string home) => ReadsRcFile(shell) ? home : cwd;
 
         // CB-518: a terminal's shell is interactive, so it reads .zshrc / .bashrc, where
         // many people put tools on PATH (the Grok CLI, say). `-lc` is a login shell that

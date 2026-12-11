@@ -153,7 +153,7 @@ public class RelayResumeHandlerTests
 
         Assert.Equal([RelayReplies.Launched], r.Codes);
         Assert.Equal(Id, r.Sent.Replies[0].Session);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--resume", Id]), r.Starts.Single());
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--resume", Id], null, Inside), r.Starts.Single());
     }
 
     [Fact]
@@ -185,7 +185,7 @@ public class RelayResumeHandlerTests
         await r.Resume(cli: "codex", message: "carry on");
 
         Assert.Equal([RelayReplies.Launched, RelayReplies.Typed], r.Codes);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/codex", ["resume", Id, "--", "carry on"]), r.Starts.Single());
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/codex", ["resume", Id, "--", "carry on"], null, Inside), r.Starts.Single());
     }
 
     // Nothing was started, so nothing is typed into somebody's live session.
