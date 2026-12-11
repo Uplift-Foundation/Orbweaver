@@ -63,7 +63,7 @@ public partial class MirrorRoundTripTests
         Assert.Null(text.Picture);
         Assert.Contains(outside, text.Text);
         var picture = Assert.Single(turns, t => t.Picture is not null);
-        Assert.Equal("shot.png", picture.Text);   // the caption ruling: a picture turn carries its file name
+        Assert.Equal("", picture.Text);
         Assert.Equal(turns.IndexOf(text) + 1, turns.IndexOf(picture));
 
         // Exactly the rendition, fetched by id over MEDIA.

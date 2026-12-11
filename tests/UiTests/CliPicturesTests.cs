@@ -265,7 +265,7 @@ public class CliPicturesTests : IDisposable
     // A picture turn draws nothing until its picture lands, and nothing at all if it never does: no empty bubble,
     // and no caption naming a picture that is not there.
     [AvaloniaFact]
-    public async Task A_picture_that_never_arrives_draws_no_row_and_no_caption()
+    public void A_picture_that_never_arrives_draws_no_row_and_no_caption()
     {
         var reply = new ChatTurn { Role = ChatRole.Assistant, Text = "Two:\n/Users/w/gone.png\n/Users/w/here.png", IsComplete = true };
         var pictures = ChatPicturePaths.PictureTurns(reply.Text, reply.At);
@@ -276,8 +276,7 @@ public class CliPicturesTests : IDisposable
 
         pictures[1].ImageBytes = Convert.FromBase64String(
             "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGM4oaEBRwzEcQDRQxGBSNLB6wAAAABJRU5ErkJggg==");
-        // The bitmap decodes asynchronously, as in the panel for real.
-        for (var i = 0; i < 60 && VisibleBubbleRows(panel) < 2; i++) { Flush(); await Task.Delay(10); }
+        Flush();
         Assert.Equal(2, VisibleBubbleRows(panel));
         Assert.Equal(["here.png"], Captions(panel));
     }
