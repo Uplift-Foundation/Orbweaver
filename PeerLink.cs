@@ -684,6 +684,12 @@ namespace Orbweaver
             SslStream? tls = null;
             var adopted = false;
 
+            // CB-551: how far this dial got, so the settings row can say
+            // whether nothing answered or something answered and the
+            // handshake failed. Two different problems with different fixes.
+            var socketTried = false;
+            var socketUp = false;
+
             try
             {
                 // Before the socket, not after: a certificate that is still
@@ -693,7 +699,9 @@ namespace Orbweaver
                 var own = await _seams.OwnCertificate(setup.Token).ConfigureAwait(false);
 
                 client = new TcpClient();
+                socketTried = true;
                 await client.ConnectAsync(host, port, setup.Token).ConfigureAwait(false);
+                socketUp = true;
 
                 tls = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
 
@@ -732,6 +740,7 @@ namespace Orbweaver
                 if (!pairing && !Accepts(_seams.KnownPeer(machine), offered))
                 {
                     MirrorLog.Say("peer-refused", $"to={machine} pin-not-trusted");
+                    RecordDial(machine, DialOutcome.HandshakeFailed);
                     tls.Dispose();
                     client.Dispose();
                     return false;
@@ -783,6 +792,7 @@ namespace Orbweaver
                 // announces it then.
                 if (!nameIsProvisional && !pairing) PeerConnected?.Invoke(machine);
 
+                RecordDial(machine, DialOutcome.None);
                 return true;
             }
             catch (Exception ex)
@@ -802,6 +812,7 @@ namespace Orbweaver
                     : OpenClawGateway.ExplainConnectFailure(ex, OperatingSystem.IsMacOS());
 
                 MirrorLog.SayOnce($"peer-connect-failed:{machine}", $"to={machine} {why}");
+                if (!adopted) RecordDial(machine, FailedAt(socketTried, socketUp));
                 return false;
             }
             finally
@@ -1043,6 +1054,43 @@ namespace Orbweaver
         internal void EndDial(string machine)
         {
             lock (_gate) _dialling.Remove(machine);
+        }
+
+        // --- how the last dial ended (CB-551) -------------------------------------
+
+        // The settings row used to say "not on this network" for every paired
+        // machine that was not announcing, without ever asking the network.
+        // That is wrong twice over: a machine on a VPN or another subnet never
+        // announces, and a machine whose TCP port answered but whose TLS
+        // handshake failed (the locked-keychain mini) is very much on the
+        // network. So each dial leaves behind how far it got.
+        //
+        // None means no failed dial is on record: never dialled, or the last
+        // dial succeeded. A pairing dial counts too; a wrong code is a
+        // handshake that failed.
+        internal enum DialOutcome { None, HandshakeFailed, NoAnswer }
+
+        private readonly Dictionary<string, DialOutcome> _lastDial = new(StringComparer.OrdinalIgnoreCase);
+
+        // Pure: a dial that failed while the TCP connect itself was under way
+        // got no answer. Anything else, including a failure *before* the
+        // socket (our own certificate not loading), means the link could not
+        // be completed, which is what the row has to say about it.
+        internal static DialOutcome FailedAt(bool socketTried, bool socketUp) =>
+            socketTried && !socketUp ? DialOutcome.NoAnswer : DialOutcome.HandshakeFailed;
+
+        internal void RecordDial(string machine, DialOutcome outcome)
+        {
+            lock (_gate)
+            {
+                if (outcome == DialOutcome.None) _lastDial.Remove(machine);
+                else _lastDial[machine] = outcome;
+            }
+        }
+
+        internal DialOutcome LastDial(string machine)
+        {
+            lock (_gate) return _lastDial.TryGetValue(machine, out var outcome) ? outcome : DialOutcome.None;
         }
 
         // Registers the connection and starts reading it.

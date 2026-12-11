@@ -452,6 +452,17 @@ public class SettingsWindowScreenshots
             // top of the same SettingsSection on both platforms.
             CaptureGroup(window, "Let another machine pair with this one",
                 "Other machines", "settings-peer-link-group.png");
+
+            // CB-551: "Add a machine by address" wrapped one or two letters per
+            // line beside its two text boxes. Under real Skia, the label is
+            // one line: shorter than two lines of a single letter in its font.
+            var label = window.GetLogicalDescendants().OfType<TextBlock>()
+                .First(t => t.Text == "Add a machine by address");
+            var one = new TextBlock { Text = "A", FontSize = label.FontSize, FontFamily = label.FontFamily };
+            one.Measure(Size.Infinity);
+
+            Assert.True(label.Bounds.Height < 2 * one.DesiredSize.Height,
+                $"label is {label.Bounds.Width:0}x{label.Bounds.Height:0}, one line is {one.DesiredSize.Height:0} tall");
         }
         finally
         {

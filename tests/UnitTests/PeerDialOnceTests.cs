@@ -158,4 +158,38 @@ public class PeerDialOnceTests
             base.Dispose(disposing);
         }
     }
+
+    // --- how the last dial ended (CB-551) ---------------------------------------
+
+    [Theory]
+    // Failed while the TCP connect was under way: nothing answered.
+    [InlineData(true, false, "NoAnswer")]
+    // TCP up, then TLS (or the pin) failed: it answered and could not finish.
+    [InlineData(true, true, "HandshakeFailed")]
+    // Failed before the socket, on our own certificate: the link cannot be
+    // completed, and nothing is known about the far side.
+    [InlineData(false, false, "HandshakeFailed")]
+    public void WhereADialFailedDecidesWhatTheRowSays(bool tried, bool up, string expected) =>
+        Assert.Equal(expected, PeerLink.FailedAt(tried, up).ToString());
+
+    [Fact]
+    public void TheLastDialIsRememberedPerMachineAndClearedBySuccess()
+    {
+        using var link = Link();
+
+        Assert.Equal(PeerLink.DialOutcome.None, link.LastDial("mini"));
+
+        link.RecordDial("mini", PeerLink.DialOutcome.NoAnswer);
+        link.RecordDial("windows", PeerLink.DialOutcome.HandshakeFailed);
+
+        Assert.Equal(PeerLink.DialOutcome.NoAnswer, link.LastDial("MINI"));
+        Assert.Equal(PeerLink.DialOutcome.HandshakeFailed, link.LastDial("windows"));
+
+        link.RecordDial("mini", PeerLink.DialOutcome.HandshakeFailed);
+        Assert.Equal(PeerLink.DialOutcome.HandshakeFailed, link.LastDial("mini"));
+
+        link.RecordDial("mini", PeerLink.DialOutcome.None);
+        Assert.Equal(PeerLink.DialOutcome.None, link.LastDial("mini"));
+        Assert.Equal(PeerLink.DialOutcome.HandshakeFailed, link.LastDial("windows"));
+    }
 }

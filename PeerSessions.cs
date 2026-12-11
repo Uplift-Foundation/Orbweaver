@@ -690,12 +690,19 @@ namespace Orbweaver
         // and not a socket read. A paired machine that has gone quiet still has
         // a row — it is the row that says the machine is off, which is a
         // different answer from having nothing to say about it.
-        internal sealed record Listed(string Machine, bool Paired, bool Connected, bool Seen);
+        //
+        // LastDial (CB-551) is how the most recent dial to the machine ended,
+        // so a row that is neither connected nor announcing can say whether
+        // anything answered rather than guessing it is off the network.
+        internal sealed record Listed(
+            string Machine, bool Paired, bool Connected, bool Seen,
+            PeerLink.DialOutcome LastDial = PeerLink.DialOutcome.None);
 
         internal static IReadOnlyList<Listed> Listing(
             IReadOnlyList<PeerDiscovery.Seen> seen,
             IEnumerable<string> paired,
-            Func<string, bool> connected)
+            Func<string, bool> connected,
+            Func<string, PeerLink.DialOutcome>? lastDial = null)
         {
             var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -710,7 +717,8 @@ namespace Orbweaver
 
             return names
                 .Select(name => new Listed(
-                    name, known.Contains(name), connected(name), announcing.Contains(name)))
+                    name, known.Contains(name), connected(name), announcing.Contains(name),
+                    lastDial?.Invoke(name) ?? PeerLink.DialOutcome.None))
                 .ToList();
         }
 
@@ -729,21 +737,32 @@ namespace Orbweaver
             return Listing(
                 discovery?.Peers() ?? Array.Empty<PeerDiscovery.Seen>(),
                 PeerIdentity.Peers().Keys,
-                machine => host?.Link.IsConnected(machine) ?? false);
+                machine => host?.Link.IsConnected(machine) ?? false,
+                machine => host?.Link.LastDial(machine) ?? PeerLink.DialOutcome.None);
         }
 
         // What one row says about itself.
         //
-        // Four states rather than two, because "paired and unreachable" and
+        // Five states rather than two, because "paired and unreachable" and
         // "here but not paired" are different problems with different next
         // steps, and collapsing them is the whole complaint about the transport
         // this replaces.
+        //
+        // CB-551: this used to say "not on this network" for any paired row
+        // that was not announcing, which it had never checked — the mini on
+        // the same LAN, answering TCP and failing TLS on a locked keychain,
+        // was reported as being somewhere else. Now the last dial decides: a
+        // handshake that failed outranks announcing, because "connecting…"
+        // forever on a machine that answers and refuses is the same lie the
+        // other way round; a dial nobody answered (or none at all, with no
+        // announcement) is "not reachable", which is all that is known.
         internal static string RowStatus(Listed row) =>
             row switch
             {
                 { Connected: true } => "Connected",
+                { Paired: true, LastDial: PeerLink.DialOutcome.HandshakeFailed } => "Paired — can't complete connection",
                 { Paired: true, Seen: true } => "Paired — connecting…",
-                { Paired: true } => "Paired — not on this network",
+                { Paired: true } => "Paired — not reachable",
                 _ => "Found — not paired",
             };
 
