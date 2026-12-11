@@ -71,11 +71,19 @@ public class ChatPicturePathsTests
     [InlineData("Saved `/Users/w/My Pictures/a.png` ok", "/Users/w/My Pictures/a.png")]
     [InlineData(@"Saved to C:\Users\w\a.png.", @"C:\Users\w\a.png")]
     [InlineData("line one\r\n~/x/a.gif\r\n", "~/x/a.gif")]
+    // Delimited paths with spaces (the CB-552 ruling): a backtick span or a line of its own, both arms, both OSes.
+    [InlineData(@"Saved `C:\Users\w\My Pictures\spaced one.png` for you", @"C:\Users\w\My Pictures\spaced one.png")]
+    [InlineData(@"C:\Users\w\My Pictures\spaced one.png", @"C:\Users\w\My Pictures\spaced one.png")]
+    [InlineData(@"- C:\Users\w\My Pictures\spaced one.png", @"C:\Users\w\My Pictures\spaced one.png")]
+    [InlineData("Wrote `~/Library/Application Support/Orbweaver/shot one.png` just now", "~/Library/Application Support/Orbweaver/shot one.png")]
+    [InlineData("~/Library/Application Support/Orbweaver/shot one.png", "~/Library/Application Support/Orbweaver/shot one.png")]
     public void Each_shape_yields_the_path(string text, string expected) =>
         Assert.Equal([expected], ChatPicturePaths.PathsIn(text));
 
     [Theory]
     [InlineData("I saved it to /Users/w/My Pictures/a.png yesterday")]   // spaces mid-sentence, no backticks
+    [InlineData(@"I saved it to C:\Users\w\My Pictures\spaced one.png yesterday")]
+    [InlineData("It is in ~/Library/Application Support/Orbweaver/shot one.png now")]
     [InlineData("see a.png")]
     [InlineData("https://example.test/a.png")]
     [InlineData("/Users/w/a.mov")]

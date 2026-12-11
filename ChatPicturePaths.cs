@@ -44,6 +44,10 @@ namespace Orbweaver
             && !token.Contains("..", StringComparison.Ordinal)
             && !token.Contains(' ') && !token.Contains('\n') && !token.Contains('\r') && !token.Contains('\t');
 
+        // Whether a path starts with a drive (`C:\` or `C:/`), whatever follows: the resolver's question, which is
+        // asked of a path already matched (spaces and all), not of a token.
+        internal static bool HasDrive(string path) => Drive.IsMatch(path);
+
         private static bool IsImagePath(string candidate, bool allowSpaces)
         {
             if (candidate.Length == 0 || candidate.Length > LongestPath) return false;

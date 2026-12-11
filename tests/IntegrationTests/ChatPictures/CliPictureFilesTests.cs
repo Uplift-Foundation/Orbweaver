@@ -105,4 +105,24 @@ public class CliPictureFilesTests : IDisposable
             Assert.Null(resolved.Bytes);
         }
     }
+
+    // A path with spaces, delimited (backticks, or a line of its own), resolves from a real folder with a space in
+    // its name: a drive path on the Windows leg, a rooted one elsewhere.
+    [Fact]
+    public void A_delimited_path_with_spaces_resolves_from_disk()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "My Pictures"));
+        var path = Write(Path.Combine("My Pictures", "spaced one.png"), Encoded(SKEncodedImageFormat.Png));
+        Assert.Contains(' ', path);
+
+        var ticked = Assert.Single(Resolve(Reply($"Saved `{path}` for you"), new ChatPictureSource()));
+        Assert.Equal(path, ticked.Turn.PicturePath);
+        Assert.NotNull(ticked.Bytes);
+
+        var ownLine = Assert.Single(Resolve(Reply("Saved:\n" + path), new ChatPictureSource()));
+        Assert.NotNull(ownLine.Bytes);
+
+        // Mid-sentence and undelimited, its end is ambiguous: no picture.
+        Assert.Empty(Resolve(Reply($"Saved {path} for you"), new ChatPictureSource()));
+    }
 }

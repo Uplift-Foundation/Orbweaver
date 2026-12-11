@@ -92,7 +92,8 @@ namespace Orbweaver
         {
             if (picturePath.StartsWith("~/", StringComparison.Ordinal))
                 return Path.Combine(home, picturePath[2..]);
-            if (ChatPicturePaths.IsWindowsImagePath(picturePath))
+            // HasDrive, not IsWindowsImagePath: a path delimited in the text may hold spaces (`C:\My Pictures\a.png`).
+            if (ChatPicturePaths.HasDrive(picturePath))
                 return isWindows ? picturePath : null;
             if (picturePath.StartsWith('/') && !picturePath.StartsWith("//", StringComparison.Ordinal))
                 return picturePath;

@@ -108,6 +108,8 @@ public class ChatPictureSourceTests
     [InlineData("/a/b.png", "/h", false, "/a/b.png")]
     [InlineData(@"C:\a\b.png", "/h", false, null)]      // a drive path is nothing off Windows
     [InlineData(@"C:\a\b.png", "/h", true, @"C:\a\b.png")]
+    [InlineData(@"C:\My Pictures\b c.png", "/h", true, @"C:\My Pictures\b c.png")]   // spaced, delimited in the text
+    [InlineData(@"C:\My Pictures\b c.png", "/h", false, null)]
     [InlineData("//host/a.png", "/h", false, null)]
     [InlineData("a.png", "/h", false, null)]
     public void Expand_reads_each_form(string path, string home, bool windows, string? expected)
