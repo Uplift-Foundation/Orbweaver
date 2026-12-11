@@ -189,7 +189,7 @@ namespace Orbweaver
         //
         // A test seam: the file is off unless asked for and resolved once per
         // process, so without this a line that is the whole of a fix's
-        // observable behaviour (CB-301's "peer-identity-stalled", say) could
+        // observable behaviour ("peer-identity-loaded", say) could
         // only be asserted by reading a log nobody turned on. Raised before
         // the path check for exactly that reason.
         internal static event Action<string, string>? Heard;

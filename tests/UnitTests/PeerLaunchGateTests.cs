@@ -59,6 +59,23 @@ public class PeerLaunchGateTests
     public void A_launch_signed_by_the_paired_peer_for_this_desk_passes() =>
         Assert.Null(Decide(PeerSigned(F()), AsA()));
 
+    // CB-551: the sending desk now signs with its key parsed by BouncyCastle,
+    // never through a keychain. The receiving gate is unchanged and must
+    // accept exactly that signature from the same identity, and refuse it
+    // under another desk's pin or over a different body.
+    [Fact]
+    public void A_launch_signed_by_the_managed_key_passes_and_nothing_else_does()
+    {
+        var own = PeerIdentity.OwnFrom(A.Export(X509ContentType.Pkcs12));
+        var f = F();
+        var signed = new LaunchRequest("r", f, RelayCrypto.Base64Url(
+            PeerIdentity.Sign(own, LaunchGate.PeerMessage(PinB, LaunchGate.Body(f))).Sig));
+
+        Assert.Null(Decide(signed, AsA(certDer: own.CertificateDer)));
+        Assert.Equal(RelayReplies.BadSignature, Decide(signed, AsA(certDer: C.RawData, pinned: PinC)));
+        Assert.NotNull(Decide(signed with { Fields = F(cwd: "/elsewhere") }, AsA(certDer: own.CertificateDer)));
+    }
+
     // The domains are the separation between the two signer types. The same
     // RSA key over the same body under the phone's domain must not verify.
     [Fact]

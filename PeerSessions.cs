@@ -372,6 +372,9 @@ namespace Orbweaver
             var paired = PeerIdentity.Peers();
             var worth = WorthDialling(seen, paired, host.Link.IsConnected);
 
+            // CB-551: a machine not dialled this tick keeps no old reason.
+            host.Link.ForgetDialsExcept(worth.Select(p => p.Machine));
+
             // One line a tick, saying which of the three "nothing happened"
             // cases this is: nobody paired, nobody reachable, or everybody
             // already connected. Guessing between those from silence is what
@@ -743,7 +746,7 @@ namespace Orbweaver
 
         // What one row says about itself.
         //
-        // Five states rather than two, because "paired and unreachable" and
+        // Six states rather than two, because "paired and unreachable" and
         // "here but not paired" are different problems with different next
         // steps, and collapsing them is the whole complaint about the transport
         // this replaces.
@@ -755,11 +758,14 @@ namespace Orbweaver
         // handshake that failed outranks announcing, because "connecting…"
         // forever on a machine that answers and refuses is the same lie the
         // other way round; a dial nobody answered (or none at all, with no
-        // announcement) is "not reachable", which is all that is known.
+        // announcement) is "not reachable", which is all that is known. A
+        // certificate other than the paired one says so, because the fix for
+        // it is pairing again and nothing else.
         internal static string RowStatus(Listed row) =>
             row switch
             {
                 { Connected: true } => "Connected",
+                { Paired: true, LastDial: PeerLink.DialOutcome.PinChanged } => "Paired — identity changed, pair again",
                 { Paired: true, LastDial: PeerLink.DialOutcome.HandshakeFailed } => "Paired — can't complete connection",
                 { Paired: true, Seen: true } => "Paired — connecting…",
                 { Paired: true } => "Paired — not reachable",

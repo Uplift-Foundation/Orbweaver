@@ -11,7 +11,7 @@ public class PeerDialOnceTests
     private static PeerLink Link() => new(new PeerLink.Seams(
         Deliver: (_, _) => Task.CompletedTask,
         KnownPeer: _ => null,
-        OwnCertificate: _ => throw new InvalidOperationException("no socket in this test")));
+        Own: () => throw new InvalidOperationException("no socket in this test")));
 
     // --- the decision -----------------------------------------------------------
 
@@ -191,5 +191,23 @@ public class PeerDialOnceTests
         link.RecordDial("mini", PeerLink.DialOutcome.None);
         Assert.Equal(PeerLink.DialOutcome.None, link.LastDial("mini"));
         Assert.Equal(PeerLink.DialOutcome.HandshakeFailed, link.LastDial("windows"));
+    }
+
+    // A machine not dialled this tick keeps no old reason; one still being
+    // dialled keeps its last outcome.
+    [Fact]
+    public void MachinesNoLongerDialledForgetTheirLastOutcome()
+    {
+        using var link = Link();
+        link.RecordDial("mini", PeerLink.DialOutcome.PinChanged);
+        link.RecordDial("windows", PeerLink.DialOutcome.NoAnswer);
+
+        link.ForgetDialsExcept(new[] { "MINI" });
+
+        Assert.Equal(PeerLink.DialOutcome.PinChanged, link.LastDial("mini"));
+        Assert.Equal(PeerLink.DialOutcome.None, link.LastDial("windows"));
+
+        link.ForgetDialsExcept(Array.Empty<string>());
+        Assert.Equal(PeerLink.DialOutcome.None, link.LastDial("mini"));
     }
 }

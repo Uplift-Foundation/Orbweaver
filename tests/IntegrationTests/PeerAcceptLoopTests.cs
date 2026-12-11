@@ -20,7 +20,7 @@ public class PeerAcceptLoopTests
         new(new PeerLink.Seams(
             Deliver: (_, _) => Task.CompletedTask,
             KnownPeer: _ => null,
-            OwnCertificate: _ => throw new InvalidOperationException("handshake not under test"),
+            Own: () => throw new InvalidOperationException("handshake not under test"),
             Accept: async (listener, ct) =>
             {
                 if (Interlocked.Increment(ref c.Calls) <= failFirst)
@@ -94,7 +94,7 @@ public class PeerAcceptLoopTests
         using var link = new PeerLink(new PeerLink.Seams(
             Deliver: (_, _) => Task.CompletedTask,
             KnownPeer: _ => null,
-            OwnCertificate: _ => throw new InvalidOperationException("not used"),
+            Own: () => throw new InvalidOperationException("not used"),
             Accept: (_, _) =>
             {
                 Interlocked.Increment(ref calls);

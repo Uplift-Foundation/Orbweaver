@@ -2713,8 +2713,8 @@ namespace Orbweaver
         // show a pairing that is halfway done.
         //
         // No platform gate. The relay is macOS-only because it lives in tmux;
-        // this is a socket, and the whole reason for choosing SslStream over the
-        // gateway's hand-rolled TLS was that it is the same on both.
+        // this is a socket, and its TLS (BouncyCastle, PeerTls, since CB-551)
+        // is the same managed code on both.
         internal const string PeerLaunchInboundLabel = "Allow other desktops to start sessions here";
 
         internal Control[] PeerLinkRows()

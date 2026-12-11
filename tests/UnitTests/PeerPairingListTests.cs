@@ -175,6 +175,19 @@ public class PeerPairingListTests
         Assert.Equal("Paired — connecting…", PeerSessions.RowStatus(row));
     }
 
+    // The far machine answered with a certificate other than the paired one.
+    // It outranks everything but Connected, because redialling cannot fix it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APairedMachineWithANewIdentitySaysToPairAgain(bool seen)
+    {
+        var row = new PeerSessions.Listed("mini", Paired: true, Connected: false, Seen: seen,
+            LastDial: PeerLink.DialOutcome.PinChanged);
+
+        Assert.Equal("Paired — identity changed, pair again", PeerSessions.RowStatus(row));
+    }
+
     // Connected wins over any stale failure.
     [Fact]
     public void ConnectedOutranksAnOldFailure()

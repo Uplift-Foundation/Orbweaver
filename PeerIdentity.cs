@@ -42,9 +42,11 @@ namespace Orbweaver
         private static readonly object Gate = new();
         private static Stored? _cached;
 
-        // The certificate is stored as PKCS#12 rather than a keypair, because
-        // unlike OpenClaw's raw Ed25519 keys this one has to be handed to
-        // SslStream, which wants an X509Certificate2 with a private key attached.
+        // The certificate is stored as PKCS#12 rather than a keypair. It used to
+        // be handed to SslStream, which wanted that shape; since CB-551 it is
+        // parsed by BouncyCastle instead (OwnFrom), and the format stays so an
+        // identity written by any build is read by every other, in both
+        // directions.
         internal sealed record Stored(
             [property: JsonPropertyName("pkcs12")] string Pkcs12Base64,
             [property: JsonPropertyName("peers")] Dictionary<string, Peer> Peers);
@@ -64,124 +66,84 @@ namespace Orbweaver
 
         // --- this machine --------------------------------------------------------
 
-        // **Loaded once, never under Gate, and never waited on forever (CB-301).**
+        // **Parsed once, by BouncyCastle, with no OS key store anywhere (CB-551).**
         //
-        // This used to re-import the PKCS#12 on every call, inside `lock (Gate)`
-        // — on every announce and every handshake. On macOS an import with a
-        // private key is a keychain operation: .NET creates a fresh temporary
-        // keychain per import (measured, ~130 ms and one `<guid>.keychain` file
-        // in the temp directory each, none of them in the login keychain), and
-        // `EphemeralKeySet`, which would avoid that, throws
-        // PlatformNotSupportedException there. So one import that waited on a
-        // SecurityAgent prompt held Gate indefinitely, and Peers(), PeerFor()
-        // and the dial loop all queued behind it: the whole peer link froze,
-        // with no log line, on the MacBook on 2026-10-30.
+        // This used to be an X509Certificate2 loaded with LoadPkcs12 and handed
+        // to SslStream. On macOS both of those are keychain operations: the
+        // import moves the key into a temporary keychain, and SslStream's TLS
+        // signature asks securityd to sign with it. On the Mac mini, whose
+        // login keychain is always locked, a one-second `sample` of the
+        // installed app caught both parked in mach_msg to securityd
+        // (`X509MoveToKeychain`, and `SSLHandshake → SecKeyCreateSignature`),
+        // and the peer link never came up. CB-301, 411, 416 and 526 bounded,
+        // capped and recycled those stalls; none could remove them, because any
+        // key securityd holds can stall.
         //
-        // Now: one load per process, started outside Gate through `Loader`,
-        // shared by every caller as a single task. A caller waits at most
-        // `wait`; a stall is logged and that caller gets a TimeoutException,
-        // which both handshakes already catch and log. A stall does *not* start
-        // a second load — that would only queue another keychain operation
-        // behind the stuck one. A load that fails is logged and forgotten, so
-        // the next caller tries again.
-        //
-        // The instance is never disposed: it is handed to every SslStream for
-        // the life of the process, and disposing it would also delete the temp
-        // keychain its key lives in.
-        internal static Func<byte[], X509Certificate2> Loader = DefaultLoader;
+        // So the key is never handed to the OS. The PKCS#12 is parsed here,
+        // in managed code, into the private key parameters and the
+        // certificate's DER, and the peer link's TLS (PeerTls) and the
+        // launch signature (Sign) both use those directly. Parsing is CPU
+        // only, ~100–300 ms cold, so it is cached and needs no timeout.
+        internal sealed record Own(
+            Org.BouncyCastle.Crypto.AsymmetricKeyParameter Key, byte[] CertificateDer, string Pin);
 
-        private static X509Certificate2 DefaultLoader(byte[] pkcs12) =>
-            X509CertificateLoader.LoadPkcs12(pkcs12, password: null, X509KeyStorageFlags.Exportable);
+        private static Own? _own;
 
-        // Guards only the swap of `_load`. Never held across a load, and never
-        // taken while holding Gate.
-        private static readonly object LoadGate = new();
-        private static Task<X509Certificate2>? _load;
-        private static string? _pin;
-
-        internal static async Task<X509Certificate2> CertificateAsync(
-            TimeSpan wait, CancellationToken ct = default)
+        // The key entry of a PKCS#12: its private key and its certificate's
+        // DER. Pure, so the parse is testable on any blob. Refuses a PKCS#12
+        // with no key entry rather than returning a half identity.
+        internal static Own OwnFrom(byte[] pkcs12)
         {
-            try
+            var store = new Org.BouncyCastle.Pkcs.Pkcs12StoreBuilder().Build();
+
+            using (var stream = new MemoryStream(pkcs12))
+                store.Load(stream, Array.Empty<char>());
+
+            foreach (var alias in store.Aliases)
             {
-                return await CurrentLoad().WaitAsync(wait, ct).ConfigureAwait(false);
+                if (!store.IsKeyEntry(alias)) continue;
+
+                var der = store.GetCertificate(alias).Certificate.GetEncoded();
+                return new Own(store.GetKey(alias).Key, der, PinOfDer(der));
             }
-            catch (TimeoutException)
-            {
-                // A fixed detail, so SayOnce collapses a long stall into one
-                // line restated every few minutes rather than one per tick.
-                MirrorLog.SayOnce("peer-identity-stalled", $"waited={wait.TotalSeconds:0.#}s still loading");
-                throw;
-            }
+
+            throw new CryptographicException("the stored identity has no certificate with a private key");
         }
 
-        // Starts the load at launch, so it is done (or visibly stalled) before
-        // the first handshake needs it and `peer-identity-loaded` lands in the
-        // mirror-log beside `peer-listening`.
-        internal static void Warm() =>
-            _ = CertificateAsync(WarmWait).ContinueWith(
-                t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        // This machine's identity, parsed on first use and kept for the life of
+        // the process. Under its own lock rather than Gate, so a parse never
+        // holds up Peers() or PeerFor().
+        private static readonly object OwnGate = new();
 
-        internal static readonly TimeSpan WarmWait = TimeSpan.FromSeconds(30);
-
-        // What a handshake waits for the certificate before giving up on this
-        // attempt. Long enough for a cold import (~130 ms measured, JIT
-        // included); short enough that a stuck one costs a dial tick, not the
-        // link. The load itself carries on, so the next tick may find it done.
-        internal static readonly TimeSpan HandshakeWait = TimeSpan.FromSeconds(10);
-
-        internal static Task<X509Certificate2> HandshakeCertificateAsync(CancellationToken ct) =>
-            CertificateAsync(HandshakeWait, ct);
-
-        // CB-416: forgets the shared certificate so the next handshake imports a
-        // fresh one (a new key in a new temporary keychain). Handshakes already
-        // stuck keep the old one; it is not disposed under them.
-        internal static void RecycleHandshakeCertificate()
+        internal static Own OwnIdentity()
         {
-            lock (LoadGate) _load = null;
-            MirrorLog.Say("peer-identity-recycled", "next handshake imports a fresh certificate");
-        }
+            if (Volatile.Read(ref _own) is { } own) return own;
 
-        private static Task<X509Certificate2> CurrentLoad()
-        {
-            lock (LoadGate)
+            lock (OwnGate)
             {
-                if (_load is not null) return _load;
+                if (_own is not null) return _own;
 
-                var loader = Loader;
-                var load = Task.Run(() => LoadNow(loader));
-                _load = load;
-
-                // Forgotten on failure so the next caller retries. Compared by
-                // identity because ForgetForTests may already have replaced it.
-                _ = load.ContinueWith(
-                    failed => { lock (LoadGate) if (ReferenceEquals(_load, failed)) _load = null; },
-                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
-
-                return load;
-            }
-        }
-
-        private static X509Certificate2 LoadNow(Func<byte[], X509Certificate2> loader)
-        {
-            var started = System.Diagnostics.Stopwatch.StartNew();
-
-            try
-            {
-                var certificate = loader(StoredPkcs12());
+                var started = System.Diagnostics.Stopwatch.StartNew();
+                own = OwnFrom(StoredPkcs12());
                 MirrorLog.Say("peer-identity-loaded", $"ms={started.ElapsedMilliseconds}");
-                return certificate;
-            }
-            catch (Exception ex)
-            {
-                MirrorLog.SayOnce("peer-identity-load-failed", $"{ex.GetType().Name}: {ex.Message}");
-                throw;
+
+                Volatile.Write(ref _own, own);
+                return own;
             }
         }
+
+        // Parses the identity at launch, off the caller's thread, so the first
+        // handshake finds it ready and `peer-identity-loaded` lands in the
+        // mirror log beside `peer-listening`. A failure is logged here and
+        // surfaces again at the first handshake, which logs its own.
+        internal static void Warm() =>
+            _ = Task.Run(OwnIdentity).ContinueWith(
+                t => MirrorLog.SayOnce("peer-identity-load-failed",
+                    $"{t.Exception!.GetBaseException().GetType().Name}: {t.Exception.GetBaseException().Message}"),
+                TaskContinuationOptions.OnlyOnFaulted);
 
         // The stored PKCS#12, creating the identity on first use. File I/O and
-        // (once ever) RSA keygen under Gate, as before — neither touches a
-        // keychain. Only the import moved out.
+        // (once ever) RSA keygen under Gate; neither touches a key store.
         private static byte[] StoredPkcs12()
         {
             lock (Gate)
@@ -194,21 +156,31 @@ namespace Orbweaver
         // CB-357: this machine's signature over `message`, with the DER of the
         // certificate whose key made it, so a peer can check the certificate
         // against the pin it paired with and then the signature against the
-        // certificate. RSA PKCS#1 v1.5 with SHA-256 — LaunchGate.PeerSigner
-        // verifies exactly that.
+        // certificate. RSA PKCS#1 v1.5 with SHA-256, which is what
+        // LaunchGate.PeerSigner verifies.
         //
-        // Uses the one shared certificate rather than importing the key again:
-        // on macOS the key lives in the temporary keychain that load created,
-        // and TLS already signs with it there, so this is the same operation the
-        // handshake performs. Waits as long as a handshake would.
+        // Signed by BouncyCastle with the parsed key (CB-551): the old path
+        // signed through the key's temporary keychain, which is one of the two
+        // calls found parked on securityd on the locked mini.
         internal sealed record Signature(byte[] Sig, byte[] CertificateDer);
 
-        internal static async Task<Signature> SignAsync(byte[] message, CancellationToken ct = default)
+        // Completes synchronously; kept a Task so PeerLaunchClient.SignerFor
+        // and its callers did not change shape.
+        internal static Task<Signature> SignAsync(byte[] message, CancellationToken ct = default) =>
+            Task.FromResult(Sign(OwnIdentity(), message));
+
+        internal static Signature Sign(Own own, byte[] message)
         {
-            var certificate = await HandshakeCertificateAsync(ct).ConfigureAwait(false);
-            return Sign(certificate, message);
+            var signer = Org.BouncyCastle.Security.SignerUtilities.GetSigner("SHA256withRSA");
+            signer.Init(true, own.Key);
+            signer.BlockUpdate(message, 0, message.Length);
+            return new Signature(signer.GenerateSignature(), own.CertificateDer);
         }
 
+        // The same signature from an X509Certificate2 with its key attached.
+        // Not on the app's path any more: the tests use it to sign as a
+        // second identity, or as an older build would have, and it is the
+        // reference U2 holds the BouncyCastle signature byte-equal to.
         internal static Signature Sign(X509Certificate2 certificate, byte[] message)
         {
             using var key = certificate.GetRSAPrivateKey()
@@ -233,6 +205,8 @@ namespace Orbweaver
             Volatile.Write(ref _pin, pin);
             return pin;
         }
+
+        private static string? _pin;
 
         // The DER of the certificate that carries the private key in a PKCS#12,
         // parsed by BouncyCastle so that no OS key store is involved at all.
@@ -399,34 +373,13 @@ namespace Orbweaver
         // deterministic given a certificate and a directory, and the directory
         // already moves with ORBWEAVER_SETTINGS_DIR.
         //
-        // Also forgets the loaded certificate and the pin, which are derived
-        // from `_cached` and would otherwise outlive it. The old certificate is
-        // not disposed: a parallel test may still hold it in a live SslStream.
+        // Also forgets the parsed identity and the pin, which are derived from
+        // `_cached` and would otherwise outlive it.
         internal static void ForgetForTests()
         {
             lock (Gate) _cached = null;
-            lock (LoadGate) _load = null;
+            lock (OwnGate) Volatile.Write(ref _own, null);
             Volatile.Write(ref _pin, null);
-        }
-
-        // Swaps the loader for one test, and puts it back — and forgets any
-        // load made with either — when the returned handle is disposed.
-        internal static IDisposable UseLoaderForTests(Func<byte[], X509Certificate2> loader)
-        {
-            var previous = Loader;
-            Loader = loader;
-            lock (LoadGate) _load = null;
-
-            return new Restore(() =>
-            {
-                Loader = previous;
-                lock (LoadGate) _load = null;
-            });
-        }
-
-        private sealed class Restore(Action undo) : IDisposable
-        {
-            public void Dispose() => undo();
         }
 
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
@@ -453,23 +406,55 @@ namespace Orbweaver
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
         private static Stored Create()
         {
-            using var key = RSA.Create(2048);
-
-            var request = new CertificateRequest(
-                $"CN={MachineNames.Mine()}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-
-            // Ten years, because this certificate is not trusted for being
-            // unexpired — it is trusted for being the one that was pinned. An
-            // expiry would only mean re-pairing every machine on a timer.
-            using var certificate = request.CreateSelfSigned(
-                DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
-
             var stored = new Stored(
-                Convert.ToBase64String(certificate.Export(X509ContentType.Pkcs12)),
+                Convert.ToBase64String(NewPkcs12($"CN={MachineNames.Mine()}")),
                 new Dictionary<string, Peer>(StringComparer.OrdinalIgnoreCase));
 
             Save(stored);
             return stored;
+        }
+
+        // A new identity as a PKCS#12 with an empty password: RSA 2048, self-
+        // signed, SHA-256 with PKCS#1, exactly what the .NET CertificateRequest
+        // path made before. Generated by BouncyCastle (CB-551) so a fresh
+        // headless Mac creates its identity without any key store either.
+        // The result still loads through X509CertificateLoader.LoadPkcs12, so
+        // a file written by this build is readable by an older one after a
+        // downgrade; PeerIdentityLoadRoundTripTests pins both readers.
+        //
+        // Ten years, because this certificate is not trusted for being
+        // unexpired. It is trusted for being the one that was pinned, and an
+        // expiry would only mean re-pairing every machine on a timer.
+        internal static byte[] NewPkcs12(string subject)
+        {
+            var random = new Org.BouncyCastle.Security.SecureRandom();
+
+            var generator = new Org.BouncyCastle.Crypto.Generators.RsaKeyPairGenerator();
+            generator.Init(new Org.BouncyCastle.Crypto.KeyGenerationParameters(random, 2048));
+            var pair = generator.GenerateKeyPair();
+
+            var name = new Org.BouncyCastle.Asn1.X509.X509Name(subject);
+            var now = DateTime.UtcNow;
+
+            var builder = new Org.BouncyCastle.X509.X509V3CertificateGenerator();
+            builder.SetSerialNumber(Org.BouncyCastle.Math.BigInteger.ProbablePrime(120, random));
+            builder.SetIssuerDN(name);
+            builder.SetSubjectDN(name);
+            builder.SetNotBefore(now.AddDays(-1));
+            builder.SetNotAfter(now.AddYears(10));
+            builder.SetPublicKey(pair.Public);
+
+            var certificate = builder.Generate(
+                new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory("SHA256WITHRSA", pair.Private, random));
+
+            var store = new Org.BouncyCastle.Pkcs.Pkcs12StoreBuilder().Build();
+            store.SetKeyEntry("peer",
+                new Org.BouncyCastle.Pkcs.AsymmetricKeyEntry(pair.Private),
+                new[] { new Org.BouncyCastle.Pkcs.X509CertificateEntry(certificate) });
+
+            using var output = new MemoryStream();
+            store.Save(output, Array.Empty<char>(), random);
+            return output.ToArray();
         }
 
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]

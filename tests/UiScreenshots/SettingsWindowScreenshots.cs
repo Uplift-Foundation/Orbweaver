@@ -470,6 +470,56 @@ public class SettingsWindowScreenshots
         }
     }
 
+    // CB-551: what a paired machine's row says after a failed dial. Before
+    // this, every one of them read "not on this network", including the
+    // locked mini on the same LAN. The thing to compare across the rids is
+    // that each line is whole and names a different problem.
+    [AvaloniaFact]
+    public void PeerRowsSayWhatTheLastDialFound()
+    {
+        var wasEnabled = OrbweaverSettings.PeerLinkEnabled;
+        try
+        {
+            OrbweaverSettings.PeerLinkEnabled = true;
+
+            var ctor = typeof(SettingsWindow).GetConstructor(
+                BindingFlags.NonPublic | BindingFlags.Instance,
+                types: Type.EmptyTypes)
+                ?? throw new MissingMethodException("SettingsWindow", ".ctor()");
+
+            var settings = (SettingsWindow)ctor.Invoke(null);
+
+            var rows = new StackPanel { Spacing = 4 };
+            foreach (var (name, outcome, seen) in new[]
+            {
+                ("mac-mini", PeerLink.DialOutcome.HandshakeFailed, true),
+                ("studio", PeerLink.DialOutcome.PinChanged, false),
+                ("windows-pc", PeerLink.DialOutcome.NoAnswer, false),
+                ("laptop", PeerLink.DialOutcome.NoAnswer, true),
+            })
+            {
+                rows.Children.Add(settings.PeerRow(
+                    new PeerSessions.Listed(name, Paired: true, Connected: false, Seen: seen, LastDial: outcome)));
+            }
+
+            var host = new Avalonia.Controls.Window { Width = 560, Height = 320, Content = rows };
+            host.Show();
+            ScreenshotHelper.Flush();
+
+            var text = string.Join(" | ", rows.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text));
+            Assert.Contains("Paired — can't complete connection", text);
+            Assert.Contains("Paired — identity changed, pair again", text);
+            Assert.Contains("Paired — not reachable", text);
+            Assert.Contains("Paired — connecting…", text);
+
+            ScreenshotHelper.CaptureControl(rows, "settings-peer-row-states.png");
+        }
+        finally
+        {
+            OrbweaverSettings.PeerLinkEnabled = wasEnabled;
+        }
+    }
+
     // CB-357: the same card with "Allow other desktops to start sessions
     // here" switched on. The thing to compare across the two rids is the
     // switch's state and that its help text wraps whole under the label.
