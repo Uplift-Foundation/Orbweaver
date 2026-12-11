@@ -207,15 +207,17 @@ public class CliPicturesTests : IDisposable
 
     // QA-mac round 1: a row longer than a page, where a page ends exactly on its newline (every Codex image view
     // writes one), stalled paging for good: the window's only newline was its last byte, so it reported no progress.
-    // Paged to the top now, the turns before that row are reached.
+    // Paged to the top now, the turns before that row are reached, an earlier picture included. Old code: a stall.
     [AvaloniaFact]
     public void Paging_steps_over_a_row_longer_than_a_page_and_reaches_the_first_turn()
     {
-        var rows = new List<string> { Reply("first", "the very first turn") };
+        var earlier = Pictures(1)[0];
+        var rows = new List<string> { Reply("first", "the very first turn, with " + earlier) };
         rows.Add(Reply("big", "x" + new string('y', 1600 * 1024)));
         for (var i = 0; i < 45; i++) rows.Add(Reply($"after-{i}", $"turn {i} after the big row"));
         var session = Started(Transcript([.. rows]));
-        Assert.DoesNotContain(session.History, t => t.Text == "the very first turn");
+        Assert.DoesNotContain(session.History, t => t.PicturePath == earlier);
+        session.PicturesShown();
 
         var pages = 0;
         while (session.HasMore && pages < 20)
@@ -226,7 +228,10 @@ public class CliPicturesTests : IDisposable
             Assert.True(load.Result, $"page {pages} made no progress");
         }
         Assert.False(session.HasMore);
-        Assert.Equal("the very first turn", session.History[0].Text);
+        Assert.StartsWith("the very first turn", session.History[0].Text);
+        // The picture before the long row is reached, and it resolves.
+        var picture = Assert.Single(session.History, t => t.PicturePath == earlier);
+        PumpUntil(() => picture.ImageBytes is not null, "the earlier picture");
         session.Dispose();
     }
 
