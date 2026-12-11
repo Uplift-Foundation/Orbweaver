@@ -38,7 +38,9 @@ public class CliPictureParserTests
         var turns = Claude(ClaudeToolResult(Image(Pic)));
         var only = Assert.Single(turns);
         Assert.Equal(ChatRole.System, only.Role);
-        Assert.Equal("", only.Text);
+        // No Read call in this window, so the caption cannot be named.
+        Assert.Equal(ChatPicturePaths.UnnamedCaption, only.Text);
+        Assert.True(only.IsPicture);
         Assert.Equal(Convert.FromBase64String(Pic), only.ImageBytes);
     }
 
@@ -76,7 +78,7 @@ public class CliPictureParserTests
         Assert.Equal(n + 1, turns.Count);
         Assert.StartsWith("Here they are:", turns[0].Text);
         Assert.Equal(paths, turns.Skip(1).Select(t => t.PicturePath));
-        Assert.All(turns.Skip(1), t => Assert.Equal((ChatRole.Assistant, ""), (t.Role, t.Text)));
+        Assert.All(turns.Skip(1), t => Assert.Equal((ChatRole.Assistant, ChatPicturePaths.FileName(t.PicturePath!), true), (t.Role, t.Text, t.IsPicture)));
     }
 
     [Fact]
@@ -106,7 +108,7 @@ public class CliPictureParserTests
         var turns = Codex(CodexItem(1, new { type = "ImageView", id = "x", path }));
         Assert.Equal(2, turns.Count);
         Assert.Equal($"· view_image  {ChatPicturePaths.FileName(expected)}", turns[0].Text);
-        Assert.Equal((ChatRole.System, "", expected), (turns[1].Role, turns[1].Text, turns[1].PicturePath));
+        Assert.Equal((ChatRole.System, ChatPicturePaths.FileName(expected), expected, true), (turns[1].Role, turns[1].Text, turns[1].PicturePath, turns[1].IsPicture));
     }
 
     [Theory]
@@ -152,7 +154,7 @@ public class CliPictureParserTests
     public void Grok_a_completed_picture_update_is_one_system_picture_and_rawOutput_is_not_counted()
     {
         var only = Assert.Single(Grok(GrokPictureUpdate()));
-        Assert.Equal((ChatRole.System, ""), (only.Role, only.Text));
+        Assert.Equal((ChatRole.System, "image", true), (only.Role, only.Text, only.IsPicture));
         Assert.Equal(Convert.FromBase64String(Pic), only.ImageBytes);
     }
 
@@ -217,7 +219,7 @@ public class CliPictureParserTests
             GrokUpdate(new { sessionUpdate = "user_message_chunk", content = new { type = "image", data = Pic, mimeType = "image/png", uri = "file:///Users/w/x.png" } }));
         Assert.Equal(2, turns.Count);
         Assert.Equal((ChatRole.User, "what is this?"), (turns[0].Role, turns[0].Text));
-        Assert.Equal((ChatRole.User, ""), (turns[1].Role, turns[1].Text));
+        Assert.Equal((ChatRole.User, "x.png", true), (turns[1].Role, turns[1].Text, turns[1].IsPicture));
         Assert.NotNull(turns[1].ImageBytes);
         // A bad attachment falls through to the text path, which has none.
         Assert.Empty(Grok(GrokUpdate(new { sessionUpdate = "user_message_chunk", content = new { type = "image", data = "!!", mimeType = "image/png" } })));
@@ -231,5 +233,42 @@ public class CliPictureParserTests
             GrokUpdate(new { sessionUpdate = "agent_message_chunk", content = new { type = "text", text = "cs/a.png" } }));
         Assert.Equal(2, turns.Count);
         Assert.Equal("/Users/w/pics/a.png", turns[1].PicturePath);
+    }
+
+    [Fact]
+    public void Claude_a_read_picture_is_captioned_with_the_file_its_call_read()
+    {
+        string[] lines =
+        [
+            JsonSerializer.Serialize(new { type = "assistant", uuid = "c1", timestamp = "2026-12-11T18:00:00Z",
+                message = new { role = "assistant", content = new object[] { new { type = "tool_use", id = "cap-read-1", name = "Read", input = new { file_path = "/Users/w/pics/sunset.png" } } } } }),
+            JsonSerializer.Serialize(new { type = "user", uuid = "r1", timestamp = "2026-12-11T18:00:01Z",
+                message = new { role = "user", content = new object[] { new { type = "tool_result", tool_use_id = "cap-read-1", content = new object[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = Pic } } } } } } }),
+        ];
+        var picture = Assert.Single(Claude(lines), t => t.IsPicture);
+        Assert.Equal(("sunset.png", "sunset.png"), (picture.Text, picture.ImageAlt));
+    }
+
+    [Fact]
+    public void A_caption_comes_from_a_name_a_file_url_or_falls_back_to_image()
+    {
+        Assert.Equal("a b.png", ChatPicturePaths.CaptionFor("file:///Users/w/a%20b.png"));
+        Assert.Equal("c.png", ChatPicturePaths.CaptionFor(@"C:\x\c.png"));
+        Assert.Equal("image", ChatPicturePaths.CaptionFor(null));
+        Assert.Equal("image", ChatPicturePaths.CaptionFor("/Users/w/"));
+        Assert.Equal("image", ChatPicturePaths.CaptionForCall(null));
+        Assert.Equal("image", ChatPicturePaths.CaptionForCall("never-seen"));
+        ChatPicturePaths.RememberCall("cap-text", "/Users/w/notes.txt");   // not a picture: not remembered
+        Assert.Equal("image", ChatPicturePaths.CaptionForCall("cap-text"));
+    }
+
+    [Fact]
+    public void The_call_memory_is_bounded_and_first_write_wins()
+    {
+        ChatPicturePaths.RememberCall("cap-first", "/a/one.png");
+        ChatPicturePaths.RememberCall("cap-first", "/a/two.png");
+        Assert.Equal("one.png", ChatPicturePaths.CaptionForCall("cap-first"));
+        for (var i = 0; i < 1100; i++) ChatPicturePaths.RememberCall("cap-fill-" + i, "/a/f.png");
+        Assert.Equal("image", ChatPicturePaths.CaptionForCall("cap-first"));
     }
 }

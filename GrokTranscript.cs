@@ -123,10 +123,12 @@ namespace Orbweaver
                             if (ContentPicture(update) is { } attached)
                             {
                                 FlushUser();
+                                var named = update.TryGetProperty("content", out var c) ? Str(c, "uri") : null;
                                 mapped.Add(new ChatTranscript.Row("image:" + key, new ChatTurn
                                 {
                                     Role = ChatRole.User,
-                                    Text = "",
+                                    Text = ChatPicturePaths.CaptionFor(named),
+                                    ImageAlt = ChatPicturePaths.CaptionFor(named),
                                     IsComplete = true,
                                     At = at == default ? DateTimeOffset.Now : at,
                                     ImageBytes = attached,
@@ -181,10 +183,12 @@ namespace Orbweaver
                                 FlushUser();
                                 FlushAssistant();
                                 FlushThought();
+                                var caption = ChatPicturePaths.CaptionForCall(Str(update, "toolCallId"));
                                 mapped.Add(new ChatTranscript.Row("image:" + key + (n++ == 0 ? "" : "#" + n), new ChatTurn
                                 {
                                     Role = ChatRole.System,
-                                    Text = "",
+                                    Text = caption,
+                                    ImageAlt = caption,
                                     IsComplete = true,
                                     At = at == default ? DateTimeOffset.Now : at,
                                     ImageBytes = picture,
@@ -195,6 +199,9 @@ namespace Orbweaver
                         }
 
                         case "tool_call":
+                            // CB-552: a read's target, so the picture its completed update carries is captioned.
+                            if (update.TryGetProperty("rawInput", out var raw) && raw.ValueKind == JsonValueKind.Object)
+                                ChatPicturePaths.RememberCall(Str(update, "toolCallId"), Str(raw, "target_file"));
                             FlushUser();
                             FlushAssistant();
                             FlushThought();

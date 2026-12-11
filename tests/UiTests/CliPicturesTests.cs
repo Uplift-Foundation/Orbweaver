@@ -245,9 +245,51 @@ public class CliPicturesTests : IDisposable
 
         // A picture-only row carries no text of its own: the transcript has exactly as many non-empty text blocks
         // as the same reply drawn without its picture rows.
+        // Each picture is captioned with its file name, small, under it, in order.
+        Assert.Equal(paths.Select(Path.GetFileName), Captions(panel));
+
         var withPictures = NonEmptyTexts(panel);
         var (alone, _) = Open([new ChatTurn { Role = ChatRole.Assistant, Text = reply.Text, IsComplete = true }]);
         Assert.Equal(NonEmptyTexts(alone), withPictures);
+
+    }
+
+    private static List<string?> Captions(ChatPanel panel) =>
+        panel.FindControl<ItemsControl>("Turns")!.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.Classes.Contains("pictureCaption") && t.IsEffectivelyVisible).Select(t => t.Text).ToList();
+
+    private static int VisibleBubbleRows(ChatPanel panel) =>
+        panel.FindControl<ItemsControl>("Turns")!.GetVisualDescendants().OfType<Border>()
+            .Count(b => b.Name == "BubbleRow" && b.IsVisible);
+
+    // A picture turn draws nothing until its picture lands, and nothing at all if it never does: no empty bubble,
+    // and no caption naming a picture that is not there.
+    [AvaloniaFact]
+    public void A_picture_that_never_arrives_draws_no_row_and_no_caption()
+    {
+        var reply = new ChatTurn { Role = ChatRole.Assistant, Text = "Two:\n/Users/w/gone.png\n/Users/w/here.png", IsComplete = true };
+        var pictures = ChatPicturePaths.PictureTurns(reply.Text, reply.At);
+        Assert.All(pictures, p => Assert.True(p.IsPicture));
+        var (panel, _) = Open([reply, .. pictures]);
+        Assert.Equal(1, VisibleBubbleRows(panel));
+        Assert.Empty(Captions(panel));
+
+        pictures[1].ImageBytes = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGM4oaEBRwzEcQDRQxGBSNLB6wAAAABJRU5ErkJggg==");
+        Flush();
+        Assert.Equal(2, VisibleBubbleRows(panel));
+        Assert.Equal(["here.png"], Captions(panel));
+    }
+
+    // A turn that is not a picture turn draws its text as a body even when it carries bytes (a pasted picture).
+    [AvaloniaFact]
+    public void Only_the_marker_makes_text_a_caption()
+    {
+        var png = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGM4oaEBRwzEcQDRQxGBSNLB6wAAAABJRU5ErkJggg==");
+        var (panel, _) = Open([new ChatTurn { Role = ChatRole.User, Text = "look at this", ImageBytes = png, IsComplete = true }]);
+        Assert.Empty(Captions(panel));
+        Assert.Contains("look at this", NonEmptyTexts(panel));
     }
 
     private static List<string> NonEmptyTexts(ChatPanel panel) =>

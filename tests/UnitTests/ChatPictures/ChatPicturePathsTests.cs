@@ -110,7 +110,7 @@ public class ChatPicturePathsTests
     }
 
     [Fact]
-    public void Picture_turns_follow_the_paths_with_empty_text_and_the_file_name()
+    public void Picture_turns_follow_the_paths_captioned_with_the_file_name()
     {
         var at = DateTimeOffset.Parse("2026-12-11T10:00:00Z");
         var turns = ChatPicturePaths.PictureTurns("Here:\n/a/one.png\n" + @"C:\b\two.jpg", at);
@@ -118,7 +118,8 @@ public class ChatPicturePathsTests
         Assert.All(turns, t =>
         {
             Assert.Equal(ChatRole.Assistant, t.Role);
-            Assert.Equal("", t.Text);
+            Assert.Equal(t.ImageAlt, t.Text);
+            Assert.True(t.IsPicture);
             Assert.True(t.IsComplete);
             Assert.Equal(at, t.At);
             Assert.Null(t.ImageBytes);

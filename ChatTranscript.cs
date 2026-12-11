@@ -245,7 +245,7 @@ namespace Orbweaver
             // limit a received picture already has.
             byte[]? image = null;
             var textBlocks = new List<string?>();
-            List<byte[]>? toolPictures = null;
+            List<(byte[] Bytes, string Caption)>? toolPictures = null;
 
             foreach (var block in content.EnumerateArray())
             {
@@ -270,7 +270,7 @@ namespace Orbweaver
                 if (kind == "tool_result")
                 {
                     foreach (var picture in ToolResultPictures(block))
-                        (toolPictures ??= []).Add(picture);
+                        (toolPictures ??= []).Add((picture, ChatPicturePaths.CaptionForCall(Str(block, "tool_use_id"))));
                     continue;
                 }
 
@@ -281,14 +281,15 @@ namespace Orbweaver
 
             if (toolPictures is not null)
             {
-                foreach (var picture in toolPictures)
+                foreach (var (picture, caption) in toolPictures)
                 {
                     into.Add(new Row(uuid, new ChatTurn
                     {
                         Role = ChatRole.System,
-                        Text = "",
+                        Text = caption,
                         IsComplete = true,
                         At = at,
+                        ImageAlt = caption,
                         ImageBytes = picture,
                         IsPicture = true
                     }));
@@ -450,6 +451,9 @@ namespace Orbweaver
                         break;
 
                     case "tool_use":
+                        // CB-552: the Read's path, so the picture its result carries is captioned with its name.
+                        if (Str(block, "name") == "Read" && block.TryGetProperty("input", out var input))
+                            ChatPicturePaths.RememberCall(Str(block, "id"), Str(input, "file_path"));
                         into.Add(new Row(uuid, new ChatTurn
                         {
                             Role = ChatRole.System,

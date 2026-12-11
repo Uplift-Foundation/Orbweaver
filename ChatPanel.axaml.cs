@@ -4515,7 +4515,12 @@ namespace Orbweaver
             public ChatRole Role => _turn.Role;
             public string Text => _turn.Text;
 
-            public bool HasText => !string.IsNullOrWhiteSpace(_turn.Text);
+            // CB-552: a picture turn's text is its file name, drawn as the caption under the picture, never as a body.
+            public bool HasText => !_turn.IsPicture && !string.IsNullOrWhiteSpace(_turn.Text);
+
+            public string PictureCaption => _turn.Text;
+
+            public bool HasPictureCaption => _turn.IsPicture && HasImage && !string.IsNullOrWhiteSpace(_turn.Text);
 
             // The rendered Markdown, rebuilt when the text changes.
             //
@@ -4860,6 +4865,9 @@ namespace Orbweaver
                     _image = value;
                     PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Image)));
                     PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(HasImage)));
+                    // CB-552: a picture turn's row appears, with its caption, only once it has a picture.
+                    PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsBubble)));
+                    PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(HasPictureCaption)));
                 }
             }
 
@@ -5533,7 +5541,10 @@ namespace Orbweaver
 
             // The bubble template is for everything that is not a relay; a relay
             // draws its own row beside it (ChatPanel.axaml).
-            public bool IsBubble => !IsCompactRow;
+            //
+            // CB-552: a picture turn whose picture never arrived (a file that is gone, too large, not a picture) draws
+            // no row at all rather than an empty bubble or a caption naming nothing. The path stays in the reply above.
+            public bool IsBubble => !IsCompactRow && !(_turn.IsPicture && !HasImage);
 
             // CB-356: a Claude Code compaction, one row of the same family as a
             // relay. Not governed by the relay setting: it is always shown and

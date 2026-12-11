@@ -148,7 +148,7 @@ namespace Orbweaver
                 turns.Add(new ChatTurn
                 {
                     Role = ChatRole.Assistant,
-                    Text = "",
+                    Text = FileName(path),
                     IsComplete = true,
                     At = at,
                     ImageAlt = FileName(path),
@@ -177,6 +177,45 @@ namespace Orbweaver
                 rows[i] = rows[i] with { Uuid = key + "#pic" + n };
             }
             return rows;
+        }
+
+        // The caption a picture turn carries when nothing names it.
+        internal const string UnnamedCaption = "image";
+
+        // CB-552: a Read result row does not name its file; the tool call written before it does. Parsers remember
+        // a tool call's path by its id when they see the call and look it up when the picture arrives, which may be a
+        // later read of the live tail. Ids are unique per CLI session, so one bounded map serves every transcript;
+        // an id it never saw (a window that starts between the two rows) captions the picture "image".
+        private const int RememberedCalls = 1024;
+        private static readonly object CallGate = new();
+        private static readonly Dictionary<string, string> CallPaths = new(StringComparer.Ordinal);
+        private static readonly Queue<string> CallOrder = new();
+
+        internal static void RememberCall(string? id, string? path)
+        {
+            if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(path) || !ImagePathRules.HasImageExtension(path)) return;
+            lock (CallGate)
+            {
+                if (CallPaths.ContainsKey(id)) return;
+                CallPaths[id] = path;
+                CallOrder.Enqueue(id);
+                while (CallOrder.Count > RememberedCalls) CallPaths.Remove(CallOrder.Dequeue());
+            }
+        }
+
+        internal static string CaptionForCall(string? id)
+        {
+            if (string.IsNullOrEmpty(id)) return UnnamedCaption;
+            lock (CallGate) return CallPaths.TryGetValue(id, out var path) ? FileName(path) : UnnamedCaption;
+        }
+
+        // A caption from a name that may be missing or a file:// url.
+        internal static string CaptionFor(string? pathOrUrl)
+        {
+            if (string.IsNullOrWhiteSpace(pathOrUrl)) return UnnamedCaption;
+            var name = FileName(pathOrUrl.StartsWith("file://", StringComparison.OrdinalIgnoreCase)
+                ? Uri.UnescapeDataString(pathOrUrl) : pathOrUrl);
+            return name.Length == 0 ? UnnamedCaption : name;
         }
 
         internal static string FileName(string path)

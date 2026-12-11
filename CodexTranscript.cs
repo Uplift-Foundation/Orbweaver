@@ -134,7 +134,7 @@ namespace Orbweaver
                         into.Add(new ChatTranscript.Row(key, new ChatTurn
                         {
                             Role = ChatRole.System,
-                            Text = "",
+                            Text = ChatPicturePaths.FileName(path),
                             IsComplete = true,
                             At = at,
                             ImageAlt = ChatPicturePaths.FileName(path),

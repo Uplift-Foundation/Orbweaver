@@ -56,7 +56,7 @@ public class ChatPanelCliPicturesScreenshots : IDisposable
         };
         history.AddRange(pictures);
         history.Add(new ChatTurn { Role = ChatRole.System, Text = "· Read  option-02.png", IsComplete = true, At = T0.AddMinutes(2) });
-        history.Add(new ChatTurn { Role = ChatRole.System, Text = "", IsComplete = true, At = T0.AddMinutes(2),
+        history.Add(new ChatTurn { Role = ChatRole.System, Text = "option-02.png", ImageAlt = "option-02.png", IsPicture = true, IsComplete = true, At = T0.AddMinutes(2),
             ImageBytes = Picture(new SKColor(40, 130, 90), new SKColor(240, 90, 110), 320, 120) });
 
         var id = "screenshot-cli-pictures-" + Guid.NewGuid();
