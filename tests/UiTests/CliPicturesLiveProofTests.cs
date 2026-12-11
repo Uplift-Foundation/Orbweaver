@@ -125,14 +125,21 @@ public class CliPicturesLiveProofTests
             foreach (var t in Pictures())
                 Say($"  first  {(t.PicturePath is not null ? "path  " : "inline")}  {t.Text}  {(t.ImageBytes is null ? "none" : "drawn")}");
 
+            // Bounded: a page that reports no progress, or a backlog that never ends, is reported rather than waited on.
+            const int MaxPages = 4096;
             var pages = 0;
-            while (session.HasMore)
+            var stalled = false;
+            while (session.HasMore && pages < MaxPages)
             {
                 var load = session.LoadOlderAsync(CancellationToken.None);
                 Pump(() => load.IsCompleted, 60_000);
                 pages++;
+                if (!load.IsCompleted || !load.Result) { stalled = true; break; }
             }
-            Say($"FULL  history {session.History.Count} turns after {pages} backlog page(s)");
+            Say($"FULL  history {session.History.Count} turns after {pages} backlog page(s)"
+                + (stalled ? "  STALLED: a page made no progress" : "")
+                + (session.HasMore ? "  more above, not reached" : ""));
+            Assert.False(stalled, "paging stalled before the top of the transcript");
             Settle(expect);
 
             // Keys as the session holds them: the same parser and re-keying over the whole file.

@@ -729,7 +729,13 @@ namespace Orbweaver
                 // Reporting `from` steps over the window instead: the row is
                 // unparseable from here anyway, and the page before it picks up
                 // whatever came earlier.
-                if (nl < 0) return (new List<string>(), from);
+                //
+                // CB-552: the same when the only newline is the window's last
+                // byte, which is where a page lands exactly on the end of a row
+                // longer than the page (every Codex image view writes one, the
+                // picture as base64). Stepping to `from + nl + 1` would report
+                // `to` and stall paging for good behind that row.
+                if (nl < 0 || nl == buffer.Length - 1) return (new List<string>(), from);
 
                 start = nl + 1;
             }
