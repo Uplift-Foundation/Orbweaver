@@ -34,6 +34,8 @@ namespace Orbweaver
 
         internal PeerMuseMedia(int capacity = Capacity) => _capacity = capacity;
 
+        internal int Holds => _capacity;
+
         private readonly object _gate = new();
         private readonly Dictionary<string, LinkedListNode<(string Id, byte[] Bytes)>> _byId = new(StringComparer.Ordinal);
         private readonly LinkedList<(string Id, byte[] Bytes)> _order = new();

@@ -2009,7 +2009,7 @@ namespace Orbweaver
                 window = ReadFor(status.TranscriptPath, tail, frame.Num("from", 0), frame.Num("to", 0), cli, pictures is null ? null : pictures.IdFor);
 
                 // Before the turns go out, so the near side's MEDIA for an id finds it.
-                pictures?.OfferUsed(window.Turns);
+                window = Offer(window, pictures);
             }
             catch
             {
@@ -2034,8 +2034,39 @@ namespace Orbweaver
                 .ConfigureAwait(false);
         }
 
-        private readonly record struct Window(
-            List<MirrorProtocol.MirrorTurn> Turns, long From, long To, long Length);
+        // Sent holds each turn with whether the parser made it as a picture turn (CB-552), which the window's
+        // sizing and the picture store's bound read and which never crosses the link; Turns is what does.
+        private readonly struct Window
+        {
+            public Window(List<MirrorProtocol.SentTurn> sent, long from, long to, long length)
+            {
+                Sent = sent;
+                Turns = sent.Select(t => t.Turn).ToList();
+                From = from;
+                To = to;
+                Length = length;
+            }
+
+            public List<MirrorProtocol.SentTurn> Sent { get; }
+            public List<MirrorProtocol.MirrorTurn> Turns { get; }
+            public long From { get; }
+            public long To { get; }
+            public long Length { get; }
+
+            // Conversation, by the parsers' marker: a picture turn's text is its file name, so text cannot say.
+            public int Conversation => Sent.Count(t => !t.IsPicture);
+
+            public Window With(List<MirrorProtocol.SentTurn> sent) => new(sent, From, To, Length);
+        }
+
+        // The window as it goes out: no more pictures than the store holds, and those offered before it is sent.
+        private static Window Offer(Window window, PeerChatPictures.Batch? pictures)
+        {
+            if (pictures is null) return window;
+            var fitted = window.With(pictures.Fit(window.Sent));
+            pictures.OfferUsed(fitted.Turns);
+            return fitted;
+        }
 
         private static Window ReadFor(string path, bool tail, long from, long to, string cli, Func<ChatTurn, string?>? pictureId = null)
         {
@@ -2049,7 +2080,7 @@ namespace Orbweaver
 
             var read = ReadRange(fs, from, to, alignStart: true);
             return new Window(
-                MirrorProtocol.TurnsFrom(read.Lines, cli, pictureId), read.From, read.To, length);
+                MirrorProtocol.MirroredTurnsFrom(read.Lines, cli, pictureId), read.From, read.To, length);
         }
 
         // The newest slice of a transcript that still fits in one chunk.
@@ -2125,35 +2156,23 @@ namespace Orbweaver
             // conversation*, which is what that fault actually looks like, and
             // stops as soon as it has some. On an ordinary transcript the first
             // read already has plenty and this does nothing at all.
-            while (span < MaxTailBytes
-                   && best.From > 0
-                   && ConversationIn(best.Turns) < EnoughTurnsToOpenOn)
-            {
-                span *= 2;
-
-                var bigger = ReadTail(fs, length, span, cli, pictureId);
-
-                // Still bounded by what the wire can carry. It can no longer
-                // bind in practice, and leaving it costs nothing and keeps the
-                // guarantee true if the ceiling ever moves.
-                if (!FitsOneChunk(bigger.Turns)) break;
-
-                best = bigger;
-            }
-
-            return best;
+            // CB-552: the rule is ChatTailWindow's, shared with the local panel's first load, and it counts
+            // conversation, not picture turns: a reply naming ten pictures is one turn, and counted whole a
+            // picture-heavy session opened remotely on about two replies (measured on the mini: 46 turns, 41 of
+            // them pictures). Still bounded by what the wire can carry, which can no longer bind in practice and
+            // keeps the guarantee true if the ceiling ever moves.
+            return ChatTailWindow.Grow(
+                span, best,
+                read: next => ReadTail(fs, length, next, cli, pictureId),
+                from: w => w.From,
+                conversation: w => w.Conversation,
+                fits: w => FitsOneChunk(w.Turns));
         }
 
         // Enough to fill a panel and give somebody something to scroll, without
         // reaching for a whole conversation nobody asked for. Paging back
         // supplies the rest on demand, which is what paging is for.
-        internal const int EnoughTurnsToOpenOn = 40;
-
-        // CB-552: what counts towards that is conversation, so a picture turn does not. A reply naming ten images
-        // is one turn of text and ten of pictures; counted whole, a picture-heavy session opened remotely on
-        // about two replies (measured on the mini: 46 turns, 41 of them pictures).
-        internal static int ConversationIn(IReadOnlyList<MirrorProtocol.MirrorTurn> turns) =>
-            turns.Count(t => t.Text.Length > 0);
+        internal const int EnoughTurnsToOpenOn = ChatTailWindow.EnoughTurnsToOpenOn;
 
         // Smaller until it fits, halving from the newest end so what survives is
         // always the most recent conversation — the part somebody opening a
@@ -2193,7 +2212,7 @@ namespace Orbweaver
         // Internal so a paging test can size its fixture against the real cap.
         // It used to be sized against the chunk instead, which worked only while
         // a chunk was small — see the note in MirrorRoundTripTests.
-        internal const int MaxTailBytes = 8 * 1024 * 1024;
+        internal const int MaxTailBytes = (int)ChatTailWindow.MaxTailBytes;
 
         // Below this a window stops being a conversation. Four kilobytes is a
         // handful of turns, and if that still does not fit one chunk then no
@@ -2205,7 +2224,7 @@ namespace Orbweaver
             var read = ReadRange(fs, Math.Max(0, length - span), length, alignStart: true);
 
             return new Window(
-                MirrorProtocol.TurnsFrom(read.Lines, cli, pictureId), read.From, read.To, length);
+                MirrorProtocol.MirroredTurnsFrom(read.Lines, cli, pictureId), read.From, read.To, length);
         }
 
         // Asked of the same encoder and splitter that will carry it, because a
@@ -2405,10 +2424,9 @@ namespace Orbweaver
                     var read = ReadRange(fs, watch.Offset, length, alignStart: false);
 
                     var pictures = _seams.ChatPictures?.Begin(resolved.Value.Status.Cwd);
-                    window = new Window(
-                        MirrorProtocol.TurnsFrom(read.Lines, watch.Cli, pictures is null ? null : pictures.IdFor),
-                        read.From, read.To, length);
-                    pictures?.OfferUsed(window.Turns);
+                    window = Offer(new Window(
+                        MirrorProtocol.MirroredTurnsFrom(read.Lines, watch.Cli, pictures is null ? null : pictures.IdFor),
+                        read.From, read.To, length), pictures);
 
                     // Only over the complete rows. A row the writer had not
                     // finished is left for the next tick rather than half-sent

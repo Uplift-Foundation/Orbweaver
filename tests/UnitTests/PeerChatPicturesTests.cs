@@ -68,7 +68,14 @@ public class PeerChatPicturesTests
         return (new PeerChatPictures(store, files, calls.Path, b => calls.Inline(b)), store, calls);
     }
 
-    private static ChatTurn PathTurn(string path) => new() { Role = ChatRole.Assistant, Text = "", PicturePath = path };
+    // As the parsers make one: marked, and captioned with the picture's file name (CB-552's caption ruling).
+    private static ChatTurn PathTurn(string path) =>
+        new() { Role = ChatRole.Assistant, Text = Caption(path), PicturePath = path, IsPicture = true };
+
+    private static string Caption(string path) => path.Split('/', '\\')[^1];
+
+    private static ChatTurn ReadTurn(byte[] bytes, string name = "option-01.png") =>
+        new() { Role = ChatRole.System, Text = name, ImageBytes = bytes, IsPicture = true };
 
     // --- the scope gate: a picture is offered exactly when a click would be served --------------
 
@@ -157,7 +164,7 @@ public class PeerChatPicturesTests
 
         Assert.Null(batch.IdFor(PathTurn(InCwd)));
         Assert.Empty(calls.Paths);
-        Assert.NotNull(batch.IdFor(new ChatTurn { Role = ChatRole.System, Text = "", ImageBytes = [1, 2, 3] }));
+        Assert.NotNull(batch.IdFor(ReadTurn([1, 2, 3])));
     }
 
     [Fact]
@@ -192,11 +199,11 @@ public class PeerChatPicturesTests
     public void InlineBytesNeedNoScopeAndAreEncodedOnceHoweverOftenTheWindowIsReparsed()
     {
         var (pictures, _, calls) = Make(files: null);
-        var turn = new ChatTurn { Role = ChatRole.System, Text = "", ImageBytes = [9, 8, 7] };
+        var turn = ReadTurn([9, 8, 7]);
 
         var id = pictures.Begin(null).IdFor(turn);
         Assert.Equal(MirrorProtocol.AvatarIdOf([.. "small "u8, 9, 8, 7]), id);
-        Assert.Equal(id, pictures.Begin(null).IdFor(new ChatTurn { Role = ChatRole.System, Text = "", ImageBytes = [9, 8, 7] }));
+        Assert.Equal(id, pictures.Begin(null).IdFor(ReadTurn([9, 8, 7])));
         Assert.Equal(1, calls.InlineCalls);
     }
 
@@ -206,8 +213,8 @@ public class PeerChatPicturesTests
         var calls = 0;
         var pictures = new PeerChatPictures(new PeerMuseMedia(), null, _ => null, _ => { calls++; return null; });
 
-        Assert.Null(pictures.Begin(null).IdFor(new ChatTurn { Text = "", ImageBytes = [1] }));
-        Assert.Null(pictures.Begin(null).IdFor(new ChatTurn { Text = "", ImageBytes = [1] }));
+        Assert.Null(pictures.Begin(null).IdFor(ReadTurn([1])));
+        Assert.Null(pictures.Begin(null).IdFor(ReadTurn([1])));
         Assert.Equal(1, calls);
     }
 
@@ -216,13 +223,13 @@ public class PeerChatPicturesTests
     {
         var (pictures, _, calls) = Make(files: null);
         for (var i = 0; i <= PeerMuseMedia.PictureCapacity; i++)
-            pictures.Begin(null).IdFor(new ChatTurn { Text = "", ImageBytes = [(byte)i, 1] });
+            pictures.Begin(null).IdFor(ReadTurn([(byte)i, 1]));
         Assert.Equal(PeerMuseMedia.PictureCapacity + 1, calls.InlineCalls);
 
-        pictures.Begin(null).IdFor(new ChatTurn { Text = "", ImageBytes = [(byte)PeerMuseMedia.PictureCapacity, 1] });
+        pictures.Begin(null).IdFor(ReadTurn([(byte)PeerMuseMedia.PictureCapacity, 1]));
         Assert.Equal(PeerMuseMedia.PictureCapacity + 1, calls.InlineCalls);   // the newest is still held
 
-        pictures.Begin(null).IdFor(new ChatTurn { Text = "", ImageBytes = [0, 1] });
+        pictures.Begin(null).IdFor(ReadTurn([0, 1]));
         Assert.Equal(PeerMuseMedia.PictureCapacity + 2, calls.InlineCalls);   // the first was forgotten
     }
 
@@ -233,8 +240,8 @@ public class PeerChatPicturesTests
         var batch = pictures.Begin(Cwd);
 
         Assert.Null(batch.IdFor(new ChatTurn { Role = ChatRole.Assistant, Text = "hello " + InCwd }));
-        Assert.Null(batch.IdFor(new ChatTurn { Text = "", PicturePath = "" }));
-        Assert.Null(batch.IdFor(new ChatTurn { Text = "", ImageBytes = [] }));
+        Assert.Null(batch.IdFor(new ChatTurn { Text = "image", PicturePath = "", IsPicture = true }));
+        Assert.Null(batch.IdFor(ReadTurn([])));
         Assert.Empty(calls.Paths);
         Assert.Equal(0, calls.InlineCalls);
     }
@@ -243,7 +250,7 @@ public class PeerChatPicturesTests
     public void APathPictureWinsOverBytesAlreadyOnTheTurn()
     {
         var (pictures, _, _) = Make(() => Env());
-        var id = pictures.Begin(Cwd).IdFor(new ChatTurn { Text = "", PicturePath = InCwd, ImageBytes = [1] });
+        var id = pictures.Begin(Cwd).IdFor(new ChatTurn { Text = "shot.png", PicturePath = InCwd, ImageBytes = [1], IsPicture = true });
         Assert.Equal(MirrorProtocol.AvatarIdOf(RenditionOf(InCwd)), id);
     }
 
@@ -319,7 +326,7 @@ public class PeerChatPicturesTests
 
         List<MirrorProtocol.MirrorTurn> Turns(PeerChatPictures.Batch batch, IEnumerable<int> which) =>
             which.Select(i => new MirrorProtocol.MirrorTurn("s", "",
-                Picture: batch.IdFor(new ChatTurn { Text = "", ImageBytes = Encoding.UTF8.GetBytes("pic " + i) }))).ToList();
+                Picture: batch.IdFor(ReadTurn(Encoding.UTF8.GetBytes("pic " + i), $"pic-{i}.png")))).ToList();
 
         var tail = Enumerable.Range(count - 32, 32).ToList();
         var page = Enumerable.Range(0, count - 32).ToList();
@@ -347,13 +354,54 @@ public class PeerChatPicturesTests
     private static int Held(PeerMuseMedia store, int count) =>
         Enumerable.Range(0, count).Count(i => store.ById(MirrorProtocol.AvatarIdOf(Encoding.UTF8.GetBytes("pic " + i))) is not null);
 
+    // --- a window never names more pictures than the store holds -------------------------------------
+
+    private static MirrorProtocol.SentTurn Pic(int i) =>
+        new(new MirrorProtocol.MirrorTurn("a", $"p{i}.png", "r" + i / 20, Picture: $"id{i}:1"), true);
+
+    private static MirrorProtocol.SentTurn Say(string text, string? picture = null) =>
+        new(new MirrorProtocol.MirrorTurn("a", text, Picture: picture), false);
+
     [Fact]
-    public void ConversationCountsTurnsWithTextAndNotPictureTurns()
+    public void AWindowOfAHundredPicturesKeepsTheNewestTheStoreCanHoldAndDropsTheOlderPictureTurnsWhole()
     {
-        Assert.Equal(2, RemoteMirrorServer.ConversationIn([
-            new("a", "here they are"), new("a", "", Picture: "x:1"), new("s", "", Picture: "y:1"), new("u", "thanks"),
-        ]));
-        Assert.Equal(0, RemoteMirrorServer.ConversationIn([]));
+        var (pictures, _, _) = Make(files: null);
+        var turns = new List<MirrorProtocol.SentTurn>();
+        for (var reply = 0; reply < 5; reply++)
+        {
+            turns.Add(Say("reply " + reply));
+            turns.AddRange(Enumerable.Range(reply * 20, 20).Select(Pic));
+        }
+
+        var fitted = pictures.Begin(null).Fit(turns);
+
+        var kept = fitted.Where(t => t.Turn.Picture is not null).Select(t => t.Turn.Picture).ToList();
+        Assert.Equal(PeerMuseMedia.PictureCapacity, kept.Count);
+        Assert.Equal(Enumerable.Range(100 - PeerMuseMedia.PictureCapacity, PeerMuseMedia.PictureCapacity).Select(i => $"id{i}:1"), kept);
+        Assert.Equal(5, fitted.Count(t => !t.IsPicture));                              // every reply's text is still there
+        Assert.DoesNotContain(fitted, t => t.IsPicture && t.Turn.Picture is null);      // never caption-only
+    }
+
+    [Fact]
+    public void AnOrdinaryTurnBeyondTheBoundKeepsItsTextAndLosesOnlyItsPicture()
+    {
+        var pictures = new PeerChatPictures(new PeerMuseMedia(2), null, _ => null, b => b);
+        List<MirrorProtocol.SentTurn> turns = [Say("pasted", "old:1"), Pic(1), Pic(2)];
+
+        var fitted = pictures.Begin(null).Fit(turns);
+
+        Assert.Equal(3, fitted.Count);
+        Assert.Equal(("pasted", (string?)null), (fitted[0].Turn.Text, fitted[0].Turn.Picture));
+        Assert.Equal(["id1:1", "id2:1"], fitted.Skip(1).Select(t => t.Turn.Picture));
+    }
+
+    [Fact]
+    public void AWindowWithinTheBoundIsSentAsItIsAndARepeatedIdCountsOnce()
+    {
+        var pictures = new PeerChatPictures(new PeerMuseMedia(2), null, _ => null, b => b);
+        List<MirrorProtocol.SentTurn> turns = [Pic(1), Say("again", "id1:1"), Pic(2), Say("no picture")];
+
+        Assert.Same(turns, pictures.Begin(null).Fit(turns));
     }
 
     // --- the wire: `i` on picture turns, nothing else moves -----------------------------------------
@@ -390,16 +438,17 @@ public class PeerChatPicturesTests
         var json = Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(before,
             new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull }));
         Assert.DoesNotContain("\"i\"", json);
+        Assert.DoesNotContain("\"p\"", json);
     }
 
     [Fact]
-    public void AnEmptyTextPictureTurnSurvivesTheWireAndAdoptionWithItsId()
+    public void ACaptionedPictureTurnSurvivesTheWireAndAdoptionWithItsId()
     {
         var sent = new List<MirrorProtocol.MirrorTurn>
         {
             new("a", "Here are the shots:\n" + InCwd, "a1", 1765447200),
-            new("a", "", "a1", 1765447200, Picture: "abc:3"),
-            new("s", "", "r1", 1765447200, Picture: "def:3"),
+            new("a", "shot.png", "a1", 1765447200, Picture: "abc:3", IsPicture: true),
+            new("s", "option-01.png", "r1", 1765447200, Picture: "def:3", IsPicture: true),
         };
 
         var back = MirrorProtocol.DecodeTurns(MirrorProtocol.EncodeTurns(sent))!;
@@ -408,7 +457,8 @@ public class PeerChatPicturesTests
         Assert.Equal(3, rows.Count);
         Assert.Equal(["a1", "a1#1", "r1"], rows.Select(r => r.Key));
         Assert.Equal([null, "abc:3", "def:3"], rows.Select(r => r.Picture));
-        Assert.Equal("", rows[1].Turn.Text);
+        Assert.Equal(["shot.png", "option-01.png"], rows.Skip(1).Select(r => r.Turn.Text));
+        Assert.Equal([false, true, true], rows.Select(r => r.Turn.IsPicture));   // a caption, as on the local panel
         Assert.Equal(ChatRole.Assistant, rows[1].Turn.Role);
         Assert.Equal(ChatRole.System, rows[2].Turn.Role);
 
@@ -417,30 +467,38 @@ public class PeerChatPicturesTests
         Assert.All(rows, r => Assert.Null(r.Turn.ImageBytes));
     }
 
+    // Whatever the parser captions a picture turn with, a picture turn without an id is not sent at all: not as an
+    // empty bubble, and not as a caption-only row repeating a path the reply already links. Decided by the parser's
+    // marker, never by the text.
     [Fact]
-    public void APathPictureTurnWithNoIdIsNotSentButTheReplyThatNamesItIs()
+    public void APictureTurnWithNoIdIsNotSentEvenWithItsCaptionButTheReplyThatNamesItIs()
     {
         string[] rows = [Assistant("a1", "Saved it to " + InCwd)];
+        var picture = Assert.Single(ChatTranscript.Map(rows).Select(r => r.Turn), t => t.IsPicture);
 
         var none = MirrorProtocol.TurnsFrom(rows, MirrorProtocol.CliClaudeCode);
         var text = Assert.Single(none);
         Assert.Contains(InCwd, text.Text);
         Assert.Null(text.Picture);
 
-        // Control: the parser did emit a picture turn, which an id lets through right after its reply.
-        var with = MirrorProtocol.TurnsFrom(rows, MirrorProtocol.CliClaudeCode, t => t.PicturePath is null ? null : "abc:3");
-        Assert.Equal(2, with.Count);
-        Assert.Equal(("", "abc:3"), (with[1].Text, with[1].Picture));
-        Assert.Equal("a1", with[1].Uuid);
+        // Control: the same picture turn crosses, caption and all, once it has an id.
+        var with = MirrorProtocol.MirroredTurnsFrom(rows, MirrorProtocol.CliClaudeCode, t => t.IsPicture ? "abc:3" : null);
+        Assert.Equal([false, true], with.Select(t => t.IsPicture));
+        Assert.Equal([null, true], with.Select(t => t.Turn.IsPicture));          // and the marker crosses as `p`
+        Assert.Equal((picture.Text, "abc:3", "a1"), (with[1].Turn.Text, with[1].Turn.Picture, with[1].Turn.Uuid));
     }
 
+    // A turn that names a picture in its text but was not made as a picture turn is conversation, and is sent
+    // whether or not anything gives it an id: the drop rule reads the marker, not the text.
     [Fact]
-    public void OnlyAnEmptyTurnNamingAPathIsAPathPictureOnly()
+    public void ATurnThatIsNotMarkedAsAPictureIsAlwaysSent()
     {
-        Assert.True(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "", PicturePath = InCwd }));
-        Assert.False(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "caption", PicturePath = InCwd }));
-        Assert.False(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "", PicturePath = "" }));
-        Assert.False(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "", ImageBytes = [1] }));   // inline bytes keep today's rule
+        string[] rows = [User("u1", "option-01.png"), Assistant("a1", "option-01.png")];
+
+        var sent = MirrorProtocol.MirroredTurnsFrom(rows, MirrorProtocol.CliClaudeCode, _ => null);
+
+        Assert.Equal(["option-01.png", "option-01.png"], sent.Select(t => t.Turn.Text));
+        Assert.All(sent, t => Assert.False(t.IsPicture));
     }
 
     // What a near Buddy built before CB-521 decodes a frame into: the same keys, no `i`.
@@ -452,12 +510,16 @@ public class PeerChatPicturesTests
     [Fact]
     public void AnOlderNearBuddyReadsAPictureTurnAsTextAndNothingFails()
     {
-        var sent = new List<MirrorProtocol.MirrorTurn> { new("a", "see " + InCwd, "a1"), new("a", "", "a1", Picture: "abc:3") };
+        var sent = new List<MirrorProtocol.MirrorTurn>
+        {
+            new("a", "see " + InCwd, "a1"), new("a", "shot.png", "a1", Picture: "abc:3", IsPicture: true),
+        };
         var gz = MirrorProtocol.EncodeTurns(sent);
 
         using var input = new System.IO.Compression.GZipStream(new MemoryStream(gz), System.IO.Compression.CompressionMode.Decompress);
         var old = JsonSerializer.Deserialize<List<OlderTurn>>(input)!;
 
-        Assert.Equal(["see " + InCwd, ""], old.Select(t => t.Text));
+        // It draws the caption as the turn's text: the file name, never a blank bubble.
+        Assert.Equal(["see " + InCwd, "shot.png"], old.Select(t => t.Text));
     }
 }

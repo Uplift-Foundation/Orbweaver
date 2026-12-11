@@ -90,8 +90,40 @@ namespace Orbweaver
                     .Distinct(StringComparer.Ordinal)
                     .ToList();
 
-                foreach (var id in used.Where(id => _owner._store.ById(id) is not null)) _owner._store.Offer(_found[id]);
-                foreach (var id in used.Where(id => _owner._store.ById(id) is null)) _owner._store.Offer(_found[id]);
+                // Both lists are taken before anything is offered, so neither pass can re-decide part way through.
+                var held = used.Where(id => _owner._store.ById(id) is not null).ToList();
+                var fresh = used.Where(id => _owner._store.ById(id) is null).ToList();
+                foreach (var id in held) _owner._store.Offer(_found[id]);
+                foreach (var id in fresh) _owner._store.Offer(_found[id]);
+            }
+
+            // The window as it may go out: never naming more pictures than the store holds, or the ones offered
+            // first would be pushed out by the ones offered last before the near side had asked for them, and every
+            // reopen would do it again. The newest pictures are kept, since the newest end is what a panel shows
+            // first. An older picture turn is dropped whole (its path is still a link in the reply that named it);
+            // an ordinary turn that also carried a picture keeps its text and loses only the id.
+            internal List<MirrorProtocol.SentTurn> Fit(List<MirrorProtocol.SentTurn> turns)
+            {
+                var room = _owner._store.Holds;
+                var ids = new HashSet<string>(StringComparer.Ordinal);
+                var keep = new bool[turns.Count];
+
+                for (var i = turns.Count - 1; i >= 0; i--)
+                {
+                    if (turns[i].Turn.Picture is not { } id) { keep[i] = true; continue; }
+                    keep[i] = ids.Contains(id) || ids.Count < room;
+                    if (keep[i]) ids.Add(id);
+                }
+
+                if (keep.All(k => k)) return turns;
+
+                var fitted = new List<MirrorProtocol.SentTurn>(turns.Count);
+                for (var i = 0; i < turns.Count; i++)
+                {
+                    if (keep[i]) fitted.Add(turns[i]);
+                    else if (!turns[i].IsPicture) fitted.Add(turns[i] with { Turn = turns[i].Turn with { Picture = null } });
+                }
+                return fitted;
             }
 
             private byte[]? FromPath(string path)

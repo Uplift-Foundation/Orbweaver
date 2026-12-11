@@ -140,6 +140,15 @@ public class CliPicturesOverPeerPanelTests : IDisposable
         return ChatPanelTestAccess.Instance!;
     }
 
+    // A's local-panel helpers, read the same way here so the near panel is held to what the local one draws.
+    private static List<string?> Captions(ChatPanel panel) =>
+        panel.FindControl<ItemsControl>("Turns")!.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.Classes.Contains("pictureCaption") && t.IsEffectivelyVisible).Select(t => t.Text).ToList();
+
+    private static int VisibleBubbleRows(ChatPanel panel) =>
+        panel.FindControl<ItemsControl>("Turns")!.GetVisualDescendants().OfType<Border>()
+            .Count(b => b.Name == "BubbleRow" && b.IsVisible);
+
     private static List<Image> Thumbnails(ChatPanel panel) =>
         panel.GetVisualDescendants().OfType<Image>().Where(im => im.Width == 228 && im.Source != null).ToList();
 
@@ -153,7 +162,9 @@ public class CliPicturesOverPeerPanelTests : IDisposable
         Build(transcript);
 
         var session = await OpenAsync();
-        var pictures = session.History.Where(t => t.Text == "").ToList();
+        // Picture turns are captioned with their file name; the reply that names them holds whole paths.
+        var names = paths.Select(Path.GetFileName).ToHashSet();
+        var pictures = session.History.Where(t => names.Contains(t.Text)).ToList();
         await PumpUntilAsync(() => pictures.Count == 10 && pictures.All(t => t.ImageBytes is not null));
 
         Assert.Equal(10, pictures.Count);
@@ -173,6 +184,10 @@ public class CliPicturesOverPeerPanelTests : IDisposable
             return Thumbnails(panel).Count == 10;
         });
         Assert.Equal(10, Thumbnails(panel).Count);
+
+        // Captioned under each picture, as the local panel draws them: the marker crossed with the turn.
+        Assert.All(pictures, t => Assert.True(t.IsPicture));
+        Assert.Equal(paths.Select(Path.GetFileName), Captions(panel));
     }
 
     [AvaloniaFact]
@@ -185,16 +200,22 @@ public class CliPicturesOverPeerPanelTests : IDisposable
         _dropMedia = true;
 
         var session = await OpenAsync();
-        var picture = Assert.Single(session.History, t => t.Text == "");
+        var picture = Assert.Single(session.History, t => t.Text == Path.GetFileName(paths[0]));
         await Task.Delay(300);
         Dispatcher.UIThread.RunJobs();
 
         Assert.Null(picture.ImageBytes);
         Assert.Contains(session.History, t => t.Text.Contains(paths[0]));
+
+        // A picture that never arrived draws no row at all on the near panel, not a caption naming nothing.
+        Assert.True(picture.IsPicture);
+        var panel = Panel(session);
+        Assert.Empty(Captions(panel));
+        Assert.Equal(session.History.Count(t => !t.IsPicture), VisibleBubbleRows(panel));   // every row but the picture
     }
 
     [AvaloniaFact]
-    public async Task APictureOutsideTheFarScopeNeverReachesTheNearPanelAsAnEmptyRow()
+    public async Task APictureOutsideTheFarScopeNeverReachesTheNearPanelAsAnEmptyOrCaptionOnlyRow()
     {
         var outside = Path.Combine(_root, "outside.png");
         File.WriteAllBytes(outside, Png(30, 30, SKColors.Red));
@@ -204,7 +225,8 @@ public class CliPicturesOverPeerPanelTests : IDisposable
         Build(transcript);
 
         var session = await OpenAsync();
-        var picture = Assert.Single(session.History, t => t.Text == "");
+        var picture = Assert.Single(session.History, t => t.Text == Path.GetFileName(inside));
+        Assert.DoesNotContain(session.History, t => t.Text is "" or "outside.png");   // no bubble, no caption-only row
         await PumpUntilAsync(() => picture.ImageBytes is not null);
         Assert.Equal(ChatPictureSource.FromBytes(File.ReadAllBytes(inside))!.Bytes, picture.ImageBytes);
     }

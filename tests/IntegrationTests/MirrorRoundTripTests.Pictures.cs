@@ -63,7 +63,8 @@ public partial class MirrorRoundTripTests
         Assert.Null(text.Picture);
         Assert.Contains(outside, text.Text);
         var picture = Assert.Single(turns, t => t.Picture is not null);
-        Assert.Equal("", picture.Text);
+        Assert.Equal("shot.png", picture.Text);                        // captioned with its file name
+        Assert.DoesNotContain(turns, t => t.Text == "secret.png");     // the refused one is not even a caption
         Assert.Equal(turns.IndexOf(text) + 1, turns.IndexOf(picture));
 
         // Exactly the rendition, fetched by id over MEDIA.
@@ -111,7 +112,7 @@ public partial class MirrorRoundTripTests
         var turns = Assert.Single(harness.Windows).Turns.ToList();
 
         Assert.All(turns, t => Assert.Null(t.Picture));
-        Assert.DoesNotContain(turns, t => t.Text == "");
+        Assert.DoesNotContain(turns, t => t.Text is "" or "gone.png" or "notes.png");   // no bubble, no caption-only row
         Assert.Contains(turns, t => t.Text.Contains(gone));
     }
 
@@ -184,7 +185,55 @@ public partial class MirrorRoundTripTests
         var window = Assert.Single(harness.Windows);
 
         Assert.Equal(48, window.Turns.Count(t => t.Picture is not null));
-        Assert.True(RemoteMirrorServer.ConversationIn(window.Turns.ToList()) >= RemoteMirrorServer.EnoughTurnsToOpenOn,
-            $"opened on {RemoteMirrorServer.ConversationIn(window.Turns.ToList())} turns of conversation");
+        // Every picture turn in a sent window carries an id, so the rest is the conversation.
+        var conversation = window.Turns.Count(t => t.Picture is null);
+        Assert.True(conversation >= RemoteMirrorServer.EnoughTurnsToOpenOn, $"opened on {conversation} turns of conversation");
+    }
+
+    // The lead's bound, measured: a window naming a hundred pictures offers only as many as the store holds (the
+    // newest), and every id it offered still answers MEDIA after another session's pictures went into the same
+    // store and the first session was opened again. With a first-in-first-out store the reopen re-adds the
+    // pictures the other session pushed out by evicting the window's own, and this fails.
+    [Fact]
+    public async Task AHundredPictureWindowOffersWhatTheStoreHoldsAndEveryIdStillAnswersAfterAReopen()
+    {
+        var tree = new FileTree();
+        using var _ = tree;
+        var paths = Enumerable.Range(0, 100)
+            .Select(i => tree.Write($"h{i:000}.png", PicturePng(8 + i, 9, new SKColor((byte)i, 40, 160)))).ToList();
+        var rows = new List<string>();
+        for (var reply = 0; reply < 5; reply++)
+            rows.Add(Reply("a" + reply, $"Batch {reply}:\n" + string.Join("\n", paths.Skip(reply * 20).Take(20))));
+        var busy = WriteTranscript("hundred.jsonl", rows);
+
+        var others = Enumerable.Range(0, 10)
+            .Select(i => tree.Write($"o{i}.png", PicturePng(200 + i, 9, SKColors.Orange))).ToList();
+        var other = WriteTranscript("other.jsonl", [Reply("b0", "Mine:\n" + string.Join("\n", others))]);
+
+        var harness = new Harness(_dir, files: tree.Env, chatPictures: RealPictures(tree));
+        harness.AddSession("job-hunter", busy, s => s.Cwd = tree.Project);
+        harness.AddSession("other", other, s => s.Cwd = tree.Project);
+        Assert.True(await harness.HandshakeAsync("job-hunter"));
+
+        Assert.True(await harness.Client.OpenAsync("job-hunter"));
+        var first = harness.Windows[^1].Turns;
+        var ids = first.Where(t => t.Picture is not null).Select(t => t.Picture!).ToList();
+
+        Assert.Equal(PeerMuseMedia.PictureCapacity, ids.Count);
+        Assert.Equal(paths.Skip(100 - PeerMuseMedia.PictureCapacity).Select(Path.GetFileName),
+            first.Where(t => t.Picture is not null).Select(t => t.Text));           // the newest, in order
+        Assert.Equal(5, first.Count(t => t.Text.StartsWith("Batch ", StringComparison.Ordinal)));
+        foreach (var id in ids) Assert.NotNull(await harness.Client.FetchMuseMediaAsync("job-hunter", id));
+
+        Assert.True(await harness.HandshakeAsync("other"));
+        Assert.True(await harness.Client.OpenAsync("other"));
+        Assert.Equal(10, harness.Windows[^1].Turns.Count(t => t.Picture is not null));
+
+        Assert.True(await harness.Client.OpenAsync("job-hunter"));
+        Assert.Equal(ids, harness.Windows[^1].Turns.Where(t => t.Picture is not null).Select(t => t.Picture!));
+
+        // The server's own store, which is what MEDIA answers from; the client keeps a cache of its own that would
+        // hide an eviction.
+        Assert.All(ids, id => Assert.NotNull(PeerMuseMedia.Pictures.ById(id)));
     }
 }
