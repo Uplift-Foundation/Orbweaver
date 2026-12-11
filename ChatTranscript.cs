@@ -245,6 +245,7 @@ namespace Orbweaver
             // limit a received picture already has.
             byte[]? image = null;
             var textBlocks = new List<string?>();
+            List<byte[]>? toolPictures = null;
 
             foreach (var block in content.EnumerateArray())
             {
@@ -259,9 +260,38 @@ namespace Orbweaver
                 // tool_result blocks are the other half of a tool_use that is
                 // already one line in the panel. Rendering them would put the
                 // contents of every file read into the conversation.
+                //
+                // CB-552: except a picture. A Read of an image file comes back
+                // as an image block nested *inside* the tool_result's content
+                // (measured on Claude Code 2.x), and that is drawn under the
+                // "Read:" line. The same bytes are in the row's top-level
+                // toolUseResult too; only message.content is read, which is
+                // what keeps the picture drawn once.
+                if (kind == "tool_result")
+                {
+                    foreach (var picture in ToolResultPictures(block))
+                        (toolPictures ??= []).Add(picture);
+                    continue;
+                }
+
                 if (kind != "text") continue;
 
                 textBlocks.Add(Str(block, "text"));
+            }
+
+            if (toolPictures is not null)
+            {
+                foreach (var picture in toolPictures)
+                {
+                    into.Add(new Row(uuid, new ChatTurn
+                    {
+                        Role = ChatRole.System,
+                        Text = "",
+                        IsComplete = true,
+                        At = at,
+                        ImageBytes = picture
+                    }));
+                }
             }
 
             if (textBlocks.Count == 0)
@@ -376,6 +406,19 @@ namespace Orbweaver
             catch { return null; }
         }
 
+        // CB-552: the pictures inside one tool_result block, decoded within
+        // ChatPicturePaths' inline cap. Text parts of the result stay unshown.
+        private static IEnumerable<byte[]> ToolResultPictures(JsonElement block)
+        {
+            if (!block.TryGetProperty("content", out var parts) || parts.ValueKind != JsonValueKind.Array) yield break;
+            foreach (var part in parts.EnumerateArray())
+            {
+                if (Str(part, "type") != "image" || !part.TryGetProperty("source", out var source)) continue;
+                if (Str(source, "type") != "base64") continue;
+                if (ChatPicturePaths.DecodeInline(Str(source, "data")) is { } bytes) yield return bytes;
+            }
+        }
+
         private static void MapAssistant(JsonElement root, string? uuid, DateTimeOffset at, List<Row> into)
         {
             if (!root.TryGetProperty("message", out var message)) return;
@@ -387,8 +430,15 @@ namespace Orbweaver
                 switch (Str(block, "type"))
                 {
                     case "text":
-                        AddText(Str(block, "text"), ChatRole.Assistant, uuid, at, into);
+                    {
+                        var text = Str(block, "text");
+                        AddText(text, ChatRole.Assistant, uuid, at, into);
+                        // CB-552: each picture path the reply names follows it as its own picture turn, so the
+                        // path stays a link in the text and the picture is drawn under it.
+                        foreach (var picture in ChatPicturePaths.PictureTurns(text, at))
+                            into.Add(new Row(uuid, picture));
                         break;
+                    }
 
                     // Shown, and as its own turn rather than folded into the
                     // reply — the same call OpenClawChatSession makes, for the

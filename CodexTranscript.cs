@@ -120,6 +120,30 @@ namespace Orbweaver
                     AddContent(item, "Text", ChatRole.Assistant, key, at, into);
                     return;
 
+                // CB-552: Codex viewed a picture (its view_image tool). The item carries the file as a file:// url;
+                // the bytes are in a separate custom_tool_call_output row this parser deliberately never parses
+                // (1.9 MB of base64 in the capture), and the path gives the same picture. A tool line, then the
+                // picture turn under it, resolved on the machine that owns the path.
+                case "ImageView":
+                {
+                    var path = ChatPicturePaths.FromToolPath(Str(item, "path"));
+                    AddText(Tool("view_image", path is null ? Str(item, "path") : ChatPicturePaths.FileName(path)),
+                        ChatRole.System, key, at, into);
+                    if (path is not null)
+                    {
+                        into.Add(new ChatTranscript.Row(key, new ChatTurn
+                        {
+                            Role = ChatRole.System,
+                            Text = "",
+                            IsComplete = true,
+                            At = at,
+                            ImageAlt = ChatPicturePaths.FileName(path),
+                            PicturePath = path
+                        }));
+                    }
+                    return;
+                }
+
                 // Shown as its own turn, the same call ChatTranscript makes for
                 // a thinking block and for the same reason. Empty on all 109
                 // reasoning items measured — Codex only writes a summary when
@@ -186,7 +210,12 @@ namespace Orbweaver
             foreach (var block in content.EnumerateArray())
             {
                 if (Str(block, "type") != blockType) continue;
-                AddText(Str(block, "text"), role, key, at, into);
+                var text = Str(block, "text");
+                AddText(text, role, key, at, into);
+                // CB-552: pictures named in a reply follow it. Assistant text only, never the user's own.
+                if (role == ChatRole.Assistant)
+                    foreach (var picture in ChatPicturePaths.PictureTurns(text, at))
+                        into.Add(new ChatTranscript.Row(key, picture));
             }
         }
 

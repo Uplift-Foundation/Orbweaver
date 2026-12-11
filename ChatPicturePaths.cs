@@ -59,6 +59,29 @@ namespace Orbweaver
             return ImagePathRules.LooksLikeAnImagePath(candidate) || IsWindowsImagePath(candidate);
         }
 
+        // One value known to be a whole path (a tool's own path field, a file:// url), spaces allowed.
+        internal static bool IsWholeImagePath(string candidate) => IsImagePath(candidate, allowSpaces: true);
+
+        // A tool's path field as a picture path: a plain path, or a local `file://` url percent-decoded. Decoded by
+        // hand rather than through Uri, which folds `..` segments away before anything could refuse them and reads
+        // `file:///C:/…` differently on each OS. A url with a host (`file://server/…`) is a network fetch: refused.
+        internal static string? FromToolPath(string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return null;
+            var path = value;
+            if (value.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            {
+                var rest = value["file://".Length..];
+                if (!rest.StartsWith('/')) return null;
+                // An invalid escape (`%ZZ`) is left as written, which is how a file of that name would be spelled.
+                path = Uri.UnescapeDataString(rest);
+                // file:///C:/a.png names C:/a.png.
+                if (path.Length > 3 && path[0] == '/' && Drive.IsMatch(path[1..])) path = path[1..];
+            }
+            else if (value.Contains("://", StringComparison.Ordinal)) return null;
+            return IsWholeImagePath(path) ? path : null;
+        }
+
         // Every picture path in the text, in order of first appearance, each once, at most MaxPerText.
         internal static IReadOnlyList<string> PathsIn(string? text)
         {

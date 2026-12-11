@@ -29,6 +29,11 @@ namespace Orbweaver
     {
         private const int MaxParseBytes = 2 * 1024 * 1024;
 
+        // CB-552: a completed read of a picture carries its bytes twice (content and rawOutput), so a 1 MB picture
+        // is a row near 3 MB. Only that row kind gets this larger allowance; ChatPicturePaths' decode cap still
+        // bounds what is decoded.
+        private const int MaxPictureRowBytes = 12 * 1024 * 1024;
+
         public static List<ChatTranscript.Row> Map(IEnumerable<string> lines)
         {
             var mapped = new List<ChatTranscript.Row>();
@@ -67,6 +72,11 @@ namespace Orbweaver
                     IsComplete = true,
                     At = assistantAt == default ? DateTimeOffset.Now : assistantAt
                 }));
+                // CB-552: pictures the reply names follow it. The reply is whole only here, once its chunks are
+                // stitched, so a path split across two chunks is still found.
+                foreach (var picture in ChatPicturePaths.PictureTurns(assistant.ToString(),
+                             assistantAt == default ? DateTimeOffset.Now : assistantAt))
+                    mapped.Add(new ChatTranscript.Row(assistantKey, picture));
                 assistant.Clear();
                 assistantKey = null;
             }
@@ -90,7 +100,7 @@ namespace Orbweaver
                 if (line.Length == 0 || line[0] != '{') continue;
                 if (!IsInteresting(line)) continue;
 
-                if (line.Length > MaxParseBytes) continue;
+                if (line.Length > (IsPictureRow(line) ? MaxPictureRowBytes : MaxParseBytes)) continue;
 
                 try
                 {
@@ -109,6 +119,20 @@ namespace Orbweaver
                         case "user_message_chunk":
                             FlushAssistant();
                             FlushThought();
+                            // CB-552: a picture the user attached arrives as its own chunk with an image content.
+                            if (ContentPicture(update) is { } attached)
+                            {
+                                FlushUser();
+                                mapped.Add(new ChatTranscript.Row("image:" + key, new ChatTurn
+                                {
+                                    Role = ChatRole.User,
+                                    Text = "",
+                                    IsComplete = true,
+                                    At = at == default ? DateTimeOffset.Now : at,
+                                    ImageBytes = attached
+                                }));
+                                break;
+                            }
                             var userText = ContentText(update);
                             if (userText.Length == 0) break;
                             if (user.Length == 0)
@@ -145,6 +169,29 @@ namespace Orbweaver
                             thought.Append(thoughtText);
                             break;
 
+                        // CB-552: the one tool_call_update shown — a completed read whose result is a picture,
+                        // drawn under its tool line. Every other update still carries nothing for the panel.
+                        // content[] is read and rawOutput (the same bytes again) is not, so it is drawn once.
+                        case "tool_call_update" when Str(update, "status") == "completed":
+                        {
+                            var n = 0;
+                            foreach (var picture in ToolPictures(update))
+                            {
+                                FlushUser();
+                                FlushAssistant();
+                                FlushThought();
+                                mapped.Add(new ChatTranscript.Row("image:" + key + (n++ == 0 ? "" : "#" + n), new ChatTurn
+                                {
+                                    Role = ChatRole.System,
+                                    Text = "",
+                                    IsComplete = true,
+                                    At = at == default ? DateTimeOffset.Now : at,
+                                    ImageBytes = picture
+                                }));
+                            }
+                            break;
+                        }
+
                         case "tool_call":
                             FlushUser();
                             FlushAssistant();
@@ -178,13 +225,41 @@ namespace Orbweaver
 
         // A false positive costs one parse of a row that Map then ignores.
         // A false negative silently drops a message. The four strings are
-        // exactly the sessionUpdate values that produce a turn.
+        // exactly the sessionUpdate values that produce a turn, plus (CB-552)
+        // a tool_call_update that carries a picture: both strings are required,
+        // so a plain update, which is most of the file, is still never parsed.
         public static bool IsInteresting(string line) =>
-            line.Contains("user_message_chunk", StringComparison.Ordinal)
+            IsPictureRow(line)
+            || line.Contains("user_message_chunk", StringComparison.Ordinal)
             || line.Contains("agent_message_chunk", StringComparison.Ordinal)
             || line.Contains("agent_thought_chunk", StringComparison.Ordinal)
             || line.Contains("\"sessionUpdate\":\"tool_call\"", StringComparison.Ordinal)
             || line.Contains("\"sessionUpdate\": \"tool_call\"", StringComparison.Ordinal);
+
+        internal static bool IsPictureRow(string line) =>
+            line.Contains("tool_call_update", StringComparison.Ordinal)
+            && (line.Contains("\"type\":\"image\"", StringComparison.Ordinal)
+                || line.Contains("\"type\": \"image\"", StringComparison.Ordinal));
+
+        // content: [{type:"content", content:{type:"image", data, mimeType}}, …]
+        private static IEnumerable<byte[]> ToolPictures(JsonElement update)
+        {
+            if (!update.TryGetProperty("content", out var parts) || parts.ValueKind != JsonValueKind.Array) yield break;
+            foreach (var part in parts.EnumerateArray())
+            {
+                if (part.ValueKind != JsonValueKind.Object) continue;
+                if (!part.TryGetProperty("content", out var inner) || inner.ValueKind != JsonValueKind.Object) continue;
+                if (Str(inner, "type") != "image") continue;
+                if (ChatPicturePaths.DecodeInline(Str(inner, "data")) is { } bytes) yield return bytes;
+            }
+        }
+
+        // user_message_chunk content:{type:"image", data, mimeType, uri}
+        private static byte[]? ContentPicture(JsonElement update)
+        {
+            if (!update.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Object) return null;
+            return Str(content, "type") == "image" ? ChatPicturePaths.DecodeInline(Str(content, "data")) : null;
+        }
 
         private static bool TryUpdate(JsonElement root, out JsonElement update)
         {

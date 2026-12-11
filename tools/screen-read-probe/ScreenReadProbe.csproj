@@ -18,6 +18,8 @@
     <Compile Include="Program.cs" />
     <Compile Include="Readers/*.cs" />
     <Compile Include="../../ChatTranscript.cs" />
+    <Compile Include="../../ChatPicturePaths.cs" />
+    <Compile Include="../../ImagePathRules.cs" />
     <Compile Include="../../OverlayScreen.cs" />
     <Compile Include="../../ConfirmDialog.cs" />
     <Compile Include="../../PaneColumns.cs" />
