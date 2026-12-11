@@ -137,7 +137,7 @@ namespace Orbweaver
             var reads = policy != TrustPolicy.None && _seams.Launch.Trust is not null && pane is not null;
             var (sessionId, prompt) = await AwaitNewSessionAsync(f, before, reads ? pane : null).ConfigureAwait(false);
             if (sessionId is not null) return new(RelayReplies.Launched, null, sessionId);
-            if (prompt is null) return new(RelayReplies.NoSession, null, null);
+            if (prompt is null) return await NeverCheckedInAsync(f, pane).ConfigureAwait(false);
 
             var cli = LaunchGate.CliFor(f.Cli);
             var name = NewChatLauncher.DisplayName(cli);
@@ -169,6 +169,35 @@ namespace Orbweaver
             return new(RelayReplies.LaunchFailed, prompt.Kind == TrustPrompt.Kind.Answerable
                 ? name + " is asking whether to trust that folder. Update this machine to answer from here."
                 : name + " is asking whether to trust that folder. Answer it once on that machine.", null);
+        }
+
+        // CB-550: a pane that never became a session fails loudly. What it was last showing is
+        // the only evidence of why (a shell prompt, an rc-file question, an error), so it is
+        // quoted in launch_failed and written to diagnostics.log; with nothing readable it is
+        // still the old no_session.
+        private async Task<Outcome> NeverCheckedInAsync(LaunchFields f, string? pane)
+        {
+            if (pane is null || _seams.Launch.Trust is not { } trust) return new(RelayReplies.NoSession, null, null);
+            string? screen;
+            try { screen = await trust.ReadPane(pane).ConfigureAwait(false); }
+            catch (Exception) { screen = null; }
+            if (LastLine(screen) is not { } line) return new(RelayReplies.NoSession, null, null);
+            var why = NewChatLauncher.DisplayName(LaunchGate.CliFor(f.Cli)) + " never started; its terminal says: " + line;
+            DiagnosticsLog.Write("launch: no session after the wait; pane last line: " + line);
+            return new(RelayReplies.LaunchFailed, why, null);
+        }
+
+        // The last non-empty line of a pane capture, control characters dropped and cut to
+        // 160 characters so it fits a reply. Null when nothing is on screen.
+        internal static string? LastLine(string? screen)
+        {
+            if (string.IsNullOrEmpty(screen)) return null;
+            foreach (var raw in screen.Split('\n').Reverse())
+            {
+                var line = new string(raw.Where(c => !char.IsControl(c)).ToArray()).Trim();
+                if (line.Length > 0) return line.Length > 160 ? line[..160] : line;
+            }
+            return null;
         }
 
         // The session must be in this desk's own index for that CLI and account,
@@ -338,7 +367,10 @@ namespace Orbweaver
                 pane = WindowsConsolePane.For(host);
                 return null;
             }
-            var (placed, why) = launch.PlaceMac(NewChatCommand.LaunchLine(launch.Shell(), binary, args, profileDir is null ? null : (cli, profileDir)), f.Cwd);
+            var shell = launch.Shell();
+            var (placed, why) = launch.PlaceMac(
+                NewChatCommand.LaunchLine(shell, binary, args, profileDir is null ? null : (cli, profileDir), f.Cwd),
+                NewChatCommand.StartFolder(shell, f.Cwd, (launch.Home ?? UserHome)()));
             pane = placed;
             if (pane is not null) return null;
             return why == TerminalScripts.NoTmuxWhy
