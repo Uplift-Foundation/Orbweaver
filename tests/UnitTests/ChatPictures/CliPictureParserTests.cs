@@ -20,7 +20,7 @@ public class CliPictureParserTests
     private static string ClaudeToolResult(params object[] parts) => J(new
     {
         type = "user", uuid = "r1", timestamp = "2026-12-11T18:08:41Z",
-        message = new { role = "user", content = new object[] { new { type = "tool_result", tool_use_id = "t1", content = parts } } },
+        message = new { role = "user", content = new object[] { new { type = "tool_result", tool_use_id = "toolu_noname_" + Guid.NewGuid().ToString("N"), content = parts } } },
         toolUseResult = new { type = "image", file = new { base64 = Pic, type = "image/png" } }
     });
 
@@ -145,7 +145,7 @@ public class CliPictureParserTests
 
     private static string GrokPictureUpdate(string status = "completed", string data = "") => GrokUpdate(new
     {
-        sessionUpdate = "tool_call_update", toolCallId = "c1", status,
+        sessionUpdate = "tool_call_update", toolCallId = "call_noname_" + Guid.NewGuid().ToString("N"), status,
         content = new object[] { new { type = "content", content = new { type = "image", data = data.Length > 0 ? data : Pic, mimeType = "image/png" } } },
         rawOutput = new { type = "ReadFile", ImageContent = new { data = Pic, mime_type = "image/png" } }
     });
@@ -182,7 +182,7 @@ public class CliPictureParserTests
         Assert.Empty(Grok(GrokPictureUpdate(data: "!!bad!!")));
         Assert.Empty(Grok(GrokUpdate(new
         {
-            sessionUpdate = "tool_call_update", toolCallId = "c2", status = "completed",
+            sessionUpdate = "tool_call_update", toolCallId = "call_noname_c2_" + Guid.NewGuid().ToString("N"), status = "completed",
             content = new object[] { new { type = "content", content = new { type = "text", text = "hello" } } }
         })));
     }
@@ -202,7 +202,7 @@ public class CliPictureParserTests
         // 3 MB of padding in a field the parser ignores: over the 2 MiB text-row ceiling, under the picture one.
         var row = GrokUpdate(new
         {
-            sessionUpdate = "tool_call_update", toolCallId = "c3", status = "completed",
+            sessionUpdate = "tool_call_update", toolCallId = "call_noname_c3_" + Guid.NewGuid().ToString("N"), status = "completed",
             content = new object[] { new { type = "content", content = new { type = "image", data = Pic, mimeType = "image/png" } } },
             rawOutput = new { pad = new string('x', 3 * 1024 * 1024) }
         });

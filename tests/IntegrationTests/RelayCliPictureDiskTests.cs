@@ -143,7 +143,7 @@ public sealed class RelayCliPictureDiskTests : IDisposable
                     role = "user",
                     content = new object[]
                     {
-                        new { type = "tool_result", tool_use_id = "t1", content = new object[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = read } } } },
+                        new { type = "tool_result", tool_use_id = "toolu_cb552_noname_" + Guid.NewGuid().ToString("N"), content = new object[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = read } } } },
                     },
                 },
             }),

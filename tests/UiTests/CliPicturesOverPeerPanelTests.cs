@@ -230,4 +230,38 @@ public class CliPicturesOverPeerPanelTests : IDisposable
         await PumpUntilAsync(() => picture.ImageBytes is not null);
         Assert.Equal(ChatPictureSource.FromBytes(File.ReadAllBytes(inside))!.Bytes, picture.ImageBytes);
     }
+
+    // The other kind of picture on the same link: one the user pasted into Claude Code with words of their own. It
+    // crosses with an id but without the picture flag, so the near panel draws the typed words as the bubble's body
+    // with the picture in it, and never as a file-name caption. Beside it, a reply's CLI picture is flagged and
+    // captioned, so the one panel shows both kinds the way the local panel does.
+    [AvaloniaFact]
+    public async Task APastedPictureWithTypedTextKeepsItsTextAsTheBodyBesideACaptionedCliPicture()
+    {
+        var pasted = Convert.ToBase64String(Png(64, 48, SKColors.SeaGreen));
+        const string typed = "this mockup, but warmer";
+        var at = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+        var user = $"{{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"{at}\",\"message\":{{\"role\":\"user\",\"content\":["
+                   + $"{{\"type\":\"image\",\"source\":{{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"{pasted}\"}}}},"
+                   + $"{{\"type\":\"text\",\"text\":\"[Image #1] {typed}\"}}]}}}}";
+        var made = Path.Combine(_project, "option-01.png");
+        File.WriteAllBytes(made, Png(90, 60, SKColors.Coral));
+        var transcript = Path.Combine(_root, "pasted.jsonl");
+        File.WriteAllLines(transcript, [user, Row("assistant", "a1", "Warmer:\n" + made)]);
+        Build(transcript);
+
+        var session = await OpenAsync();
+        var mine = Assert.Single(session.History, t => t.Text == typed);
+        var cli = Assert.Single(session.History, t => t.Text == "option-01.png");
+        await PumpUntilAsync(() => mine.ImageBytes is not null && cli.ImageBytes is not null);
+
+        Assert.NotNull(mine.ImageBytes);                 // the pasted picture crossed, by id
+        Assert.False(mine.IsPicture);                    // and without the flag
+        Assert.True(cli.IsPicture);
+
+        var panel = Panel(session);
+        Assert.Equal(["option-01.png"], Captions(panel));   // only the CLI picture is captioned
+        Assert.Contains(panel.FindControl<ItemsControl>("Turns")!.GetVisualDescendants().OfType<SelectableTextBlock>(),
+            b => b.IsEffectivelyVisible && (b.Text ?? "").Contains(typed));   // the typed words are a body
+    }
 }

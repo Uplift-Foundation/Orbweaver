@@ -61,7 +61,7 @@ public class ChatPanelCliPicturesScreenshots : IDisposable
 
         var id = "screenshot-cli-pictures-" + Guid.NewGuid();
         _panelsToClean.Add(id);
-        var fake = new FakeChatSession(history) { SessionId = id, DisplayName = "claude-buddy" };
+        var fake = new FakeChatSession(history) { SessionId = id, DisplayName = "orbweaver" };
         ChatPanel.OpenFor(new OrbWindow(Guid.NewGuid().ToString()), fake);
         ScreenshotHelper.Flush();
 

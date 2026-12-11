@@ -18,10 +18,14 @@ public class CliFirstWindowTests : IDisposable
     private static readonly string Png = Convert.ToBase64String(Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGM4oaEBRwzEcQDRQxGBSNLB6wAAAABJRU5ErkJggg=="));
 
+    // Tool ids unique to this run: the parser remembers a Read's path by its id process-wide, so a short shared id
+    // would caption another test's picture with this test's file name.
+    private static readonly string Run = Guid.NewGuid().ToString("N");
+
     private static string ReadCall(int i) => JsonSerializer.Serialize(new
     {
         type = "assistant", uuid = $"call-{i}", timestamp = "2026-12-11T18:00:00Z",
-        message = new { role = "assistant", content = new object[] { new { type = "tool_use", id = $"t{i}", name = "Read", input = new { file_path = $"/Users/w/pics/option-{i:D2}.png" } } } }
+        message = new { role = "assistant", content = new object[] { new { type = "tool_use", id = $"toolu_window_{Run}_{i}", name = "Read", input = new { file_path = $"/Users/w/pics/option-{i:D2}.png" } } } }
     });
 
     // The picture in message.content, and the row padded past 512 KB the way the real one is: by the second copy of
@@ -29,7 +33,7 @@ public class CliFirstWindowTests : IDisposable
     private static string ReadResult(int i) => JsonSerializer.Serialize(new
     {
         type = "user", uuid = $"result-{i}", timestamp = "2026-12-11T18:00:01Z",
-        message = new { role = "user", content = new object[] { new { type = "tool_result", tool_use_id = $"t{i}", content = new object[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = Png } } } } } },
+        message = new { role = "user", content = new object[] { new { type = "tool_result", tool_use_id = $"toolu_window_{Run}_{i}", content = new object[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = Png } } } } } },
         toolUseResult = new { type = "image", file = new { base64 = new string('A', 540 * 1024) } }
     });
 

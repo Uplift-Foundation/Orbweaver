@@ -45,7 +45,7 @@ public class CliPicturesTests : IDisposable
 
     private static string ReadResult(string uuid, byte[] png) =>
         "{\"type\":\"user\",\"uuid\":\"" + uuid + "\",\"timestamp\":\"2026-12-11T18:08:41Z\",\"message\":{\"role\":\"user\",\"content\":"
-        + "[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\","
+        + "[{\"type\":\"tool_result\",\"tool_use_id\":\"" + "toolu_noname_" + Guid.NewGuid().ToString("N") + "\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\","
         + "\"media_type\":\"image/png\",\"data\":\"" + Convert.ToBase64String(png) + "\"}}]}]}}";
 
     private List<string> Pictures(int n)

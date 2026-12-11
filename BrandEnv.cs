@@ -109,6 +109,17 @@ namespace Orbweaver
         // never sit in an environment. CI must never set it.
         internal const string PaperclipLive = "PAPERCLIP_LIVE";
 
+        // CB-552: opt-in gate on the live proof of CLI chat pictures
+        // (CliPicturesLiveProofTests): a real transcript drawn by the real
+        // session and panel on this machine. PICTURES_LIVE is the transcript and
+        // runs the test; the rest are optional. CI must never set them.
+        internal const string PicturesLive = "PICTURES_LIVE";
+        internal const string PicturesLiveCwd = "PICTURES_LIVE_CWD";
+        internal const string PicturesLiveCli = "PICTURES_LIVE_CLI";
+        internal const string PicturesLiveExpect = "PICTURES_LIVE_EXPECT";
+        internal const string PicturesLiveExpectFirst = "PICTURES_LIVE_EXPECT_FIRST";
+        internal const string PicturesLiveOut = "PICTURES_LIVE_OUT";
+
         // CB-466, the anonymous install count. INSTALL_PING=0/off/false disables it
         // whatever the setting says; INTERNAL=1 marks the install as ours; and
         // INSTALL_PING_URL replaces the analytics base URL (a fixture in a test),
@@ -137,6 +148,7 @@ namespace Orbweaver
             ProbeScopes, ProbeCaps, ProbeAllowResolve,
             UpdateFeedUrl, UpdateCurrentVersion, NetworkTests, KeychainTests, RelayUrl, RelayTestHooks, ActivityLog,
             HookLookupTimeoutDs, PaperclipLive,
+            PicturesLive, PicturesLiveCwd, PicturesLiveCli, PicturesLiveExpect, PicturesLiveExpectFirst, PicturesLiveOut,
             InstallPing, InternalInstall, InstallPingUrl,
             TestStallSeconds, WatchdogSelftestHang, WatchdogReport,
         ];

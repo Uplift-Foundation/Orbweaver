@@ -4518,7 +4518,8 @@ namespace Orbweaver
             // CB-552: a picture turn's text is its file name, drawn as the caption under the picture, never as a body.
             public bool HasText => !_turn.IsPicture && !string.IsNullOrWhiteSpace(_turn.Text);
 
-            public string PictureCaption => _turn.Text;
+            // Null on every other turn, so the caption block never holds a copy of a streaming reply's text.
+            public string? PictureCaption => _turn.IsPicture ? _turn.Text : null;
 
             public bool HasPictureCaption => _turn.IsPicture && HasImage && !string.IsNullOrWhiteSpace(_turn.Text);
 

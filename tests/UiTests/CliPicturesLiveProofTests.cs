@@ -10,17 +10,17 @@ using Xunit;
 namespace Orbweaver.Tests;
 
 // CB-552 live proof, local path: the real ChatPanel bound to a real LocalCliChatSession over a real transcript a real
-// CLI wrote, resolving real files on this machine's disk. Skipped unless ORBWEAVER_CB552_LIVE_TRANSCRIPT is set, so no
+// CLI wrote, resolving real files on this machine's disk. Skipped unless ORBWEAVER_PICTURES_LIVE is set, so no
 // suite run ever reads a machine's own sessions.
 //
-//   ORBWEAVER_CB552_LIVE_TRANSCRIPT  the transcript (.jsonl, a Codex rollout, or a Grok updates.jsonl). Required.
-//   ORBWEAVER_CB552_LIVE_CWD         the session's working directory, recorded and set on the status. Optional.
-//   ORBWEAVER_CB552_LIVE_CLI         claude | codex | grok. Optional: read off the file name when absent.
-//   ORBWEAVER_CB552_LIVE_EXPECT_FIRST  how many pictures the FIRST load draws, before any paging. Optional; asserted.
-//   ORBWEAVER_CB552_LIVE_EXPECT      how many picture rows draw once the whole backlog is in. Optional; asserted.
-//   ORBWEAVER_CB552_LIVE_OUT         where the report goes (default TestResults/cb552-live-pictures.txt in the repo).
+//   ORBWEAVER_PICTURES_LIVE  the transcript (.jsonl, a Codex rollout, or a Grok updates.jsonl). Required.
+//   ORBWEAVER_PICTURES_LIVE_CWD         the session's working directory, recorded and set on the status. Optional.
+//   ORBWEAVER_PICTURES_LIVE_CLI         claude | codex | grok. Optional: read off the file name when absent.
+//   ORBWEAVER_PICTURES_LIVE_EXPECT_FIRST  how many pictures the FIRST load draws, before any paging. Optional; asserted.
+//   ORBWEAVER_PICTURES_LIVE_EXPECT      how many picture rows draw once the whole backlog is in. Optional; asserted.
+//   ORBWEAVER_PICTURES_LIVE_OUT         where the report goes (default TestResults/cb552-live-pictures.txt in the repo).
 //
-//   ORBWEAVER_CB552_LIVE_TRANSCRIPT=~/.claude/projects/<dir>/<id>.jsonl ORBWEAVER_CB552_LIVE_EXPECT=13 \
+//   ORBWEAVER_PICTURES_LIVE=~/.claude/projects/<dir>/<id>.jsonl ORBWEAVER_PICTURES_LIVE_EXPECT=13 \
 //   dotnet test tests/UiTests -c Release -- --filter-class Orbweaver.Tests.CliPicturesLiveProofTests
 //
 // Two sections. FIRST LOAD is what a person opening the panel sees: the turns, picture rows, pictures drawn and the
@@ -32,7 +32,7 @@ namespace Orbweaver.Tests;
 [Collection("Settings")]
 public class CliPicturesLiveProofTests
 {
-    private static string? Env(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v : null;
+    private static string? Env(string suffix) => BrandEnv.Get(suffix) is { Length: > 0 } v ? v : null;
 
     private static string Expand(string path) =>
         path.StartsWith("~/", StringComparison.Ordinal)
@@ -71,15 +71,15 @@ public class CliPicturesLiveProofTests
     [AvaloniaFact]
     public void A_real_transcript_draws_its_pictures_in_the_real_panel()
     {
-        var transcriptEnv = Env("ORBWEAVER_CB552_LIVE_TRANSCRIPT");
-        Assert.SkipUnless(transcriptEnv is not null, "set ORBWEAVER_CB552_LIVE_TRANSCRIPT to run the CB-552 live proof");
+        var transcriptEnv = Env(BrandEnv.PicturesLive);
+        Assert.SkipUnless(transcriptEnv is not null, $"set {BrandEnv.Name(BrandEnv.PicturesLive)} to run the CB-552 live proof");
         var transcript = Expand(transcriptEnv!);
         Assert.True(File.Exists(transcript), "no transcript at " + transcript);
-        var cwd = Env("ORBWEAVER_CB552_LIVE_CWD") is { } c ? Expand(c) : null;
-        var source = SourceFor(transcript, Env("ORBWEAVER_CB552_LIVE_CLI"));
-        var output = Env("ORBWEAVER_CB552_LIVE_OUT") is { } o ? Expand(o) : Path.Combine(RepoRoot(), "TestResults", "cb552-live-pictures.txt");
-        int? expect = int.TryParse(Env("ORBWEAVER_CB552_LIVE_EXPECT"), out var e) ? e : null;
-        int? expectFirst = int.TryParse(Env("ORBWEAVER_CB552_LIVE_EXPECT_FIRST"), out var ef) ? ef : null;
+        var cwd = Env(BrandEnv.PicturesLiveCwd) is { } c ? Expand(c) : null;
+        var source = SourceFor(transcript, Env(BrandEnv.PicturesLiveCli));
+        var output = Env(BrandEnv.PicturesLiveOut) is { } o ? Expand(o) : Path.Combine(RepoRoot(), "TestResults", "cb552-live-pictures.txt");
+        int? expect = int.TryParse(Env(BrandEnv.PicturesLiveExpect), out var e) ? e : null;
+        int? expectFirst = int.TryParse(Env(BrandEnv.PicturesLiveExpectFirst), out var ef) ? ef : null;
 
         var report = new StringBuilder();
         void Say(string line) => report.AppendLine($"{DateTimeOffset.Now:HH:mm:ss.fff}  {line}");
