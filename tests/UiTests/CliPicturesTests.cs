@@ -281,6 +281,41 @@ public class CliPicturesTests : IDisposable
         Assert.Equal(["here.png"], Captions(panel));
     }
 
+    // W-1: locally a picture row shows only once its picture resolves and decodes. A missing file, a text file named
+    // .png and a file over the size cap produce no row and no orphan caption; the real one does. A missing file that
+    // appears later shows the next time the panel shows its pictures.
+    [AvaloniaFact]
+    public async Task Missing_fake_and_oversized_files_draw_no_row_and_a_real_one_does()
+    {
+        var real = Pictures(1)[0];
+        var missing = Path.Combine(_root, "missing.png");
+        var fake = Path.Combine(_root, "textfile.png");
+        File.WriteAllText(fake, "not a picture at all");
+        var huge = Path.Combine(_root, "huge.png");
+        using (var fs = File.Create(huge)) fs.SetLength(21L * 1024 * 1024);   // sparse: over the 20 MiB cap
+
+        var session = Started(Transcript(Reply("a1", "Four:\n" + string.Join("\n", missing, fake, huge, real))));
+        Assert.Equal(4, PathPictures(session).Count);
+        Assert.All(PathPictures(session), t => Assert.True(t.IsPicture));
+        _toClean.Add(session.SessionId);
+        ChatPanel.OpenFor(new OrbWindow(Guid.NewGuid().ToString()), session);
+        var panel = ChatPanelTestAccess.Instance!;
+
+        for (var i = 0; i < 100 && Captions(panel).Count < 1; i++) { Flush(); await Task.Delay(10); }
+        for (var i = 0; i < 20; i++) { Flush(); await Task.Delay(5); }   // every chance for the others to arrive
+        Assert.Equal(["option-01.png"], Captions(panel));
+        Assert.Equal(2, VisibleBubbleRows(panel));   // the reply and the one real picture
+        Assert.Single(Thumbnails(panel));
+        Assert.Contains(missing, session.History[0].Text);   // the reply still names every path
+
+        File.WriteAllBytes(missing, Png(20, 20, new SKColor(10, 200, 10)));
+        session.PicturesHidden();
+        session.PicturesShown();
+        for (var i = 0; i < 100 && Captions(panel).Count < 2; i++) { Flush(); await Task.Delay(10); }
+        Assert.Equal(["missing.png", "option-01.png"], Captions(panel));
+        Assert.Equal(3, VisibleBubbleRows(panel));
+    }
+
     // A turn that is not a picture turn draws its text as a body even when it carries bytes (a pasted picture).
     [AvaloniaFact]
     public void Only_the_marker_makes_text_a_caption()
