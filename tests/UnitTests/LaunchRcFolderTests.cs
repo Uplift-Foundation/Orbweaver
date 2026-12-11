@@ -130,6 +130,16 @@ public class LaunchRcFolderTests
         Assert.Equal(RelayReplies.NoSession, (await noSeam.Runner().RunAsync(F())).Code);
     }
 
+    // Start never hands RunAsync a null pane (a failed placement returns first), so the guard's
+    // pane arm is reached directly: with no pane there is nothing to read, even with a seam.
+    [Fact]
+    public async Task No_pane_means_no_session_without_reading_anything()
+    {
+        var d = new LaunchRunnerTests.Desk { TrustOn = true, Screen = _ => "$ " };
+        Assert.Equal(RelayReplies.NoSession, (await d.Runner().NeverCheckedInAsync(F(), null)).Code);
+        Assert.Equal(0, d.Reads);
+    }
+
     [Fact]
     public async Task A_pane_read_that_throws_stays_no_session()
     {

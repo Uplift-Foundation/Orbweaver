@@ -175,7 +175,7 @@ namespace Orbweaver
         // the only evidence of why (a shell prompt, an rc-file question, an error), so it is
         // quoted in launch_failed and written to diagnostics.log; with nothing readable it is
         // still the old no_session.
-        private async Task<Outcome> NeverCheckedInAsync(LaunchFields f, string? pane)
+        internal async Task<Outcome> NeverCheckedInAsync(LaunchFields f, string? pane)
         {
             if (pane is null || _seams.Launch.Trust is not { } trust) return new(RelayReplies.NoSession, null, null);
             string? screen;
