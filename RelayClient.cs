@@ -298,7 +298,10 @@ namespace Orbweaver
             Paperclip = PaperclipPhoneThreads.Live,
             // CB-521 round 2: a phone's watch and input on a Muse row, through the desktop's own Muse session.
             Muse = MuseRemoteThreads.Live,
-            ChatImages = MusePictureOffer.Shared.ByHash,
+            // CB-552: one store for Muse's pictures and a CLI session's; a CLI path picture the store has let go is
+            // made again from its path.
+            ChatImages = RelayCliPictures.Shared.ByHash,
+            CliPictures = RelayCliPictures.Shared,
             // CB-505 (frames-v19): Escape through the same press the prompt answers use, and a usage read made
             // due through whichever side owns the pump.
             Interrupt = new RelayRemote.InterruptSeams(
