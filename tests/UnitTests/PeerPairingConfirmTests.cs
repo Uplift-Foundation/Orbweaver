@@ -30,7 +30,7 @@ public class PeerPairingConfirmTests
                 return Task.CompletedTask;
             },
             KnownPeer: _ => null,
-            OwnCertificate: _ => throw new InvalidOperationException("no socket in this test")));
+            Own: () => throw new InvalidOperationException("no socket in this test")));
 
     // Reads what the far side "sent" and keeps what this side wrote.
     private sealed class Duplex(byte[] incoming) : Stream

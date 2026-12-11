@@ -2713,8 +2713,8 @@ namespace Orbweaver
         // show a pairing that is halfway done.
         //
         // No platform gate. The relay is macOS-only because it lives in tmux;
-        // this is a socket, and the whole reason for choosing SslStream over the
-        // gateway's hand-rolled TLS was that it is the same on both.
+        // this is a socket, and its TLS (BouncyCastle, PeerTls, since CB-551)
+        // is the same managed code on both.
         internal const string PeerLaunchInboundLabel = "Allow other desktops to start sessions here";
 
         internal Control[] PeerLinkRows()
@@ -2763,7 +2763,7 @@ namespace Orbweaver
                 "Shows a code. Type it into the other machine's list below, next to this "
                 + "machine's name. The code works once."));
 
-            rows.Add(Row("Add a machine by address", AddByAddress(),
+            rows.Add(StackedRow("Add a machine by address", AddByAddress(),
                 "For a machine this one cannot see on its own — a different subnet, a VPN, or "
                 + "a network that does not carry the announcements. Type its address and the "
                 + "code it is showing. Its name fills itself in once it answers."));
@@ -4615,6 +4615,46 @@ namespace Orbweaver
                 var hint = HelpText(help);
                 Grid.SetRow(hint, 1);
                 Grid.SetColumnSpan(hint, 2);
+                grid.Children.Add(hint);
+            }
+
+            return grid;
+        }
+
+        // A row whose control is too wide to sit beside its label (CB-551).
+        //
+        // Row puts the label in the star column and the control in an Auto one,
+        // so the control is measured first and the label gets what is left.
+        // "Add a machine by address" carries two text boxes and a button,
+        // about 420 px, which left its label a sliver one or two letters wide
+        // and wrapped it down the side of the card. Here the label gets the
+        // full width on its own line, the control sits under it left-aligned,
+        // and the help comes last, exactly as Row's does.
+        internal static Control StackedRow(string label, Control control, string? help = null)
+        {
+            var grid = new SettingsRow
+            {
+                RowDefinitions = new RowDefinitions(help is null ? "Auto,Auto" : "Auto,Auto,Auto"),
+                Margin = new Thickness(14, 10),
+                SearchText = SettingsFilter.TextOf(label, help)
+            };
+
+            grid.Children.Add(new TextBlock
+            {
+                Text = label,
+                FontSize = 13,
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            control.HorizontalAlignment = HorizontalAlignment.Left;
+            control.Margin = new Thickness(0, 8, 0, 0);
+            Grid.SetRow(control, 1);
+            grid.Children.Add(control);
+
+            if (help is not null)
+            {
+                var hint = HelpText(help);
+                Grid.SetRow(hint, 2);
                 grid.Children.Add(hint);
             }
 

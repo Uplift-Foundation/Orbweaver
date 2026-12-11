@@ -46,6 +46,7 @@ internal static class Program
             Console.Error.WriteLine(
                 "usage: peer-probe [--evict] <host[:port]> <machine-name> [session-name]\n" +
                 "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeFile.Usage.Replace("\n", "\n       ") + "\n" +
+                "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeLaunch.Usage.Replace("\n", "\n       ") + "\n" +
                 "\n" +
                 "  host          where to dial, e.g. 198.51.100.10 or mini:7677\n" +
                 "  machine-name  what that machine calls itself, as paired\n" +
@@ -100,7 +101,22 @@ internal static class Program
             museRequest = parsed.Request;
         }
 
-        var session = fileRequest is null && museRequest is null && args.Length > 2 ? args[2] : null;
+        // `launch` likewise (CB-551), and refused before anything is dialled
+        // unless PEER_PROBE_ALLOW_LAUNCH=1.
+        PeerProbeLaunch.Request? launchRequest = null;
+        if (args.Length > 2 && args[2] == "launch")
+        {
+            var parsed = PeerProbeLaunch.Parse(args[3..], Environment.GetEnvironmentVariable);
+            if (parsed.Request is null)
+            {
+                Console.Error.WriteLine($"{parsed.Error}\n\n{PeerProbeLaunch.Usage}");
+                return 2;
+            }
+
+            launchRequest = parsed.Request;
+        }
+
+        var session = fileRequest is null && museRequest is null && launchRequest is null && args.Length > 2 ? args[2] : null;
 
         if (PeerIdentity.PeerFor(machine) is null)
         {
@@ -114,6 +130,11 @@ internal static class Program
         host.Serve(() => PeerRosterDirs.Configured(), RemoteControlSessions.LocalSessions);
 
         var client = host.Client!;
+
+        // The launch half, signed by this machine's identity exactly as New
+        // Chat's is (CB-551: no keychain on that path any more).
+        var launcher = PeerSessions.LaunchClientFor(host);
+        host.ServeLaunch(null, null, launcher);
 
         Console.WriteLine($"dialling {address.Value.Host}:{address.Value.Port} as {machine}…");
 
@@ -138,6 +159,21 @@ internal static class Program
 
         if (fileRequest is { } file) return await ReadFileAsync(client, machine, file);
         if (museRequest is { } muse) return await PeerProbeMuse.RunAsync(client, muse, Console.WriteLine, Console.Error.WriteLine);
+
+        if (launchRequest is { } launch)
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            return await PeerProbeLaunch.RunAsync(new PeerProbeLaunch.Seams(
+                Info: () => launcher.InfoAsync(machine, stop.Token),
+                Launch: spec => launcher.LaunchAsync(machine, spec, stop.Token),
+                Listed: async route =>
+                {
+                    await client.AskWhatTheyHaveAsync(new[] { machine });
+                    return client.Known().Any(k => k.Entry.Route == route);
+                },
+                End: async route => (await client.SendInputDetailedAsync(route, "/exit", slash: true)).Error,
+                Pause: delay => Task.Delay(delay)), launch, Console.WriteLine, Console.Error.WriteLine);
+        }
 
         if (known.Count == 0)
         {
