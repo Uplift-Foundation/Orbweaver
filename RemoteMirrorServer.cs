@@ -2125,35 +2125,28 @@ namespace Orbweaver
             // conversation*, which is what that fault actually looks like, and
             // stops as soon as it has some. On an ordinary transcript the first
             // read already has plenty and this does nothing at all.
-            while (span < MaxTailBytes
-                   && best.From > 0
-                   && ConversationIn(best.Turns) < EnoughTurnsToOpenOn)
-            {
-                span *= 2;
-
-                var bigger = ReadTail(fs, length, span, cli, pictureId);
-
-                // Still bounded by what the wire can carry. It can no longer
-                // bind in practice, and leaving it costs nothing and keeps the
-                // guarantee true if the ceiling ever moves.
-                if (!FitsOneChunk(bigger.Turns)) break;
-
-                best = bigger;
-            }
-
-            return best;
+            //
+            // CB-552: the loop is ChatTailWindow's, the one rule the local panel's first load shares. Still bounded
+            // by what the wire can carry: it can no longer bind in practice, and leaving it costs nothing and keeps
+            // the guarantee true if the ceiling ever moves.
+            return ChatTailWindow.Grow(span, best, s => ReadTail(fs, length, s, cli, pictureId),
+                w => w.From, w => ConversationIn(w.Turns), w => FitsOneChunk(w.Turns));
         }
 
         // Enough to fill a panel and give somebody something to scroll, without
         // reaching for a whole conversation nobody asked for. Paging back
         // supplies the rest on demand, which is what paging is for.
-        internal const int EnoughTurnsToOpenOn = 40;
+        internal const int EnoughTurnsToOpenOn = ChatTailWindow.EnoughTurnsToOpenOn;
 
         // CB-552: what counts towards that is conversation, so a picture turn does not. A reply naming ten images
         // is one turn of text and ten of pictures; counted whole, a picture-heavy session opened remotely on
         // about two replies (measured on the mini: 46 turns, 41 of them pictures).
+        //
+        // A picture turn carries its file name as text (the caption ruling), so text does not say it is
+        // conversation. On the wire a picture turn is the one with a picture id: TurnsFrom drops every picture turn
+        // it has no id for, so a turn with an id is a picture and a turn without one is not.
         internal static int ConversationIn(IReadOnlyList<MirrorProtocol.MirrorTurn> turns) =>
-            turns.Count(t => t.Text.Length > 0);
+            turns.Count(t => t.Picture is null && t.Text.Length > 0);
 
         // Smaller until it fits, halving from the newest end so what survives is
         // always the most recent conversation — the part somebody opening a

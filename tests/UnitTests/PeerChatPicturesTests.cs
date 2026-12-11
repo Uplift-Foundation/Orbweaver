@@ -347,11 +347,30 @@ public class PeerChatPicturesTests
     private static int Held(PeerMuseMedia store, int count) =>
         Enumerable.Range(0, count).Count(i => store.ById(MirrorProtocol.AvatarIdOf(Encoding.UTF8.GetBytes("pic " + i))) is not null);
 
+    // With captions present, a Read picture (inline bytes) with no id goes nowhere: not a caption-only line.
+    [Fact]
+    public void AnInlinePictureTurnWithNoIdIsDroppedWholeCaptionAndAll()
+    {
+        string[] rows =
+        [
+            JsonSerializer.Serialize(new { type = "assistant", uuid = "c1", timestamp = "2026-12-11T18:00:00Z",
+                message = new { role = "assistant", content = new object[] { new { type = "tool_use", id = "peer-read-1", name = "Read", input = new { file_path = InCwd } } } } }),
+            JsonSerializer.Serialize(new { type = "user", uuid = "r1", timestamp = "2026-12-11T18:00:01Z",
+                message = new { role = "user", content = new object[] { new { type = "tool_result", tool_use_id = "peer-read-1", content = new object[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGM4oaEBRwzEcQDRQxGBSNLB6wAAAABJRU5ErkJggg==" } } } } } } }),
+        ];
+        var none = MirrorProtocol.TurnsFrom(rows, MirrorProtocol.CliClaudeCode);
+        Assert.DoesNotContain(none, t => t.Text == "shot.png");
+
+        // Control: given an id, the same picture goes, captioned.
+        var with = MirrorProtocol.TurnsFrom(rows, MirrorProtocol.CliClaudeCode, t => t.IsPicture ? "abc:3" : null);
+        Assert.Contains(with, t => t is { Text: "shot.png", Picture: "abc:3" });
+    }
+
     [Fact]
     public void ConversationCountsTurnsWithTextAndNotPictureTurns()
     {
         Assert.Equal(2, RemoteMirrorServer.ConversationIn([
-            new("a", "here they are"), new("a", "", Picture: "x:1"), new("s", "", Picture: "y:1"), new("u", "thanks"),
+            new("a", "here they are"), new("a", "a.png", Picture: "x:1"), new("s", "image", Picture: "y:1"), new("u", "thanks"),
         ]));
         Assert.Equal(0, RemoteMirrorServer.ConversationIn([]));
     }
@@ -430,17 +449,18 @@ public class PeerChatPicturesTests
         // Control: the parser did emit a picture turn, which an id lets through right after its reply.
         var with = MirrorProtocol.TurnsFrom(rows, MirrorProtocol.CliClaudeCode, t => t.PicturePath is null ? null : "abc:3");
         Assert.Equal(2, with.Count);
-        Assert.Equal(("", "abc:3"), (with[1].Text, with[1].Picture));
+        Assert.Equal(("shot.png", "abc:3"), (with[1].Text, with[1].Picture));
         Assert.Equal("a1", with[1].Uuid);
     }
 
     [Fact]
     public void OnlyAnEmptyTurnNamingAPathIsAPathPictureOnly()
     {
-        Assert.True(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "", PicturePath = InCwd }));
-        Assert.False(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "caption", PicturePath = InCwd }));
-        Assert.False(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "", PicturePath = "" }));
-        Assert.False(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "", ImageBytes = [1] }));   // inline bytes keep today's rule
+        // By the marker, with the caption present: text no longer decides it.
+        Assert.True(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "shot.png", PicturePath = InCwd, IsPicture = true }));
+        Assert.False(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "", PicturePath = InCwd }));
+        Assert.False(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "a.png", PicturePath = "", IsPicture = true }));
+        Assert.False(MirrorProtocol.IsPathPictureOnly(new ChatTurn { Text = "image", ImageBytes = [1], IsPicture = true }));
     }
 
     // What a near Buddy built before CB-521 decodes a frame into: the same keys, no `i`.

@@ -623,7 +623,7 @@ namespace Orbweaver
             // note on why, which is that the rows cost ten to thirty times as
             // much to relay as the turns they produce. So there is nothing to
             // parse here, only turns to adopt.
-            var mapped = MirrorProtocol.AdoptTurns(rows.Turns);
+            var mapped = MirrorProtocol.AdoptTurns(rows.Turns, cliPictures: !_isMuse);
 
             OnUi(() =>
             {
@@ -825,7 +825,7 @@ namespace Orbweaver
             var turns = await client.LoadOlderAsync(_remoteName).ConfigureAwait(true);
             if (turns is null) return false;
 
-            var mapped = MirrorProtocol.AdoptTurns(turns);
+            var mapped = MirrorProtocol.AdoptTurns(turns, cliPictures: !_isMuse);
 
             var older = new List<ChatTurn>();
 

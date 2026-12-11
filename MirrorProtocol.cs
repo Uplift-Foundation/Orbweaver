@@ -988,7 +988,9 @@ namespace Orbweaver
         // would keep the first and drop the rest.
         public sealed record MirroredRow(string? Key, ChatTurn Turn, string? Picture = null);
 
-        public static List<MirroredRow> AdoptTurns(IEnumerable<MirrorTurn> turns)
+        // CB-552: `cliPictures` says a turn carrying `i` is a CLI picture turn, so it is marked IsPicture and its text
+        // is the caption. A Muse turn also carries `i`, with text of its own, so a Muse panel leaves it unset.
+        public static List<MirroredRow> AdoptTurns(IEnumerable<MirrorTurn> turns, bool cliPictures = false)
         {
             var result = new List<MirroredRow>();
             var perUuid = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -1051,7 +1053,11 @@ namespace Orbweaver
                     continue;
                 }
 
-                Add(t.Uuid, new ChatTurn { Role = role, Text = t.Text, IsComplete = true, At = at }, t.Picture);
+                Add(t.Uuid, new ChatTurn
+                {
+                    Role = role, Text = t.Text, IsComplete = true, At = at,
+                    IsPicture = cliPictures && t.Picture is { Length: > 0 }
+                }, t.Picture);
             }
 
             return result;
@@ -1104,7 +1110,9 @@ namespace Orbweaver
                 // CB-552: a path picture with no id (outside the scope a click would be served from, gone, not a
                 // picture, or a server that offers none) has nothing to draw on the near side, and an empty turn
                 // there is an empty bubble. Its path is still in the reply's text turn, as a link.
-                if (picture is null && IsPathPictureOnly(r.Turn)) continue;
+                // A picture turn carries its caption, so this is decided by the marker: dropped whole, never sent
+                // caption-only, whether its picture was a path or inline bytes.
+                if (picture is null && r.Turn.IsPicture) continue;
 
                 turns.Add(new MirrorTurn(
                     r.Turn.Role switch
@@ -1125,9 +1133,9 @@ namespace Orbweaver
         }
 
         // A turn that is nothing but a picture named by path: the turn a parser adds after a reply for each image
-        // path it names (CB-552).
+        // path it names (CB-552). By the parsers' marker, never by empty text, which now carries the file name.
         internal static bool IsPathPictureOnly(ChatTurn turn) =>
-            turn.PicturePath is { Length: > 0 } && string.IsNullOrEmpty(turn.Text);
+            turn.IsPicture && turn.PicturePath is { Length: > 0 };
 
         public static ChatRole RoleOf(string role) => role switch
         {

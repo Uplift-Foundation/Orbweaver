@@ -153,7 +153,7 @@ public class CliPicturesOverPeerPanelTests : IDisposable
         Build(transcript);
 
         var session = await OpenAsync();
-        var pictures = session.History.Where(t => t.Text == "").ToList();
+        var pictures = session.History.Where(t => t.IsPicture).ToList();
         await PumpUntilAsync(() => pictures.Count == 10 && pictures.All(t => t.ImageBytes is not null));
 
         Assert.Equal(10, pictures.Count);
@@ -185,7 +185,7 @@ public class CliPicturesOverPeerPanelTests : IDisposable
         _dropMedia = true;
 
         var session = await OpenAsync();
-        var picture = Assert.Single(session.History, t => t.Text == "");
+        var picture = Assert.Single(session.History, t => t.IsPicture);
         await Task.Delay(300);
         Dispatcher.UIThread.RunJobs();
 
@@ -204,7 +204,7 @@ public class CliPicturesOverPeerPanelTests : IDisposable
         Build(transcript);
 
         var session = await OpenAsync();
-        var picture = Assert.Single(session.History, t => t.Text == "");
+        var picture = Assert.Single(session.History, t => t.IsPicture);
         await PumpUntilAsync(() => picture.ImageBytes is not null);
         Assert.Equal(ChatPictureSource.FromBytes(File.ReadAllBytes(inside))!.Bytes, picture.ImageBytes);
     }
