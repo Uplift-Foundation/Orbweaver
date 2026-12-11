@@ -88,6 +88,12 @@ namespace Orbweaver
             $"clis={string.Join(",", (info.Clis ?? []).Where(c => c.Installed).Select(c => c.Cli))} " +
             $"accounts={info.Accounts?.Count ?? 0} recents={info.Recents?.Count ?? 0}";
 
+        // The roster route a launched session is offered under. Not the bare
+        // session id: the far desk prefixes it (RemoteMirrorServer.RouteFor),
+        // and comparing against the bare id never matched, which QA caught on
+        // the first real run (a live session reported as never listed).
+        internal static string RouteOf(string sessionId) => RemoteMirrorServer.RouteFor(sessionId);
+
         internal static string DescribeResult(PeerLaunchResult result, TimeSpan took) =>
             $"launch ok={(result.Ok ? "yes" : "no")} code={result.Code} " +
             $"session={result.SessionId ?? "none"} took_ms={took.TotalMilliseconds:0}" +
@@ -98,7 +104,8 @@ namespace Orbweaver
         internal sealed record Seams(
             Func<Task<PeerLaunchInfo?>> Info,
             Func<PeerLaunchSpec, Task<PeerLaunchResult>> Launch,
-            // Whether the roster now offers this route; asked again until true or out of time.
+            // Whether the roster now offers this route (RouteOf the session
+            // id); asked again until true or out of time.
             Func<string, Task<bool>> Listed,
             // Ends the session at this route; the error code, or null for sent.
             Func<string, Task<string?>> End,
@@ -143,26 +150,36 @@ namespace Orbweaver
                 return 1;
             }
 
+            var route = RouteOf(session);
             var until = seams.Now() + seams.ListedWait;
             var listed = false;
-            while (!(listed = await seams.Listed(session).ConfigureAwait(false)) && seams.Now() < until)
+            while (!(listed = await seams.Listed(route).ConfigureAwait(false)) && seams.Now() < until)
                 await seams.Pause(seams.ListedEvery).ConfigureAwait(false);
 
-            print($"listed={(listed ? "yes" : "no")} took_ms={(seams.Now() - started).TotalMilliseconds:0}");
-            if (!listed)
-            {
-                fail($"the session never appeared in the far roster within {seams.ListedWait.TotalSeconds:0}s; it may still be running there.");
-                return 1;
-            }
+            print($"listed={(listed ? "yes" : "no")} route={route} took_ms={(seams.Now() - started).TotalMilliseconds:0}");
 
-            if (request.Keep)
+            if (listed && request.Keep)
             {
                 print("kept: the session is still running on the far machine.");
                 return 0;
             }
 
-            var ended = await seams.End(session).ConfigureAwait(false);
+            // Ended on the failure path too: the launch landed, so a session is
+            // running over there whether or not the roster showed it, and a
+            // probe must not leave scratch processes behind. If the end is
+            // refused, the line names the session so a person can end it.
+            var ended = await seams.End(route).ConfigureAwait(false);
             print($"end outcome={ended ?? "sent"}");
+
+            if (ended is not null)
+                fail($"could not end session {session} on the far machine ({ended}); end it there by hand.");
+
+            if (!listed)
+            {
+                fail($"the session never appeared in the far roster within {seams.ListedWait.TotalSeconds:0}s.");
+                return 1;
+            }
+
             return ended is null ? 0 : 1;
         }
     }

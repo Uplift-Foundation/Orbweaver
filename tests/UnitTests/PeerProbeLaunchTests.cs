@@ -109,7 +109,7 @@ public class PeerProbeLaunchTests
         public PeerProbeLaunch.Seams Seams() => new(
             Info: () => Task.FromResult(Info),
             Launch: spec => { Launched = spec; Clock += TimeSpan.FromSeconds(3); return Task.FromResult(Result); },
-            Listed: route => { Polls++; return Task.FromResult(ListedAfter >= 0 && Polls > ListedAfter && route == "s1"); },
+            Listed: route => { Polls++; return Task.FromResult(ListedAfter >= 0 && Polls > ListedAfter && route == PeerProbeLaunch.RouteOf("s1")); },
             End: route => { Ended = route; return Task.FromResult(EndError); },
             Pause: d => { Clock += d; return Task.CompletedTask; })
         {
@@ -133,14 +133,14 @@ public class PeerProbeLaunchTests
 
         Assert.Equal(new PeerLaunchSpec("claude", "/tmp/scratch", "main"), world.Launched);
         Assert.Equal(3, world.Polls);
-        Assert.Equal("s1", world.Ended);
+        Assert.Equal(PeerProbeLaunch.RouteOf("s1"), world.Ended);
         Assert.Empty(world.Failed);
         Assert.Equal(
         [
             "info allowed=yes os=windows clis=claude accounts=2 recents=2",
             "launching cli=claude account=main",
             "launch ok=yes code=launched session=s1 took_ms=3000",
-            "listed=yes took_ms=5000",
+            $"listed=yes route={PeerProbeLaunch.RouteOf("s1")} took_ms=5000",
             "end outcome=sent",
         ], world.Printed);
     }
@@ -163,6 +163,7 @@ public class PeerProbeLaunchTests
 
         Assert.Equal(1, await world.Run(Scratch));
         Assert.Contains("end outcome=no_pane", world.Printed);
+        Assert.Contains("could not end session s1", Assert.Single(world.Failed));
     }
 
     [Fact]
@@ -205,16 +206,47 @@ public class PeerProbeLaunchTests
         Assert.Contains("trust that folder", Assert.Single(world.Failed));
     }
 
-    // A session that never appears is reported, and nothing is sent to end a
-    // session the probe cannot see.
+    // The route is the far desk's, not the bare session id: comparing against
+    // the id is the bug QA's first real run found.
     [Fact]
-    public async Task ASessionThatNeverAppearsIsReportedNotEnded()
+    public void TheRouteIsTheFarDesksPrefixedRoute()
+    {
+        Assert.Equal(RemoteMirrorServer.RouteFor("s1"), PeerProbeLaunch.RouteOf("s1"));
+        Assert.NotEqual("s1", PeerProbeLaunch.RouteOf("s1"));
+    }
+
+    // A session that never appears is reported, and still ended: the launch
+    // landed, so something is running over there either way.
+    [Fact]
+    public async Task ASessionThatNeverAppearsIsReportedAndStillEnded()
     {
         var world = new World { ListedAfter = -1 };
 
         Assert.Equal(1, await world.Run(Scratch));
-        Assert.Null(world.Ended);
-        Assert.Contains("listed=no took_ms=8000", world.Printed);
+        Assert.Equal(PeerProbeLaunch.RouteOf("s1"), world.Ended);
+        Assert.Contains($"listed=no route={PeerProbeLaunch.RouteOf("s1")} took_ms=8000", world.Printed);
+        Assert.Contains("end outcome=sent", world.Printed);
         Assert.Contains("never appeared in the far roster within 5s", Assert.Single(world.Failed));
+    }
+
+    // If that end is refused too, the session id is named so a person can.
+    [Fact]
+    public async Task AnUnlistedSessionThatCannotBeEndedIsNamed()
+    {
+        var world = new World { ListedAfter = -1, EndError = "unknown" };
+
+        Assert.Equal(1, await world.Run(Scratch));
+        Assert.Equal(2, world.Failed.Count);
+        Assert.Contains("could not end session s1 on the far machine (unknown)", world.Failed[0]);
+    }
+
+    // --keep only keeps a session the probe saw listed.
+    [Fact]
+    public async Task KeepDoesNotKeepASessionThatWasNeverListed()
+    {
+        var world = new World { ListedAfter = -1 };
+
+        Assert.Equal(1, await world.Run(Scratch with { Keep = true }));
+        Assert.Equal(PeerProbeLaunch.RouteOf("s1"), world.Ended);
     }
 }
