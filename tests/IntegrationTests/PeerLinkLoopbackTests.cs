@@ -56,7 +56,7 @@ public class PeerLinkLoopbackTests
             // Both ends present the same certificate here, so each is the peer
             // the other paired with.
             KnownPeer: machine => new PeerIdentity.Peer(pin, machine),
-            OwnCertificate: _ => Task.FromResult(Cert.Value)));
+            Own: () => TestOwn.Of(Cert.Value)));
 
     [Fact]
     public async Task TwoLinksCompleteATlsHandshakeAndExchangeAMessage()
@@ -288,7 +288,7 @@ public class PeerLinkLoopbackTests
         using var client = new PeerLink(new PeerLink.Seams(
             Deliver: (_, _) => Task.CompletedTask,
             KnownPeer: machine => new PeerIdentity.Peer(new string('0', 64), machine),
-            OwnCertificate: _ => Task.FromResult(Cert.Value)));
+            Own: () => TestOwn.Of(Cert.Value)));
 
         // Port 0: the OS picks, and the listener reports what it chose. Probing
         // for a free port and then asking for it has a race between the probe
@@ -378,7 +378,7 @@ public class PeerLinkLoopbackTests
                     got.TrySetResult(message.Body!.Value.GetString()!);
             },
             KnownPeer: machine => new PeerIdentity.Peer(pin, machine),
-            OwnCertificate: _ => Task.FromResult(Cert.Value));
+            Own: () => TestOwn.Of(Cert.Value));
 
         server = new PeerLink(Answering(() => server!, serverGot));
         client = new PeerLink(Answering(() => client!, clientGot));
@@ -413,21 +413,25 @@ public class PeerLinkLoopbackTests
         using var server = new PeerLink(new PeerLink.Seams(
             Deliver: (_, _) => Task.CompletedTask,
             KnownPeer: machine => new PeerIdentity.Peer(pin, machine),
-            OwnCertificate: _ =>
+            Own: () =>
             {
                 Interlocked.Increment(ref inbound);
-                return Task.FromResult(Cert.Value);
+                return TestOwn.Of(Cert.Value);
             }));
 
-        var held = new TaskCompletionSource<X509Certificate2>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Held on a gate rather than a task since CB-551: the identity is now
+        // read synchronously, and a dial waiting here holds its claim on the
+        // machine exactly as one waiting on the old certificate task did.
+        using var held = new ManualResetEventSlim();
         var outbound = 0;
         using var client = new PeerLink(new PeerLink.Seams(
             Deliver: (_, _) => Task.CompletedTask,
             KnownPeer: machine => new PeerIdentity.Peer(pin, machine),
-            OwnCertificate: _ =>
+            Own: () =>
             {
                 Interlocked.Increment(ref outbound);
-                return held.Task;
+                held.Wait(TimeSpan.FromSeconds(30));
+                return TestOwn.Of(Cert.Value);
             }));
 
         var named = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -445,7 +449,8 @@ public class PeerLinkLoopbackTests
         while (dials.Count(d => d.IsCompleted) < dials.Length - 1 && DateTime.UtcNow < deadline)
             await Task.Delay(10);
 
-        held.SetResult(Cert.Value);
+        _ = TestOwn.Of(Cert.Value); // parsed before release, so the dial's clock is not spent on it
+        held.Set();
 
         var results = await Task.WhenAll(dials).WaitAsync(TimeSpan.FromSeconds(20));
         await named.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -481,7 +486,7 @@ public class PeerLinkLoopbackTests
             using var client = new PeerLink(new PeerLink.Seams(
                 Deliver: (_, _) => Task.CompletedTask,
                 KnownPeer: machine => new PeerIdentity.Peer(PeerIdentity.PinOf(Cert.Value), machine),
-                OwnCertificate: _ => Task.FromResult(Cert.Value)))
+                Own: () => TestOwn.Of(Cert.Value)))
             {
                 DialTimeout = TimeSpan.FromMilliseconds(300)
             };
@@ -539,7 +544,7 @@ public class PeerLinkLoopbackTests
                 return Task.CompletedTask;
             },
             KnownPeer: machine => new PeerIdentity.Peer(pin, machine),
-            OwnCertificate: _ => Task.FromResult(Cert.Value)));
+            Own: () => TestOwn.Of(Cert.Value)));
 
         server.Listen(0);
         Assert.True(await client.ConnectAsync("loopback", "127.0.0.1", server.BoundPort));
@@ -578,12 +583,12 @@ public class PeerLinkLoopbackTests
     // code FAIL here with a TimeoutException instead of hanging the run.
 
     private PeerLink BoundedServer(
-        List<PeerProtocol.PeerMessage> got, TimeSpan bound, Func<CancellationToken, Task<X509Certificate2>>? cert = null,
+        List<PeerProtocol.PeerMessage> got, TimeSpan bound, Func<PeerIdentity.Own>? cert = null,
         Action<PeerProtocol.PeerMessage>? seen = null) =>
         new(new PeerLink.Seams(
             Deliver: (_, m) => { lock (got) got.Add(m); seen?.Invoke(m); return Task.CompletedTask; },
             KnownPeer: machine => new PeerIdentity.Peer(PeerIdentity.PinOf(Cert.Value), machine),
-            OwnCertificate: cert ?? (_ => Task.FromResult(Cert.Value))))
+            Own: cert ?? (() => TestOwn.Of(Cert.Value))))
         {
             InboundSetupTimeout = bound
         };
@@ -655,8 +660,11 @@ public class PeerLinkLoopbackTests
         var reachedServer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         // Default 15 s bound with a 1 s delay: slow, still inside, 14 s margin.
+        // The slow part is the identity read, held on the server's handshake
+        // thread (CB-551 made it synchronous).
+        _ = TestOwn.Of(Cert.Value);
         using var server = BoundedServer(new(), TimeSpan.FromSeconds(15),
-            _ => Task.Delay(1000).ContinueWith(_ => Cert.Value),
+            () => { Thread.Sleep(1000); return TestOwn.Of(Cert.Value); },
             m => { if (m.Id == "from-client") reachedServer.TrySetResult(); });
 
         // Matched by id: the link may deliver other frames of its own first.
@@ -667,7 +675,7 @@ public class PeerLinkLoopbackTests
                 return Task.CompletedTask;
             },
             KnownPeer: machine => new PeerIdentity.Peer(pin, machine),
-            OwnCertificate: _ => Task.FromResult(Cert.Value)));
+            Own: () => TestOwn.Of(Cert.Value)));
         var connected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         server.PeerConnected += m => connected.TrySetResult(m);
         server.Listen(0);
@@ -689,8 +697,9 @@ public class PeerLinkLoopbackTests
     [Fact]
     public async Task AnInboundSetupSlowerThanItsBoundDoesNotPair()
     {
+        _ = TestOwn.Of(Cert.Value);
         using var server = BoundedServer(new(), TimeSpan.FromMilliseconds(300),
-            ct => Task.Delay(1500, ct).ContinueWith(_ => Cert.Value, CancellationToken.None));
+            () => { Thread.Sleep(1500); return TestOwn.Of(Cert.Value); });
         using var client = Link(new(), PeerIdentity.PinOf(Cert.Value));
         server.Listen(0);
 
@@ -701,5 +710,86 @@ public class PeerLinkLoopbackTests
 
     private static CancellationToken Timeout(int seconds) =>
         new CancellationTokenSource(TimeSpan.FromSeconds(seconds)).Token;
+
+    // --- silence is not a keychain (moved from PeerLinkKeychainHangTests, CB-551) ---
+    //
+    // The stall machinery those tests guarded is gone with SslStream, but the
+    // two outcomes they pinned are still the contract: a far side that takes
+    // the TCP connection and never speaks costs one DialTimeout and is called
+    // "no answer", and a client that connects and never sends a ClientHello
+    // is dropped after InboundSetupTimeout as "no handshake". Both now through
+    // the real managed handshake, with no seam standing in for it.
+
+    // Accepts and holds every connection without a byte, until stopped.
+    private static (System.Net.Sockets.TcpListener Listener, int Port) Holding()
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        _ = Task.Run(async () =>
+        {
+            var held = new List<System.Net.Sockets.TcpClient>();
+            try { while (true) held.Add(await listener.AcceptTcpClientAsync()); }
+            catch { foreach (var c in held) c.Dispose(); }
+        });
+        return (listener, ((System.Net.IPEndPoint)listener.LocalEndpoint).Port);
+    }
+
+    [Fact]
+    public async Task ASilentFarSideIsReportedAsNoAnswer()
+    {
+        _ = TestOwn.Of(Cert.Value);
+        using var link = new PeerLink(new PeerLink.Seams(
+            Deliver: (_, _) => Task.CompletedTask,
+            KnownPeer: _ => null,
+            Own: () => TestOwn.Of(Cert.Value)))
+        { DialTimeout = TimeSpan.FromMilliseconds(300) };
+
+        var (listener, port) = Holding();
+        var heard = new List<(string What, string Detail)>();
+        void H(string w, string d) { lock (heard) heard.Add((w, d)); }
+        MirrorLog.Heard += H;
+
+        try
+        {
+            Assert.False(await link.ConnectAsync("silent-out", "127.0.0.1", port).WaitAsync(TimeSpan.FromSeconds(10)));
+
+            lock (heard)
+            {
+                var line = Assert.Single(heard, e => e.What == "peer-connect-failed:silent-out");
+                Assert.Contains("no answer within", line.Detail);
+            }
+
+            // It answered TCP; the handshake is what never finished.
+            Assert.Equal(PeerLink.DialOutcome.HandshakeFailed, link.LastDial("silent-out"));
+        }
+        finally { MirrorLog.Heard -= H; listener.Stop(); }
+    }
+
+    [Fact]
+    public async Task ASilentClientIsReportedAsNoHandshake()
+    {
+        // 200 ms: its detail line ("no handshake within 0.2s") is unique among
+        // the tests, because SayOnce swallows an identical repeat.
+        _ = TestOwn.Of(Cert.Value);
+        using var server = BoundedServer(new(), TimeSpan.FromMilliseconds(200));
+        server.Listen(0);
+        var said = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void H(string w, string d)
+        {
+            // Process-wide, and the inbound line carries no endpoint: only this
+            // server's own detail completes the wait (CB-495).
+            if (w == "peer-inbound-failed" && d.Contains("no handshake within 0.2s")) said.TrySetResult();
+        }
+        MirrorLog.Heard += H;
+
+        try
+        {
+            using var silent = new System.Net.Sockets.TcpClient();
+            await silent.ConnectAsync(System.Net.IPAddress.Loopback, server.BoundPort);
+            await said.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await AssertClosedByServer(silent);
+        }
+        finally { MirrorLog.Heard -= H; }
+    }
 
 }

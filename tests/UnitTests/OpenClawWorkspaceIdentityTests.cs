@@ -271,7 +271,16 @@ public class OpenClawWorkspaceIdentityTests : IDisposable
             Assert.Equal("Gateway name", identity.Name);
             Assert.Null(identity.Voice);
             Assert.Equal(new byte[] { 1 }, identity.Avatar);
-            Assert.Null(OpenClawSessions.VoiceForSession("openclaw:agent:main:main"));
+            // The overload that takes the voice list, never the public one:
+            // that asks TextToSpeech.AllVoiceOptions(), which on Windows runs
+            // Windows PowerShell 5.1 to enumerate SAPI voices with no timeout.
+            // It cost ~3 s on every develop run and 73.8 s on a loaded
+            // 2-core runner (CB-551, run 48833420817), failing the test
+            // budget. The list holds the global voice, so a session that wrongly
+            // inherited it would match and fail here rather than pass by
+            // finding nothing to match against.
+            Assert.Null(OpenClawSessions.VoiceForSession("openclaw:agent:main:main",
+                [new TextToSpeech.VoiceOption(TextToSpeech.SpeakEngine.System, "Global voice", "Global voice (system)")]));
         }
         finally
         {

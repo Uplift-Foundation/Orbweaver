@@ -40,7 +40,7 @@ public class PeerPreHelloLoopbackTests
                 return Task.CompletedTask;
             },
             KnownPeer: _ => null,                       // nobody is paired
-            OwnCertificate: _ => Task.FromResult(serverCert)));
+            Own: () => TestOwn.Of(serverCert)));
 
         server.Listen(0);
 

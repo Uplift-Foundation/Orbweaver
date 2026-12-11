@@ -59,8 +59,8 @@ public class LaunchRunnerResumeTests
         var outcome = await Runner(d, index.Seams()).RunAsync(R());
 
         Assert.Equal(new LaunchRunner.Outcome(RelayReplies.Launched, null, Id), outcome);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--resume", Id]), d.MacStarts.Single().Command);
-        Assert.Equal("/w", d.MacStarts.Single().Cwd);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--resume", Id], null, "/w"), d.MacStarts.Single().Command);
+        Assert.Equal(d.Home, d.MacStarts.Single().Cwd);
         Assert.Equal([(NewChatCli.ClaudeCode, (string?)null, Id)], index.Finds);
         Assert.Equal([(NewChatCli.ClaudeCode, "/bin/claude")], index.Probes);
         Assert.Equal(2, polls);
@@ -237,7 +237,7 @@ public class LaunchRunnerResumeTests
         var outcome = await Runner(d, index.Seams()).RunAsync(R(cli: "codex"));
 
         Assert.Equal(new LaunchRunner.Outcome(PeerLaunchCodes.ResumeStarted, null, Id), outcome);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/codex", ["resume", Id]), d.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/codex", ["resume", Id], null, "/w"), d.MacStarts.Single().Command);
         Assert.Empty(d.Delays);
     }
 
@@ -251,7 +251,7 @@ public class LaunchRunnerResumeTests
         var outcome = await Runner(d, new Index().Seams()).RunAsync(R(cli: "codex", message: "-carry on"));
 
         Assert.Equal(new LaunchRunner.Outcome(RelayReplies.Launched, null, Id), outcome);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/codex", ["resume", Id, "--", "-carry on"]), d.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/codex", ["resume", Id, "--", "-carry on"], null, "/w"), d.MacStarts.Single().Command);
     }
 
     [Fact]

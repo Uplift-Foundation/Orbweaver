@@ -482,7 +482,7 @@ public class PeerLaunchServerTrustTests
     {
         var w = new World { Screen = Idle };
         var (r, _) = await w.Ask();
-        Assert.Equal(RelayReplies.NoSession, r.Code);
+        Assert.Equal(RelayReplies.LaunchFailed, r.Code);
         Assert.Null(r.Trust);
         Assert.Equal(0, w.Server.PendingCount);
     }

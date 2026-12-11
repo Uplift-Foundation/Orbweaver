@@ -99,8 +99,8 @@ public class LaunchRunnerTests
         var outcome = await d.Runner().RunAsync(F(model: "opus"));
 
         Assert.Equal(new LaunchRunner.Outcome(RelayReplies.Launched, null, "new"), outcome);
-        Assert.Equal("/w", d.MacStarts.Single().Cwd);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--model", "opus"]), d.MacStarts.Single().Command);
+        Assert.Equal(d.Home, d.MacStarts.Single().Cwd);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--model", "opus"], null, "/w"), d.MacStarts.Single().Command);
         Assert.Equal([RelayRemote.LaunchPoll], d.Delays);
     }
 
@@ -127,7 +127,7 @@ public class LaunchRunnerTests
         // CB-397: the exact absolute folder, not a spelling that merely contains the name.
         var expected = Path.Combine(named.Home, ".claude-b");
         Assert.True(Path.IsPathRooted(expected));
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, expected)), named.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, expected), "/w"), named.MacStarts.Single().Command);
         // Independent of the builder: the literal folder sits in the command.
         Assert.Contains("env CLAUDE_CONFIG_DIR=", named.MacStarts.Single().Command);
         Assert.Contains(expected, named.MacStarts.Single().Command);
@@ -209,7 +209,7 @@ public class LaunchRunnerTests
 
         var command = d.MacStarts.Single().Command;
         Assert.Contains("env " + variable + "=", command);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", NewChatCommand.LaunchArgs(LaunchGate.CliFor(cli), "", "", ""), (LaunchGate.CliFor(cli), Path.Combine(d.Home, rel))), command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", NewChatCommand.LaunchArgs(LaunchGate.CliFor(cli), "", "", ""), (LaunchGate.CliFor(cli), Path.Combine(d.Home, rel)), "/w"), command);
     }
 
     [Theory]
@@ -234,7 +234,7 @@ public class LaunchRunnerTests
         d.Choices = [new("Default", null), new("abs", abs)];
         d.ChecksIn("new", Status(cwd: "/w"));
         await d.Runner().RunAsync(F(account: abs));
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, abs)), d.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, abs), "/w"), d.MacStarts.Single().Command);
     }
 
     // Without a Home seam the real user profile is what a relative entry resolves against.
@@ -247,7 +247,7 @@ public class LaunchRunnerTests
         var runner = new LaunchRunner(new LaunchRunner.Seams(seams, d.Accounts(), () => d.Sessions, () => d.Now, d.Delay));
         await runner.RunAsync(F(account: ".claude-b"));
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, Path.Combine(home, ".claude-b"))), d.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, Path.Combine(home, ".claude-b")), "/w"), d.MacStarts.Single().Command);
         Assert.Equal(home, LaunchRunner.DefaultLaunchSeams().Home!());
     }
 

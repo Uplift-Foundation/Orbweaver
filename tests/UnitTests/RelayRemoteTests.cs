@@ -561,8 +561,8 @@ public class RelayRemoteTests
         Assert.Equal(["launched", "typed"], Codes(w));
         Assert.All(w.Sent.Replies, r => Assert.Equal(("new", "L"), (r.Session, r.Body.GetProperty("ref").GetString())));
         var (command, cwd) = w.MacStarts.Single();
-        Assert.Equal("/w", cwd);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--model", "opus", "--parent-session-id", "lead"]), command);
+        Assert.Equal(w.Home, cwd);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--model", "opus", "--parent-session-id", "lead"], null, "/w"), command);
         Assert.Equal(["first"], w.Desk.Typed);
         Assert.Empty(w.WindowsStarts);
     }
@@ -577,7 +577,7 @@ public class RelayRemoteTests
         await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cli: "codex", message: "-n fix & ship"));
         Assert.Equal(["launched", "typed"], Codes(w));
         Assert.Empty(w.Desk.Typed);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--", "-n fix & ship"]), w.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--", "-n fix & ship"], null, "/w"), w.MacStarts.Single().Command);
     }
 
     [Fact]
@@ -1085,7 +1085,7 @@ public class RelayRemoteTests
         await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w));
 
         Assert.Equal(["launched", "typed"], Codes(w));
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", []), w.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], null, "/w"), w.MacStarts.Single().Command);
         Assert.DoesNotContain("CLAUDE_CONFIG_DIR", w.MacStarts.Single().Command);
     }
 
@@ -1097,7 +1097,7 @@ public class RelayRemoteTests
         await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, account: ".claude-uplift"));
 
         Assert.Equal(["launched", "typed"], Codes(w));
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, Path.Combine(w.Home, ".claude-uplift"))), w.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, Path.Combine(w.Home, ".claude-uplift")), "/w"), w.MacStarts.Single().Command);
         Assert.True(Path.IsPathRooted(Path.Combine(w.Home, ".claude-uplift")));
         Assert.Contains("env CLAUDE_CONFIG_DIR=", w.MacStarts.Single().Command);
         Assert.Contains(Path.Combine(w.Home, ".claude-uplift"), w.MacStarts.Single().Command);

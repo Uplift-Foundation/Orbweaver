@@ -452,6 +452,67 @@ public class SettingsWindowScreenshots
             // top of the same SettingsSection on both platforms.
             CaptureGroup(window, "Let another machine pair with this one",
                 "Other machines", "settings-peer-link-group.png");
+
+            // CB-551: "Add a machine by address" wrapped one or two letters per
+            // line beside its two text boxes. Under real Skia, the label is
+            // one line: shorter than two lines of a single letter in its font.
+            var label = window.GetLogicalDescendants().OfType<TextBlock>()
+                .First(t => t.Text == "Add a machine by address");
+            var one = new TextBlock { Text = "A", FontSize = label.FontSize, FontFamily = label.FontFamily };
+            one.Measure(Size.Infinity);
+
+            Assert.True(label.Bounds.Height < 2 * one.DesiredSize.Height,
+                $"label is {label.Bounds.Width:0}x{label.Bounds.Height:0}, one line is {one.DesiredSize.Height:0} tall");
+        }
+        finally
+        {
+            OrbweaverSettings.PeerLinkEnabled = wasEnabled;
+        }
+    }
+
+    // CB-551: what a paired machine's row says after a failed dial. Before
+    // this, every one of them read "not on this network", including the
+    // locked mini on the same LAN. The thing to compare across the rids is
+    // that each line is whole and names a different problem.
+    [AvaloniaFact]
+    public void PeerRowsSayWhatTheLastDialFound()
+    {
+        var wasEnabled = OrbweaverSettings.PeerLinkEnabled;
+        try
+        {
+            OrbweaverSettings.PeerLinkEnabled = true;
+
+            var ctor = typeof(SettingsWindow).GetConstructor(
+                BindingFlags.NonPublic | BindingFlags.Instance,
+                types: Type.EmptyTypes)
+                ?? throw new MissingMethodException("SettingsWindow", ".ctor()");
+
+            var settings = (SettingsWindow)ctor.Invoke(null);
+
+            var rows = new StackPanel { Spacing = 4 };
+            foreach (var (name, outcome, seen) in new[]
+            {
+                ("mac-mini", PeerLink.DialOutcome.HandshakeFailed, true),
+                ("studio", PeerLink.DialOutcome.PinChanged, false),
+                ("windows-pc", PeerLink.DialOutcome.NoAnswer, false),
+                ("laptop", PeerLink.DialOutcome.NoAnswer, true),
+            })
+            {
+                rows.Children.Add(settings.PeerRow(
+                    new PeerSessions.Listed(name, Paired: true, Connected: false, Seen: seen, LastDial: outcome)));
+            }
+
+            var host = new Avalonia.Controls.Window { Width = 560, Height = 320, Content = rows };
+            host.Show();
+            ScreenshotHelper.Flush();
+
+            var text = string.Join(" | ", rows.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text));
+            Assert.Contains("Paired — can't complete connection", text);
+            Assert.Contains("Paired — identity changed, pair again", text);
+            Assert.Contains("Paired — not reachable", text);
+            Assert.Contains("Paired — connecting…", text);
+
+            ScreenshotHelper.CaptureControl(rows, "settings-peer-row-states.png");
         }
         finally
         {

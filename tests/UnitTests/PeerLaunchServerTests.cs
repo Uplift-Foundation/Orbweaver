@@ -91,7 +91,7 @@ public class PeerLaunchServerTests
         var r = await w.Handle(Body(w));
 
         Assert.Equal(new PeerLaunchResult(true, PeerLaunchCodes.Launched, "new", null), r);
-        Assert.Equal("/w", w.Desk.MacStarts.Single().Cwd);
+        Assert.Equal(w.Desk.Home, w.Desk.MacStarts.Single().Cwd);
         Assert.Equal(["peer-launch mbp request cli=claude account=default resume=no", "peer-launch mbp launched"], w.Log);
     }
 
@@ -213,7 +213,7 @@ public class PeerLaunchServerTests
         Assert.True((await w.Handle(Body(w, account: ".claude-b"))).Ok);
         var expected = Path.Combine(w.Desk.Home, ".claude-b");
         Assert.True(Path.IsPathRooted(expected));
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, expected)), w.Desk.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, expected), "/w"), w.Desk.MacStarts.Single().Command);
         Assert.Contains("env CLAUDE_CONFIG_DIR=", w.Desk.MacStarts.Single().Command);
         Assert.Contains(expected, w.Desk.MacStarts.Single().Command);
     }

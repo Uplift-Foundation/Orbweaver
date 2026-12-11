@@ -11,7 +11,7 @@ public class PeerDialOnceTests
     private static PeerLink Link() => new(new PeerLink.Seams(
         Deliver: (_, _) => Task.CompletedTask,
         KnownPeer: _ => null,
-        OwnCertificate: _ => throw new InvalidOperationException("no socket in this test")));
+        Own: () => throw new InvalidOperationException("no socket in this test")));
 
     // --- the decision -----------------------------------------------------------
 
@@ -157,5 +157,57 @@ public class PeerDialOnceTests
             _disposed.TrySetResult();
             base.Dispose(disposing);
         }
+    }
+
+    // --- how the last dial ended (CB-551) ---------------------------------------
+
+    [Theory]
+    // Failed while the TCP connect was under way: nothing answered.
+    [InlineData(true, false, "NoAnswer")]
+    // TCP up, then TLS (or the pin) failed: it answered and could not finish.
+    [InlineData(true, true, "HandshakeFailed")]
+    // Failed before the socket, on our own certificate: the link cannot be
+    // completed, and nothing is known about the far side.
+    [InlineData(false, false, "HandshakeFailed")]
+    public void WhereADialFailedDecidesWhatTheRowSays(bool tried, bool up, string expected) =>
+        Assert.Equal(expected, PeerLink.FailedAt(tried, up).ToString());
+
+    [Fact]
+    public void TheLastDialIsRememberedPerMachineAndClearedBySuccess()
+    {
+        using var link = Link();
+
+        Assert.Equal(PeerLink.DialOutcome.None, link.LastDial("mini"));
+
+        link.RecordDial("mini", PeerLink.DialOutcome.NoAnswer);
+        link.RecordDial("windows", PeerLink.DialOutcome.HandshakeFailed);
+
+        Assert.Equal(PeerLink.DialOutcome.NoAnswer, link.LastDial("MINI"));
+        Assert.Equal(PeerLink.DialOutcome.HandshakeFailed, link.LastDial("windows"));
+
+        link.RecordDial("mini", PeerLink.DialOutcome.HandshakeFailed);
+        Assert.Equal(PeerLink.DialOutcome.HandshakeFailed, link.LastDial("mini"));
+
+        link.RecordDial("mini", PeerLink.DialOutcome.None);
+        Assert.Equal(PeerLink.DialOutcome.None, link.LastDial("mini"));
+        Assert.Equal(PeerLink.DialOutcome.HandshakeFailed, link.LastDial("windows"));
+    }
+
+    // A machine not dialled this tick keeps no old reason; one still being
+    // dialled keeps its last outcome.
+    [Fact]
+    public void MachinesNoLongerDialledForgetTheirLastOutcome()
+    {
+        using var link = Link();
+        link.RecordDial("mini", PeerLink.DialOutcome.PinChanged);
+        link.RecordDial("windows", PeerLink.DialOutcome.NoAnswer);
+
+        link.ForgetDialsExcept(new[] { "MINI" });
+
+        Assert.Equal(PeerLink.DialOutcome.PinChanged, link.LastDial("mini"));
+        Assert.Equal(PeerLink.DialOutcome.None, link.LastDial("windows"));
+
+        link.ForgetDialsExcept(Array.Empty<string>());
+        Assert.Equal(PeerLink.DialOutcome.None, link.LastDial("mini"));
     }
 }
