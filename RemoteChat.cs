@@ -500,6 +500,15 @@ namespace Orbweaver
     // Hiding the box and explaining nothing leaves a panel that looks truncated;
     // the hint says why, and ReplyUrl where the session can still be opened,
     // which together are the useful half of the refusal.
+    // CB-552: a session whose picture turns name a file (ChatTurn.PicturePath) and are turned into bytes only while a
+    // panel is showing them. The panel says when it binds and unbinds; the session resolves on bind and lets the
+    // bytes go on unbind, and they come back from ChatPictureSource's cache or the disk on the next bind.
+    public interface IRemoteChatPictures
+    {
+        void PicturesShown();
+        void PicturesHidden();
+    }
+
     public interface IRemoteChatReadOnly
     {
         // A property rather than a bare marker interface, for the same reason

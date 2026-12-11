@@ -770,6 +770,7 @@ namespace Orbweaver
             _session.TurnUpdated -= OnTurnUpdated;
             _session.StateChanged -= OnStateChanged;
             if (_session is OpenClawChatSession gatewayChat) gatewayChat.TurnsRemoved -= OnTurnsRemoved;
+            (_session as IRemoteChatPictures)?.PicturesHidden();
 
             if (_session is IRemoteChatBacklog previous)
             {
@@ -891,6 +892,9 @@ namespace Orbweaver
             session.TurnUpdated += OnTurnUpdated;
             if (session is OpenClawChatSession gateway) gateway.TurnsRemoved += OnTurnsRemoved;
             session.StateChanged += OnStateChanged;
+
+            // CB-552: a CLI session's path pictures are read off disk only while a panel shows them.
+            (session as IRemoteChatPictures)?.PicturesShown();
 
             if (session is RemoteControlChatSession remote)
             {

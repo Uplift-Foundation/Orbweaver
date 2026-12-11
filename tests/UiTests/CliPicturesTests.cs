@@ -1,0 +1,300 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using SkiaSharp;
+using Xunit;
+
+namespace Orbweaver.Tests;
+
+// CB-552 on the local panel: a real LocalCliChatSession over a real transcript naming real picture files, and the
+// panel drawing what it resolves. In UiTests because the session's reads land on the Avalonia dispatcher.
+[Collection("Settings")]
+public class CliPicturesTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("cb552-ui-").FullName;
+    private readonly List<string> _toClean = new();
+    private readonly Func<string, bool> _previousFile = ChatLinks.OpenFile;
+    private readonly List<string> _opened = new();
+
+    public CliPicturesTests() => ChatLinks.OpenFile = path => { _opened.Add(path); return true; };
+
+    public void Dispose()
+    {
+        ChatLinks.OpenFile = _previousFile;
+        foreach (var id in _toClean) ChatPanel.CloseFor(id);
+        try { Directory.Delete(_root, true); } catch { /* best effort */ }
+    }
+
+    internal static byte[] Png(int w, int h, SKColor colour)
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque));
+        using (var canvas = new SKCanvas(bitmap)) canvas.Clear(colour);
+        using var data = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
+    private static string Json(string s) => System.Text.Json.JsonSerializer.Serialize(s);
+
+    private static string Reply(string uuid, string text) =>
+        "{\"type\":\"assistant\",\"uuid\":\"" + uuid + "\",\"timestamp\":\"2026-12-11T18:09:00Z\","
+        + "\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":" + Json(text) + "}]}}";
+
+    private static string ReadResult(string uuid, byte[] png) =>
+        "{\"type\":\"user\",\"uuid\":\"" + uuid + "\",\"timestamp\":\"2026-12-11T18:08:41Z\",\"message\":{\"role\":\"user\",\"content\":"
+        + "[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\","
+        + "\"media_type\":\"image/png\",\"data\":\"" + Convert.ToBase64String(png) + "\"}}]}]}}";
+
+    private List<string> Pictures(int n)
+    {
+        var paths = new List<string>();
+        for (var i = 1; i <= n; i++)
+        {
+            var path = Path.Combine(_root, $"option-{i:D2}.png");
+            File.WriteAllBytes(path, Png(40 + i, 30, new SKColor((byte)(i * 20), 80, 160)));
+            paths.Add(path);
+        }
+        return paths;
+    }
+
+    private string Transcript(params string[] rows)
+    {
+        var path = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".jsonl");
+        File.WriteAllText(path, string.Join('\n', rows) + "\n");
+        return path;
+    }
+
+    private static void PumpUntil(Func<bool> done, string what)
+    {
+        for (var i = 0; i < 600 && !done(); i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(done(), $"timed out waiting for {what}");
+    }
+
+    private static LocalCliChatSession Started(string transcript, ChatPictureSource? source = null)
+    {
+        var session = new LocalCliChatSession("cb552-" + Guid.NewGuid().ToString("N"), new SessionStatus
+        {
+            Source = SessionSource.ClaudeCode, TranscriptPath = transcript, State = "idle", Title = "",
+        }) { Pictures = source ?? new ChatPictureSource() };
+        session.Start();
+        PumpUntil(() => session.State == RemoteChatState.Connected, "the initial load");
+        return session;
+    }
+
+    private static List<ChatTurn> PathPictures(LocalCliChatSession s) => s.History.Where(t => t.PicturePath is not null).ToList();
+
+    // Ten paths in one reply and a Read result: eleven picture turns, every path picture resolved once shown. The
+    // ten share the reply's uuid, so this is also the proof that the session's seen-set does not drop them.
+    [AvaloniaFact]
+    public void A_reply_naming_ten_files_and_a_read_result_resolve_to_eleven_pictures()
+    {
+        var paths = Pictures(10);
+        var session = Started(Transcript(
+            ReadResult("r1", Png(8, 8, SKColors.Red)),
+            Reply("a1", "Here are all ten:\n" + string.Join("\n", paths))));
+
+        Assert.Equal(10, PathPictures(session).Count);
+        Assert.All(PathPictures(session), t => Assert.Null(t.ImageBytes));   // nothing read before a panel shows them
+
+        session.PicturesShown();
+        PumpUntil(() => PathPictures(session).All(t => t.ImageBytes is not null), "ten pictures");
+
+        Assert.Equal(paths, PathPictures(session).Select(t => t.PicturePath));
+        Assert.Equal(11, session.History.Count(t => t.ImageBytes is not null));
+        foreach (var t in PathPictures(session))
+        {
+            using var back = SKBitmap.Decode(t.ImageBytes);
+            Assert.NotNull(back);
+        }
+        // The reply keeps every path as text.
+        Assert.All(paths, p => Assert.Contains(p, session.History.Single(t => t.Text.StartsWith("Here are")).Text));
+        session.Dispose();
+    }
+
+    // The paired negative: a file that is gone draws nothing, and its turn and its link stay.
+    [AvaloniaFact]
+    public void A_vanished_file_draws_nothing_and_the_rest_still_draw()
+    {
+        var paths = Pictures(3);
+        File.Move(paths[1], paths[1] + ".gone");
+        var session = Started(Transcript(Reply("a1", "Pictures:\n" + string.Join("\n", paths))));
+        session.PicturesShown();
+        PumpUntil(() => PathPictures(session)[0].ImageBytes is not null && PathPictures(session)[2].ImageBytes is not null, "the two that exist");
+        // Give the missing one every chance to arrive before asserting it did not.
+        for (var i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(5); }
+        Assert.Null(PathPictures(session)[1].ImageBytes);
+        Assert.Contains(paths[1], session.History[0].Text);
+        session.Dispose();
+    }
+
+    [AvaloniaFact]
+    public void Hiding_releases_path_pictures_keeps_inline_ones_and_showing_again_reads_the_current_file()
+    {
+        var paths = Pictures(1);
+        var session = Started(Transcript(ReadResult("r1", Png(8, 8, SKColors.Red)), Reply("a1", "Done: " + paths[0])));
+        session.PicturesShown();
+        var picture = PathPictures(session).Single();
+        PumpUntil(() => picture.ImageBytes is not null, "the picture");
+        var first = picture.ImageBytes!;
+        var inline = session.History.Single(t => t.Role == ChatRole.System && t.ImageBytes is not null);
+
+        Assert.Equal(first.Length, session.ReleasePictures());
+        Assert.Null(picture.ImageBytes);
+        Assert.NotNull(inline.ImageBytes);
+
+        // Replaced under the same name while hidden: the next show draws the new contents.
+        File.WriteAllBytes(paths[0], Png(300, 120, SKColors.Green));
+        File.SetLastWriteTimeUtc(paths[0], DateTime.UtcNow.AddMinutes(1));
+        session.PicturesShown();
+        PumpUntil(() => picture.ImageBytes is not null, "the replaced picture");
+        using var back = SKBitmap.Decode(picture.ImageBytes);
+        Assert.Equal(300, back.Width);
+
+        session.PicturesHidden();
+        Assert.Null(picture.ImageBytes);
+        session.Dispose();
+    }
+
+    [AvaloniaFact]
+    public void A_picture_arriving_on_the_live_tail_resolves_while_shown_and_not_while_hidden()
+    {
+        var paths = Pictures(2);
+        var transcript = Transcript(Reply("a0", "starting"));
+        var session = Started(transcript);
+        session.PicturesShown();
+
+        File.AppendAllText(transcript, Reply("a1", "first " + paths[0]) + "\n");
+        typeof(LocalCliChatSession).GetMethod("Pump", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(session, null);
+        PumpUntil(() => PathPictures(session).Count == 1 && PathPictures(session)[0].ImageBytes is not null, "the live picture");
+
+        session.PicturesHidden();
+        File.AppendAllText(transcript, Reply("a2", "second " + paths[1]) + "\n");
+        typeof(LocalCliChatSession).GetMethod("Pump", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(session, null);
+        PumpUntil(() => PathPictures(session).Count == 2, "the second row");
+        for (var i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(5); }
+        Assert.All(PathPictures(session), t => Assert.Null(t.ImageBytes));
+        session.Dispose();
+    }
+
+    // A reply older than the first window: paging it in resolves its picture too.
+    [AvaloniaFact]
+    public void A_picture_paged_in_from_the_backlog_resolves()
+    {
+        var paths = Pictures(1);
+        var filler = Enumerable.Range(0, 700).Select(i => Reply("f" + i, new string('x', 1000))).ToArray();
+        var session = Started(Transcript([Reply("old", "long ago " + paths[0]), .. filler]));
+        session.PicturesShown();
+        Assert.Empty(PathPictures(session));
+        Assert.True(session.HasMore);
+
+        while (session.HasMore && PathPictures(session).Count == 0)
+        {
+            var load = session.LoadOlderAsync(CancellationToken.None);
+            PumpUntil(() => load.IsCompleted, "a backlog page");
+        }
+        var picture = PathPictures(session).Single();
+        PumpUntil(() => picture.ImageBytes is not null, "the paged-in picture");
+        session.Dispose();
+    }
+
+    // ---- the panel ----
+
+    private static void Flush()
+    {
+        Dispatcher.UIThread.RunJobs();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private static List<Image> Thumbnails(ChatPanel panel) =>
+        panel.FindControl<ItemsControl>("Turns")!.GetVisualDescendants().OfType<Image>()
+            .Where(im => im.Width == 228 && im.Source is not null).ToList();
+
+    private (ChatPanel Panel, FakeChatSession Fake) Open(IEnumerable<ChatTurn> turns)
+    {
+        var id = "cb552-panel-" + Guid.NewGuid();
+        _toClean.Add(id);
+        var fake = new FakeChatSession(turns) { SessionId = id, DisplayName = "Pictures" };
+        ChatPanel.OpenFor(new OrbWindow(Guid.NewGuid().ToString()), fake);
+        Flush();
+        return (ChatPanelTestAccess.Instance!, fake);
+    }
+
+    [AvaloniaFact]
+    public async Task The_panel_draws_ten_picture_turns_under_the_reply_with_no_empty_bubbles()
+    {
+        var paths = Pictures(10);
+        var reply = new ChatTurn { Role = ChatRole.Assistant, Text = "Ten:\n" + string.Join("\n", paths), IsComplete = true };
+        var pictures = ChatPicturePaths.PictureTurns(reply.Text, reply.At);
+        var (panel, fake) = Open([reply, .. pictures]);
+        Assert.Equal(1, fake.PicturesShownCount);
+
+        // Bytes arrive late, as the session delivers them.
+        var source = new ChatPictureSource();
+        foreach (var p in pictures) p.ImageBytes = source.Resolve(p.PicturePath)!.Bytes;
+        for (var i = 0; i < 60 && Thumbnails(panel).Count < 10; i++) { Flush(); await Task.Delay(10); }
+        Assert.Equal(10, Thumbnails(panel).Count);
+
+        // A picture-only row carries no text of its own: the transcript has exactly as many non-empty text blocks
+        // as the same reply drawn without its picture rows.
+        var withPictures = NonEmptyTexts(panel);
+        var (alone, _) = Open([new ChatTurn { Role = ChatRole.Assistant, Text = reply.Text, IsComplete = true }]);
+        Assert.Equal(NonEmptyTexts(alone), withPictures);
+    }
+
+    private static List<string> NonEmptyTexts(ChatPanel panel) =>
+        panel.FindControl<ItemsControl>("Turns")!.GetVisualDescendants().OfType<SelectableTextBlock>()
+            .Select(Rendered).Where(t => t.Length > 0).ToList();
+
+    // A path the agent wrote as a markdown link stays a file link with its picture under it. (A bare path in prose
+    // is text, by ChatMarkdown's own rule, before and after this ticket.)
+    [AvaloniaFact]
+    public void A_path_written_as_a_link_is_still_a_file_link_that_opens()
+    {
+        var paths = Pictures(1);
+        var reply = new ChatTurn { Role = ChatRole.Assistant, Text = $"Saved it: [option-01.png]({paths[0]})", IsComplete = true };
+        Assert.Single(ChatPicturePaths.PictureTurns(reply.Text, reply.At));
+        var (panel, _) = Open([reply, .. ChatPicturePaths.PictureTurns(reply.Text, reply.At)]);
+
+        var block = panel.FindControl<ItemsControl>("Turns")!.GetVisualDescendants().OfType<SelectableTextBlock>()
+            .First(b => Rendered(b).Contains("option-01", StringComparison.Ordinal));
+        var index = Rendered(block).IndexOf("option-01", StringComparison.Ordinal) + 1;
+        var rect = block.TextLayout.HitTestTextRange(index, 1).First();
+        var at = block.TranslatePoint(new Point(block.Padding.Left + rect.X + rect.Width / 2, block.Padding.Top + rect.Y + rect.Height / 2), panel)!.Value;
+        var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, isPrimary: true);
+        block.RaiseEvent(new PointerPressedEventArgs(block, pointer, panel, at, 0,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None, 1));
+        Dispatcher.UIThread.RunJobs();
+        block.RaiseEvent(new PointerReleasedEventArgs(block, pointer, panel, at, 0,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+        for (var i = 0; i < 50 && _opened.Count == 0; i++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(5); }
+
+        Assert.Equal([paths[0]], _opened);
+    }
+
+    [AvaloniaFact]
+    public void Closing_the_panel_tells_the_session_to_let_its_pictures_go()
+    {
+        var (_, fake) = Open([new ChatTurn { Role = ChatRole.Assistant, Text = "hi", IsComplete = true }]);
+        Assert.Equal((1, 0), (fake.PicturesShownCount, fake.PicturesHiddenCount));
+        ChatPanel.HideFor(fake.SessionId);
+        Flush();
+        // At least once: unbinding more than once is harmless, since letting bytes go twice frees nothing more.
+        Assert.True(fake.PicturesHiddenCount >= 1);
+    }
+
+    private static string Rendered(TextBlock block)
+    {
+        if (!string.IsNullOrEmpty(block.Text)) return block.Text!;
+        if (block.Inlines is null) return "";
+        return string.Concat(block.Inlines.OfType<Avalonia.Controls.Documents.Run>().Select(r => r.Text));
+    }
+}

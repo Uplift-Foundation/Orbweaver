@@ -153,4 +153,22 @@ public class ChatPicturePathsTests
         Assert.Equal(expected, ImagePathRules.LooksLikeAnImagePath(path));
         Assert.Same(ImagePathRules.ImageExtensions, OpenClawSessions.ImageExtensions);
     }
+
+    [Fact]
+    public void Picture_turns_sharing_a_key_are_re_keyed_and_nothing_else_is()
+    {
+        var at = DateTimeOffset.Now;
+        ChatTurn Text(string t) => new() { Role = ChatRole.System, Text = t, At = at };
+        var rows = new List<ChatTranscript.Row>
+        {
+            new("a", Text("reply")),
+            new("a", new ChatTurn { PicturePath = "/p/1.png" }),
+            new("a", new ChatTurn { PicturePath = "/p/2.png" }),
+            new("a", Text("second relay line sharing the row")),   // not a picture: left alone
+            new("b", new ChatTurn { ImageBytes = [1] }),          // first use of its key: left alone
+            new("b", new ChatTurn { ImageBytes = [2] }),
+            new(null, new ChatTurn { PicturePath = "/p/3.png" }),
+        };
+        Assert.Equal(["a", "a#pic1", "a#pic2", "a", "b", "b#pic1", null], ChatPicturePaths.KeyPictureRows(rows).Select(r => r.Uuid));
+    }
 }

@@ -154,6 +154,26 @@ namespace Orbweaver
             return turns;
         }
 
+        // A picture turn shares its row's key with the text (or tool line) it follows, and a reader that drops a row
+        // it has already seen by key would drop the picture as a repeat. Each picture turn whose key was already used
+        // in this batch gets `key#pic<n>`, stable because a row is always parsed whole. Only picture turns are
+        // re-keyed, so no other row's behaviour moves.
+        internal static List<ChatTranscript.Row> KeyPictureRows(List<ChatTranscript.Row> rows)
+        {
+            var used = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (rows[i].Uuid is not { } key) continue;
+                var n = used.GetValueOrDefault(key);
+                used[key] = n + 1;
+                if (n == 0) continue;
+                var turn = rows[i].Turn;
+                if (turn.PicturePath is null && turn.ImageBytes is null) continue;
+                rows[i] = rows[i] with { Uuid = key + "#pic" + n };
+            }
+            return rows;
+        }
+
         internal static string FileName(string path)
         {
             var cut = path.LastIndexOfAny(['/', '\\']);
