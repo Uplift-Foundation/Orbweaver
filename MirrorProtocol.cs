@@ -1081,7 +1081,12 @@ namespace Orbweaver
         //
         // Goes through CliChatFormat so it is the same Map a local panel uses —
         // that is what keeps the two from drifting.
-        public static List<MirrorTurn> TurnsFrom(IEnumerable<string> lines, string cli)
+        //
+        // CB-552: pictureId, when given, names the picture a mapped turn carries (an image path in a reply, or a
+        // Read result's inline bytes) as an id MEDIA will serve, or null for none. The parse stays pure: the
+        // caller owns the disk, the scope gate and the store. Without it every frame is byte for byte as before.
+        public static List<MirrorTurn> TurnsFrom(
+            IEnumerable<string> lines, string cli, Func<ChatTurn, string?>? pictureId = null)
         {
             var source = string.Equals(cli, CliGrok, StringComparison.OrdinalIgnoreCase)
                 ? SessionSource.Grok
@@ -1091,8 +1096,17 @@ namespace Orbweaver
 
             var mapped = CliChatFormat.For(source).Map(SelectInterestingRows(lines, cli));
 
-            return mapped
-                .Select(r => new MirrorTurn(
+            var turns = new List<MirrorTurn>(mapped.Count);
+            foreach (var r in mapped)
+            {
+                var picture = pictureId?.Invoke(r.Turn);
+
+                // CB-552: a path picture with no id (outside the scope a click would be served from, gone, not a
+                // picture, or a server that offers none) has nothing to draw on the near side, and an empty turn
+                // there is an empty bubble. Its path is still in the reply's text turn, as a link.
+                if (picture is null && IsPathPictureOnly(r.Turn)) continue;
+
+                turns.Add(new MirrorTurn(
                     r.Turn.Role switch
                     {
                         ChatRole.User => "u",
@@ -1103,9 +1117,17 @@ namespace Orbweaver
                     r.Uuid,
                     r.Turn.At.ToUnixTimeSeconds(),
                     r.Turn.Relay is { } relay ? MirrorRelay.From(relay) : null,
-                    r.Turn.Compaction is { } note ? MirrorCompaction.From(note) : null))
-                .ToList();
+                    r.Turn.Compaction is { } note ? MirrorCompaction.From(note) : null,
+                    picture));
+            }
+
+            return turns;
         }
+
+        // A turn that is nothing but a picture named by path: the turn a parser adds after a reply for each image
+        // path it names (CB-552).
+        internal static bool IsPathPictureOnly(ChatTurn turn) =>
+            turn.PicturePath is { Length: > 0 } && string.IsNullOrEmpty(turn.Text);
 
         public static ChatRole RoleOf(string role) => role switch
         {

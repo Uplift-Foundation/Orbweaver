@@ -18,11 +18,21 @@ namespace Orbweaver
     internal sealed class PeerMuseMedia
     {
         internal const int Capacity = 32;
+
+        // CB-552: chat pictures are no longer only a Muse turn's. A Claude Code, Codex or Grok reply naming ten
+        // image paths offers ten, so a session that has shown a few dozen would push its own earlier pictures
+        // out at 32. 64 renditions of at most 600,000 bytes each is a 38.4 MB worst case on the serving side.
+        internal const int PictureCapacity = 64;
+
         internal static PeerMuseMedia Shared { get; } = new();
 
         // Chat pictures, offered on a turn, kept apart from avatars and clip bundles so a busy chat cannot push
         // a clip out of the store (and the other way round).
-        internal static PeerMuseMedia Pictures { get; } = new();
+        internal static PeerMuseMedia Pictures { get; } = new(PictureCapacity);
+
+        private readonly int _capacity;
+
+        internal PeerMuseMedia(int capacity = Capacity) => _capacity = capacity;
 
         private readonly object _gate = new();
         private readonly Dictionary<string, byte[]> _byId = new(StringComparer.Ordinal);
@@ -36,7 +46,7 @@ namespace Orbweaver
                 if (_byId.TryAdd(id, bytes))
                 {
                     _order.Enqueue(id);
-                    while (_order.Count > Capacity) _byId.Remove(_order.Dequeue());
+                    while (_order.Count > _capacity) _byId.Remove(_order.Dequeue());
                 }
             }
 

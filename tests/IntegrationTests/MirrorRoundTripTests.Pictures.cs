@@ -1,0 +1,161 @@
+using System.Text.Json;
+using SkiaSharp;
+using Xunit;
+
+namespace Orbweaver.Tests;
+
+// CB-552 surface B: a Claude Code reply that names an image, end to end over the peer mirror. The far side's
+// transcript is a real file, the images are real PNGs on a real disk, the scope rule is the FILE request's own
+// (a real BrowseFileSystem rooted in FileTree), the rendition is the real encoder, and the near side fetches by
+// id through the real RemoteMirrorClient's MEDIA. Only the two SendFrame delegates stand in for PeerLink.
+//
+// What crosses is the rendition, never the path as something to read: the near side is handed an id, and the
+// bytes it gets back are the far side's JPEG, not the PNG on disk.
+public partial class MirrorRoundTripTests
+{
+    private static byte[] PicturePng(int w, int h, SKColor colour)
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque));
+        using (var canvas = new SKCanvas(bitmap)) canvas.Clear(colour);
+        using var data = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
+    // An assistant row whose text is escaped properly, so a Windows path's backslashes stay a path.
+    private static string Reply(string uuid, string text) =>
+        $"{{\"type\":\"assistant\",\"uuid\":\"{uuid}\",\"timestamp\":\"{RowAt}\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":{JsonSerializer.Serialize(text)}}}]}}}}";
+
+    private static PeerChatPictures RealPictures(FileTree tree) => new(
+        PeerMuseMedia.Pictures,
+        tree.Env,
+        path => new ChatPictureSource().Resolve(path)?.Bytes,
+        bytes => ChatPictureSource.FromBytes(bytes)?.Bytes);
+
+    private async Task<(Harness Harness, FileTree Tree, string Transcript)> PictureHarnessAsync(
+        Func<FileTree, string[]> rows, bool offerPictures = true)
+    {
+        var tree = new FileTree();
+        var transcript = WriteTranscript("pictures-" + Guid.NewGuid().ToString("N") + ".jsonl", rows(tree));
+        var harness = new Harness(_dir, files: tree.Env, chatPictures: offerPictures ? RealPictures(tree) : null);
+        harness.AddSession("job-hunter", transcript, s => s.Cwd = tree.Project);
+        Assert.True(await harness.HandshakeAsync("job-hunter"));
+        return (harness, tree, transcript);
+    }
+
+    [Fact]
+    public async Task APictureAReplyNamesCrossesAsItsRenditionByIdAndOneOutsideTheScopeDoesNot()
+    {
+        string inScope = "", outside = "";
+        var (harness, tree, _) = await PictureHarnessAsync(t =>
+        {
+            inScope = t.Write("shot.png", PicturePng(1600, 900, SKColors.CadetBlue));
+            outside = Path.Combine(t.Outside, "secret.png");
+            File.WriteAllBytes(outside, PicturePng(40, 40, SKColors.Red));
+            return [Row("user", "u1", "show me"), Reply("a1", "Here they are:\n" + inScope + "\n" + outside)];
+        });
+        using var _ = tree;
+
+        Assert.True(await harness.Client.OpenAsync("job-hunter"));
+        var turns = Assert.Single(harness.Windows).Turns.ToList();
+
+        // The reply's own text still names both paths, so both are still links; one picture turn follows it.
+        var text = turns.Single(t => t.Text.StartsWith("Here they are", StringComparison.Ordinal));
+        Assert.Null(text.Picture);
+        Assert.Contains(outside, text.Text);
+        var picture = Assert.Single(turns, t => t.Picture is not null);
+        Assert.Equal("", picture.Text);
+        Assert.Equal(turns.IndexOf(text) + 1, turns.IndexOf(picture));
+
+        // Exactly the rendition, fetched by id over MEDIA.
+        var expected = ChatPictureSource.FromBytes(File.ReadAllBytes(inScope))!.Bytes;
+        var got = await harness.Client.FetchMuseMediaAsync("job-hunter", picture.Picture!);
+        Assert.Equal(expected, got);
+        Assert.NotEqual(File.ReadAllBytes(inScope), got);   // the JPEG, not the PNG on disk
+        using (var decoded = SKBitmap.Decode(got)) Assert.Equal(1280, decoded.Width);
+
+        // And the out-of-scope file is not reachable by any id the frame named: it was never offered.
+        var outsideRendition = ChatPictureSource.FromBytes(File.ReadAllBytes(outside))!.Bytes;
+        Assert.Null(await harness.Client.FetchMuseMediaAsync("job-hunter", MirrorProtocol.AvatarIdOf(outsideRendition)));
+    }
+
+    [Fact]
+    public async Task APictureNamedAfterThePanelOpenedArrivesOnTheUpdateWithItsId()
+    {
+        var (harness, tree, transcript) = await PictureHarnessAsync(_ => [Row("user", "u1", "hello"), Row("assistant", "a1", "hi")]);
+        using var _ = tree;
+        Assert.True(await harness.Client.OpenAsync("job-hunter"));
+
+        var path = tree.Write("later.png", PicturePng(64, 64, SKColors.Gold));
+        File.AppendAllText(transcript, Reply("a2", "Done: " + path) + "\n");
+        await harness.Server.TickAsync();
+
+        var delta = Assert.Single(harness.Deltas);
+        var picture = Assert.Single(delta.Turns, t => t.Picture is not null);
+        Assert.Equal(ChatPictureSource.FromBytes(File.ReadAllBytes(path))!.Bytes,
+            await harness.Client.FetchMuseMediaAsync("job-hunter", picture.Picture!));
+    }
+
+    [Fact]
+    public async Task AMissingFileOrOneThatIsNotAPictureSendsNoPictureTurnAndTheLinkStays()
+    {
+        string gone = "", text = "";
+        var (harness, tree, _) = await PictureHarnessAsync(t =>
+        {
+            gone = Path.Combine(t.Project, "gone.png");
+            text = t.Write("notes.png", "not a picture"u8.ToArray());
+            return [Reply("a1", "See " + gone + " and " + text)];
+        });
+        using var _ = tree;
+
+        Assert.True(await harness.Client.OpenAsync("job-hunter"));
+        var turns = Assert.Single(harness.Windows).Turns.ToList();
+
+        Assert.All(turns, t => Assert.Null(t.Picture));
+        Assert.DoesNotContain(turns, t => t.Text == "");
+        Assert.Contains(turns, t => t.Text.Contains(gone));
+    }
+
+    [Fact]
+    public async Task AServerThatOffersNoPicturesSendsTheReplyAsTextAndNoEmptyTurn()
+    {
+        string inScope = "";
+        var (harness, tree, _) = await PictureHarnessAsync(t =>
+        {
+            inScope = t.Write("shot.png", PicturePng(32, 32, SKColors.Green));
+            return [Reply("a1", "Here: " + inScope)];
+        }, offerPictures: false);
+        using var _ = tree;
+
+        Assert.True(await harness.Client.OpenAsync("job-hunter"));
+        var turn = Assert.Single(Assert.Single(harness.Windows).Turns);
+        Assert.Null(turn.Picture);
+        Assert.Contains(inScope, turn.Text);
+    }
+
+    // The tail search reads the same rows several times while it grows and shrinks the window. Only the
+    // pictures of the window actually sent may go into the store, or a discarded attempt would push pictures
+    // the near side can see out of it.
+    [Fact]
+    public async Task OnlyThePicturesOfTheWindowSentAreOffered()
+    {
+        var store = new PeerMuseMedia(PeerMuseMedia.PictureCapacity);
+        var tree = new FileTree();
+        using var _ = tree;
+        var early = tree.Write("early.png", PicturePng(48, 48, SKColors.Purple));
+        var rows = new List<string> { Reply("a0", "First: " + early) };
+        rows.AddRange(Conversation(400));   // enough that the tail window starts after the first reply
+        var transcript = WriteTranscript("long-pictures.jsonl", rows);
+
+        var pictures = new PeerChatPictures(store, tree.Env, p => new ChatPictureSource().Resolve(p)?.Bytes,
+            b => ChatPictureSource.FromBytes(b)?.Bytes);
+        var harness = new Harness(_dir, files: tree.Env, chatPictures: pictures);
+        harness.AddSession("job-hunter", transcript, s => s.Cwd = tree.Project);
+        Assert.True(await harness.HandshakeAsync("job-hunter"));
+        Assert.True(await harness.Client.OpenAsync("job-hunter"));
+
+        var window = Assert.Single(harness.Windows);
+        Assert.True(window.From > 0, "the fixture must be long enough that the first reply is outside the tail");
+        Assert.DoesNotContain(window.Turns, t => t.Picture is not null);
+        Assert.Null(store.ById(MirrorProtocol.AvatarIdOf(ChatPictureSource.FromBytes(File.ReadAllBytes(early))!.Bytes)));
+    }
+}
