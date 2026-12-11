@@ -18,35 +18,64 @@ namespace Orbweaver
     internal sealed class PeerMuseMedia
     {
         internal const int Capacity = 32;
+
+        // CB-552: chat pictures are no longer only a Muse turn's. A Claude Code, Codex or Grok reply naming ten
+        // image paths offers ten, so a session that has shown a few dozen would push its own earlier pictures
+        // out at 32. 64 renditions of at most 600,000 bytes each is a 38.4 MB worst case on the serving side.
+        internal const int PictureCapacity = 64;
+
         internal static PeerMuseMedia Shared { get; } = new();
 
         // Chat pictures, offered on a turn, kept apart from avatars and clip bundles so a busy chat cannot push
         // a clip out of the store (and the other way round).
-        internal static PeerMuseMedia Pictures { get; } = new();
+        internal static PeerMuseMedia Pictures { get; } = new(PictureCapacity);
+
+        private readonly int _capacity;
+
+        internal PeerMuseMedia(int capacity = Capacity) => _capacity = capacity;
+
+        internal int Holds => _capacity;
 
         private readonly object _gate = new();
-        private readonly Dictionary<string, byte[]> _byId = new(StringComparer.Ordinal);
-        private readonly Queue<string> _order = new();
+        private readonly Dictionary<string, LinkedListNode<(string Id, byte[] Bytes)>> _byId = new(StringComparer.Ordinal);
+        private readonly LinkedList<(string Id, byte[] Bytes)> _order = new();
 
+        // Least recently offered goes first, and offering an id it already holds makes it the newest. CB-552: a
+        // session with more pictures than the store holds re-offers every one of them on each open, oldest first,
+        // and with first-in-first-out each re-offer evicted the very next id about to be re-offered, a cascade that
+        // left the near side missing more than the one picture that genuinely did not fit.
         internal string Offer(byte[] bytes)
         {
             var id = MirrorProtocol.AvatarIdOf(bytes);
             lock (_gate)
             {
-                if (_byId.TryAdd(id, bytes))
+                if (_byId.TryGetValue(id, out var held))
                 {
-                    _order.Enqueue(id);
-                    while (_order.Count > Capacity) _byId.Remove(_order.Dequeue());
+                    _order.Remove(held);
+                    _order.AddLast(held);
+                }
+                else
+                {
+                    _byId[id] = _order.AddLast((id, bytes));
+                    while (_order.Count > _capacity && _order.First is { } oldest)
+                    {
+                        _order.RemoveFirst();
+                        _byId.Remove(oldest.Value.Id);
+                        Evicted++;
+                    }
                 }
             }
 
             return id;
         }
 
+        // How many pictures have been pushed out, for the test that a reopen pushes out only what cannot fit.
+        internal int Evicted { get; private set; }
+
         internal byte[]? ById(string? id)
         {
             if (string.IsNullOrEmpty(id)) return null;
-            lock (_gate) return _byId.GetValueOrDefault(id);
+            lock (_gate) return _byId.TryGetValue(id, out var node) ? node.Value.Bytes : null;
         }
     }
 

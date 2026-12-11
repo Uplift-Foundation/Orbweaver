@@ -5031,7 +5031,8 @@ public partial class MirrorRoundTripTests : IDisposable
         public Harness(string dir, bool wireDelivery = false, bool machineUserConfigDirs = false, bool wireSlash = false,
             LastTurnCache? lastTurns = null, bool ungated = false, bool noTypeLiteral = false,
             bool noPressKey = false, bool noCanReadPane = false, Func<PeerFileEnv>? files = null,
-            Func<IReadOnlyList<AgentRoster.Entry>?>? peekAgents = null, IRunControls? run = null)
+            Func<IReadOnlyList<AgentRoster.Entry>?>? peekAgents = null, IRunControls? run = null,
+            PeerChatPictures? chatPictures = null)
         {
             _dir = dir;
 
@@ -5120,7 +5121,10 @@ public partial class MirrorRoundTripTests : IDisposable
                 Files: files,
                 PeekAgents: peekAgents,
                 // CB-404: null unless a test drives run controls.
-                RunControls: run));
+                RunControls: run,
+                // CB-552: null unless a test offers CLI chat pictures, so every
+                // harness above sends frames with no `i` on a CLI row.
+                ChatPictures: chatPictures));
 
             // The far machine's clock, parked beside the fixture's own instant.
             //

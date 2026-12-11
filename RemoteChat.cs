@@ -205,6 +205,19 @@ namespace Orbweaver
 
         public string ImageAlt { get; set; } = "";
 
+        // CB-552: a picture a CLI agent named by path in its reply (or viewed with a tool that records a path), as
+        // the path was written. A reference, not bytes: the parsers are pure and run on every machine that reads the
+        // transcript, so the owning machine turns it into bytes (ChatPictureSource) and sets ImageBytes. Its own
+        // property rather than ImageSourcePath, whose contract is "set immediately before ImageUrl" and which IsVideo
+        // and the OpenClaw note logic read.
+        public string? PicturePath { get; init; }
+
+        // CB-552: this turn is a picture row a CLI parser produced (a path named in a reply, a Read result, a viewed
+        // or attached picture). The one way to ask "is this a picture turn": since every picture turn carries its file
+        // name as text, empty text no longer says so. Set only by the parsers; every consumer (the local window, the
+        // mirror, the relay) reads this rather than inferring it.
+        public bool IsPicture { get; init; }
+
         // The file behind ImageUrl, for the OpenClaw case (CB-109).
         //
         // Null on a turn with no picture at all, and on a picture that did not
@@ -493,6 +506,15 @@ namespace Orbweaver
     // Hiding the box and explaining nothing leaves a panel that looks truncated;
     // the hint says why, and ReplyUrl where the session can still be opened,
     // which together are the useful half of the refusal.
+    // CB-552: a session whose picture turns name a file (ChatTurn.PicturePath) and are turned into bytes only while a
+    // panel is showing them. The panel says when it binds and unbinds; the session resolves on bind and lets the
+    // bytes go on unbind, and they come back from ChatPictureSource's cache or the disk on the next bind.
+    public interface IRemoteChatPictures
+    {
+        void PicturesShown();
+        void PicturesHidden();
+    }
+
     public interface IRemoteChatReadOnly
     {
         // A property rather than a bare marker interface, for the same reason

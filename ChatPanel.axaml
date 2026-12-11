@@ -366,6 +366,15 @@
                                            Cursor="Hand"
                                            PointerPressed="Image_PointerPressed"
                                            HorizontalAlignment="Left"/>
+                                    <!-- CB-552: a CLI picture's file name, small, under it. -->
+                                    <TextBlock Classes="pictureCaption"
+                                               Text="{Binding PictureCaption}"
+                                               IsVisible="{Binding HasPictureCaption}"
+                                               FontSize="11" Opacity="0.7"
+                                               Margin="0,3,0,0"
+                                               MaxWidth="228"
+                                               TextTrimming="CharacterEllipsis"
+                                               HorizontalAlignment="Left"/>
                                     <!-- CB-272: a video the agent posted, as a
                                          tile rather than inline playback. Shown
                                          only once the gateway's meta answer says
