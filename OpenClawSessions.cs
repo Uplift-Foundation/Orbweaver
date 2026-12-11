@@ -4091,8 +4091,10 @@ namespace Orbweaver
         // happens to mention a ".png" in passing is never mistaken for one.
         internal const string LocalMediaMarker = "MEDIA:";
 
-        private static readonly string[] ImageExtensions =
-            { ".png", ".jpg", ".jpeg", ".gif", ".webp" };
+        // CB-552: the list and the rooted-path guard now live in ImagePathRules, so
+        // ChatPicturePaths can test the same rule from suites that do not compile this
+        // file. Same values, same behaviour; this is a forward, not a copy.
+        internal static readonly string[] ImageExtensions = ImagePathRules.ImageExtensions;
 
         // CB-116: which of the two ways LocalMediaPathFrom can find a
         // candidate produced this one — the input to tiering the note a
@@ -4264,9 +4266,7 @@ namespace Orbweaver
         // trailing token image-shaped", rather than restating it — see that
         // file's header for why only the bare-filename half needed a new
         // predicate.
-        internal static bool LooksLikeAnImagePath(string text) =>
-            IsSafeRootedPath(text)
-            && Array.Exists(ImageExtensions, ext => text.EndsWith(ext, StringComparison.OrdinalIgnoreCase));
+        internal static bool LooksLikeAnImagePath(string text) => ImagePathRules.LooksLikeAnImagePath(text);
 
         // CB-272: the same structural guard, with a video extension. Kept as a
         // sibling of LooksLikeAnImagePath rather than a widening of it: the
@@ -4286,11 +4286,7 @@ namespace Orbweaver
         internal static bool LooksLikeAMediaPath(string text) =>
             LooksLikeAnImagePath(text) || LooksLikeAVideoPath(text) || LooksLikeAnAudioPath(text);
 
-        private static bool IsSafeRootedPath(string text) =>
-            (text.StartsWith('/') || text.StartsWith("~/", StringComparison.Ordinal))
-            && !text.StartsWith("//", StringComparison.Ordinal)
-            && !text.Contains("..", StringComparison.Ordinal)
-            && !text.Contains(' ') && !text.Contains('\n');
+        private static bool IsSafeRootedPath(string text) => ImagePathRules.IsSafeRootedPath(text);
 
         // The gateway writes one of these whenever it actually delivers a
         // message somewhere, and for a picture it is the only trace a client

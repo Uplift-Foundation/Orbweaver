@@ -1,0 +1,161 @@
+using System;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+
+namespace Orbweaver
+{
+    // CB-552: which paths in a CLI agent's reply name a picture, and the picture turns that follow the reply.
+    //
+    // Pure: text in, paths and turns out, no disk. Whether the file exists and decodes is decided later, on the
+    // machine that owns the path, by ChatPictureSource; that check is what lets this rule accept a safe path
+    // anywhere in assistant text rather than only in the positions OpenClaw restricts itself to (OpenClaw cannot
+    // see the gateway's disk, so position is all it has).
+    //
+    // A sibling of OpenClaw's predicate, never a widening of it: the rooted arm is ImagePathRules, the very rule
+    // OpenClawSessions.LooksLikeAnImagePath forwards to, and the Windows drive arm is added only here, so neither
+    // OpenClaw's media recovery nor its cron trigger changes behaviour.
+    internal static class ChatPicturePaths
+    {
+        // A reply listing more than this many paths keeps the rest as links: a picture each is a row each, and a
+        // reply that names a whole directory listing is not asking for a gallery.
+        internal const int MaxPerText = 24;
+
+        // Same ceiling OpenClawSessions.LongestPath puts on a token it tests.
+        internal const int LongestPath = 4096;
+
+        // Inline base64 (a Read result) longer than this, about 6 MB decoded, is not decoded at all.
+        internal const int MaxInlineBase64Chars = 8_000_000;
+
+        private static readonly Regex Drive = new(@"^[A-Za-z]:[\\/]", RegexOptions.Compiled);
+        private static readonly Regex BacktickSpan = new(@"`([^`\n]+)`", RegexOptions.Compiled);
+        private static readonly Regex ListMarker = new(@"^(?:[-*+]|\d+[.)])\s+", RegexOptions.Compiled);
+
+        private const string LeadingWrappers = "`\"'([<*_";
+        private const string TrailingWrappers = "`\"')]>,.;:!?*_";
+
+        // A single token: rooted (`/`, `~/`) as OpenClaw reads it, or a Windows drive path.
+        internal static bool IsImagePath(string token) => IsImagePath(token, allowSpaces: false);
+
+        // `C:\a\b.png` or `C:/a/b.png`, any drive letter. A UNC `\\host\share` never matches the drive shape, and
+        // a fetch from a network share started by transcript text is not something to begin. No traversal.
+        internal static bool IsWindowsImagePath(string token) =>
+            Drive.IsMatch(token)
+            && ImagePathRules.HasImageExtension(token)
+            && !token.Contains("..", StringComparison.Ordinal)
+            && !token.Contains(' ') && !token.Contains('\n') && !token.Contains('\r') && !token.Contains('\t');
+
+        private static bool IsImagePath(string candidate, bool allowSpaces)
+        {
+            if (candidate.Length == 0 || candidate.Length > LongestPath) return false;
+            if (candidate.IndexOfAny(['\n', '\r', '\t']) >= 0) return false;
+            // A space is allowed only where the whole candidate is known to be one path (its own line, or a
+            // backtick span). Testing the shape with the spaces stood in for keeps every other refusal of the
+            // shared rule in force rather than writing a second, space-tolerant copy of it.
+            if (allowSpaces)
+            {
+                if (candidate.Trim().Length != candidate.Length) return false;
+                candidate = candidate.Replace(' ', '_');
+            }
+            return ImagePathRules.LooksLikeAnImagePath(candidate) || IsWindowsImagePath(candidate);
+        }
+
+        // Every picture path in the text, in order of first appearance, each once, at most MaxPerText.
+        internal static IReadOnlyList<string> PathsIn(string? text)
+        {
+            var found = new List<string>();
+            if (string.IsNullOrWhiteSpace(text)) return found;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var rawLine in text.Split('\n'))
+            {
+                var line = rawLine.TrimEnd('\r');
+                var inLine = new List<(int At, string Path)>();
+
+                // Whole-line arm: a line that is nothing but a path, spaces allowed (`/Users/w/My Pictures/a.png`).
+                var whole = Unwrap(ListMarker.Replace(line.Trim(), ""));
+                if (whole.Contains(' ') && IsImagePath(whole, allowSpaces: true))
+                    inLine.Add((0, whole));
+                else
+                {
+                    // Backtick arm: a code span is one value, spaces allowed.
+                    foreach (Match m in BacktickSpan.Matches(line))
+                    {
+                        var inner = m.Groups[1].Value.Trim();
+                        if (IsImagePath(inner, allowSpaces: true)) inLine.Add((m.Index, inner));
+                    }
+
+                    // Token arm.
+                    var at = 0;
+                    foreach (var raw in line.Split(' ', '\t'))
+                    {
+                        var position = at;
+                        at += raw.Length + 1;
+                        if (raw.Length == 0 || raw.Length > LongestPath) continue;
+                        var token = raw;
+                        // A markdown link's target: `[label](/a/b.png)`.
+                        var link = token.LastIndexOf("](", StringComparison.Ordinal);
+                        if (link >= 0) token = token[(link + 2)..];
+                        token = Unwrap(token);
+                        if (IsImagePath(token)) inLine.Add((position, token));
+                    }
+                }
+
+                inLine.Sort((a, b) => a.At.CompareTo(b.At));
+                foreach (var (_, path) in inLine)
+                {
+                    if (!seen.Add(path)) continue;
+                    found.Add(path);
+                    if (found.Count == MaxPerText) return found;
+                }
+            }
+            return found;
+        }
+
+        // The picture turns that follow an assistant text turn: one per path, empty text, the file name as alt.
+        // The text turn itself is left as it was, so each path is still a clickable link in it.
+        internal static List<ChatTurn> PictureTurns(string? text, DateTimeOffset at)
+        {
+            var turns = new List<ChatTurn>();
+            foreach (var path in PathsIn(text))
+            {
+                turns.Add(new ChatTurn
+                {
+                    Role = ChatRole.Assistant,
+                    Text = "",
+                    IsComplete = true,
+                    At = at,
+                    ImageAlt = FileName(path),
+                    PicturePath = path
+                });
+            }
+            return turns;
+        }
+
+        internal static string FileName(string path)
+        {
+            var cut = path.LastIndexOfAny(['/', '\\']);
+            return cut < 0 ? path : path[(cut + 1)..];
+        }
+
+        // Inline base64 from a transcript, bounded. Null when over the cap or not base64.
+        internal static byte[]? DecodeInline(string? base64)
+        {
+            if (string.IsNullOrEmpty(base64) || base64.Length > MaxInlineBase64Chars) return null;
+            try
+            {
+                var bytes = Convert.FromBase64String(base64);
+                return bytes.Length == 0 ? null : bytes;
+            }
+            catch (FormatException) { return null; }
+        }
+
+        private static string Unwrap(string token)
+        {
+            var start = 0;
+            var end = token.Length;
+            while (start < end && LeadingWrappers.IndexOf(token[start]) >= 0) start++;
+            while (end > start && TrailingWrappers.IndexOf(token[end - 1]) >= 0) end--;
+            return token[start..end];
+        }
+    }
+}
