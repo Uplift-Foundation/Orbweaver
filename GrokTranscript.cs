@@ -129,7 +129,8 @@ namespace Orbweaver
                                     Text = "",
                                     IsComplete = true,
                                     At = at == default ? DateTimeOffset.Now : at,
-                                    ImageBytes = attached
+                                    ImageBytes = attached,
+                                    IsPicture = true
                                 }));
                                 break;
                             }
@@ -186,7 +187,8 @@ namespace Orbweaver
                                     Text = "",
                                     IsComplete = true,
                                     At = at == default ? DateTimeOffset.Now : at,
-                                    ImageBytes = picture
+                                    ImageBytes = picture,
+                                    IsPicture = true
                                 }));
                             }
                             break;

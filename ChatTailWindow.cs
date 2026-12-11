@@ -18,9 +18,8 @@ namespace Orbweaver
         internal const int EnoughTurnsToOpenOn = 40;
         internal const long MaxTailBytes = 8L * 1024 * 1024;
 
-        // A row that is only a picture: a path picture, or inline bytes with no words.
-        internal static bool IsPictureTurn(ChatTurn turn) =>
-            turn.PicturePath is not null || (turn.ImageBytes is not null && string.IsNullOrEmpty(turn.Text));
+        // A picture row, by the parsers' own marker: never inferred from the text, which carries the file name.
+        internal static bool IsPictureTurn(ChatTurn turn) => turn.IsPicture;
 
         internal static int ConversationTurns(IEnumerable<ChatTurn> turns) => turns.Count(t => !IsPictureTurn(t));
 

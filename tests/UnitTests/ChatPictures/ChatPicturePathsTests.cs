@@ -170,13 +170,14 @@ public class ChatPicturePathsTests
         var rows = new List<ChatTranscript.Row>
         {
             new("a", Text("reply")),
-            new("a", new ChatTurn { PicturePath = "/p/1.png" }),
-            new("a", new ChatTurn { PicturePath = "/p/2.png" }),
+            new("a", new ChatTurn { PicturePath = "/p/1.png", IsPicture = true }),
+            new("a", new ChatTurn { PicturePath = "/p/2.png", IsPicture = true }),
             new("a", Text("second relay line sharing the row")),   // not a picture: left alone
-            new("b", new ChatTurn { ImageBytes = [1] }),          // first use of its key: left alone
-            new("b", new ChatTurn { ImageBytes = [2] }),
-            new(null, new ChatTurn { PicturePath = "/p/3.png" }),
+            new("b", new ChatTurn { ImageBytes = [1], IsPicture = true }),   // first use of its key: left alone
+            new("b", new ChatTurn { ImageBytes = [2], IsPicture = true }),
+            new("b", new ChatTurn { ImageBytes = [3] }),          // bytes but no marker (a pasted picture): left alone
+            new(null, new ChatTurn { PicturePath = "/p/3.png", IsPicture = true }),
         };
-        Assert.Equal(["a", "a#pic1", "a#pic2", "a", "b", "b#pic1", null], ChatPicturePaths.KeyPictureRows(rows).Select(r => r.Uuid));
+        Assert.Equal(["a", "a#pic1", "a#pic2", "a", "b", "b#pic1", "b", null], ChatPicturePaths.KeyPictureRows(rows).Select(r => r.Uuid));
     }
 }

@@ -212,6 +212,12 @@ namespace Orbweaver
         // and the OpenClaw note logic read.
         public string? PicturePath { get; init; }
 
+        // CB-552: this turn is a picture row a CLI parser produced (a path named in a reply, a Read result, a viewed
+        // or attached picture). The one way to ask "is this a picture turn": since every picture turn carries its file
+        // name as text, empty text no longer says so. Set only by the parsers; every consumer (the local window, the
+        // mirror, the relay) reads this rather than inferring it.
+        public bool IsPicture { get; init; }
+
         // The file behind ImageUrl, for the OpenClaw case (CB-109).
         //
         // Null on a turn with no picture at all, and on a picture that did not

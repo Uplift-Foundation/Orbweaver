@@ -17,7 +17,7 @@ public class ChatTailWindowTests
         for (var i = 0; i < text; i++)
         {
             turns.Add(new ChatTurn { Text = "t" });
-            for (var p = 0; p < picturesPerText; p++) turns.Add(new ChatTurn { PicturePath = "/p.png" });
+            for (var p = 0; p < picturesPerText; p++) turns.Add(new ChatTurn { PicturePath = "/p.png", Text = "p.png", IsPicture = true });
         }
         return new W(span, from, turns);
     }
@@ -69,11 +69,12 @@ public class ChatTailWindowTests
     }
 
     [Fact]
-    public void A_picture_turn_is_a_path_or_wordless_bytes()
+    public void A_picture_turn_is_the_marker_never_the_text()
     {
-        Assert.True(ChatTailWindow.IsPictureTurn(new ChatTurn { PicturePath = "/a.png" }));
-        Assert.True(ChatTailWindow.IsPictureTurn(new ChatTurn { ImageBytes = [1] }));
-        Assert.False(ChatTailWindow.IsPictureTurn(new ChatTurn { ImageBytes = [1], Text = "a caption" }));
+        Assert.True(ChatTailWindow.IsPictureTurn(new ChatTurn { PicturePath = "/a.png", Text = "a.png", IsPicture = true }));
+        Assert.True(ChatTailWindow.IsPictureTurn(new ChatTurn { ImageBytes = [1], Text = "image", IsPicture = true }));
+        // Empty text and bytes without the marker (a user's pasted picture) is conversation.
+        Assert.False(ChatTailWindow.IsPictureTurn(new ChatTurn { ImageBytes = [1] }));
         Assert.False(ChatTailWindow.IsPictureTurn(new ChatTurn { Text = "words" }));
     }
 }

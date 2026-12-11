@@ -152,7 +152,8 @@ namespace Orbweaver
                     IsComplete = true,
                     At = at,
                     ImageAlt = FileName(path),
-                    PicturePath = path
+                    PicturePath = path,
+                    IsPicture = true
                 });
             }
             return turns;
@@ -172,7 +173,7 @@ namespace Orbweaver
                 used[key] = n + 1;
                 if (n == 0) continue;
                 var turn = rows[i].Turn;
-                if (turn.PicturePath is null && turn.ImageBytes is null) continue;
+                if (!turn.IsPicture) continue;
                 rows[i] = rows[i] with { Uuid = key + "#pic" + n };
             }
             return rows;

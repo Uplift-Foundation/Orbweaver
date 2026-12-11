@@ -138,7 +138,8 @@ namespace Orbweaver
                             IsComplete = true,
                             At = at,
                             ImageAlt = ChatPicturePaths.FileName(path),
-                            PicturePath = path
+                            PicturePath = path,
+                            IsPicture = true
                         }));
                     }
                     return;

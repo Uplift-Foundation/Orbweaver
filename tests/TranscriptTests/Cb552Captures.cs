@@ -21,27 +21,27 @@ namespace Orbweaver.Tests
             var cc = ChatTranscript.Map(Lines("claude-read-and-reply.jsonl")).Select(r => r.Turn).ToList();
             check("cb552 claude: Read line, one picture with bytes, reply, one path picture",
                 cc.Count == 4
-                && cc[0] is { Role: ChatRole.System } && cc[0].Text.Contains("Read", StringComparison.Ordinal)
-                && cc[1] is { Role: ChatRole.System, Text: "", ImageBytes.Length: > 0, PicturePath: null }
+                && cc[0] is { Role: ChatRole.System, IsPicture: false } && cc[0].Text.Contains("Read", StringComparison.Ordinal)
+                && cc[1] is { Role: ChatRole.System, Text: "", ImageBytes.Length: > 0, PicturePath: null, IsPicture: true }
                 && cc[2] is { Role: ChatRole.Assistant } && cc[2].Text.EndsWith(PicturePath, StringComparison.Ordinal)
-                && cc[3] is { Role: ChatRole.Assistant, Text: "", PicturePath: PicturePath, ImageAlt: "option-01.png" },
+                && cc[3] is { Role: ChatRole.Assistant, Text: "", PicturePath: PicturePath, ImageAlt: "option-01.png", IsPicture: true },
                 string.Join(" | ", cc.Select(t => $"{t.Role}:{t.Text.Length}:{t.PicturePath}:{t.ImageBytes?.Length}")));
 
             var cx = CodexTranscript.Map(Lines("codex-view-and-reply.jsonl")).Select(r => r.Turn).ToList();
             check("cb552 codex: view_image line, path picture, reply, path picture",
                 cx.Count == 4
                 && cx[0] is { Role: ChatRole.System, Text: "· view_image  option-01.png" }
-                && cx[1] is { Role: ChatRole.System, Text: "", PicturePath: PicturePath }
+                && cx[1] is { Role: ChatRole.System, Text: "", PicturePath: PicturePath, IsPicture: true }
                 && cx[2] is { Role: ChatRole.Assistant }
-                && cx[3] is { Role: ChatRole.Assistant, Text: "", PicturePath: PicturePath },
+                && cx[3] is { Role: ChatRole.Assistant, Text: "", PicturePath: PicturePath, IsPicture: true },
                 string.Join(" | ", cx.Select(t => $"{t.Role}:{t.Text}:{t.PicturePath}")));
 
             var gk = GrokTranscript.Map(Lines("grok-read-and-attach.jsonl")).Select(r => r.Turn).ToList();
             check("cb552 grok: read_file line, picture with bytes, user's attached picture",
                 gk.Count == 3
                 && gk[0] is { Role: ChatRole.System, Text: "· read_file" }
-                && gk[1] is { Role: ChatRole.System, Text: "", ImageBytes.Length: > 0 }
-                && gk[2] is { Role: ChatRole.User, Text: "", ImageBytes.Length: > 0 },
+                && gk[1] is { Role: ChatRole.System, Text: "", ImageBytes.Length: > 0, IsPicture: true }
+                && gk[2] is { Role: ChatRole.User, Text: "", ImageBytes.Length: > 0, IsPicture: true },
                 string.Join(" | ", gk.Select(t => $"{t.Role}:{t.Text}:{t.ImageBytes?.Length}")));
         }
     }

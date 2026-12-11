@@ -289,7 +289,8 @@ namespace Orbweaver
                         Text = "",
                         IsComplete = true,
                         At = at,
-                        ImageBytes = picture
+                        ImageBytes = picture,
+                        IsPicture = true
                     }));
                 }
             }
