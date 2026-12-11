@@ -476,10 +476,9 @@ namespace Orbweaver
                 {
                     using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                     var length = fs.Length;
-                    var from = Math.Max(0, length - InitialBytes);
-                    var (lines, alignedFrom) = ReadWindow(fs, from, length);
-                    return (Turns: MapLines(lines), From: alignedFrom, To: length,
-                            Mode: PeerInbound.LastPermissionMode(lines));
+                    var first = FirstWindow(fs, length, MapLines);
+                    return (Turns: first.Turns, From: first.From, To: length,
+                            Mode: PeerInbound.LastPermissionMode(first.Lines));
                 }
                 catch
                 {
@@ -690,6 +689,26 @@ namespace Orbweaver
         // internal for the same reason: the alignment rule below decides whether
         // scrolling to the top of a long transcript makes progress or re-reads
         // the same megabyte forever.
+        // CB-552: the first window, grown by ChatTailWindow's shared rule from InitialBytes until it holds enough
+        // conversation (picture rows not counted), reaches the start of the file or reaches 8 MiB. A fixed 512 KB
+        // could hold nothing but the newest picture Read row, which loses that Read and the reply after it.
+        internal readonly record struct Tail(List<string> Lines, List<Mapped> Turns, long From);
+
+        internal static Tail FirstWindow(FileStream fs, long length, Func<List<string>, List<Mapped>> map, bool grow = true)
+        {
+            Tail At(long span)
+            {
+                var (lines, from) = ReadWindow(fs, Math.Max(0, length - span), length);
+                return new Tail(lines, map(lines), from);
+            }
+
+            var first = At(InitialBytes);
+            return grow
+                ? ChatTailWindow.Grow(InitialBytes, first, At, t => t.From,
+                    t => ChatTailWindow.ConversationTurns(t.Turns.Select(m => m.Turn)))
+                : first;
+        }
+
         internal static (List<string> Lines, long From) ReadWindow(FileStream fs, long from, long to)
         {
             if (to <= from) return (new List<string>(), from);
@@ -729,10 +748,12 @@ namespace Orbweaver
         // session: which bytes to read, whose format to read them as, and what
         // to do with the turns afterwards.
 
-        private readonly record struct Mapped(string? Uuid, ChatTurn Turn);
+        internal readonly record struct Mapped(string? Uuid, ChatTurn Turn);
 
-        private List<Mapped> MapLines(List<string> lines) =>
-            ChatPicturePaths.KeyPictureRows(_format.Map(lines)).Select(r => new Mapped(r.Uuid, r.Turn)).ToList();
+        private List<Mapped> MapLines(List<string> lines) => MapWith(_format, lines);
+
+        internal static List<Mapped> MapWith(CliChatFormat format, List<string> lines) =>
+            ChatPicturePaths.KeyPictureRows(format.Map(lines)).Select(r => new Mapped(r.Uuid, r.Turn)).ToList();
 
         // --- slash commands ---
 
