@@ -76,11 +76,22 @@ namespace Orbweaver
                 return id;
             }
 
+            // Held ones first, then new ones. The store forgets the least recently offered, and a session with
+            // more pictures than it holds re-offers a whole window on every open: offered in order, each new one
+            // would evict a held one this same window is about to offer, and the window would cascade itself out.
+            // Touching every held id first makes the whole window the newest, so a new one evicts something
+            // outside it. Measured on the mini (qa-mini N-5) as a reopen missing more than the one picture that
+            // genuinely did not fit.
             internal void OfferUsed(IEnumerable<MirrorProtocol.MirrorTurn> sent)
             {
-                foreach (var turn in sent)
-                    if (turn.Picture is { } id && _found.TryGetValue(id, out var bytes))
-                        _owner._store.Offer(bytes);
+                var used = sent.Select(t => t.Picture)
+                    .Where(id => id is not null && _found.ContainsKey(id))
+                    .Select(id => id!)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+
+                foreach (var id in used.Where(id => _owner._store.ById(id) is not null)) _owner._store.Offer(_found[id]);
+                foreach (var id in used.Where(id => _owner._store.ById(id) is null)) _owner._store.Offer(_found[id]);
             }
 
             private byte[]? FromPath(string path)

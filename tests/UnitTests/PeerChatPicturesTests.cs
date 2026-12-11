@@ -292,6 +292,70 @@ public class PeerChatPicturesTests
         Assert.NotNull(store.ById(ids[1]));
     }
 
+    [Fact]
+    public void OfferingAnIdTheStoreHoldsMakesItTheNewest()
+    {
+        var store = new PeerMuseMedia(PeerMuseMedia.PictureCapacity);
+        var ids = Enumerable.Range(0, PeerMuseMedia.PictureCapacity)
+            .Select(i => store.Offer(Encoding.UTF8.GetBytes("picture " + i))).ToList();
+
+        Assert.Equal(ids[0], store.Offer(Encoding.UTF8.GetBytes("picture 0")));   // refreshed, not added twice
+        store.Offer("one more"u8.ToArray());
+
+        Assert.NotNull(store.ById(ids[0]));
+        Assert.Null(store.ById(ids[1]));
+    }
+
+    // qa-mini N-5's nit, measured: a session with 65 pictures, its newest 32 in the tail window and the other 33
+    // in the older page. Opened twice. Each send must push out only as many pictures as it adds, never one it is
+    // about to send itself: offered in order, re-adding the one missing id evicted the next held id of the same
+    // window, and so on down it, so a near side fetching during the send missed more than the one that cannot fit.
+    [Fact]
+    public void ReopeningASessionWithMorePicturesThanTheStoreHoldsLosesOnlyTheOneThatDoesNotFit()
+    {
+        var store = new PeerMuseMedia(PeerMuseMedia.PictureCapacity);
+        var pictures = new PeerChatPictures(store, null, _ => null, b => b);
+        var count = PeerMuseMedia.PictureCapacity + 1;
+
+        List<MirrorProtocol.MirrorTurn> Turns(PeerChatPictures.Batch batch, IEnumerable<int> which) =>
+            which.Select(i => new MirrorProtocol.MirrorTurn("s", "",
+                Picture: batch.IdFor(new ChatTurn { Text = "", ImageBytes = Encoding.UTF8.GetBytes("pic " + i) }))).ToList();
+
+        var tail = Enumerable.Range(count - 32, 32).ToList();
+        var page = Enumerable.Range(0, count - 32).ToList();
+
+        for (var open = 0; open < 2; open++)
+        {
+            foreach (var part in new[] { tail, page })
+            {
+                var batch = pictures.Begin(null);
+                var turns = Turns(batch, part);
+                var missing = turns.Count(t => store.ById(t.Picture) is null);
+                var free = PeerMuseMedia.PictureCapacity - Held(store, count);
+                var before = store.Evicted;
+
+                batch.OfferUsed(turns);
+
+                Assert.All(turns, t => Assert.NotNull(store.ById(t.Picture)));
+                Assert.Equal(Math.Max(0, missing - free), store.Evicted - before);
+            }
+        }
+
+        Assert.Equal(count - 1, Held(store, count));
+    }
+
+    private static int Held(PeerMuseMedia store, int count) =>
+        Enumerable.Range(0, count).Count(i => store.ById(MirrorProtocol.AvatarIdOf(Encoding.UTF8.GetBytes("pic " + i))) is not null);
+
+    [Fact]
+    public void ConversationCountsTurnsWithTextAndNotPictureTurns()
+    {
+        Assert.Equal(2, RemoteMirrorServer.ConversationIn([
+            new("a", "here they are"), new("a", "", Picture: "x:1"), new("s", "", Picture: "y:1"), new("u", "thanks"),
+        ]));
+        Assert.Equal(0, RemoteMirrorServer.ConversationIn([]));
+    }
+
     // --- the wire: `i` on picture turns, nothing else moves -----------------------------------------
 
     private const string At = "2026-12-11T10:00:00.000Z";

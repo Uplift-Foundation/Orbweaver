@@ -158,4 +158,33 @@ public partial class MirrorRoundTripTests
         Assert.DoesNotContain(window.Turns, t => t.Picture is not null);
         Assert.Null(store.ById(MirrorProtocol.AvatarIdOf(ChatPictureSource.FromBytes(File.ReadAllBytes(early))!.Bytes)));
     }
+
+    // qa-mini's finding on 07d905770: pictures counted towards the forty turns a first paint aims for, so a
+    // picture-heavy session opened remotely on about two replies. Here the newest 128 KB (MirrorProtocol.InitialBytes) holds two replies naming
+    // 24 pictures each (a reply's cap) and part of a 140 KB snapshot that pushes the conversation out of it; counted whole that is 50 turns and the
+    // window stopped there. Counting conversation, it grows until the sixty turns before the snapshot are in it too.
+    [Fact]
+    public async Task PictureTurnsDoNotCountTowardsTheConversationAFirstPaintAimsFor()
+    {
+        var (harness, tree, _) = await PictureHarnessAsync(t =>
+        {
+            var paths = Enumerable.Range(1, 48)
+                .Select(i => t.Write($"p{i:00}.png", PicturePng(8 + i, 8, SKColors.Teal))).ToList();
+            var rows = new List<string>(Conversation(60))
+            {
+                "{\"type\":\"file-history-snapshot\",\"uuid\":\"h1\",\"blob\":\"" + new string('x', 140_000) + "\"}",
+                Reply("a8", "The first lot:\n" + string.Join("\n", paths.Take(24))),
+                Reply("a9", "And the rest:\n" + string.Join("\n", paths.Skip(24))),
+            };
+            return rows.ToArray();
+        });
+        using var _ = tree;
+
+        Assert.True(await harness.Client.OpenAsync("job-hunter"));
+        var window = Assert.Single(harness.Windows);
+
+        Assert.Equal(48, window.Turns.Count(t => t.Picture is not null));
+        Assert.True(RemoteMirrorServer.ConversationIn(window.Turns.ToList()) >= RemoteMirrorServer.EnoughTurnsToOpenOn,
+            $"opened on {RemoteMirrorServer.ConversationIn(window.Turns.ToList())} turns of conversation");
+    }
 }
