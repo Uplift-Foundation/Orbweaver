@@ -68,6 +68,10 @@ namespace Orbweaver
             EndErr(phoneId, r, report.Code, report.Why);
         }
 
+        // The End core's answer in the contract's words. Its codes are the contract's already (ended,
+        // unknown_session, not_endable, hosting_daemon, end_failed); anything else is made end_failed by the handler.
+        internal static EndReport ReportOf(SessionEnder.EndOutcome outcome) => new(outcome.Code, outcome.Why);
+
         private async Task<EndReport> RunEndAsync(Func<string, Task<EndReport>> end, string sessionId)
         {
             try

@@ -57,6 +57,12 @@ using static Orbweaver.RelayCrypto;
 //                                            No account= is the phone's default (the field is absent and unsigned);
 //                                            quote a cwd with spaces. The desktop's reply prints as any action frame,
 //                                            with the milliseconds since the request.
+//   end <session_id> [--bad-sig]             CB-437: a correctly signed `end_session` (frames-v26, EndFrames,
+//                                            orbweaver-end-v1) for one session of the desk. ENDS THE SESSION, so it
+//                                            is aimed only at a scratch session. --bad-sig signs a different
+//                                            session's body, which the desk must refuse as bad_signature with
+//                                            nothing ended: the paired negative control. The reply prints as any
+//                                            action frame (ok ended, or err with the desk's sentence).
 //   launch-answer yes|no [launch=ID]         CB-516: answer a launch_question (frames-v23) the desktop sent for the
 //                                            latest launch, or for the launch id given
 //   file <session_id> <path> [out] [--from N --stamp S]
@@ -302,6 +308,16 @@ internal static class AnswerPhone
                     listDirSentAt[lId] = lAt;
                     lastLaunchId = lId;
                     Console.WriteLine($"{Now()} sent launch id={lId} {lText}");
+                    break;
+                }
+                case "end":
+                {
+                    if (words.Count < 2 || words[1].StartsWith("--", StringComparison.Ordinal)) { Console.WriteLine("end <session_id> [--bad-sig]"); break; }
+                    var eText = PhoneEndFrame.Build(phId, words[1], badSig: words.Contains("--bad-sig"));
+                    var eAt = DateTimeOffset.UtcNow;
+                    var eId = await SendSealed(eText);
+                    listDirSentAt[eId] = eAt;
+                    Console.WriteLine($"{Now()} sent end id={eId} {eText}");
                     break;
                 }
                 case "launch-answer":

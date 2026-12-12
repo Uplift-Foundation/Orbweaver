@@ -270,6 +270,40 @@ public class RelayEndHandlerTests
         Assert.DoesNotContain("secret", log);
     }
 
+    [Fact]
+    public void The_end_cores_outcome_becomes_the_contracts_report_sentence_and_all()
+    {
+        Assert.Equal(new EndReport("ended"), RelayRemote.ReportOf(new SessionEnder.EndOutcome("ended", null, 2)));
+        Assert.Equal(new EndReport("hosting_daemon", "It hosts jobs."),
+            RelayRemote.ReportOf(new SessionEnder.EndOutcome("hosting_daemon", "It hosts jobs.", 0)));
+    }
+
+    // ---- relay-probe's end verb: the bytes it sends are the desk's own gate's ----------------------
+
+    [Fact]
+    public async Task The_probes_end_frame_is_accepted_by_the_desk_and_its_bad_sig_twin_is_refused_with_nothing_ended()
+    {
+        var d = new Desk();
+        var good = RelayRequests.Parse(JsonDocument.Parse(PhoneEndFrame.Build(Key, Sid, now: Now)).RootElement, "r1")!;
+        await d.Remote.HandleAsync(Phone, Key.Public, good);
+        Assert.Equal("ended", Code(d));
+        Assert.Equal([Sid], d.Asked);
+
+        var bad = RelayRequests.Parse(JsonDocument.Parse(PhoneEndFrame.Build(Key, Sid, badSig: true, now: Now)).RootElement, "r2")!;
+        await d.Remote.HandleAsync(Phone, Key.Public, bad);
+        Assert.Equal("bad_signature", Code(d));
+        Assert.Single(d.Asked);   // the control: still only the first
+    }
+
+    [Fact]
+    public void The_probes_frame_expires_a_couple_of_minutes_out_and_names_the_session()
+    {
+        var frame = JsonDocument.Parse(PhoneEndFrame.Build(Key, Sid, now: Now)).RootElement;
+        Assert.Equal("end_session", frame.GetProperty("t").GetString());
+        Assert.Equal(Sid, frame.GetProperty("session_id").GetString());
+        Assert.Equal(Now.ToUnixTimeSeconds() + 120, frame.GetProperty("expires_at").GetInt64());
+    }
+
     // ---- the pure parts --------------------------------------------------------------------------
 
     [Theory]
