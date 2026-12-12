@@ -551,8 +551,19 @@ public class MacOSKeychainCliTests
     {
         using var release = new ManualResetEventSlim();
         var calls = 0;
+        var inFlight = 0;
+        var mostInFlight = 0;
         var probe = new BoundedLockProbe(
-            new FakeInner(_ => { Interlocked.Increment(ref calls); release.Wait(); return KeychainLockState.Unlocked; }),
+            new FakeInner(_ =>
+            {
+                Interlocked.Increment(ref calls);
+                var now = Interlocked.Increment(ref inFlight);
+                int seen;
+                while (now > (seen = Volatile.Read(ref mostInFlight))
+                       && Interlocked.CompareExchange(ref mostInFlight, now, seen) != seen) { }
+                try { release.Wait(); return KeychainLockState.Unlocked; }
+                finally { Interlocked.Decrement(ref inFlight); }
+            }),
             TimeSpan.FromMilliseconds(50));
         try
         {
@@ -561,9 +572,13 @@ public class MacOSKeychainCliTests
         }
         finally { release.Set(); }
 
-        // Once the stuck call has returned, the next check runs afresh.
+        // Once the stuck call has returned, the next check runs afresh. How many
+        // fresh calls that takes is timing: on a loaded runner one can outlast the
+        // 50 ms bound, answer Unknown and be asked again (CI saw 3 at 16fe62ba8).
+        // What must hold is that there was a fresh call and never two at once.
         Assert.Equal(KeychainLockState.Unlocked, WaitForAnswer(probe));
-        Assert.Equal(2, calls);
+        Assert.True(calls >= 2, $"expected a fresh call after the release, saw {calls}");
+        Assert.Equal(1, mostInFlight);
     }
 
     private static KeychainLockState WaitForAnswer(BoundedLockProbe probe)
