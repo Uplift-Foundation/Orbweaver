@@ -76,13 +76,13 @@ namespace Orbweaver
             }
             catch (Exception e)
             {
-                _seams.Log($"peer-end {machine} {PeerEndCodes.EndFailed} threw={e.GetType().Name}");
+                _seams.Log($"{machine} {PeerEndCodes.EndFailed} threw={e.GetType().Name}");
                 return PeerEndResult.Fail(PeerEndCodes.EndFailed, EndFailedWhy);
             }
 
             if (outcome.Ended)
             {
-                _seams.Log($"peer-end {machine} {PeerEndCodes.Ended} stopped={outcome.TeammatesStopped}");
+                _seams.Log($"{machine} {PeerEndCodes.Ended} stopped={outcome.TeammatesStopped}");
                 return new PeerEndResult(true, PeerEndCodes.Ended, null, outcome.TeammatesStopped);
             }
 
@@ -107,12 +107,20 @@ namespace Orbweaver
             catch (FormatException) { return null; }
         }
 
+        // The real sink. MirrorLog.Say writes its tag ahead of the detail, so
+        // the lines this server builds carry the machine and the code only:
+        // proof 1 on real machines read "peer-end peer-end <machine> ended"
+        // when both added the tag.
+        internal static void Log(string line) => MirrorLog.Say(Tag, line);
+
+        internal const string Tag = "peer-end";
+
         // The machine name and the code only: the mirror log is something
         // people paste into bug reports, so never a route, title or folder,
         // and never the far desk's sentence either (it can carry a job count).
         private PeerEndResult Refuse(string machine, string code, string? why = null)
         {
-            _seams.Log($"peer-end {machine} {code}");
+            _seams.Log($"{machine} {code}");
             return PeerEndResult.Fail(code, why);
         }
 
@@ -129,6 +137,6 @@ namespace Orbweaver
             PeerIdentity.OwnPin,
             () => DateTimeOffset.UtcNow,
             sessionId => SessionEnder.Shared.EndAsync(sessionId),
-            line => MirrorLog.Say("peer-end", line))));
+            Log)));
     }
 }

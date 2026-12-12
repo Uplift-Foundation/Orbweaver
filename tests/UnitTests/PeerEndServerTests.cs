@@ -80,7 +80,7 @@ public class PeerEndServerTests
 
         Assert.Equal(new PeerEndResult(true, PeerEndCodes.Ended, null, 2), r);
         Assert.Equal(["s-1"], w.Ended);
-        Assert.Equal(["peer-end mbp ended stopped=2"], w.Log);
+        Assert.Equal(["mbp ended stopped=2"], w.Log);
         Assert.Equal(1, w.Server.NoncesSeen);
     }
 
@@ -209,7 +209,7 @@ public class PeerEndServerTests
 
         Refused(r, code);
         Assert.Equal(why, r.Why);
-        Assert.Equal([$"peer-end mbp {code}"], w.Log);
+        Assert.Equal([$"mbp {code}"], w.Log);
     }
 
     [Fact]
@@ -221,7 +221,7 @@ public class PeerEndServerTests
 
         Refused(r, PeerEndCodes.EndFailed);
         Assert.Equal(PeerEndServer.EndFailedWhy, r.Why);
-        Assert.Equal(["peer-end mbp end_failed threw=InvalidOperationException"], w.Log);
+        Assert.Equal(["mbp end_failed threw=InvalidOperationException"], w.Log);
     }
 
     [Fact]
@@ -233,6 +233,34 @@ public class PeerEndServerTests
         await w.Server.HandleAsync("mbp", w.End("sid:secret-route", by: Other));
 
         Assert.All(w.Log, line => Assert.DoesNotContain("secret-route", line));
+    }
+
+    // Proof 1 on real machines read "peer-end peer-end FAMILYGAMINGPC ended
+    // stopped=0": the sink's tag and the server's own prefix both. Through
+    // the real sink and MirrorLog's own line format, the tag appears once.
+    [Fact]
+    public async Task The_real_log_sink_writes_the_tag_once()
+    {
+        var w = new World();
+        var heard = new List<(string What, string Detail)>();
+        void Listen(string what, string detail) { lock (heard) heard.Add((what, detail)); }
+        MirrorLog.Heard += Listen;
+        try
+        {
+            var r = await w.Server.HandleAsync("mbp", w.End());
+            foreach (var line in w.Log) PeerEndServer.Log(line);
+            Assert.True(r.Ok);
+        }
+        finally
+        {
+            MirrorLog.Heard -= Listen;
+        }
+
+        var (what, detail) = Assert.Single(heard, h => h.What == PeerEndServer.Tag);
+        Assert.Equal("mbp ended stopped=2", detail);
+        var written = MirrorLog.Line(DateTime.UnixEpoch, what, detail);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(written, "peer-end"));
+        Assert.EndsWith("peer-end mbp ended stopped=2", written);
     }
 
     [Fact]
