@@ -701,7 +701,9 @@ namespace Orbweaver
             // and is never sent a request it would ignore. Trailing and
             // optional like every member since Status. It does change the bytes,
             // and so the CB-216 hash, of an entry for an endable session: once,
-            // when a desk first runs this build.
+            // when a desk first runs this build. A version the near desk does
+            // not know (anything but 1 today) hides the item rather than sending
+            // a body that desk may refuse.
             [property: JsonPropertyName("end")] int? End = null);
 
         // CB-521: what a near Buddy needs to draw another desktop's Muse orb: whether it is a

@@ -65,11 +65,25 @@ public class PeerEndWireTests
         """{"v":1,"route":"s:a","nonce":"n","expires_at":5,"sig":"","cert":"c"}""",
         """{"v":1,"route":"s:a","nonce":"n","expires_at":5,"sig":"s","cert":""}""",
         """{"v":1,"route":7,"nonce":"n","expires_at":5,"sig":"s","cert":"c"}""",
+        """{"v":1,"route":"s:a","nonce":"n","expires_at":-5,"sig":"s","cert":"c"}""",
+        """{"v":1,"route":"s:a","nonce":"n","expires_at":1.5,"sig":"s","cert":"c"}""",
+        "null",
+        // a version too large for an int: a bad frame, deliberately not `unsupported`
+        """{"v":99999999999,"route":"s:a","nonce":"n","expires_at":5,"sig":"s","cert":"c"}""",
     };
 
     [Theory]
     [MemberData(nameof(BadRequests))]
     public void AMalformedRequestIsNull(string json) => Assert.Null(PeerEndWire.ParseRequest(J(json)));
+
+    [Fact]
+    public void AnExtraFieldIsIgnored()
+    {
+        var back = PeerEndWire.ParseRequest(J(
+            """{"v":1,"route":"s:abc-123","nonce":"bm9uY2U","expires_at":1900000000,"sig":"c2ln","cert":"Y2VydA==","later":true}"""));
+
+        Assert.Equal(Good, back);
+    }
 
     [Fact]
     public void EachStringIsBounded()
@@ -149,6 +163,9 @@ public class PeerEndWireTests
         """{"ok":true,"code":"ended","stopped":"2"}""",
         // a sentence with a control character in it
         """{"ok":false,"code":"end_failed","why":"a\u0007b"}""",
+        """{"ok":false,"code":"end_failed","why":"a\nb"}""",
+        """{"ok":"true","code":"ended"}""",
+        "null",
     };
 
     [Theory]
@@ -156,11 +173,23 @@ public class PeerEndWireTests
     public void AnUnbelievableResultIsNull(string json) => Assert.Null(PeerEndWire.ParseResult(J(json)));
 
     [Fact]
-    public void AnOverlongSentenceIsNotBelieved()
+    public void AnOverlongSentenceArrivingIsNotBelieved()
     {
-        var sent = PeerEndResult.Fail(PeerEndCodes.EndFailed, new string('w', PeerEndWire.MaxWhy + 1));
+        var body = J("{\"ok\":false,\"code\":\"end_failed\",\"why\":\"" + new string('w', PeerEndWire.MaxWhy + 1) + "\"}");
 
-        Assert.Null(PeerEndWire.ParseResult(PeerEndWire.EncodeResult(sent)));
+        Assert.Null(PeerEndWire.ParseResult(body));
+    }
+
+    [Fact]
+    public void TheEncoderMakesTheFarSentenceSafeSoTheRefusalStillArrives()
+    {
+        var multiline = PeerEndResult.Fail(PeerEndCodes.EndFailed, "line one\nline\ttwo\u0007");
+        var overlong = PeerEndResult.Fail(PeerEndCodes.EndFailed, new string('w', PeerEndWire.MaxWhy + 50));
+
+        Assert.Equal(PeerEndResult.Fail(PeerEndCodes.EndFailed, "line one line two "),
+            PeerEndWire.ParseResult(PeerEndWire.EncodeResult(multiline)));
+        Assert.Equal(PeerEndWire.MaxWhy, PeerEndWire.ParseResult(PeerEndWire.EncodeResult(overlong))!.Why!.Length);
+        Assert.Null(PeerEndWire.SafeWhy(null));
     }
 
     [Fact]
@@ -190,7 +219,19 @@ public class PeerEndWireTests
         var message = Encoding.UTF8.GetString(PeerEndContract.Message("PIN", f));
 
         Assert.Equal("orbweaver-peer-end-v1PIN" + PeerEndContract.Body(f), message);
-        Assert.NotEqual(PeerTrustAnswer.Domain, PeerEndContract.Domain);
+    }
+
+    [Fact]
+    public void NoSigningDomainEqualsOrIsAPrefixOfAnother()
+    {
+        // The message is a bare concatenation (domain, pin, body), so a domain
+        // that prefixed another could make one signature read as the other.
+        string[] domains = [PeerEndContract.Domain, PeerTrustAnswer.Domain, LaunchGate.Domain, LaunchGate.PeerDomain];
+
+        foreach (var a in domains)
+            foreach (var b in domains)
+                if (!ReferenceEquals(a, b))
+                    Assert.False(b.StartsWith(a, StringComparison.Ordinal), $"{a} prefixes {b}");
     }
 
     // --- the roster capability -----------------------------------------------
@@ -223,6 +264,16 @@ public class PeerEndWireTests
         var back = MirrorProtocol.DecodeRoster(Gzip(older))!;
 
         Assert.Null(back.Single().End);
+    }
+
+    [Fact]
+    public void AWrongTypedEndBlanksTheWholeRosterAsEveryFieldDoes()
+    {
+        // Existing behaviour for every member, pinned for `end` so nobody
+        // assumes it is lenient: one bad entry and DecodeRoster answers null.
+        var bad = Encoding.UTF8.GetBytes("""[{"name":"x","cli":"claude","transcript":true,"pane":true,"route":"s:a","end":"x"}]""");
+
+        Assert.Null(MirrorProtocol.DecodeRoster(Gzip(bad)));
     }
 
     [Fact]

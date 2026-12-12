@@ -7,9 +7,12 @@ namespace Orbweaver
     // settings behind it, so every malformed shape can be fed to it directly.
     //
     // An `end` asks this desk to stop a process, so the parser answers null
-    // for anything that is not exactly the documented shape and bounds every
-    // string it accepts. A null is the server's bad_frame, never a half-read
-    // request.
+    // unless every documented field is present and sane, and bounds every
+    // string it accepts. Unknown extra fields are ignored, for forward
+    // compatibility, as every peer message here does. A null is the server's
+    // bad_frame, never a half-read request. A `v` too large for an int is not
+    // a number this desk can compare, so it is a bad frame too, not
+    // `unsupported`.
     internal static class PeerEndWire
     {
         internal const int MaxRoute = 512;
@@ -62,9 +65,21 @@ namespace Orbweaver
             return whole ? request : null;
         }
 
+        // The far desk's sentence is made safe here, in the one place every
+        // reply passes through: control characters (a newline included) become
+        // spaces and it is cut to MaxWhy. Otherwise the asker's ParseResult
+        // would refuse the whole reply and show no_answer in place of the far
+        // desk's actual refusal.
         internal static JsonElement EncodeResult(PeerEndResult result) =>
-            PeerProtocol.BodyOf(new ResultBody(result.Ok, result.Code, result.Why,
+            PeerProtocol.BodyOf(new ResultBody(result.Ok, result.Code, SafeWhy(result.Why),
                 result.Ok ? result.Stopped : null));
+
+        internal static string? SafeWhy(string? why)
+        {
+            if (why is null) return null;
+            var clean = new string(why.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+            return clean.Length <= MaxWhy ? clean : clean[..MaxWhy];
+        }
 
         // Null for anything a far desk could not honestly have sent: a code
         // outside PeerEndCodes.FarCodes, `ok` disagreeing with the code, a
