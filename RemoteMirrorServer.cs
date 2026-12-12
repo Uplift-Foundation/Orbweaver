@@ -206,7 +206,13 @@ namespace Orbweaver
             // CB-552: the pictures a Claude Code, Codex or Grok turn carries, offered under the MEDIA id a Muse
             // turn already uses. Null offers none, so every frame is byte for byte what it was; LiveSeams wires
             // the store, the FILE request's own scope rule and the display rendition.
-            PeerChatPictures? ChatPictures = null);
+            PeerChatPictures? ChatPictures = null,
+
+            // CB-437: whether this desk answers a peer's `end`. Null or false
+            // writes no `end` on any entry, which is every server built
+            // before this and any host with no end handler wired: the roster
+            // then never advertises a capability nobody would answer.
+            Func<bool>? EndOffered = null);
 
         // What running a slash line on the far machine came to: one of
         // MirrorProtocol.ViaTyped/ViaControl/ViaRefused, and for a refusal the
@@ -918,6 +924,9 @@ namespace Orbweaver
             // cluster settings to judge.
             entries = WithOpenClawFields(entries, sessions,
                 OpenClawSessions.OwnerIndexSnapshot().AgentWorkspaces.Values.ToList());
+
+            // CB-437: and whether a peer may end it.
+            if (_seams.EndOffered?.Invoke() == true) entries = WithEndField(entries, sessions);
 
             // CB-521: this desktop's Muse orbs, on the complete roster only (as Codex and Grok
             // are). They come from the Muse scan, not HeadlessSnapshot. Added after the passes
@@ -1787,6 +1796,24 @@ namespace Orbweaver
                     OpenClawWorkspace = status.Cwd.TrimEnd('/', '\\')
                 };
             }).ToList();
+        }
+
+        // CB-437: stamps End on every entry whose session this desk could end
+        // itself (SessionPresence.CanEndSession, the local menu's own rule), by
+        // route. Everything else is returned unchanged, so a roster with
+        // nothing endable in it keeps its bytes and its CB-216 hash.
+        internal static List<MirrorProtocol.MirrorRosterEntry> WithEndField(
+            List<MirrorProtocol.MirrorRosterEntry> entries,
+            IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
+        {
+            var byRoute = new Dictionary<string, SessionStatus>(StringComparer.Ordinal);
+            foreach (var (sessionId, status) in sessions) byRoute[RouteFor(sessionId)] = status;
+
+            return entries.Select(entry =>
+                entry.Route is not null && byRoute.TryGetValue(entry.Route, out var status)
+                && SessionPresence.CanEndSession(status)
+                    ? entry with { End = PeerEndContract.RosterCapability }
+                    : entry).ToList();
         }
 
         internal static List<MirrorProtocol.MirrorRosterEntry> WithTeamFields(

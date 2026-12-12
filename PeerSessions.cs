@@ -61,7 +61,10 @@ namespace Orbweaver
                 PeerBrowseServer.ForThisDesk(() => OrbweaverSettings.PeerLaunchInboundEnabled),
                 PeerLaunchServer.Shared.HandleTrustAsync,
                 machine => _ = PeerLaunchServer.Shared.OnDisconnectedAsync(machine),
-                PeerPastSessionsServer.ForThisDesk(() => OrbweaverSettings.PeerLaunchInboundEnabled));
+                PeerPastSessionsServer.ForThisDesk(() => OrbweaverSettings.PeerLaunchInboundEnabled),
+                // CB-437: no switch, by decision; PeerEndServer authenticates
+                // the paired peer and SessionEnder does the rest.
+                PeerEndServer.Shared.HandleAsync);
 
         // What New Chat asks to start a session on another desktop: null until
         // the link is running.
@@ -94,7 +97,14 @@ namespace Orbweaver
             TrustSign = PeerLaunchClient.TrustSignerFor(
                 machine => PeerIdentity.PeerFor(machine)?.Pin,
                 message => PeerIdentity.SignAsync(message)),
+            EndSign = PeerLaunchClient.EndSignerFor(
+                machine => PeerIdentity.PeerFor(machine)?.Pin,
+                message => PeerIdentity.SignAsync(message)),
         });
+
+        // CB-437: what an orb's End asks to end a session on another desktop:
+        // null until the link is running.
+        internal static IPeerEnder? Ender => Host?.LaunchClient;
 
         // The running link's host, or — only in a test, only when no real one
         // is running — the stand-in UseClientForTests installed. The real host

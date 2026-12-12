@@ -5677,48 +5677,35 @@ namespace Orbweaver
         // same re-check as the kill: the stop runs on a pool thread, and when
         // the daemon could not be asked, the session is checked again before
         // falling back to the signal it always got.
+        //
+        // CB-437: the rule itself now lives in SessionEnder, which the peer
+        // link and the relay call too, so the three cannot disagree. This
+        // hands it the manager's own statuses and seams; SessionEnder keeps
+        // every step described above (the off-thread read, the re-check after
+        // each hop, daemon first, one end per session at a time) and adds one:
+        // the session's agent-team members are stopped with it, as "Exit and
+        // stop tasks" would. A read that throws still escapes to the caller.
         public async Task EndSession(string sessionId)
         {
             if (!_statuses.TryGetValue(sessionId, out var status)) return;
             if (!SessionPresence.CanEndSession(status)) return;
-            if (!_ending.Add(sessionId)) return;
 
-            try
-            {
-                var pid = status.SessionPid;
-                var read = _dependents;
-
-                var dependents = await Task.Run(() => read(pid));
-                if (SessionDependents.BlocksTermination(dependents)) return;
-                if (!StillEndable(sessionId, pid)) return;
-
-                var source = status.Source;
-                var transcript = status.TranscriptPath;
-                var listing = _jobListing;
-                var stop = _stopJob;
-                var stopped = await Task.Run(() =>
-                    BackgroundJobs.WorthAskingTheDaemon(source, listing(), sessionId)
-                    && stop(sessionId, transcript));
-                if (stopped) return;
-                if (!StillEndable(sessionId, pid)) return;
-
-                var terminate = _terminate;
-                await Task.Run(() => terminate(pid, dependents));
-            }
-            finally
-            {
-                _ending.Remove(sessionId);
-            }
+            await (_ender ??= new SessionEnder(EnderSeams())).EndAsync(sessionId);
         }
 
-        private readonly HashSet<string> _ending = new(StringComparer.Ordinal);
+        private SessionEnder? _ender;
 
-        // Whether the session a click named is still there, still on the pid
-        // the read was about, and still endable.
-        private bool StillEndable(string sessionId, int pid) =>
-            _statuses.TryGetValue(sessionId, out var now)
-            && now.SessionPid == pid
-            && SessionPresence.CanEndSession(now);
+        // Read on the UI thread only: SessionEnder resumes on the caller's
+        // context between its pool-thread reads, and this is always called
+        // from the UI thread, so the snapshot never races a scan.
+        private SessionEnder.Seams EnderSeams() => new(
+            () => _statuses.Select(kv => (kv.Key, kv.Value)).ToList(),
+            _dependents,
+            _jobListing,
+            _stopJob,
+            _terminate,
+            ProcessLiveness.IsRunning,
+            Task.Delay);
 
         // What the orb's menu asks before it draws "End this session", so the
         // row and EndSession's refusal apply one rule to the same machine. See
