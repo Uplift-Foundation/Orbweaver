@@ -188,7 +188,8 @@ internal static class Program
                         : $"roster: {hit.Name}  cli={hit.Cli}  transcript={hit.HasTranscript}  pane={hit.HasPane}  status={hit.Status ?? "(none)"}";
                 },
                 Fetch: () => client.FetchPromptAsync(prompt.Session),
-                Pause: delay => Task.Delay(delay)), prompt, Console.WriteLine);
+                Pause: delay => Task.Delay(delay),
+                Offered: () => client.Known().Select(k => k.Entry.Name).ToList()), prompt, Console.WriteLine);
         }
 
         if (launchRequest is { } launch)

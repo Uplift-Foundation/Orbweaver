@@ -69,7 +69,7 @@ public class PeerProbePromptTests
     {
         var said = new List<string>();
         var code = await PeerProbePrompt.RunAsync(
-            new(() => Task.FromResult("roster: s1 status=waiting"), () => Task.FromResult(Ok(Dialog)), _ => Task.CompletedTask),
+            new(() => Task.FromResult("roster: s1 status=waiting"), () => Task.FromResult(Ok(Dialog)), _ => Task.CompletedTask, () => []),
             new("s1", 0), said.Add);
 
         Assert.Equal(0, code);
@@ -81,7 +81,7 @@ public class PeerProbePromptTests
     public async Task OnePollThatErrorsExitsOne()
     {
         var code = await PeerProbePrompt.RunAsync(
-            new(() => Task.FromResult("r"), () => Task.FromResult(Err("no-prompt")), _ => Task.CompletedTask),
+            new(() => Task.FromResult("r"), () => Task.FromResult(Err("no-prompt")), _ => Task.CompletedTask, () => []),
             new("s1", 0), _ => { });
 
         Assert.Equal(1, code);
@@ -94,11 +94,28 @@ public class PeerProbePromptTests
         var replies = new Queue<RemoteMirrorClient.PromptOutcome>([Err("no-prompt"), Ok(Dialog), Err("no-prompt")]);
 
         var code = await PeerProbePrompt.RunAsync(
-            new(() => Task.FromResult("r"), () => Task.FromResult(replies.Dequeue()), d => { pauses.Add(d); return Task.CompletedTask; }),
+            new(() => Task.FromResult("r"), () => Task.FromResult(replies.Dequeue()), d => { pauses.Add(d); return Task.CompletedTask; }, () => []),
             new("s1", 4), _ => { });
 
         Assert.Equal(0, code);
         Assert.Equal([TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2)], pauses);
         Assert.Empty(replies);
     }
+
+    [Fact]
+    public async Task NoSessionPrintsTheOfferedRosterTitles()
+    {
+        var said = new List<string>();
+        var code = await PeerProbePrompt.RunAsync(
+            new(() => Task.FromResult("r"), () => Task.FromResult(Err(MirrorProtocol.ErrNoSession)), _ => Task.CompletedTask,
+                () => ["alpha", "beta"]),
+            new("typo", 0), said.Add);
+
+        Assert.Equal(1, code);
+        Assert.Contains("the argument is the roster title; offered: alpha, beta", said);
+    }
+
+    [Fact]
+    public void AnEmptyRosterIsSaidSo() =>
+        Assert.Equal("the far roster offers no sessions", PeerProbePrompt.NoSessionHint([]));
 }

@@ -55,6 +55,8 @@ namespace Orbweaver
         {
             if (outcome.Prompt is not { } prompt) return [$"error={outcome.Error ?? MirrorProtocol.ErrNoReply}"];
 
+            // WireOption carries a key and a label only: option descriptions do not cross the link, so
+            // none can be printed here (the far parser folds what it keeps into the label).
             var lines = new List<string> { $"question={prompt.Title}" };
             lines.AddRange(prompt.Options.Select(o => $"  option {o.Key}: {o.Label}"));
             if (prompt.Tabs is { Count: > 0 } tabs)
@@ -66,7 +68,14 @@ namespace Orbweaver
         internal readonly record struct Seams(
             Func<Task<string>> Roster,
             Func<Task<RemoteMirrorClient.PromptOutcome>> Fetch,
-            Func<TimeSpan, Task> Pause);
+            Func<TimeSpan, Task> Pause,
+            Func<IReadOnlyList<string>> Offered);
+
+        // When the far side says it has no such session, the argument was probably not a roster title.
+        internal static string NoSessionHint(IReadOnlyList<string> offered) =>
+            offered.Count == 0
+                ? "the far roster offers no sessions"
+                : "the argument is the roster title; offered: " + string.Join(", ", offered);
 
         // Roster line then PROMPT, once or on a 2 s cadence for the watch window.
         internal static async Task<int> RunAsync(Seams seams, Request request, Action<string> say)
@@ -81,6 +90,7 @@ namespace Orbweaver
                 say($"[{i + 1}/{polls}] {await seams.Roster()}");
                 var outcome = await seams.Fetch();
                 foreach (var line in Describe(outcome)) say(line);
+                if (outcome.Error == MirrorProtocol.ErrNoSession) say(NoSessionHint(seams.Offered()));
                 got |= outcome.Prompt is not null;
             }
 
