@@ -999,7 +999,7 @@ public class SessionPresenceTests
     [InlineData("claude", 1, true, true)]
     [InlineData("codex", 1, true, true)]
     [InlineData("GROK", 1, true, true)]
-    [InlineData("claude", 2, true, true)]
+    [InlineData("claude", 2, true, false)]
     [InlineData("claude", 0, true, false)]
     [InlineData("claude", -1, true, false)]
     [InlineData("claude", 1, false, false)]

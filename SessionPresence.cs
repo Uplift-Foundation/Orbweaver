@@ -752,7 +752,7 @@ namespace Orbweaver
         internal static bool CanEndRemote(SessionStatus status, int farEnd, bool peerOnline) =>
             status.Source == SessionSource.RemoteControl
             && IsEndableRemoteCli(status.RemoteCli)
-            && farEnd >= PeerEndContract.RosterCapability
+            && farEnd == PeerEndContract.RosterCapability
             && peerOnline;
 
         private static bool IsEndableRemoteCli(string? cli) =>
