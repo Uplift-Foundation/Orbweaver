@@ -64,4 +64,34 @@ public class GroupColourMenuTests
         Assert.False(GroupColourMenu.IsCurrent(null, red));
         Assert.False(GroupColourMenu.IsCurrent("not a colour", red));
     }
+
+    [Fact]
+    public void AnOpacityOnlyStyleKeepsBothOpacitiesWhenAColourIsPicked()
+    {
+        var opacityOnly = new GroupStyle(null, 0.4, null, 0.2);
+
+        Assert.Equal(new GroupStyle("#E5484D", 0.4, null, 0.2), GroupColourMenu.WithOutline(opacityOnly, "#E5484D"));
+        Assert.Equal(new GroupStyle(null, 0.4, "#E5484D", 0.2), GroupColourMenu.WithFill(opacityOnly, "#E5484D"));
+    }
+
+    [Fact]
+    public void PickingAFillLeavesANullFillOpacityNullSoTheDefaultApplies()
+    {
+        var picked = GroupColourMenu.WithFill(new GroupStyle("#000000", 0.4, null, null), "#E5484D")!;
+
+        Assert.Null(picked.FillOpacity);
+        Assert.Equal(0.4, picked.StrokeOpacity);
+    }
+
+    // NormalizeColor drops the alpha byte of an #AARRGGBB value, so a stored
+    // 8-digit colour whose RGB part is a swatch still ticks that swatch.
+    [Fact]
+    public void IsCurrentMatchesAnEightDigitValueOnItsRgbPart()
+    {
+        var red = GroupColourMenu.Swatches[0];
+        Assert.True(GroupColourMenu.IsCurrent("#80" + red.Hex[1..].ToLowerInvariant(), red));
+        Assert.True(GroupColourMenu.IsCurrent("#80e5484d", red));
+        Assert.False(GroupColourMenu.IsCurrent("#80" + GroupColourMenu.Swatches[1].Hex[1..], red));
+        Assert.False(GroupColourMenu.IsCurrent("#zzzzzz", red));   // invalid normalises to null
+    }
 }
