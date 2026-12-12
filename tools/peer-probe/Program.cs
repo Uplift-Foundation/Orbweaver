@@ -47,6 +47,7 @@ internal static class Program
                 "usage: peer-probe [--evict] <host[:port]> <machine-name> [session-name]\n" +
                 "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeFile.Usage.Replace("\n", "\n       ") + "\n" +
                 "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeLaunch.Usage.Replace("\n", "\n       ") + "\n" +
+                "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbePrompt.Usage.Replace("\n", "\n       ") + "\n" +
                 "\n" +
                 "  host          where to dial, e.g. 198.51.100.10 or mini:7677\n" +
                 "  machine-name  what that machine calls itself, as paired\n" +
@@ -116,7 +117,21 @@ internal static class Program
             launchRequest = parsed.Request;
         }
 
-        var session = fileRequest is null && museRequest is null && launchRequest is null && args.Length > 2 ? args[2] : null;
+        // `prompt` likewise (CB-373): what PROMPT answers for one session.
+        PeerProbePrompt.Request? promptRequest = null;
+        if (args.Length > 2 && args[2] == "prompt")
+        {
+            var parsed = PeerProbePrompt.Parse(args[3..]);
+            if (parsed.Request is null)
+            {
+                Console.Error.WriteLine($"{parsed.Error}\n\n{PeerProbePrompt.Usage}");
+                return 2;
+            }
+
+            promptRequest = parsed.Request;
+        }
+
+        var session = fileRequest is null && museRequest is null && launchRequest is null && promptRequest is null && args.Length > 2 ? args[2] : null;
 
         if (PeerIdentity.PeerFor(machine) is null)
         {
@@ -159,6 +174,23 @@ internal static class Program
 
         if (fileRequest is { } file) return await ReadFileAsync(client, machine, file);
         if (museRequest is { } muse) return await PeerProbeMuse.RunAsync(client, muse, Console.WriteLine, Console.Error.WriteLine);
+
+        if (promptRequest is { } prompt)
+        {
+            // Re-asked on every poll, so status= is what the far roster says now.
+            return await PeerProbePrompt.RunAsync(new PeerProbePrompt.Seams(
+                Roster: async () =>
+                {
+                    await client.AskWhatTheyHaveAsync(new[] { machine });
+                    var hit = client.Known().Where(k => k.Entry.Name == prompt.Session).Select(k => k.Entry).FirstOrDefault();
+                    return hit is null
+                        ? $"roster: {prompt.Session} not offered"
+                        : $"roster: {hit.Name}  cli={hit.Cli}  transcript={hit.HasTranscript}  pane={hit.HasPane}  status={hit.Status ?? "(none)"}";
+                },
+                Fetch: () => client.FetchPromptAsync(prompt.Session),
+                Pause: delay => Task.Delay(delay),
+                Offered: () => client.Known().Select(k => k.Entry.Name).ToList()), prompt, Console.WriteLine);
+        }
 
         if (launchRequest is { } launch)
         {
