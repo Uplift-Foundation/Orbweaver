@@ -123,6 +123,80 @@ public class PeerEndLoopbackTests : IDisposable
         }
     }
 
+    // QA batch 2 B, through the real headless snapshot rather than a fake
+    // list: a Codex and a Grok status file (the scan reads which CLI from the
+    // file's own "cli") are in RemoteControlSessions.LocalSessions as Codex
+    // and Grok, WithEndField stamps both `end`, and a signed end over the link
+    // ends each by id, terminated and with Claude Code's daemon never asked.
+    [Theory]
+    [InlineData("codex", SessionSource.Codex)]
+    [InlineData("grok", SessionSource.Grok)]
+    public async Task A_far_codex_or_grok_session_is_stamped_and_ended_from_the_real_snapshot(string cli, SessionSource source)
+    {
+        var (codexWas, grokWas) = (OrbweaverSettings.CodexEnabled, OrbweaverSettings.GrokEnabled);
+        OrbweaverSettings.CodexEnabled = true;
+        OrbweaverSettings.GrokEnabled = true;
+        RemoteControlSessions.ForgetLocalSessionsForTests();
+
+        var sessionId = $"cb437-{cli}-" + Guid.NewGuid().ToString("N");
+        using var alive = Process.Start(OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("ping", "-n 120 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false }
+            : new ProcessStartInfo("sleep", "120") { UseShellExecute = false })!;
+        var statusFile = Path.Combine(StatusDirectory.Path(), sessionId + ".txt");
+        Directory.CreateDirectory(StatusDirectory.Path());
+        File.WriteAllText(statusFile, JsonSerializer.Serialize(new SessionStatus
+        {
+            State = "idle",
+            Cwd = Path.GetTempPath(),
+            SessionPid = alive.Id,
+            Cli = cli,
+        }));
+
+        var killed = new List<int>();
+        var stops = 0;
+        var ender = new SessionEnder(new SessionEnder.Seams(
+            RemoteControlSessions.LocalSessions,
+            SessionDependents.Of,
+            () => null,
+            (_, _) => { Interlocked.Increment(ref stops); return true; },
+            (pid, _) =>
+            {
+                lock (killed) killed.Add(pid);
+                if (pid == alive.Id) alive.Kill();
+            },
+            ProcessLiveness.IsRunning,
+            Task.Delay));
+        var server = new PeerEndServer(new PeerEndServer.Seams(
+            PeerIdentity.PeerFor, PeerIdentity.OwnPin, () => DateTimeOffset.UtcNow,
+            id => ender.EndAsync(id), _ => { }));
+
+        try
+        {
+            var snapshot = RemoteControlSessions.LocalSessions();
+            var (_, status) = Assert.Single(snapshot, s => s.SessionId == sessionId);
+            Assert.Equal(source, status.Source);
+
+            var route = RemoteMirrorServer.RouteFor(sessionId);
+            var stamped = RemoteMirrorServer.WithEndField(
+                [new MirrorProtocol.MirrorRosterEntry("x", cli, false, false, Route: route)], snapshot);
+            Assert.Equal(PeerEndContract.RosterCapability, Assert.Single(stamped).End);
+
+            var (client, _) = await Pair(server.HandleAsync);
+            var r = await client.EndAsync("receiver", route, CancellationToken.None);
+
+            Assert.Equal(new PeerEndResult(true, PeerEndCodes.Ended, null, 0), r);
+            Assert.Equal([alive.Id], killed);
+            Assert.Equal(0, stops);
+        }
+        finally
+        {
+            if (!alive.HasExited) alive.Kill();
+            File.Delete(statusFile);
+            (OrbweaverSettings.CodexEnabled, OrbweaverSettings.GrokEnabled) = (codexWas, grokWas);
+            RemoteControlSessions.ForgetLocalSessionsForTests();
+        }
+    }
+
     // The shipped wiring: PeerSessions.ServeLaunchOn hands `end` to
     // PeerEndServer.Shared and SessionEnder.Shared. Asked for a route no
     // session has, it answers unknown_session over the link and signals
