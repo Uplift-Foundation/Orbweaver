@@ -11,7 +11,7 @@ namespace Orbweaver
         internal const string AnswerFile = "orb-menu-events.txt";
 
         internal static string SettingsDir(Func<string, string?> env) =>
-            env("ORBWEAVER_SETTINGS_DIR") ?? env("CLAUDE_BUDDY_SETTINGS_DIR")
+            env("ORBWEAVER_SETTINGS_DIR")
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Orbweaver");
 
         internal static string Command(string id, string op, string key, string header) =>

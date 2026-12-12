@@ -14,10 +14,9 @@ public class OrbProbeClientTests
     }
 
     [Fact]
-    public void TheSettingsDirectoryIsTheOverrideThenTheLegacyOverrideThenAppData()
+    public void TheSettingsDirectoryIsTheOverrideThenAppData()
     {
         Assert.Equal("/a", OrbProbeClient.SettingsDir(n => n == "ORBWEAVER_SETTINGS_DIR" ? "/a" : "/b"));
-        Assert.Equal("/b", OrbProbeClient.SettingsDir(n => n == "CLAUDE_BUDDY_SETTINGS_DIR" ? "/b" : null));
         Assert.EndsWith("Orbweaver", OrbProbeClient.SettingsDir(_ => null));
     }
 
