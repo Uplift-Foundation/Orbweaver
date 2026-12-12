@@ -67,7 +67,7 @@ public class RelayRemotePaperclipTests : IDisposable
         public World(bool withHost = true)
         {
             ActionsSeam = Actions;
-            Host = new PaperclipPhoneThreads(() => Available, target => { var f = new Feed { Target = target }; Feeds.Add(f); return f; },
+            Host = new PaperclipPhoneThreads(() => Available, (_, target) => { var f = new Feed { Target = target }; Feeds.Add(f); return f; },
                 () => ActionsSeam, () => [], () => View, () => PaperclipLink.Connected, (_, _) => Task.FromResult<IReadOnlyList<PaperclipChat.AssignedIssue>?>(Array.Empty<PaperclipChat.AssignedIssue>()),
                 () => T0);
             Remote = new RelayRemote(new RelayRemote.Seams(

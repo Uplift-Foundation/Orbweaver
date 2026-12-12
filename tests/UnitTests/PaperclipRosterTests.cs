@@ -40,11 +40,15 @@ public class PaperclipRosterTests : IDisposable
             [], task, "Bash", Now, "failed", budget, Now, Url + "/EX/agents/" + id, state == "idle" && mark == PaperclipMark.None,
             null, null, 5000, 4200);
 
-    private static PollState LiveState(params PaperclipAgent[] agents) =>
-        PollState.Initial with { Published = agents, IssuePrefix = "EX", Link = PaperclipLink.Connected, Status = "Connected" };
+    private static readonly PaperclipApi.Company Company = new(Co, "One", "EX");
 
-    private static PollState NoReadState(PaperclipLink link, string status) =>
-        PollState.Initial with { Published = null, Link = link, Status = status };
+    // CB-459: a live step over one company, its agents stamped with it, as StepAllAsync publishes them.
+    private static MultiState LiveState(params PaperclipAgent[] agents) =>
+        MultiState.Initial with
+        {
+            Companies = [Company], Published = agents.Select(a => Stamp(a, Company)).ToList(),
+            Link = PaperclipLink.Connected, Status = "Connected",
+        };
 
     private IReadOnlyList<PaperclipAgent> Remember(params PaperclipAgent[] agents)
     {
@@ -70,7 +74,7 @@ public class PaperclipRosterTests : IDisposable
         f.Gets["/api/companies"] = FakePaperclip.Status(PaperclipHttpKind.Unauthorized, 401);
         f.Gets[$"/api/companies/{Co}/agents"] = FakePaperclip.Status(PaperclipHttpKind.Unauthorized, 401);
         f.Gets[$"/api/companies/{Co}/live-runs"] = FakePaperclip.Status(PaperclipHttpKind.Unauthorized, 401);
-        var step = await StepAsync(f, Cfg(), PollState.Initial, Now, default);
+        var step = await StepAllAsync(f, Cfg(), MultiState.Initial, Now, default);
         Assert.Equal(PaperclipLink.NeedsReconnect, step.Next.Link);
         Assert.Null(step.Next.Published);
 
@@ -98,7 +102,7 @@ public class PaperclipRosterTests : IDisposable
         var f = new FakePaperclip();
         f.Gets["/api/companies"] = FakePaperclip.Status(PaperclipHttpKind.Unreachable, 0, "refused");
         f.Gets[$"/api/companies/{Co}/agents"] = FakePaperclip.Status(PaperclipHttpKind.Unreachable, 0, "refused");
-        var step = await StepAsync(f, Cfg(), PollState.Initial, Now, default);
+        var step = await StepAllAsync(f, Cfg(), MultiState.Initial, Now, default);
         Assert.Equal(3, remembered.Count);   // the file the test wrote was read back; the next assert is about the publish
 
         PublishStep(step.Next, Cfg(), remembered, _store, Now);
@@ -136,7 +140,7 @@ public class PaperclipRosterTests : IDisposable
 
         var f = new FakePaperclip();
         f.Gets["/api/companies"] = FakePaperclip.Status(PaperclipHttpKind.Unauthorized, 401);
-        var step = await StepAsync(f, Cfg(), PollState.Initial, Now, default);
+        var step = await StepAllAsync(f, Cfg(), MultiState.Initial, Now, default);
         PublishStep(step.Next, Cfg(), remembered, _store, Now);
 
         Assert.False(Remembered);
@@ -159,7 +163,7 @@ public class PaperclipRosterTests : IDisposable
         Assert.False(Remembered);
         Assert.Equal(new[] { "lead", "x" }, Snapshot().Select(a => a.Id).ToArray());
         // and the picture on disk follows
-        Assert.Equal(new[] { "lead", "x" }, _store.Load()!.Agents.Select(a => a.Id).ToArray());
+        Assert.Equal(new[] { "lead", "x" }, Assert.Single(_store.Load()!.Companies!).Agents.Select(a => a.Id).ToArray());
     }
 
     [Fact]
@@ -221,13 +225,18 @@ public class PaperclipRosterTests : IDisposable
         Assert.DoesNotContain("Bash", json);               // activity
 
         using var doc = JsonDocument.Parse(json);
-        Assert.Equal(new[] { "Agents", "CompanyId", "IssuePrefix", "SavedUtc", "Url" },
+        // CB-459: every company under Companies; the old single-company fields are never written.
+        Assert.Equal(new[] { "Companies", "SavedUtc", "Url" },
             doc.RootElement.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
-        var first = doc.RootElement.GetProperty("Agents")[0];
+        var company = doc.RootElement.GetProperty("Companies")[0];
+        Assert.Equal(new[] { "Agents", "CompanyId", "IssuePrefix", "Name" },
+            company.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        var first = company.GetProperty("Agents")[0];
         Assert.Equal(new[] { "Id", "Name", "ReportsTo", "Role", "Title" },
             first.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Equal("http://192.0.2.10:3100", doc.RootElement.GetProperty("Url").GetString());
-        Assert.Equal("EX", doc.RootElement.GetProperty("IssuePrefix").GetString());
+        Assert.Equal(("co1", "One", "EX"), (company.GetProperty("CompanyId").GetString(),
+            company.GetProperty("Name").GetString(), company.GetProperty("IssuePrefix").GetString()));
     }
 
     [Fact]
@@ -242,6 +251,7 @@ public class PaperclipRosterTests : IDisposable
         Assert.Equal(Now, a.LastActivity);                // the picture's own time, never "now"
         Assert.Equal("X", a.Name);
         Assert.Equal(("engineer", "Engineer"), (a.Role, a.Title));
+        Assert.Equal(("co1", "One"), (a.CompanyId, a.CompanyName));   // CB-459: folds into its own company's lead
     }
 
     [Fact]
@@ -298,10 +308,11 @@ public class PaperclipRosterTests : IDisposable
     }
 
     [Fact]
-    public void NoCompanyChosen_NothingIsRemembered()
+    public void NoCompanyListYet_NothingIsRemembered()
     {
         var counting = new CountingStore();
-        PublishStep(LiveState(Team), Cfg(company: ""), [], counting, Now);
+        PublishStep(LiveState(Team) with { Companies = null }, Cfg(), [], counting, Now);
+        PublishStep(LiveState(Team) with { Companies = [] }, Cfg(), [], counting, Now);
         Assert.Equal(0, counting.Saves);
     }
 
@@ -342,7 +353,7 @@ public class PaperclipRosterTests : IDisposable
     [Fact]
     public void AStoreThatThrows_IsIgnoredToo()
     {
-        Assert.Empty(PaperclipRoster.Remembered(new ThrowingStore(), Url, Co, out var file));
+        Assert.Empty(PaperclipRoster.Remembered(new ThrowingStore(), Url, out var file));
         Assert.Null(file);
     }
 
@@ -354,18 +365,17 @@ public class PaperclipRosterTests : IDisposable
     }
 
     [Fact]
-    public void AFileForAnotherAddressOrCompany_IsIgnored_AndRemoved()
+    public void AFileForAnotherAddress_IsIgnored_AndRemoved_TheCompanyIsNeverMatched()
     {
         Remember(Team);
         Assert.Empty(LoadRemembered(Cfg(url: "http://elsewhere:3100"), _store));
         Assert.False(File.Exists(_store.Path_));
 
+        // CB-459: every company is drawn, so whatever the config's company says, the file stands.
         Remember(Team);
-        Assert.Empty(LoadRemembered(Cfg(company: "other"), _store));
-        Assert.False(File.Exists(_store.Path_));
-
-        Remember(Team);
-        Assert.Empty(LoadRemembered(Cfg(company: ""), _store));   // nothing chosen yet: nothing to match
+        Assert.Equal(3, LoadRemembered(Cfg(company: "other"), _store).Count);
+        Assert.Equal(3, LoadRemembered(Cfg(company: ""), _store).Count);
+        Assert.True(File.Exists(_store.Path_));
     }
 
     [Fact]
@@ -379,8 +389,8 @@ public class PaperclipRosterTests : IDisposable
     public void ARowWithNoId_IsDropped_TheRestAreKept()
     {
         Directory.CreateDirectory(_dir);
-        File.WriteAllText(_store.Path_, JsonSerializer.Serialize(new RosterFile("http://192.0.2.10:3100", Co, "EX", Now,
-            [new("", "No id", "r", "t", null), new("a", "A", "r", "t", null)])));
+        File.WriteAllText(_store.Path_, JsonSerializer.Serialize(new RosterFile("http://192.0.2.10:3100", Now,
+            [new(Co, "One", "EX", [new("", "No id", "r", "t", null), new("a", "A", "r", "t", null)])])));
         Assert.Equal("a", Assert.Single(LoadRemembered(Cfg(), _store)).Id);
     }
 
@@ -402,7 +412,7 @@ public class PaperclipRosterTests : IDisposable
         try
         {
             var store = new FileRosterStore(Path.Combine(blocker, "sub"));
-            Assert.False(store.Save(new RosterFile(Url, Co, "EX", Now, [])));
+            Assert.False(store.Save(new RosterFile(Url, Now, [])));
             Assert.Null(store.Load());
             store.Delete();
         }
@@ -413,8 +423,94 @@ public class PaperclipRosterTests : IDisposable
     public void TheNullStore_RemembersNothing()
     {
         var n = new NullRosterStore();
-        Assert.True(n.Save(new RosterFile(Url, Co, "EX", Now, [])));
+        Assert.True(n.Save(new RosterFile(Url, Now, [])));
         Assert.Null(n.Load());
         n.Delete();
+    }
+
+    // ---- CB-459: every company, and the file written before it ----
+
+    private static readonly PaperclipApi.Company Second = new("co2", "Two", "TW");
+
+    [Fact]
+    public void EveryCompanyIsRemembered_InTheListsOrder_AndEachRowComesBackWithItsCompany()
+    {
+        var state = MultiState.Initial with
+        {
+            Companies = [Company, Second],
+            Published = [Stamp(Live("lead", name: "Lead"), Company), Stamp(Live("ceo", name: "CEO"), Second),
+                Stamp(Live("x", "lead", name: "X"), Company)],
+            Link = PaperclipLink.Connected, Status = "Connected",
+        };
+        PublishStep(state, Cfg(), [], _store, Now);
+
+        var file = _store.Load()!;
+        Assert.Equal(new[] { ("co1", "One", "EX"), ("co2", "Two", "TW") },
+            file.Companies!.Select(c => (c.CompanyId, c.Name, c.IssuePrefix)).ToArray());
+        Assert.Equal(new[] { "lead", "x" }, file.Companies![0].Agents.Select(a => a.Id).ToArray());
+
+        var rows = LoadRemembered(Cfg(), _store);
+        Assert.Equal(new[] { ("lead", "co1", "One"), ("x", "co1", "One"), ("ceo", "co2", "Two") },
+            rows.Select(r => (r.Id, r.CompanyId!, r.CompanyName!)).ToArray());
+        Assert.Equal("http://192.0.2.10:3100/TW/agents/ceo", rows.Single(r => r.Id == "ceo").Url);
+    }
+
+    [Fact]
+    public void AFileInTheOldOneCompanyShape_StillLoads_AsOneUnnamedCompany_AndTheNextLiveSaveRewritesIt()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(_store.Path_, "{\"Url\":\"http://192.0.2.10:3100\",\"CompanyId\":\"co1\",\"IssuePrefix\":\"EX\","
+            + "\"SavedUtc\":\"2026-11-20T10:00:00Z\",\"Agents\":[{\"Id\":\"lead\",\"Name\":\"Lead\",\"Role\":\"ceo\",\"Title\":\"CEO\",\"ReportsTo\":null},"
+            + "{\"Id\":\"x\",\"Name\":\"X\",\"Role\":\"r\",\"Title\":\"t\",\"ReportsTo\":\"lead\"}]}");
+
+        var rows = LoadRemembered(Cfg(), _store);
+        Assert.Equal(new[] { "lead", "x" }, rows.Select(r => r.Id).ToArray());
+        Assert.All(rows, r => Assert.Equal(("co1", (string?)null), (r.CompanyId, r.CompanyName)));
+        Assert.Equal("http://192.0.2.10:3100/EX/agents/x", rows[1].Url);
+
+        // The first live read differs only in the shape (the name is new), so it is written, in the new shape.
+        PublishStep(LiveState(Live("lead", name: "Lead"), Live("x", "lead", name: "X")), Cfg(), rows, _store, Now);
+        var json = File.ReadAllText(_store.Path_);
+        Assert.Contains("\"Companies\"", json);
+        Assert.DoesNotContain("\"IssuePrefix\":\"EX\",\"SavedUtc", json);
+        Assert.Equal("One", Assert.Single(_store.Load()!.Companies!).Name);
+    }
+
+    [Fact]
+    public void AnOldFileWithNoCompanyOrPrefix_LoadsWithNoCompany_AndAFileInNeitherShapeIsNothing()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(_store.Path_, "{\"Url\":\"http://192.0.2.10:3100\",\"SavedUtc\":\"2026-11-20T10:00:00Z\","
+            + "\"Agents\":[{\"Id\":\"a\",\"Name\":\"A\",\"Role\":\"r\",\"Title\":\"t\",\"ReportsTo\":null}]}");
+        var row = Assert.Single(LoadRemembered(Cfg(), _store));
+        Assert.Null(row.CompanyId);
+
+        File.WriteAllText(_store.Path_, "{\"Url\":\"http://192.0.2.10:3100\",\"SavedUtc\":\"2026-11-20T10:00:00Z\"}");
+        Assert.Empty(LoadRemembered(Cfg(), _store));
+        Assert.Empty(PaperclipRoster.CompaniesOf(new RosterFile(Url, Now, null)));
+
+        // A company entry with no agents list, or a null entry, is skipped; the rest stand.
+        File.WriteAllText(_store.Path_, "{\"Url\":\"http://192.0.2.10:3100\",\"SavedUtc\":\"2026-11-20T10:00:00Z\",\"Companies\":["
+            + "null,{\"CompanyId\":\"co9\",\"Name\":\"Nine\",\"IssuePrefix\":\"N\"},"
+            + "{\"CompanyId\":null,\"Name\":null,\"IssuePrefix\":null,\"Agents\":[{\"Id\":\"b\",\"Name\":\"B\",\"Role\":\"r\",\"Title\":\"t\",\"ReportsTo\":null}]}]}");
+        var b = Assert.Single(LoadRemembered(Cfg(), _store));
+        Assert.Equal(("b", (string?)null, (string?)null), (b.Id, b.CompanyId, b.CompanyName));
+    }
+
+    [Fact]
+    public void TheSignatureCoversEveryCompany_SoAnAgentMovingToAnotherCompanyIsRewritten()
+    {
+        var counting = new CountingStore();
+        MultiState Two(string xIn) => MultiState.Initial with
+        {
+            Companies = [Company, Second],
+            Published = [Stamp(Live("lead", name: "Lead"), Company), Stamp(Live("x", name: "X"), xIn == "co1" ? Company : Second)],
+            Link = PaperclipLink.Connected, Status = "Connected",
+        };
+        PublishStep(Two("co1"), Cfg(), [], counting, Now);
+        PublishStep(Two("co1"), Cfg(), [], counting, Now.AddSeconds(2));
+        Assert.Equal(1, counting.Saves);
+        PublishStep(Two("co2"), Cfg(), [], counting, Now.AddSeconds(4));
+        Assert.Equal(2, counting.Saves);
     }
 }

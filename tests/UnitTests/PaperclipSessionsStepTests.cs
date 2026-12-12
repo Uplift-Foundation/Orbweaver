@@ -41,15 +41,6 @@ public class PaperclipSessionsStepTests
     }
 
     [Fact]
-    public async Task NoCompanyChosen_AsksForOne_MakesNoCall()
-    {
-        var f = Company();
-        var r = await Step(f, PollState.Initial, T0, Cfg(company: ""));
-        Assert.Empty(f.Calls);
-        Assert.Equal("Choose a company in Settings.", r.Next.Status);
-    }
-
-    [Fact]
     public async Task FirstTick_CallsEverything_AndPublishesTheCompany()
     {
         var f = Company();

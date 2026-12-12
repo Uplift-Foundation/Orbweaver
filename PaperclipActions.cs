@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -342,5 +343,66 @@ namespace Orbweaver
             }
             catch (JsonException) { return null; }
         }
+    }
+
+    // CB-459: every company the key can see is drawn at once, and an answer must reach the company its item was
+    // raised in (a tool action's approval body carries the company id, and a new task is opened under one). So the
+    // seam the flyout, the needs panel, the chat and the phone call is this router, which keeps one PaperclipActions
+    // per company and hands each call to the right one. A need says its company itself (StepAllAsync stamps it);
+    // one that does not is looked up in the snapshot by its id. Wake, pause, resume and a comment name no company
+    // in their paths, so they go to the agent's company when it is known and to a company-less instance otherwise.
+    // An item or agent whose company cannot be found is refused, never guessed: an approval sent to the wrong
+    // company would be a 404 read as "gone", which is a worse thing to tell a person than "no longer here".
+    internal sealed class PaperclipCompanyRouter : IPaperclipActions, IPaperclipConfirm
+    {
+        private readonly Func<string, PaperclipActions> _make;
+        private readonly Func<IReadOnlyList<PaperclipAgent>> _snapshot;
+        private readonly Dictionary<string, PaperclipActions> _byCompany = new(StringComparer.Ordinal);
+        private readonly object _gate = new();
+
+        internal PaperclipCompanyRouter(Func<string, PaperclipActions> make, Func<IReadOnlyList<PaperclipAgent>> snapshot)
+        {
+            _make = make;
+            _snapshot = snapshot;
+        }
+
+        // The instance for a company, made once and kept; "" is the company-less one the agnostic paths use.
+        internal PaperclipActions For(string companyId)
+        {
+            lock (_gate)
+            {
+                if (!_byCompany.TryGetValue(companyId, out var a)) _byCompany[companyId] = a = _make(companyId);
+                return a;
+            }
+        }
+
+        private PaperclipActions ForAgent(string agentId) =>
+            For(PaperclipSessions.CompanyOfAgent(_snapshot(), agentId) ?? "");
+
+        private static readonly PaperclipOutcome Unknown = new(PaperclipActionResult.Refused, PaperclipActions.AgentGoneWhy);
+
+        public Task<PaperclipOutcome> DecideAsync(PaperclipNeed need, bool approve, CancellationToken ct) =>
+            PaperclipSessions.CompanyOfNeed(_snapshot(), need) is { } company
+                ? For(company).DecideAsync(need, approve, ct)
+                : Task.FromResult(Unknown);
+
+        public Task<bool> DecidedTheWayAsync(PaperclipNeed need, bool approve, CancellationToken ct) =>
+            PaperclipSessions.CompanyOfNeed(_snapshot(), need) is { } company
+                ? For(company).DecidedTheWayAsync(need, approve, ct)
+                : Task.FromResult(false);
+
+        public Task<PaperclipOutcome> WakeAsync(string agentId, CancellationToken ct) => ForAgent(agentId).WakeAsync(agentId, ct);
+
+        public Task<PaperclipOutcome> PauseAsync(string agentId, CancellationToken ct) => ForAgent(agentId).PauseAsync(agentId, ct);
+
+        public Task<PaperclipOutcome> ResumeAsync(string agentId, CancellationToken ct) => ForAgent(agentId).ResumeAsync(agentId, ct);
+
+        public Task<PaperclipSent> CommentAsync(string issueId, string text, CancellationToken ct) => For("").CommentAsync(issueId, text, ct);
+
+        // A new task is opened under a company, so an agent whose company is unknown cannot be given one.
+        public Task<PaperclipSent> OpenTaskAsync(string agentId, string text, CancellationToken ct) =>
+            PaperclipSessions.CompanyOfAgent(_snapshot(), agentId) is { } company
+                ? For(company).OpenTaskAsync(agentId, text, ct)
+                : Task.FromResult(new PaperclipSent(Unknown));
     }
 }

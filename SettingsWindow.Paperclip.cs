@@ -46,7 +46,7 @@ namespace Orbweaver
         {
             var c = PaperclipConnector.Current;
             return string.Join("|", c.Phase, c.Message, c.Found.Count, c.Companies.Count,
-                PaperclipSessions.Link, OrbweaverSettings.PaperclipEnabled, OrbweaverSettings.PaperclipCompanyId);
+                PaperclipSessions.Link, OrbweaverSettings.PaperclipEnabled, ShowingText(c.Companies));
         }
 
         // Called from OnStatusTick.
@@ -97,8 +97,8 @@ namespace Orbweaver
             _paperclipStatus = Note(PaperclipSessions.StatusText);
             rows.Add(NoteRow(_paperclipStatus));
 
-            if (conn.Companies.Count > 1)
-                rows.Add(Row("Company", CompanyPicker(conn)));
+            if (ShowingText(conn.Companies) is { } showing)
+                rows.Add(NoteRow(Note(showing)));
 
             rows.Add(Row("When agents are asleep", SleepingPicker(),
                 "Up to eight agents always show. Beyond that, sleeping agents fold into their lead as a count, "
@@ -187,22 +187,10 @@ namespace Orbweaver
             Text = text, FontSize = 12, Opacity = 0.75, TextWrapping = Avalonia.Media.TextWrapping.Wrap
         };
 
-        private Control CompanyPicker(IPaperclipConnector conn)
-        {
-            var companies = conn.Companies.ToList();
-            var combo = new ComboBox
-            {
-                ItemsSource = companies.Select(c => c.Name).ToList(),
-                SelectedIndex = companies.FindIndex(c => c.Id == OrbweaverSettings.PaperclipCompanyId),
-                MinWidth = 168
-            };
-            combo.SelectionChanged += (_, _) =>
-            {
-                var i = combo.SelectedIndex;
-                if (i >= 0 && companies[i].Id != OrbweaverSettings.PaperclipCompanyId) conn.ChooseCompany(companies[i].Id);
-            };
-            return combo;
-        }
+        // CB-459: every company the key can see is drawn, so there is nothing to pick; one line says which.
+        // Null when the list has not been read (or is empty), so no empty line is drawn.
+        internal static string? ShowingText(IReadOnlyList<PaperclipApi.Company> companies) =>
+            companies.Count == 0 ? null : "Showing: " + string.Join(", ", companies.Select(c => c.Name));
 
         internal static readonly (string Value, string Label)[] SleepingChoices =
         {

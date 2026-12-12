@@ -4241,10 +4241,11 @@ namespace Orbweaver
         }
 
         // The live feed for one agent's panel, replaced by a fake in the UI suite. It is handed the
-        // session's own task chooser, which is what the feed reads on every tick.
-        internal static Func<Func<ChatTarget>, IPaperclipChatFeed> PaperclipFeedFactory { get; set; } = target =>
+        // agent's id, whose company the feed reads in (CB-459), and the session's own task chooser,
+        // which is what the feed reads on every tick.
+        internal static Func<string, Func<ChatTarget>, IPaperclipChatFeed> PaperclipFeedFactory { get; set; } = (agentId, target) =>
         {
-            var live = PaperclipSessions.LiveChatApi();
+            var live = PaperclipSessions.LiveChatApi(agentId);
             return live is { } l
                 ? new LiveChatFeed(new PaperclipChatFeed(l.Api, l.CompanyId, target))
                 : new IdleChatFeed();
@@ -4257,7 +4258,7 @@ namespace Orbweaver
                 ? sessionId[PaperclipScan.KeyPrefix.Length..] : sessionId;
             PaperclipChatSession? chat = null;
             chat = new PaperclipChatSession(
-                agentId, status.Title, status.Url, () => PaperclipFeedFactory(() => chat!.Target()),
+                agentId, status.Title, status.Url, () => PaperclipFeedFactory(agentId, () => chat!.Target()),
                 () => PaperclipSessions.Actions,
                 readAssigned: ct => PaperclipTaskPicker.ReadAssignedLiveAsync(agentId, ct));
             _paperclipChats[sessionId] = chat;

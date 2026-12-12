@@ -47,7 +47,7 @@ public class PaperclipPhoneThreadTests : IDisposable
     // A gate the assigned read waits at, when a test wants it to land late.
     private TaskCompletionSource? _assignedGate;
 
-    private PaperclipPhoneThreads Host(TimeSpan? assignedWait = null) => new(() => true, _ => _feed, () => _actions, () => _roster, () => _view, () => _link,
+    private PaperclipPhoneThreads Host(TimeSpan? assignedWait = null) => new(() => true, (_, _) => _feed, () => _actions, () => _roster, () => _view, () => _link,
         async (_, ct) =>
         {
             _assignedReads++;
@@ -88,7 +88,7 @@ public class PaperclipPhoneThreadTests : IDisposable
     public void An_id_without_the_prefix_works_and_a_host_that_is_not_available_acquires_nothing()
     {
         Assert.Equal(Agent, Host().Acquire(Agent, "Atlas")!.AgentId);
-        var off = new PaperclipPhoneThreads(() => false, _ => _feed, () => _actions, () => [], () => _view, () => _link,
+        var off = new PaperclipPhoneThreads(() => false, (_, _) => _feed, () => _actions, () => [], () => _view, () => _link,
             (_, _) => Task.FromResult<IReadOnlyList<PaperclipChat.AssignedIssue>?>(null), () => T0);
         Assert.False(off.Available);
         Assert.Null(off.Acquire("paperclip:" + Agent, "Atlas"));
@@ -202,7 +202,7 @@ public class PaperclipPhoneThreadTests : IDisposable
     public async Task A_read_cancelled_by_the_last_release_ends_quietly()
     {
         var started = new TaskCompletionSource();
-        var host = new PaperclipPhoneThreads(() => true, _ => _feed, () => _actions, () => [], () => _view, () => _link,
+        var host = new PaperclipPhoneThreads(() => true, (_, _) => _feed, () => _actions, () => [], () => _view, () => _link,
             async (_, ct) => { started.SetResult(); await Task.Delay(Timeout.Infinite, ct); return null; }, () => T0);
         var t = host.Acquire(Agent, "Atlas")!;
         await started.Task;

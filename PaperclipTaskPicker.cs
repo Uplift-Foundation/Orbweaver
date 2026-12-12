@@ -31,7 +31,7 @@ namespace Orbweaver
         // Paperclip is off, and null when the read failed, so "none" and "could not ask" stay apart.
         internal static async Task<IReadOnlyList<PaperclipChat.AssignedIssue>?> ReadAssignedLiveAsync(string agentId, CancellationToken ct)
         {
-            var live = PaperclipSessions.LiveChatApi();
+            var live = PaperclipSessions.LiveChatApi(agentId);
             return live is { } l
                 ? await PaperclipChatFeed.ReadAssignedAsync(l.Api, l.CompanyId, agentId, ct).ConfigureAwait(false)
                 : null;

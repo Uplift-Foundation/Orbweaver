@@ -29,7 +29,6 @@ public class PaperclipSettingsScreenshots : IDisposable
         public Task ConnectAsync(string baseUrl, CancellationToken ct) => Task.CompletedTask;
         public void CancelConnect() { }
         public Task DisconnectAsync(CancellationToken ct) => Task.CompletedTask;
-        public void ChooseCompany(string companyId) { }
     }
 
     private readonly IPaperclipConnector _was = PaperclipConnector.Current;
@@ -79,6 +78,21 @@ public class PaperclipSettingsScreenshots : IDisposable
         PaperclipSessions.SetLinkForTests(PaperclipLink.Connected, "Connected. The key expires in 2 days.");
 
         Capture("settings-paperclip-connected.png");
+    }
+
+    // CB-459: the line that replaced the company picker, with the mini's two real company names.
+    [AvaloniaFact]
+    public void TheGroupShowingTwoCompanies()
+    {
+        PaperclipConnector.Current = new FakeConnector
+        {
+            Companies = [new("c1", "Orbweaver Bug Triage", "ORB"), new("c2", "Orbweaver Bug Fix", "QAF")],
+        };
+        OrbweaverSettings.PaperclipEnabled = true;
+        OrbweaverSettings.PaperclipUrl = "http://127.0.0.1:3100";
+        PaperclipSessions.SetLinkForTests(PaperclipLink.Connected, "Connected to 127.0.0.1:3100. 2 companies, 9 agents.");
+
+        Capture("settings-paperclip-two-companies.png");
     }
 
     [AvaloniaFact]
