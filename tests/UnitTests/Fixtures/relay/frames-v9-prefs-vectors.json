@@ -1241,6 +1241,53 @@
     }
    ],
    "why": "a member after the lead's alert counts toward the lead's next one"
+  },
+  {
+   "name": "prefs_step_withheld_lead_drops_count",
+   "prefs_plaintext": null,
+   "steps": [
+    {
+     "prefs": "{\"t\":\"prefs\",\"done_alerts\":\"off\"}"
+    },
+    {
+     "finish": "5e6f7a8b"
+    },
+    {
+     "finish": "6a7b8c9d"
+    },
+    {
+     "finish": "1a2b3c4d"
+    },
+    {
+     "prefs": "{\"t\":\"prefs\",\"done_alerts\":\"all\"}"
+    },
+    {
+     "finish": "1a2b3c4d"
+    }
+   ],
+   "events": [
+    {
+     "session_id": "5e6f7a8b",
+     "push": "none",
+     "label": null
+    },
+    {
+     "session_id": "6a7b8c9d",
+     "push": "none",
+     "label": null
+    },
+    {
+     "session_id": "1a2b3c4d",
+     "push": "none",
+     "label": null
+    },
+    {
+     "session_id": "1a2b3c4d",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro"
+    }
+   ],
+   "why": "a withheld lead's own count is dropped: after prefs all, the lead's done has no members suffix even though two members finished while off"
   }
  ],
  "sealed": {

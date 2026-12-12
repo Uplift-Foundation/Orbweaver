@@ -385,20 +385,31 @@ public partial class RelayLinkTests
             var (link, _, phone) = PairedOnMachine(V9Str(inputs, "machine"));
             if (s.GetProperty("prefs_plaintext").ValueKind != JsonValueKind.Null) link.OnFrame(phone.Sealed("pair", V9Str(s, "prefs_plaintext")));
             link.OnScan(V9Roster(title, new HashSet<string>()));
-            var order = s.GetProperty("order").EnumerateArray().Select(o => o.GetString()!).ToList();
+            // A sequence is either a list of sessions to finish under the one prefs frame, or steps: a prefs frame
+            // (through the real PrefsReceived) or a finish, in order, with the lead's counts carried across them.
+            var steps = s.TryGetProperty("steps", out var st)
+                ? st.EnumerateArray().Select(x => x.TryGetProperty("prefs", out var pf) ? ("prefs", pf.GetString()!) : ("finish", V9Str(x, "finish"))).ToList()
+                : s.GetProperty("order").EnumerateArray().Select(o => ("finish", o.GetString()!)).ToList();
             var expected = s.GetProperty("events").EnumerateArray().ToList();
-            Assert.Equal(order.Count, expected.Count);
-            for (var i = 0; i < order.Count; i++)
+            Assert.Equal(steps.Count(x => x.Item1 == "finish"), expected.Count);
+            var i = 0;
+            foreach (var (kind, value) in steps)
             {
-                Assert.Equal(V9Str(expected[i], "session_id"), order[i]);
-                var (push, e) = Finish(link, phone, title, order[i]);
+                if (kind == "prefs")
+                {
+                    Assert.Equal("prefs.ok", phone.OpenFromDesktop(Assert.Single(link.OnFrame(phone.Sealed("pair", value)), f => J(f).GetProperty("class").GetString() == "pair")).GetProperty("t").GetString());
+                    continue;
+                }
+                Assert.Equal(V9Str(expected[i], "session_id"), value);
+                var (push, e) = Finish(link, phone, title, value);
                 Assert.Equal(V9Str(expected[i], "push"), push);
                 if (push == "done") Assert.Equal(V9Str(expected[i], "label"), JsonDocument.Parse(e!).RootElement.GetProperty("label").GetString());
                 else Assert.Null(e);
+                i++;
                 events++;
             }
         }
-        Assert.Equal((6, 19), (sequences.Count, events));
+        Assert.Equal((7, 23), (sequences.Count, events));
     }
 
     // The prompt always goes and always rides push amber; the phone's choice only decides whether the sealed e does.
