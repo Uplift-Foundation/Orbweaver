@@ -73,6 +73,37 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("::error::UiTests failed test: A.Broken -- boom", out)
 
+    def test_failure_without_a_message_element_is_still_named(self):
+        t = [passing("A.One"), '<test name="A.NoMsg" result="Fail" />']
+        code, out = self.guard(self.report(t))
+        self.assertEqual(code, 0, out)
+        self.assertIn("failed test: A.NoMsg -- ", out)
+
+    def test_newline_percent_and_colons_in_a_name_stay_on_one_annotation_line(self):
+        t = [passing("A.One"), failing("A.Evil\n::error::injected%", "m")]
+        code, out = self.guard(self.report(t))
+        self.assertEqual(code, 0, out)
+        self.assertIn("A.Evil%0A::error::injected%25 -- m", out)
+        self.assertEqual([l for l in out.splitlines() if l.startswith("::error::")], [])
+
+    def test_skipped_tests_are_not_annotated(self):
+        t = [passing("A.One"), '<test name="A.Skip" result="Skip" />']
+        code, out = self.guard(self.report(t))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("failed test", out)
+
+    def test_failures_from_every_assembly_are_listed(self):
+        path = os.path.join(self.tmp.name, "multi.xml")
+        one = REPORT.format(total=1, passed=0, failed=1, errors=0, tests=failing("A.First", "m"), error_block="")
+        two = REPORT.format(total=1, passed=0, failed=1, errors=0, tests=failing("B.Second", "m"), error_block="")
+        body = one.split("?>", 1)[1].replace("</assemblies>", "") + two.split("?>", 1)[1].replace("<assemblies>", "")
+        with open(path, "w") as f:
+            f.write('<?xml version="1.0"?>' + body)
+        code, out = self.guard(path, floor=1)
+        self.assertEqual(code, 0, out)
+        self.assertIn("A.First", out)
+        self.assertIn("B.Second", out)
+
     def test_assembly_error_still_flagged_and_exits_one(self):
         block = '<errors><error type="test-case-cleanup" name="A.Victim"/></errors>'
         code, out = self.guard(self.report([passing("A.One"), passing("A.Two")], errors=1, error_block=block))

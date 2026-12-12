@@ -105,6 +105,13 @@ function Write-Problem {
     Write-Host "$levelPrefix$SuiteName $Message (attempt $Attempt of $MaxAttempts)$fateSuffix"
 }
 
+# A test name or message is data inside a workflow command: a raw newline
+# would start a second command line, so escape the way GitHub documents.
+function ConvertTo-AnnotationData {
+    param([string]$Text)
+    return $Text.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+}
+
 if (-not (Test-Path -LiteralPath $ReportPath)) {
     Write-Problem "produced no xUnit report at $ReportPath -- treating as a short run"
     exit 1
@@ -149,7 +156,7 @@ foreach ($assembly in $assemblies) {
         $message = ''
         $messageNode = $failed.SelectSingleNode('failure/message')
         if ($messageNode) { $message = (($messageNode.InnerText -split "`r?`n")[0]).Trim() }
-        $failedTests += "$($failed.GetAttribute('name')) -- $message"
+        $failedTests += (ConvertTo-AnnotationData "$($failed.GetAttribute('name')) -- $message")
     }
 
     if ($assemblyErrors -gt 0) {
