@@ -304,6 +304,11 @@ jobs:
         if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-check-test-budget.py
 
+      # CB-438: the xunit guard's failed-test naming and save-test-attempt.ps1.
+      - name: Unit tests (check-xunit-report.ps1, save-test-attempt.ps1)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-check-xunit-report.py
+
       # CB-375: every suite runs exactly once per rid. A missing matrix key is null,
       # not an error, so a typo would skip a suite and leave everything green.
       - name: Unit tests (ci.yml matrix)
@@ -487,6 +492,14 @@ jobs:
       # already on disk. Whether the macos-latest runner can take a dump is
       # unverified; the log does not depend on it. Mini, not the default
       # Full, to keep an uploaded dump small.
+      #
+      # CB-438: every attempt's xunit and trx is kept as
+      # TestAttempts/<suite>-attempt<N>.* and uploaded ("Upload attempt
+      # reports"), and check-xunit-report.ps1 prints each failed test's name.
+      # Both loops used to overwrite one file, so attempt 1 failing and attempt
+      # 2 passing left no record of which test failed (PR 346). TestAttempts/ is
+      # outside TestResults/ on purpose: check-test-budget.py globs
+      # TestResults/**/*.trx and would budget the copies a second time.
       - name: UI tests (xUnit, headless)
         if: ${{ !cancelled() && matrix.ui }}
         timeout-minutes: 20
@@ -502,6 +515,7 @@ jobs:
             $reportPath = "tests/UiTests/bin/Release/net10.0/${{ matrix.rid }}/TestResults/ui-tests.xunit.xml"
             & ./tools/check-xunit-report.ps1 -ReportPath $reportPath -SuiteName "UiTests" -MinimumExpectedTests $minimumExpectedTests -Attempt $attempt -MaxAttempts 3
             $guardExitCode = $LASTEXITCODE
+            & ./tools/save-test-attempt.ps1 -ResultsDir "tests/UiTests/bin/Release/net10.0/${{ matrix.rid }}/TestResults" -XunitName "ui-tests.xunit.xml" -TrxName "ui-tests.trx" -Suite "UiTests" -Attempt $attempt -Destination TestAttempts
             if ($testExitCode -eq 0 -and $guardExitCode -eq 0) { break }
             Write-Host "UI tests failed on attempt $attempt of 3"
             if ($attempt -eq 3) {
@@ -559,6 +573,7 @@ jobs:
             $reportPath = "tests/UiScreenshots/bin/Release/net10.0/${{ matrix.rid }}/TestResults/ui-screenshots.xunit.xml"
             & ./tools/check-xunit-report.ps1 -ReportPath $reportPath -SuiteName "UiScreenshots" -MinimumExpectedTests $minimumExpectedTests -Attempt $attempt -MaxAttempts 3
             $guardExitCode = $LASTEXITCODE
+            & ./tools/save-test-attempt.ps1 -ResultsDir "tests/UiScreenshots/bin/Release/net10.0/${{ matrix.rid }}/TestResults" -XunitName "ui-screenshots.xunit.xml" -TrxName "ui-screenshots.trx" -Suite "UiScreenshots" -Attempt $attempt -Destination TestAttempts
             if ($testExitCode -eq 0 -and $guardExitCode -eq 0) { break }
             Write-Host "UI screenshots failed on attempt $attempt of 3"
             if ($attempt -eq 3) {
@@ -691,6 +706,15 @@ jobs:
           path: TestResults/hangdumps/*
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Upload attempt reports
+        if: ${{ always() && (matrix.ui || matrix.screenshots) }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-attempts-${{ matrix.name }}-${{ matrix.rid }}
+          path: TestAttempts/*
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload test results
         if: ${{ always() && (matrix.unit || matrix.ui || matrix.screenshots) }}

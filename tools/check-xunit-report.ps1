@@ -49,6 +49,12 @@
     specific offending test, because "a count was wrong" without a name is
     the problem this ticket exists to fix.
 
+    CB-438: it also names every <test result="Fail"> (suite, test, first line
+    of its message; at most 20, then a count of the rest), on every attempt,
+    so a failed attempt that a later one papers over still leaves names in the
+    log. That changes no exit code: failures with errors=0 and a full count
+    still exit 0, and dotnet's own exit code fails the attempt.
+
 .PARAMETER ReportPath
     Path to the plain xUnit XML report (from --report-xunit).
 
@@ -129,6 +135,8 @@ if ($assemblies.Count -eq 0) {
 
 $totalErrors = 0
 $totalTests = 0
+$maxFailureLines = 20
+$failedTests = @()
 $problems = @()
 
 foreach ($assembly in $assemblies) {
@@ -136,6 +144,13 @@ foreach ($assembly in $assemblies) {
     $assemblyTotal = [int]$assembly.GetAttribute('total')
     $totalErrors += $assemblyErrors
     $totalTests += $assemblyTotal
+
+    foreach ($failed in @($assembly.SelectNodes('collection/test[@result="Fail"]'))) {
+        $message = ''
+        $messageNode = $failed.SelectSingleNode('failure/message')
+        if ($messageNode) { $message = (($messageNode.InnerText -split "`r?`n")[0]).Trim() }
+        $failedTests += "$($failed.GetAttribute('name')) -- $message"
+    }
 
     if ($assemblyErrors -gt 0) {
         $errorNodes = @($assembly.SelectNodes('errors/error'))
@@ -156,6 +171,17 @@ foreach ($assembly in $assemblies) {
 
 if ($totalTests -lt $MinimumExpectedTests) {
     $problems += "ran $totalTests tests, below the expected floor of $MinimumExpectedTests"
+}
+
+# Failed tests are named whether or not the report is otherwise healthy.
+$shown = 0
+foreach ($failedTest in $failedTests) {
+    if ($shown -ge $maxFailureLines) { break }
+    Write-Host "$levelPrefix$SuiteName failed test: $failedTest (attempt $Attempt of $MaxAttempts)"
+    $shown++
+}
+if ($failedTests.Count -gt $maxFailureLines) {
+    Write-Host "$levelPrefix$SuiteName +$($failedTests.Count - $maxFailureLines) more failed test(s) in $ReportPath (attempt $Attempt of $MaxAttempts)"
 }
 
 if ($problems.Count -eq 0) {
