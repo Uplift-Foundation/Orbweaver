@@ -4145,6 +4145,8 @@ namespace Orbweaver
             style.Click += (_, _) => GroupStyleWindow.Toggle(group.Id, focusName: false);
             GroupMenuItem.Items.Add(style);
 
+            GroupMenuItem.Items.Add(BuildColourMenu(group));
+
             // CB-409: the per-group re-roll, for two groups that landed on the
             // same hue. Hidden where it would do nothing: outside random mode, or
             // when the group's own style sets both colours (an opacity-only or
@@ -4168,6 +4170,65 @@ namespace Orbweaver
             var leave = new MenuItem { Header = "Leave group", IsVisible = group.Id != OrbGroups.Main };
             leave.Click += (_, _) => MoveTeamToGroup(context, OrbGroups.Main);
             GroupMenuItem.Items.Add(leave);
+        }
+
+        // CB-535: Group › Colour, the quick path to the two colours a group wears.
+        // Outline and Fill each list the palette as swatches (a tick on the one the
+        // group's own override holds) and a Default that clears just that field;
+        // More… opens the full dialog for opacities and custom colours.
+        private MenuItem BuildColourMenu(OrbGroup group)
+        {
+            var colour = new MenuItem { Header = "Colour" };
+            colour.Items.Add(ColourFieldMenu("Outline", group.Style?.Stroke,
+                swatch => GroupColourMenu.WithOutline(OrbweaverSettings.OrbGroupFor(group.Id)?.Style, swatch.Hex),
+                () => GroupColourMenu.ClearOutline(OrbweaverSettings.OrbGroupFor(group.Id)?.Style), group.Id));
+            colour.Items.Add(ColourFieldMenu("Fill", group.Style?.Fill,
+                swatch => GroupColourMenu.WithFill(OrbweaverSettings.OrbGroupFor(group.Id)?.Style, swatch.Hex),
+                () => GroupColourMenu.ClearFill(OrbweaverSettings.OrbGroupFor(group.Id)?.Style), group.Id));
+            colour.Items.Add(new Separator());
+
+            var more = new MenuItem { Header = "More…" };
+            more.Click += (_, _) => GroupStyleWindow.Toggle(group.Id, focusName: false);
+            colour.Items.Add(more);
+            return colour;
+        }
+
+        private MenuItem ColourFieldMenu(
+            string header, string? current,
+            Func<GroupColourMenu.Swatch, GroupStyle?> apply, Func<GroupStyle?> clear, string groupId)
+        {
+            var field = new MenuItem { Header = header };
+            foreach (var swatch in GroupColourMenu.Swatches)
+            {
+                var item = new MenuItem
+                {
+                    Header = swatch.Name,
+                    ToggleType = MenuItemToggleType.CheckBox,
+                    IsChecked = GroupColourMenu.IsCurrent(current, swatch),
+                    Icon = new Avalonia.Controls.Shapes.Ellipse
+                    {
+                        Width = 12,
+                        Height = 12,
+                        Fill = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse(swatch.Hex))
+                    }
+                };
+                var chosen = swatch;
+                item.Click += (_, _) => WriteColour(groupId, apply(chosen));
+                field.Items.Add(item);
+            }
+            field.Items.Add(new Separator());
+
+            var reset = new MenuItem { Header = "Default", IsVisible = current is not null };
+            reset.Click += (_, _) => WriteColour(groupId, clear());
+            field.Items.Add(reset);
+            return field;
+        }
+
+        private void WriteColour(string groupId, GroupStyle? style)
+        {
+            OrbweaverSettings.SetOrbGroupStyle(groupId, style);
+            CurrentManager()?.ReapplyGroupStyles();
+            GroupStyleWindow.ReloadIfOpenOn(groupId);
         }
 
         // A test seam, the same shape as CurrentManager: the context a manager
