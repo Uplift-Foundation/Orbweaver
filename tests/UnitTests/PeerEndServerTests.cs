@@ -199,7 +199,7 @@ public class PeerEndServerTests
     [Theory]
     [InlineData(PeerEndCodes.UnknownSession, null)]
     [InlineData(PeerEndCodes.NotEndable, SessionEnder.NotEndableWhy)]
-    [InlineData(PeerEndCodes.HostingDaemon, "Can't end this: it is your view of 3 background jobs.")]
+    [InlineData(PeerEndCodes.HostingDaemon, "It is hosting the background daemon and 3 background jobs, so ending it would stop them.")]
     [InlineData(PeerEndCodes.EndFailed, SessionEnder.StillRunningWhy)]
     public async Task The_cores_refusal_goes_back_with_its_sentence_and_the_log_carries_only_the_code(string code, string? why)
     {

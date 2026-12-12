@@ -77,6 +77,18 @@ namespace Orbweaver
         internal const string ChangedWhy = "It changed while it was being ended, so nothing was stopped.";
         internal const string StillRunningWhy = "It was asked to stop and is still running.";
 
+        // The hosting_daemon sentence, read on another machine or a phone.
+        // Not SessionDependents.Explain: that is the local menu's own row
+        // ("Can't end this: it is your view of ..."), which doubles the
+        // "Couldn't end:" prefix and says "your" to the wrong person. Neutral,
+        // with the job count, and used verbatim on every remote surface.
+        internal static string HostingWhy(SessionDependents.Verdict verdict) => verdict.JobsBelow switch
+        {
+            0 => "It is hosting the background daemon, so ending it would stop the jobs that run under it.",
+            1 => "It is hosting the background daemon and 1 background job, so ending it would stop that job.",
+            var n => $"It is hosting the background daemon and {n} background jobs, so ending it would stop them.",
+        };
+
         private readonly Seams _seams;
         private readonly object _gate = new();
         private readonly Dictionary<string, Task<EndOutcome>> _inFlight = new(StringComparer.Ordinal);
@@ -146,7 +158,7 @@ namespace Orbweaver
             var read = _seams.Dependents;
             var dependents = await Task.Run(() => read(pid));
             if (SessionDependents.BlocksTermination(dependents))
-                return new EndOutcome(PeerEndCodes.HostingDaemon, SessionDependents.Explain(dependents) + ".", 0);
+                return new EndOutcome(PeerEndCodes.HostingDaemon, HostingWhy(dependents), 0);
 
             if (!await StopOrTerminateAsync(sessionId, pid, status, dependents))
                 return new EndOutcome(PeerEndCodes.UnknownSession, ChangedWhy, 0);

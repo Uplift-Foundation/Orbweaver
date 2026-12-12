@@ -131,6 +131,8 @@ public class PeerProbeEndTests
             ("live", new SessionStatus { Source = SessionSource.ClaudeCode, SessionPid = 42 }),
             ("pidless", new SessionStatus { Source = SessionSource.ClaudeCode, SessionPid = 0 }),
             ("gateway", new SessionStatus { Source = SessionSource.OpenClaw, SessionPid = 43 }),
+            ("codex", new SessionStatus { Source = SessionSource.Codex, SessionPid = 44 }),
+            ("grok", new SessionStatus { Source = SessionSource.Grok, SessionPid = 45 }),
         };
         var entries = new List<MirrorProtocol.MirrorRosterEntry>
         {
@@ -139,10 +141,12 @@ public class PeerProbeEndTests
             Entry("c", RemoteMirrorServer.RouteFor("gateway"), null),
             Entry("d", RemoteMirrorServer.RouteFor("not-here"), null),
             Entry("e", null, null),
+            Entry("f", RemoteMirrorServer.RouteFor("codex"), null),
+            Entry("g", RemoteMirrorServer.RouteFor("grok"), null),
         };
 
         var stamped = RemoteMirrorServer.WithEndField(entries, sessions);
 
-        Assert.Equal(new int?[] { 1, null, null, null, null }, stamped.Select(e => e.End).ToArray());
+        Assert.Equal(new int?[] { 1, null, null, null, null, 1, 1 }, stamped.Select(e => e.End).ToArray());
     }
 }

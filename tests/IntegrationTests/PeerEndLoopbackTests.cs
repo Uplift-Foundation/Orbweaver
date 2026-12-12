@@ -151,6 +151,35 @@ public class PeerEndLoopbackTests : IDisposable
         Assert.Equal(PeerEndResult.Fail(PeerEndCodes.NoAnswer), r);
     }
 
+    // QA batch 2 C: the host hands `end` to its handler only for a machine
+    // MayAsk admits. A stranger's is dropped before the handler is reached
+    // (so no end-result can go back), and the same message from the paired,
+    // connected sender reaches it: the control that the drop is MayAsk's and
+    // not a broken dispatch. That an answer goes back as `end-result` on the
+    // asker's id is what every EndAsync above proves: the client accepts a
+    // reply only of that type, matched by that id.
+    [Fact]
+    public async Task A_stranger_never_reaches_the_end_handler_and_the_paired_sender_does()
+    {
+        var calls = new List<string>();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (_, receiver) = await Pair((machine, _) =>
+        {
+            lock (calls) calls.Add(machine);
+            reached.TrySetResult();
+            return Task.FromResult(PeerEndResult.Fail(PeerEndCodes.UnknownSession));
+        });
+        var body = PeerEndWire.EncodeRequest(new PeerEndWire.EndRequest(1, "sid:x", "n", 5, "s", "c"));
+
+        await receiver.DeliverAsync("stranger", PeerProtocol.Message(PeerProtocol.End, PeerProtocol.NewId(), body: body));
+        await Task.Delay(200);
+        lock (calls) Assert.Empty(calls);
+
+        await receiver.DeliverAsync(MachineNames.Mine(), PeerProtocol.Message(PeerProtocol.End, PeerProtocol.NewId(), body: body));
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        lock (calls) Assert.Equal([MachineNames.Mine()], calls);
+    }
+
     [Fact]
     public async Task A_handler_that_throws_still_answers_end_failed_over_the_link()
     {

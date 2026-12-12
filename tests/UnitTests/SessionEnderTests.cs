@@ -77,9 +77,55 @@ public class SessionEnderTests
         var r = await desk.Ender().EndAsync("husk");
 
         Assert.Equal(PeerEndCodes.HostingDaemon, r.Code);
-        Assert.Equal("Can't end this: it is your view of 3 background jobs.", r.Why);
+        Assert.Equal("It is hosting the background daemon and 3 background jobs, so ending it would stop them.", r.Why);
         Assert.Empty(desk.Killed);
         Assert.Empty(desk.Stopped);
+    }
+
+    [Theory]
+    [InlineData(0, "It is hosting the background daemon, so ending it would stop the jobs that run under it.")]
+    [InlineData(1, "It is hosting the background daemon and 1 background job, so ending it would stop that job.")]
+    [InlineData(4, "It is hosting the background daemon and 4 background jobs, so ending it would stop them.")]
+    public void The_hosting_sentence_is_neutral_and_counts_the_jobs(int jobs, string expected) =>
+        Assert.Equal(expected, SessionEnder.HostingWhy(new SessionDependents.Verdict(true, jobs)));
+
+    // QA batch 2 B: a far Codex or Grok session is ended by id like a Claude
+    // one: terminated, with the daemon never asked (it is Claude Code's).
+    [Theory]
+    [InlineData(SessionSource.Codex)]
+    [InlineData(SessionSource.Grok)]
+    public async Task A_codex_or_grok_session_is_ended_by_id_and_never_asks_the_daemon(SessionSource source)
+    {
+        var desk = new Desk { Jobs = null }.With("s", LeadPid, source: source);
+
+        var r = await desk.Ender().EndAsync("s");
+
+        Assert.True(r.Ended);
+        Assert.Equal([LeadPid], desk.Killed);
+        Assert.Empty(desk.Stopped);
+    }
+
+    // QA batch 2 E2: a teammate that changed under its own read is not
+    // signalled and does not count.
+    [Fact]
+    public async Task A_teammate_that_changed_during_its_read_is_not_signalled_or_counted()
+    {
+        var desk = new Desk().With("lead", LeadPid).With("m1", LeadPid + 1, lead: "lead");
+        desk.Dependents = pid =>
+        {
+            if (pid == LeadPid + 1)
+            {
+                desk.Sessions.RemoveAll(s => s.Id == "m1");
+                desk.With("m1", LeadPid + 9, lead: "lead");
+            }
+            return SessionDependents.Nothing;
+        };
+
+        var r = await desk.Ender().EndAsync("lead");
+
+        Assert.True(r.Ended);
+        Assert.Equal(0, r.TeammatesStopped);
+        Assert.Equal([LeadPid], desk.Killed);
     }
 
     [Fact]
