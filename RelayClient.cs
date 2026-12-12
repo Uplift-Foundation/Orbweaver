@@ -314,6 +314,9 @@ namespace Orbweaver
                 TerminalFocuser.TmuxPaneHolds,
                 // CB-512: the transcript says the turn ended (an interrupt no hook reported), asked at the moment of the press.
                 TranscriptInterrupt.EndedSinceHook),
+            // CB-437 (frames-v26): the one End core the orb menu and the peer link end through, over the headless
+            // snapshot so it works on a desk whose UI thread never started.
+            End = async sid => RelayRemote.ReportOf(await SessionEnder.Shared.EndAsync(sid).ConfigureAwait(false)),
             Refresh = // Usage on, and a pump to make due: with neither, `unavailable` is the truthful answer rather than an
             // ok the phone then waits 30 s on.
             new RelayRemote.UsageRefreshSeams(() => AccountOrbs.AnyEnabled() && RelayService.CurrentUsagePump is not null, RelayService.MakeUsageDue),

@@ -230,6 +230,20 @@ namespace Orbweaver
         [JsonIgnore]
         public string RemoteCli { get; set; } = "";
 
+        // CB-437: where a remote-control orb lives and how to name it there.
+        // The machine is the paired peer's name and the route is the far desk's
+        // own address for the session (RemoteMirrorServer.RouteFor), both
+        // straight off the roster. RemoteEnd is the roster's `end` capability:
+        // 0 for a far desk that never wrote it.
+        [JsonIgnore]
+        public string RemoteMachine { get; set; } = "";
+
+        [JsonIgnore]
+        public string RemoteRoute { get; set; } = "";
+
+        [JsonIgnore]
+        public int RemoteEnd { get; set; }
+
         // Whether this session is a CLI running in a terminal on this machine.
         //
         // Most of the rules in this file that name ClaudeCode mean this and not
@@ -979,6 +993,9 @@ namespace Orbweaver
             _tray = new TrayController();
 
             StartWatching();
+
+            // CB-437: off unless ORBWEAVER_ORB_MENU_TEST_HOOKS=1; a local file in, a local file out.
+            OrbTestHooks.StartIfEnabled(FindOrbForTest);
 
             // CB-106: goes through ScheduleScan, not ScanAndUpdate directly, so
             // the file reads it triggers every two seconds run off this thread.
@@ -3027,6 +3044,9 @@ namespace Orbweaver
                     {
                         Source = SessionSource.RemoteControl,
                         RemoteCli = remote.Cli ?? MirrorProtocol.CliClaudeCode,
+                        RemoteMachine = remote.Ref,
+                        RemoteRoute = remote.Route ?? remote.Name,
+                        RemoteEnd = remote.End,
 
                         // The peer list's own word, translated into the two
                         // states an orb draws. Anything that isn't recognisably
@@ -5660,48 +5680,35 @@ namespace Orbweaver
         // same re-check as the kill: the stop runs on a pool thread, and when
         // the daemon could not be asked, the session is checked again before
         // falling back to the signal it always got.
+        //
+        // CB-437: the rule itself now lives in SessionEnder, which the peer
+        // link and the relay call too, so the three cannot disagree. This
+        // hands it the manager's own statuses and seams; SessionEnder keeps
+        // every step described above (the off-thread read, the re-check after
+        // each hop, daemon first, one end per session at a time) and adds one:
+        // the session's agent-team members are stopped with it, as "Exit and
+        // stop tasks" would. A read that throws still escapes to the caller.
         public async Task EndSession(string sessionId)
         {
             if (!_statuses.TryGetValue(sessionId, out var status)) return;
             if (!SessionPresence.CanEndSession(status)) return;
-            if (!_ending.Add(sessionId)) return;
 
-            try
-            {
-                var pid = status.SessionPid;
-                var read = _dependents;
-
-                var dependents = await Task.Run(() => read(pid));
-                if (SessionDependents.BlocksTermination(dependents)) return;
-                if (!StillEndable(sessionId, pid)) return;
-
-                var source = status.Source;
-                var transcript = status.TranscriptPath;
-                var listing = _jobListing;
-                var stop = _stopJob;
-                var stopped = await Task.Run(() =>
-                    BackgroundJobs.WorthAskingTheDaemon(source, listing(), sessionId)
-                    && stop(sessionId, transcript));
-                if (stopped) return;
-                if (!StillEndable(sessionId, pid)) return;
-
-                var terminate = _terminate;
-                await Task.Run(() => terminate(pid, dependents));
-            }
-            finally
-            {
-                _ending.Remove(sessionId);
-            }
+            await (_ender ??= new SessionEnder(EnderSeams())).EndAsync(sessionId);
         }
 
-        private readonly HashSet<string> _ending = new(StringComparer.Ordinal);
+        private SessionEnder? _ender;
 
-        // Whether the session a click named is still there, still on the pid
-        // the read was about, and still endable.
-        private bool StillEndable(string sessionId, int pid) =>
-            _statuses.TryGetValue(sessionId, out var now)
-            && now.SessionPid == pid
-            && SessionPresence.CanEndSession(now);
+        // Read on the UI thread only: SessionEnder resumes on the caller's
+        // context between its pool-thread reads, and this is always called
+        // from the UI thread, so the snapshot never races a scan.
+        private SessionEnder.Seams EnderSeams() => new(
+            () => _statuses.Select(kv => (kv.Key, kv.Value)).ToList(),
+            _dependents,
+            _jobListing,
+            _stopJob,
+            _terminate,
+            ProcessLiveness.IsRunning,
+            Task.Delay);
 
         // What the orb's menu asks before it draws "End this session", so the
         // row and EndSession's refusal apply one rule to the same machine. See
@@ -6604,6 +6611,11 @@ namespace Orbweaver
         // The groups with at least one orb on screen: what an orb's "Move to"
         // offers. A group whose every session has ended keeps its members (they
         // rejoin it when they come back), but has nothing to move to.
+        // CB-437 (OrbTestHooks): the orb for a session key, exactly or by a substring that names one orb.
+        // An ambiguous key is refused with its candidates.
+        internal OrbMatch FindOrbForTest(string key) =>
+            OrbTestHooks.Resolve(key, _windows);
+
         internal IReadOnlySet<string> GroupsOnScreen()
         {
             var visible = DisplayOrder().Where(id => _windows.TryGetValue(id, out var w) && w.IsVisible).ToList();

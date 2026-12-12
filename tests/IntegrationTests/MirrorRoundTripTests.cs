@@ -5032,7 +5032,7 @@ public partial class MirrorRoundTripTests : IDisposable
             LastTurnCache? lastTurns = null, bool ungated = false, bool noTypeLiteral = false,
             bool noPressKey = false, bool noCanReadPane = false, Func<PeerFileEnv>? files = null,
             Func<IReadOnlyList<AgentRoster.Entry>?>? peekAgents = null, IRunControls? run = null,
-            PeerChatPictures? chatPictures = null)
+            PeerChatPictures? chatPictures = null, bool endOffered = false)
         {
             _dir = dir;
 
@@ -5124,7 +5124,8 @@ public partial class MirrorRoundTripTests : IDisposable
                 RunControls: run,
                 // CB-552: null unless a test offers CLI chat pictures, so every
                 // harness above sends frames with no `i` on a CLI row.
-                ChatPictures: chatPictures));
+                ChatPictures: chatPictures,
+                EndOffered: endOffered ? () => true : null));
 
             // The far machine's clock, parked beside the fixture's own instant.
             //

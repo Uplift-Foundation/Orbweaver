@@ -15,7 +15,7 @@ namespace Orbweaver
     //     dropped link, a refusal. The window shows each in a reserved line.
     //   * **A dropped link fails every request pending on it at once**, rather
     //     than letting each run out its own clock.
-    internal sealed class PeerLaunchClient : IPeerLauncher, IRemotePastSessions
+    internal sealed class PeerLaunchClient : IPeerLauncher, IRemotePastSessions, IPeerEnder
     {
         internal static readonly TimeSpan InfoTimeout = TimeSpan.FromSeconds(5);
         // The far desk gives up reading a folder after 8 s and says so; this is
@@ -23,6 +23,10 @@ namespace Orbweaver
         internal static readonly TimeSpan ListTimeout = TimeSpan.FromSeconds(10);
         // The receiver waits up to 30 s for the new session to check in.
         internal static readonly TimeSpan LaunchTimeout = TimeSpan.FromSeconds(45);
+        // CB-437: the far desk may wait up to 10 s for the pid to go after a
+        // daemon stop that itself has a budget; this is longer than its whole
+        // 20 s, so its own end_failed wins over our clock.
+        internal static readonly TimeSpan EndTimeout = TimeSpan.FromSeconds(30);
 
         // The launch is valid for this long. Inside the gate's 300 s ceiling,
         // and wide enough to tolerate clock skew between two desks.
@@ -39,6 +43,11 @@ namespace Orbweaver
         internal delegate Task<(string Sig, string Cert)?> TrustSigner(
             string machine, PeerTrustAnswer.Fields fields);
 
+        // CB-437: signs an end for one paired machine; null when this desk
+        // cannot (no identity, no pairing).
+        internal delegate Task<(string Sig, string Cert)?> EndSigner(
+            string machine, PeerEndContract.Fields fields);
+
         internal sealed record Seams(
             Func<string, PeerProtocol.PeerMessage, Task<bool>> Send,
             Func<IReadOnlyList<PeerMachine>> Machines,
@@ -50,6 +59,8 @@ namespace Orbweaver
             internal TimeSpan ListWait { get; init; } = ListTimeout;
             internal Func<string> NewNonce { get; init; } = RandomNonce;
             internal TrustSigner? TrustSign { get; init; }
+            internal EndSigner? EndSign { get; init; }
+            internal TimeSpan EndWait { get; init; } = EndTimeout;
         }
 
         private sealed record Pending(string Machine, TaskCompletionSource<PeerProtocol.PeerMessage?> Reply);
@@ -186,6 +197,44 @@ namespace Orbweaver
             return parsed ?? new PeerLaunchResult(false, PeerLaunchCodes.NoAnswer, null, "unreadable reply");
         }
 
+        // ---- CB-437: IPeerEnder ---------------------------------------------------------
+        //
+        // Signed with the same key as a launch, over PeerEndContract's own
+        // domain. Nothing is sent when this desk cannot sign. Every failure is
+        // a result: a link that drops under the request is link_lost, silence
+        // (an older far desk that ignores the type, or a timeout) is no_answer,
+        // and a reply that is not a believable end-result is no_answer too.
+        public async Task<PeerEndResult> EndAsync(string machine, string route, CancellationToken ct)
+        {
+            var fields = new PeerEndContract.Fields(PeerEndContract.Version, route,
+                _seams.NewNonce(), _seams.Now().Add(PeerEndContract.Lifetime).ToUnixTimeSeconds());
+
+            (string Sig, string Cert)? signed;
+            try { signed = _seams.EndSign is { } sign ? await sign(machine, fields).ConfigureAwait(false) : null; }
+            catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                return PeerEndResult.Fail(PeerEndCodes.CannotSign, e.GetType().Name);
+            }
+
+            if (signed is not { } s) return PeerEndResult.Fail(PeerEndCodes.CannotSign, "no pairing for that machine");
+
+            var body = PeerEndWire.EncodeRequest(new PeerEndWire.EndRequest(
+                fields.V, fields.Route, fields.Nonce, fields.ExpiresAt, s.Sig, s.Cert));
+            var reply = await AskAsync(machine, PeerProtocol.End, body, PeerProtocol.EndResult, _seams.EndWait, ct)
+                .ConfigureAwait(false);
+
+            if (reply is null)
+            {
+                bool lost;
+                lock (_gate) lost = _lost.Contains(machine);
+                return PeerEndResult.Fail(lost ? PeerEndCodes.LinkLost : PeerEndCodes.NoAnswer);
+            }
+
+            return reply.Body is { } b && PeerEndWire.ParseResult(b) is { } parsed
+                ? parsed
+                : PeerEndResult.Fail(PeerEndCodes.NoAnswer, "unreadable reply");
+        }
+
         // ---- CB-434: IRemotePastSessions --------------------------------------------
 
         // How many rows a window asks for (contract amendment 1).
@@ -285,7 +334,8 @@ namespace Orbweaver
                 : PeerDirResult.Fail(PeerLaunchCodes.NoAnswer);
         }
 
-        // Fed by PeerMirrorHost for `launch-info`, `launch-result` and `list-dir`.
+        // Fed by PeerMirrorHost for `launch-info`, `launch-result`, `list-dir`,
+        // `past-sessions` and (CB-437) `end-result`.
         internal void OnReply(string machine, PeerProtocol.PeerMessage message)
         {
             Pending? pending;
@@ -401,6 +451,17 @@ namespace Orbweaver
             {
                 if (pinFor(machine) is not { Length: > 0 } receiverPin) return null;
                 var signature = await sign(PeerTrustAnswer.Message(receiverPin, PeerTrustAnswer.Body(fields))).ConfigureAwait(false);
+                return (RelayCrypto.Base64Url(signature.Sig), Convert.ToBase64String(signature.CertificateDer));
+            };
+
+        // CB-437: the real end signer, the same key and certificate as
+        // SignerFor, over PeerEndContract's own domain and the receiver's pin.
+        internal static EndSigner EndSignerFor(
+            Func<string, string?> pinFor, Func<byte[], Task<PeerIdentity.Signature>> sign) =>
+            async (machine, fields) =>
+            {
+                if (pinFor(machine) is not { Length: > 0 } receiverPin) return null;
+                var signature = await sign(PeerEndContract.Message(receiverPin, fields)).ConfigureAwait(false);
                 return (RelayCrypto.Base64Url(signature.Sig), Convert.ToBase64String(signature.CertificateDer));
             };
 

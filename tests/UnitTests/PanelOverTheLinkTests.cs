@@ -232,6 +232,21 @@ public class PanelOverTheLinkTests
         Assert.Equal(now, row.Seen);
     }
 
+    // CB-437: the roster's end capability reaches the row, and an older far
+    // desk, which never writes it, reads as none.
+    [Fact]
+    public void ARosterEntrysEndCapabilityReachesTheRowAndAbsentReadsAsNone()
+    {
+        var endable = new MirrorProtocol.MirrorRosterEntry("a", MirrorProtocol.CliClaudeCode, true, true, End: 1);
+        var older = Entry("b");
+
+        var rows = RemoteControlSessions.RemotesFromRoster(
+            "acct", new[] { ("mini", endable), ("old", older) }, DateTime.UnixEpoch);
+
+        Assert.Equal(1, rows[0].End);
+        Assert.Equal(0, rows[1].End);
+    }
+
     [Fact]
     public void ARosterRouteIsTheRemoteAddressWhileTheNameStaysTheLabel()
     {

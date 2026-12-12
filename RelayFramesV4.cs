@@ -112,7 +112,8 @@ namespace Orbweaver
         // copy is the phone's (frames-v4 err.rules).
         // frames-v13 adds two: a set the desk cannot make here, and one the CLI refused.
         internal static readonly string[] CodesWithWhy =
-            [NotAtPrompt, TypingFailed, NoTerminal, LaunchFailed, RunFrames.Unavailable, RunFrames.SetFailed, ResumeUnsupported, SendFailed, SendUnconfirmed, InterruptFrames.NotGenerating, FileFrames.NotOpenable];
+            [NotAtPrompt, TypingFailed, NoTerminal, LaunchFailed, RunFrames.Unavailable, RunFrames.SetFailed, ResumeUnsupported, SendFailed, SendUnconfirmed, InterruptFrames.NotGenerating, FileFrames.NotOpenable,
+             EndFrames.NotEndable, EndFrames.HostingDaemon, EndFrames.EndFailed];
 
         internal static string Ok(string reference, string code, string sessionId, long? total = null)
         {
@@ -162,7 +163,7 @@ namespace Orbweaver
 
     internal static class RelayRequests
     {
-        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "chat_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage", LaunchQuestionFrames.AnswerFrame, FileFrames.RequestType];
+        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "chat_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage", LaunchQuestionFrames.AnswerFrame, FileFrames.RequestType, EndFrames.Type];
 
         // Null when the plaintext is not a v4 request at all (an answer, or a
         // type this desktop does not know) — those keep their existing paths.
@@ -236,6 +237,9 @@ namespace Orbweaver
                 // CB-363 (frames-v24): a phone asking for a batch of a linked file's bytes.
                 case FileFrames.RequestType:
                     return FileFrames.Parse(f, reference);
+                // CB-437 (frames-v26): a phone ending one of this desk's sessions, signed.
+                case EndFrames.Type:
+                    return EndFrames.Parse(f, reference);
                 default:
                     return ParseLaunch(f, reference);
             }

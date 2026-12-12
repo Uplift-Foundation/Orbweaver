@@ -116,6 +116,10 @@ namespace Orbweaver
 
             // CB-505 (frames-v19): what an `interrupt` presses through, and what a `refresh_usage` makes due.
             // Null means this desk does neither: an interrupt is untypeable, a refresh unavailable.
+            // CB-437 (frames-v26): the desk's one End core (SessionEnder), asked for a session of this desk. Null means
+            // this desk cannot end a session for a phone: the cap is not offered and a request answers not_endable.
+            internal Func<string, Task<EndReport>>? End { get; init; }
+
             internal InterruptSeams? Interrupt { get; init; }
             internal UsageRefreshSeams? Refresh { get; init; }
         }
@@ -455,6 +459,8 @@ namespace Orbweaver
             LaunchAnswerRequest a => Task.Run(() => LaunchAnswer(phoneId, a)),
             // CB-363 (frames-v24): a batch of a linked file, off the pump: it stats and reads the disk.
             FileRequest f => Task.Run(() => FileAsync(phoneId, f)),
+            // CB-437 (frames-v26): End, off the pump: it waits on the process leaving.
+            EndSessionRequest e => Task.Run(() => EndAsync(phoneId, phoneIdPublic, e)),
             // The only other kind RelayRequests makes.
             _ => Task.Run(() => Err(phoneId, request.Ref, RelayReplies.BadFrame, ((BadFrameRequest)request).SessionId)),
         };

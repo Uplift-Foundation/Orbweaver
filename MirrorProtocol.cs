@@ -692,7 +692,19 @@ namespace Orbweaver
 
             // CB-521: set only on a Muse orb. Trailing and optional like every member since
             // Status, so an ordinary entry serialises exactly as before and keeps its CB-216 hash.
-            [property: JsonPropertyName("muse")] PeerMuse? Muse = null);
+            [property: JsonPropertyName("muse")] PeerMuse? Muse = null,
+
+            // CB-437: this desk can end this session for a paired peer, at
+            // PeerEndContract's version (1). Written only where this desk's own
+            // SessionPresence.CanEndSession holds, and omitted otherwise, so an
+            // older desk (which never writes it) gets no End item on its orbs
+            // and is never sent a request it would ignore. Trailing and
+            // optional like every member since Status. It does change the bytes,
+            // and so the CB-216 hash, of an entry for an endable session: once,
+            // when a desk first runs this build. A version the near desk does
+            // not know (anything but 1 today) hides the item rather than sending
+            // a body that desk may refuse.
+            [property: JsonPropertyName("end")] int? End = null);
 
         // CB-521: what a near Buddy needs to draw another desktop's Muse orb: whether it is a
         // chat, a scheduled task or a heartbeat; the orb's first hover line (which carries "sign-in

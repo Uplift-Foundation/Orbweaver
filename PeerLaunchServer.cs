@@ -77,7 +77,7 @@ namespace Orbweaver
                 request.ResumeSessionId ?? "");
             // CB-525: the shape of the request (CLI, default or named account, resume or not),
             // never the folder; the same triple the relay logs.
-            _seams.Log($"peer-launch {machine} request {LogText.Shape(fields)}");
+            _seams.Log($"{machine} request {LogText.Shape(fields)}");
             var signer = new LaunchGate.PeerSigner(_seams.KnownPeer(machine)?.Pin ?? "", _seams.OwnPin(), certDer);
 
             if (LaunchGate.Decide(new LaunchRequest("peer", fields, request.Sig), signer, _seams.Now(), _nonces,
@@ -101,7 +101,7 @@ namespace Orbweaver
             // log is something people paste into bug reports.
             // CB-434: the code is launched, already_running or resume_started; a
             // resumed id is never logged either.
-            _seams.Log($"peer-launch {machine} {outcome.Code}");
+            _seams.Log($"{machine} {outcome.Code}");
             return new PeerLaunchResult(true, outcome.Code, sessionId, null);
         }
 
@@ -130,7 +130,7 @@ namespace Orbweaver
             }
             foreach (var o in older) _ = CloseAsync(o, "replaced");
             _ = ExpireAsync(pending);
-            _seams.Log($"peer-launch {machine} {PeerLaunchCodes.TrustNeeded} pane={held.Pane}");
+            _seams.Log($"{machine} {PeerLaunchCodes.TrustNeeded} pane={held.Pane}");
             return new PeerLaunchResult(false, PeerLaunchCodes.TrustNeeded, null, null,
                 new PeerLaunchTrust(token, fields.Cli, fields.Cwd, expires, held.Hooks, held.Dialog));
         }
@@ -149,7 +149,7 @@ namespace Orbweaver
         private async Task CloseAsync(Pending p, string why)
         {
             await _runner.CloseIfStillAskingAsync(p.Fields.Cwd, LaunchGate.CliFor(p.Fields.Cli), p.Held.Pane).ConfigureAwait(false);
-            _seams.Log($"peer-launch {p.Machine} trust_{why} pane={p.Held.Pane}");
+            _seams.Log($"{p.Machine} trust_{why} pane={p.Held.Pane}");
         }
 
         // A dropped link closes that machine's question under the same guard.
@@ -206,7 +206,7 @@ namespace Orbweaver
 
             var outcome = await _runner.AnswerTrustAsync(taken.Fields, taken.Held, !declined).ConfigureAwait(false);
             if (outcome.SessionId is not { } sessionId) return Refuse(machine, outcome.Code, outcome.Why);
-            _seams.Log($"peer-launch {machine} {PeerLaunchCodes.Launched}");
+            _seams.Log($"{machine} {PeerLaunchCodes.Launched}");
             return new PeerLaunchResult(true, PeerLaunchCodes.Launched, sessionId, null);
         }
 
@@ -220,7 +220,7 @@ namespace Orbweaver
 
         private PeerLaunchResult Refuse(string machine, string code, string? why = null)
         {
-            _seams.Log($"peer-launch {machine} {code}{LogText.Why(why)}");
+            _seams.Log($"{machine} {code}{LogText.Why(why)}");
             return new PeerLaunchResult(false, code, null, why);
         }
 
@@ -243,7 +243,13 @@ namespace Orbweaver
         // Internal so PeerLaunchRealSnapshotTests can run a launch through the
         // real session source with only the process start faked: the one
         // seam whose absence a fake snapshot would hide.
-        private static void PeerLog(string line) => MirrorLog.Say("peer-launch", line);
+        // The real sink. MirrorLog.Say writes the tag ahead of the detail, so
+        // this server's lines carry the machine onward and never the tag
+        // themselves: every line read "peer-launch peer-launch <machine> ..."
+        // while both added it (noted in CB-525's QA notes, fixed in CB-437).
+        internal static void PeerLog(string line) => MirrorLog.Say(Tag, line);
+
+        internal const string Tag = "peer-launch";
 
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
         internal static Seams RealSeams() => new(

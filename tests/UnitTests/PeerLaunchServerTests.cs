@@ -92,7 +92,7 @@ public class PeerLaunchServerTests
 
         Assert.Equal(new PeerLaunchResult(true, PeerLaunchCodes.Launched, "new", null), r);
         Assert.Equal(w.Desk.Home, w.Desk.MacStarts.Single().Cwd);
-        Assert.Equal(["peer-launch mbp request cli=claude account=default resume=no", "peer-launch mbp launched"], w.Log);
+        Assert.Equal(["mbp request cli=claude account=default resume=no", "mbp launched"], w.Log);
     }
 
     // The switch first: before parsing, before any signature work, and with
@@ -266,8 +266,8 @@ public class PeerLaunchServerTests
 
         Refused(r, RelayReplies.LaunchFailed);
         Assert.Equal([
-            $"peer-launch mbp request cli=claude account={kind} resume=no",
-            "peer-launch mbp launch_failed why=\"Couldn't open a console for Claude Code.\""], w.Log);
+            $"mbp request cli=claude account={kind} resume=no",
+            "mbp launch_failed why=\"Couldn't open a console for Claude Code.\""], w.Log);
         Assert.DoesNotContain(w.Log, l => l.Contains("secret-folder-cb525"));
     }
 
@@ -276,11 +276,30 @@ public class PeerLaunchServerTests
     {
         var w = new World();
         Refused(await w.Handle(Body(w, message: "secret message cb525")), RelayReplies.BadInput);
-        Assert.Contains(w.Log, l => l.StartsWith("peer-launch mbp bad_input why=\""));
+        Assert.Contains(w.Log, l => l.StartsWith("mbp bad_input why=\""));
         Assert.DoesNotContain(w.Log, l => l.Contains("secret message cb525"));
 
         var unsigned = new World();
         Refused(await unsigned.Handle(Body(unsigned, by: Stranger)), RelayReplies.BadSignature);
-        Assert.Equal("peer-launch mbp bad_signature", unsigned.Log[^1]);
+        Assert.Equal("mbp bad_signature", unsigned.Log[^1]);
+    }
+
+    // Every line used to read "peer-launch peer-launch <machine> ...": the
+    // sink's tag and the server's own prefix both (it predates CB-437; CB-525's
+    // QA notes recorded it). Through the real sink and MirrorLog's own line
+    // format, the tag appears once.
+    [Fact]
+    public void The_real_log_sink_writes_the_tag_once()
+    {
+        var heard = new List<(string What, string Detail)>();
+        void Listen(string what, string detail) { lock (heard) heard.Add((what, detail)); }
+        MirrorLog.Heard += Listen;
+        try { PeerLaunchServer.PeerLog("mbp launched"); }
+        finally { MirrorLog.Heard -= Listen; }
+
+        var (what, detail) = Assert.Single(heard, h => h.What == PeerLaunchServer.Tag);
+        var written = MirrorLog.Line(DateTime.UnixEpoch, what, detail);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(written, "peer-launch"));
+        Assert.EndsWith("peer-launch mbp launched", written);
     }
 }

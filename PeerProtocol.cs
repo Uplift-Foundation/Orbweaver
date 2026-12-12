@@ -79,6 +79,12 @@ namespace Orbweaver
         // `resume` capability tells the asker so before it waits.
         public const string PastSessionsGet = "past-sessions-get";
         public const string PastSessions = "past-sessions";
+        // CB-437: ending a session on the far desktop. Signed like `launch`
+        // (PeerEndContract), and silent from an older peer like every type
+        // since CB-357, so the version stays 1. The asker only ever sends it
+        // for a roster entry carrying `end`, which an older desk never writes.
+        public const string End = "end";
+        public const string EndResult = "end-result";
 
         // Error codes, carried in `err`. The same set MirrorProtocol used, since
         // they describe the far machine's state rather than the transport: the

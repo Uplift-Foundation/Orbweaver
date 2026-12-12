@@ -48,6 +48,7 @@ internal static class Program
                 "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeFile.Usage.Replace("\n", "\n       ") + "\n" +
                 "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeLaunch.Usage.Replace("\n", "\n       ") + "\n" +
                 "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbePrompt.Usage.Replace("\n", "\n       ") + "\n" +
+                "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeEnd.Usage.Replace("\n", "\n       ") + "\n" +
                 "\n" +
                 "  host          where to dial, e.g. 198.51.100.10 or mini:7677\n" +
                 "  machine-name  what that machine calls itself, as paired\n" +
@@ -131,7 +132,22 @@ internal static class Program
             promptRequest = parsed.Request;
         }
 
-        var session = fileRequest is null && museRequest is null && launchRequest is null && promptRequest is null && args.Length > 2 ? args[2] : null;
+        // `end` likewise (CB-437), and refused before anything is dialled
+        // unless PEER_PROBE_ALLOW_END=1.
+        PeerProbeEnd.Request? endRequest = null;
+        if (args.Length > 2 && args[2] == "end")
+        {
+            var parsed = PeerProbeEnd.Parse(args[3..], Environment.GetEnvironmentVariable);
+            if (parsed.Request is null)
+            {
+                Console.Error.WriteLine($"{parsed.Error}\n\n{PeerProbeEnd.Usage}");
+                return 2;
+            }
+
+            endRequest = parsed.Request;
+        }
+
+        var session = fileRequest is null && museRequest is null && launchRequest is null && promptRequest is null && endRequest is null && args.Length > 2 ? args[2] : null;
 
         if (PeerIdentity.PeerFor(machine) is null)
         {
@@ -190,6 +206,15 @@ internal static class Program
                 Fetch: () => client.FetchPromptAsync(prompt.Session),
                 Pause: delay => Task.Delay(delay),
                 Offered: () => client.Known().Select(k => k.Entry.Name).ToList()), prompt, Console.WriteLine);
+        }
+
+        if (endRequest is { } end)
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+            return await PeerProbeEnd.RunAsync(new PeerProbeEnd.Seams(
+                Roster: () => Task.FromResult<IReadOnlyList<MirrorProtocol.MirrorRosterEntry>>(
+                    client.Known().Select(k => k.Entry).ToList()),
+                End: route => launcher.EndAsync(machine, route, stop.Token)), end, Console.WriteLine, Console.Error.WriteLine);
         }
 
         if (launchRequest is { } launch)
