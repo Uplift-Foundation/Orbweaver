@@ -994,6 +994,9 @@ namespace Orbweaver
 
             StartWatching();
 
+            // CB-437: off unless ORBWEAVER_ORB_MENU_TEST_HOOKS=1; a local file in, a local file out.
+            OrbTestHooks.StartIfEnabled(FindOrbForTest);
+
             // CB-106: goes through ScheduleScan, not ScanAndUpdate directly, so
             // the file reads it triggers every two seconds run off this thread.
             _pollTimer.Tick += (_, _) => _ = ScheduleScan();
@@ -6608,6 +6611,11 @@ namespace Orbweaver
         // The groups with at least one orb on screen: what an orb's "Move to"
         // offers. A group whose every session has ended keeps its members (they
         // rejoin it when they come back), but has nothing to move to.
+        // CB-437 (OrbTestHooks): the orb for a session key, exactly or by a substring that names one orb.
+        // An ambiguous key is refused with its candidates.
+        internal OrbMatch FindOrbForTest(string key) =>
+            OrbTestHooks.Resolve(key, _windows);
+
         internal IReadOnlySet<string> GroupsOnScreen()
         {
             var visible = DisplayOrder().Where(id => _windows.TryGetValue(id, out var w) && w.IsVisible).ToList();

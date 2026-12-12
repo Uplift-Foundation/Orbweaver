@@ -3320,6 +3320,41 @@ namespace Orbweaver
             _ = EndSessionRecordingFailureAsync();
         }
 
+        // --- the orb menu as a test seam (CB-437, OrbTestHooks) ---------------------------------------------
+
+        // Runs the real Opening handler and reports the top-level rows as it leaves them. A row with a
+        // submenu says so; its children are not listed.
+        internal IReadOnlyList<OrbMenuRow> OpenMenuForTest()
+        {
+            SessionMenu_Opening(null, new System.ComponentModel.CancelEventArgs());
+            return Root.ContextMenu!.Items.OfType<MenuItem>().Select(RowOf).ToList();
+        }
+
+        internal static OrbMenuRow RowOf(MenuItem item) => new(
+            item.Header?.ToString() ?? "", item.IsVisible, item.IsEnabled, ToolTip.GetTip(item)?.ToString() ?? "",
+            item.Items.Count > 0);
+
+        // The row now showing this header, or the End row for "end". Null when no row says it.
+        internal MenuItem? RowForTest(string header) =>
+            string.Equals(header, "end", StringComparison.OrdinalIgnoreCase)
+                ? EndSessionItem
+                : Root.ContextMenu!.Items.OfType<MenuItem>().FirstOrDefault(i =>
+                    string.Equals(i.Header?.ToString(), header, StringComparison.Ordinal));
+
+        // Clicks it through the same Click handler a user's click reaches (the routed event the XAML's Click=
+        // subscribes to), and only a row a user could click: visible and enabled. Returns why not, or null.
+        internal string? ClickMenuItemForTest(string header)
+        {
+            if (RowForTest(header) is not { } item) return "no such row";
+            if (!item.IsVisible) return "row is hidden";
+            if (!item.IsEnabled) return "row is disabled";
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            return null;
+        }
+
+        // The menu closing, as it does when the user looks away.
+        internal void CloseMenuForTest() => SessionMenu_Closed(null, new RoutedEventArgs());
+
         // --- End on another desktop (CB-437) ------------------------------------
 
         // The request itself. Settable so a test can answer it without a peer

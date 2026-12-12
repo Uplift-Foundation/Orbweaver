@@ -94,6 +94,10 @@ namespace Orbweaver
         // Explicit opt-in only; nothing sets it by default.
         internal const string RelayTestHooks = "RELAY_TEST_HOOKS";
 
+        // CB-437: a harness drives an orb's right-click menu on a machine where synthetic input cannot open
+        // one (OrbTestHooks). Explicit opt-in only; nothing sets it by default.
+        internal const string OrbTestHooks = "ORB_MENU_TEST_HOOKS";
+
         // CB-323: the hour gate's desktop activity log (RelayActivityLog), a
         // path. Unset means no log. No older spelling ever existed.
         internal const string ActivityLog = "ACTIVITY_LOG";
@@ -146,7 +150,7 @@ namespace Orbweaver
             KeepAliveDryRun, LaunchAgentsDir, KeepAliveAppCandidates, StopGraceSeconds,
             Personas, TeamBuiltinRoles, TeamLiveNames, TeamWindowsUsers,
             ProbeScopes, ProbeCaps, ProbeAllowResolve,
-            UpdateFeedUrl, UpdateCurrentVersion, NetworkTests, KeychainTests, RelayUrl, RelayTestHooks, ActivityLog,
+            UpdateFeedUrl, UpdateCurrentVersion, NetworkTests, KeychainTests, RelayUrl, RelayTestHooks, OrbTestHooks, ActivityLog,
             HookLookupTimeoutDs, PaperclipLive,
             PicturesLive, PicturesLiveCwd, PicturesLiveCli, PicturesLiveExpect, PicturesLiveExpectFirst, PicturesLiveOut,
             InstallPing, InternalInstall, InstallPingUrl,

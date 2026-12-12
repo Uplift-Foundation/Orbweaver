@@ -14,6 +14,14 @@ public class PeerEndCopyTests
     public void ABlankMachineIsCalledTheOtherDesktop() =>
         Assert.Equal("Ending on the other desktop…", PeerEndCopy.Working("  "));
 
+    [Fact]
+    public void ASentenceStartingWithACapitalReadsAfterTheColonInLowerCaseButAnAcronymIsKept()
+    {
+        Assert.Equal("Couldn't end: it is hosting the daemon.", PeerEndCopy.Failure(PeerEndCodes.HostingDaemon, "It is hosting the daemon.", "mini"));
+        Assert.Equal("Couldn't end: MCP servers depend on it.", PeerEndCopy.Failure(PeerEndCodes.NotEndable, "MCP servers depend on it.", "mini"));
+        Assert.Equal("Couldn't end: x", PeerEndCopy.Failure(PeerEndCodes.EndFailed, "x", "mini"));
+    }
+
     [Theory]
     [InlineData(PeerEndCodes.NotEndable, "it is a desktop chat.")]
     [InlineData(PeerEndCodes.HostingDaemon, "it hosts 3 background jobs.")]
