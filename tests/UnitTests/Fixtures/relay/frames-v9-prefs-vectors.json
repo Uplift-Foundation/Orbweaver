@@ -1,0 +1,1445 @@
+{
+ "_source": {
+  "generated_by": "Orbweaver-Mobile contracts/make_v9_prefs_vectors.py (CB-399)",
+  "orbweaver_sha": "hand-authored",
+  "spec": "contracts/frames-v9-prefs.json; written from desktop RelayAlertRules.cs / RelayLink.cs and iOS AlertPrefs.swift on develop",
+  "encoding": "plaintexts are canonical compact JSON (keys in the order written); box fields hex lowercase; ct standard base64 (frames-v4)"
+ },
+ "_rules": "prefs_cases: one frame read from the default state: expect accepted (prefs is the choice it sets), malformed (answered prefs.err, choice unchanged) or ignored (not a prefs frame, no reply). sequences: frames in order, choice_after each. phone_encoding: the two keys the phone writes. reply_builds: the desktop's exact bytes. reply_reads: how the phone reads a plaintext. is_member, labels, done_matrix, amber_matrix, finish_sequences: the push rules.",
+ "inputs": {
+  "desktop_id": "dsk_5f3c9a0e1b7d2468",
+  "phone_id": "ph_a1b2c3d4e5f60718",
+  "machine": "MacBook Pro",
+  "title": "orbweaver",
+  "base_label": "orbweaver on MacBook Pro",
+  "since": 1794111822,
+  "roster": [
+   {
+    "session_id": "1a2b3c4d",
+    "parent_session_id": null
+   },
+   {
+    "session_id": "5e6f7a8b",
+    "parent_session_id": "1a2b3c4d"
+   },
+   {
+    "session_id": "6a7b8c9d",
+    "parent_session_id": "1a2b3c4d"
+   },
+   {
+    "session_id": "9c0d1e2f",
+    "parent_session_id": "dead0000"
+   },
+   {
+    "session_id": "0e1f2a3b",
+    "parent_session_id": ""
+   }
+  ],
+  "defaults": {
+   "done_alerts": "all",
+   "amber_members": true
+  }
+ },
+ "prefs_cases": [
+  {
+   "name": "all",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":true}",
+   "expect": "accepted",
+   "prefs": {
+    "done_alerts": "all",
+    "amber_members": true
+   },
+   "why": "the default, spelled out"
+  },
+  {
+   "name": "leads_amber_false",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\",\"amber_members\":false}",
+   "expect": "accepted",
+   "prefs": {
+    "done_alerts": "leads",
+    "amber_members": false
+   },
+   "why": "the example in the contract"
+  },
+  {
+   "name": "off_amber_true",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"off\",\"amber_members\":true}",
+   "expect": "accepted",
+   "prefs": {
+    "done_alerts": "off",
+    "amber_members": true
+   },
+   "why": "off is accepted whatever amber says"
+  },
+  {
+   "name": "amber_absent",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\"}",
+   "expect": "accepted",
+   "prefs": {
+    "done_alerts": "leads",
+    "amber_members": true
+   },
+   "why": "amber_members absent reads as true"
+  },
+  {
+   "name": "amber_null",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":null}",
+   "expect": "accepted",
+   "prefs": {
+    "done_alerts": "all",
+    "amber_members": true
+   },
+   "why": "only the JSON false is false"
+  },
+  {
+   "name": "amber_string_false",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":\"false\"}",
+   "expect": "accepted",
+   "prefs": {
+    "done_alerts": "all",
+    "amber_members": true
+   },
+   "why": "the string false is not the JSON false"
+  },
+  {
+   "name": "amber_zero",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":0}",
+   "expect": "accepted",
+   "prefs": {
+    "done_alerts": "all",
+    "amber_members": true
+   },
+   "why": "0 is not the JSON false"
+  },
+  {
+   "name": "amber_object",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":{}}",
+   "expect": "accepted",
+   "prefs": {
+    "done_alerts": "all",
+    "amber_members": true
+   },
+   "why": "an object is not the JSON false"
+  },
+  {
+   "name": "later_keys_ignored",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\",\"amber_members\":false,\"broke_alerts\":true,\"paperclip_personas\":true,\"paperclip_unreachable\":true,\"muse_rows\":true}",
+   "expect": "accepted",
+   "prefs": {
+    "done_alerts": "leads",
+    "amber_members": false
+   },
+   "why": "frames-v16/v18/v21 keys change nothing this file reads"
+  },
+  {
+   "name": "later_keys_garbled_ignored",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"off\",\"amber_members\":true,\"broke_alerts\":\"yes\",\"muse_rows\":1,\"paperclip_personas\":null}",
+   "expect": "accepted",
+   "prefs": {
+    "done_alerts": "off",
+    "amber_members": true
+   },
+   "why": "a garbled later key never makes a good frame malformed"
+  },
+  {
+   "name": "unknown_key_ignored",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":true,\"future_key\":[1,2]}",
+   "expect": "accepted",
+   "prefs": {
+    "done_alerts": "all",
+    "amber_members": true
+   },
+   "why": "a key nobody defined is ignored"
+  },
+  {
+   "name": "missing_done",
+   "plaintext": "{\"t\":\"prefs\",\"amber_members\":true}",
+   "expect": "malformed",
+   "prefs": null,
+   "why": "done_alerts is required"
+  },
+  {
+   "name": "done_null",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":null,\"amber_members\":true}",
+   "expect": "malformed",
+   "prefs": null,
+   "why": "null is not a string"
+  },
+  {
+   "name": "done_number",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":1,\"amber_members\":true}",
+   "expect": "malformed",
+   "prefs": null,
+   "why": "a number is not a string"
+  },
+  {
+   "name": "done_bool",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":true,\"amber_members\":true}",
+   "expect": "malformed",
+   "prefs": null,
+   "why": "a boolean is not a string"
+  },
+  {
+   "name": "done_array",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":[\"all\"],\"amber_members\":true}",
+   "expect": "malformed",
+   "prefs": null,
+   "why": "an array is not a string"
+  },
+  {
+   "name": "done_object",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":{},\"amber_members\":true}",
+   "expect": "malformed",
+   "prefs": null,
+   "why": "an object is not a string"
+  },
+  {
+   "name": "done_unknown",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"members\",\"amber_members\":true}",
+   "expect": "malformed",
+   "prefs": null,
+   "why": "an unknown mode is refused, never guessed as all"
+  },
+  {
+   "name": "done_uppercase",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"ALL\",\"amber_members\":true}",
+   "expect": "malformed",
+   "prefs": null,
+   "why": "the match is exact, lowercase"
+  },
+  {
+   "name": "done_spaced",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all \",\"amber_members\":true}",
+   "expect": "malformed",
+   "prefs": null,
+   "why": "no trimming"
+  },
+  {
+   "name": "done_empty",
+   "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"\",\"amber_members\":true}",
+   "expect": "malformed",
+   "prefs": null,
+   "why": "the empty string is not a mode"
+  },
+  {
+   "name": "wrong_t",
+   "plaintext": "{\"t\":\"prefs2\",\"done_alerts\":\"all\"}",
+   "expect": "ignored",
+   "prefs": null,
+   "why": "not a prefs frame at all: ignored, no reply"
+  },
+  {
+   "name": "no_t",
+   "plaintext": "{\"done_alerts\":\"all\"}",
+   "expect": "ignored",
+   "prefs": null,
+   "why": "no t: not a prefs frame, ignored, no reply"
+  },
+  {
+   "name": "not_an_object",
+   "plaintext": "[\"prefs\"]",
+   "expect": "ignored",
+   "prefs": null,
+   "why": "an array is not a frame"
+  },
+  {
+   "name": "not_json",
+   "plaintext": "prefs leads",
+   "expect": "ignored",
+   "prefs": null,
+   "why": "text is not a frame"
+  }
+ ],
+ "sequences": [
+  {
+   "name": "no_prefs_is_default",
+   "steps": [],
+   "final": {
+    "done_alerts": "all",
+    "amber_members": true
+   },
+   "why": "a phone that never sent prefs: all, true"
+  },
+  {
+   "name": "refused_first_keeps_default",
+   "steps": [
+    {
+     "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"members\",\"amber_members\":false}",
+     "expect": "malformed",
+     "choice_after": {
+      "done_alerts": "all",
+      "amber_members": true
+     }
+    }
+   ],
+   "final": {
+    "done_alerts": "all",
+    "amber_members": true
+   },
+   "why": "a refused first frame leaves the default, amber included"
+  },
+  {
+   "name": "refused_keeps_last_good",
+   "steps": [
+    {
+     "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\",\"amber_members\":false}",
+     "expect": "accepted",
+     "choice_after": {
+      "done_alerts": "leads",
+      "amber_members": false
+     }
+    },
+    {
+     "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"nope\",\"amber_members\":true}",
+     "expect": "malformed",
+     "choice_after": {
+      "done_alerts": "leads",
+      "amber_members": false
+     }
+    },
+    {
+     "plaintext": "{\"t\":\"prefs\",\"amber_members\":true}",
+     "expect": "malformed",
+     "choice_after": {
+      "done_alerts": "leads",
+      "amber_members": false
+     }
+    }
+   ],
+   "final": {
+    "done_alerts": "leads",
+    "amber_members": false
+   },
+   "why": "refusals change nothing"
+  },
+  {
+   "name": "accept_replaces_whole_choice",
+   "steps": [
+    {
+     "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\",\"amber_members\":false}",
+     "expect": "accepted",
+     "choice_after": {
+      "done_alerts": "leads",
+      "amber_members": false
+     }
+    },
+    {
+     "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"off\"}",
+     "expect": "accepted",
+     "choice_after": {
+      "done_alerts": "off",
+      "amber_members": true
+     }
+    }
+   ],
+   "final": {
+    "done_alerts": "off",
+    "amber_members": true
+   },
+   "why": "amber_members absent in the later frame is true again: no merge"
+  },
+  {
+   "name": "last_accepted_wins",
+   "steps": [
+    {
+     "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"off\",\"amber_members\":false}",
+     "expect": "accepted",
+     "choice_after": {
+      "done_alerts": "off",
+      "amber_members": false
+     }
+    },
+    {
+     "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":true}",
+     "expect": "accepted",
+     "choice_after": {
+      "done_alerts": "all",
+      "amber_members": true
+     }
+    },
+    {
+     "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\",\"amber_members\":true}",
+     "expect": "accepted",
+     "choice_after": {
+      "done_alerts": "leads",
+      "amber_members": true
+     }
+    }
+   ],
+   "final": {
+    "done_alerts": "leads",
+    "amber_members": true
+   },
+   "why": "each accepted frame replaces the last"
+  }
+ ],
+ "phone_encoding": [
+  {
+   "done_muted": false,
+   "leads_only": false,
+   "amber_members": true,
+   "done_alerts": "all",
+   "amber_members_out": true
+  },
+  {
+   "done_muted": false,
+   "leads_only": false,
+   "amber_members": false,
+   "done_alerts": "all",
+   "amber_members_out": false
+  },
+  {
+   "done_muted": false,
+   "leads_only": true,
+   "amber_members": true,
+   "done_alerts": "leads",
+   "amber_members_out": true
+  },
+  {
+   "done_muted": false,
+   "leads_only": true,
+   "amber_members": false,
+   "done_alerts": "leads",
+   "amber_members_out": false
+  },
+  {
+   "done_muted": true,
+   "leads_only": false,
+   "amber_members": true,
+   "done_alerts": "off",
+   "amber_members_out": true
+  },
+  {
+   "done_muted": true,
+   "leads_only": false,
+   "amber_members": false,
+   "done_alerts": "off",
+   "amber_members_out": false
+  },
+  {
+   "done_muted": true,
+   "leads_only": true,
+   "amber_members": true,
+   "done_alerts": "off",
+   "amber_members_out": true
+  },
+  {
+   "done_muted": true,
+   "leads_only": true,
+   "amber_members": false,
+   "done_alerts": "off",
+   "amber_members_out": false
+  }
+ ],
+ "reply_builds": [
+  {
+   "name": "ok",
+   "kind": "ok",
+   "envelope_id": "01JCD3PREFS0000000000000A1",
+   "plaintext": "{\"t\":\"prefs.ok\",\"ref\":\"01JCD3PREFS0000000000000A1\"}"
+  },
+  {
+   "name": "err",
+   "kind": "err",
+   "envelope_id": "01JCD3PREFS0000000000000A2",
+   "plaintext": "{\"t\":\"prefs.err\",\"ref\":\"01JCD3PREFS0000000000000A2\",\"code\":\"malformed\"}"
+  }
+ ],
+ "reply_reads": [
+  {
+   "name": "ok",
+   "plaintext": "{\"t\":\"prefs.ok\",\"ref\":\"01JCD3PREFS0000000000000A1\"}",
+   "expect": "accepted",
+   "ref": "01JCD3PREFS0000000000000A1",
+   "code": null,
+   "why": "prefs.ok with a ref"
+  },
+  {
+   "name": "err",
+   "plaintext": "{\"t\":\"prefs.err\",\"ref\":\"01JCD3PREFS0000000000000A2\",\"code\":\"malformed\"}",
+   "expect": "refused",
+   "ref": "01JCD3PREFS0000000000000A2",
+   "code": "malformed",
+   "why": "prefs.err with its code"
+  },
+  {
+   "name": "err_other_code",
+   "plaintext": "{\"t\":\"prefs.err\",\"ref\":\"x\",\"code\":\"future\"}",
+   "expect": "refused",
+   "ref": "x",
+   "code": "future",
+   "why": "the phone carries any string code"
+  },
+  {
+   "name": "ok_extra_key",
+   "plaintext": "{\"t\":\"prefs.ok\",\"ref\":\"x\",\"note\":\"hi\"}",
+   "expect": "accepted",
+   "ref": "x",
+   "code": null,
+   "why": "unknown keys are ignored"
+  },
+  {
+   "name": "ok_code_null",
+   "plaintext": "{\"t\":\"prefs.ok\",\"ref\":\"x\",\"code\":null}",
+   "expect": "accepted",
+   "ref": "x",
+   "code": null,
+   "why": "a null code reads as absent"
+  },
+  {
+   "name": "err_without_code",
+   "plaintext": "{\"t\":\"prefs.err\",\"ref\":\"x\"}",
+   "expect": "none",
+   "ref": null,
+   "code": null,
+   "why": "a refusal must say why"
+  },
+  {
+   "name": "err_code_null",
+   "plaintext": "{\"t\":\"prefs.err\",\"ref\":\"x\",\"code\":null}",
+   "expect": "none",
+   "ref": null,
+   "code": null,
+   "why": "a null code is no code"
+  },
+  {
+   "name": "ok_with_code",
+   "plaintext": "{\"t\":\"prefs.ok\",\"ref\":\"x\",\"code\":\"malformed\"}",
+   "expect": "none",
+   "ref": null,
+   "code": null,
+   "why": "an accept does not carry a code"
+  },
+  {
+   "name": "other_t",
+   "plaintext": "{\"t\":\"ok\",\"ref\":\"x\"}",
+   "expect": "none",
+   "ref": null,
+   "code": null,
+   "why": "frames-v4's ok is not a prefs reply"
+  },
+  {
+   "name": "key_ok",
+   "plaintext": "{\"t\":\"key.ok\",\"op\":\"add\",\"kind\":\"watch\",\"at\":1}",
+   "expect": "none",
+   "ref": null,
+   "code": null,
+   "why": "a watch-key reply is not one either"
+  },
+  {
+   "name": "no_ref",
+   "plaintext": "{\"t\":\"prefs.ok\"}",
+   "expect": "none",
+   "ref": null,
+   "code": null,
+   "why": "ref is required"
+  },
+  {
+   "name": "ref_number",
+   "plaintext": "{\"t\":\"prefs.ok\",\"ref\":7}",
+   "expect": "none",
+   "ref": null,
+   "code": null,
+   "why": "ref is a string"
+  },
+  {
+   "name": "code_number",
+   "plaintext": "{\"t\":\"prefs.err\",\"ref\":\"x\",\"code\":7}",
+   "expect": "none",
+   "ref": null,
+   "code": null,
+   "why": "code is a string"
+  },
+  {
+   "name": "not_json",
+   "plaintext": "prefs.ok",
+   "expect": "none",
+   "ref": null,
+   "code": null,
+   "why": "not an object"
+  },
+  {
+   "name": "array",
+   "plaintext": "[]",
+   "expect": "none",
+   "ref": null,
+   "code": null,
+   "why": "not an object"
+  }
+ ],
+ "is_member": [
+  {
+   "parent": null,
+   "in_roster": false,
+   "expect": false
+  },
+  {
+   "parent": null,
+   "in_roster": true,
+   "expect": false
+  },
+  {
+   "parent": "",
+   "in_roster": true,
+   "expect": false
+  },
+  {
+   "parent": "",
+   "in_roster": false,
+   "expect": false
+  },
+  {
+   "parent": "1a2b3c4d",
+   "in_roster": true,
+   "expect": true
+  },
+  {
+   "parent": "dead0000",
+   "in_roster": false,
+   "expect": false
+  }
+ ],
+ "labels": [
+  {
+   "members_since": -1,
+   "expect": "orbweaver on MacBook Pro"
+  },
+  {
+   "members_since": 0,
+   "expect": "orbweaver on MacBook Pro"
+  },
+  {
+   "members_since": 1,
+   "expect": "orbweaver on MacBook Pro · 1 member finished since"
+  },
+  {
+   "members_since": 2,
+   "expect": "orbweaver on MacBook Pro · 2 members finished since"
+  },
+  {
+   "members_since": 10,
+   "expect": "orbweaver on MacBook Pro · 10 members finished since"
+  }
+ ],
+ "done_matrix": [
+  {
+   "name": "all_lead",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":true}",
+   "role": "lead",
+   "session_id": "1a2b3c4d",
+   "member": false,
+   "expect_push": "done",
+   "envelope": {
+    "class": "state",
+    "push": "done",
+    "plaintext": "{\"t\":\"delta\",\"seq\":8,\"session_id\":\"1a2b3c4d\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": "{\"v\":1,\"t\":\"done\",\"session_id\":\"1a2b3c4d\",\"label\":\"orbweaver on MacBook Pro\",\"title\":\"orbweaver\"}"
+  },
+  {
+   "name": "all_member",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":true}",
+   "role": "member",
+   "session_id": "5e6f7a8b",
+   "member": true,
+   "expect_push": "done",
+   "envelope": {
+    "class": "state",
+    "push": "done",
+    "plaintext": "{\"t\":\"delta\",\"seq\":9,\"session_id\":\"5e6f7a8b\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": "{\"v\":1,\"t\":\"done\",\"session_id\":\"5e6f7a8b\",\"label\":\"orbweaver on MacBook Pro\",\"title\":\"orbweaver\"}"
+  },
+  {
+   "name": "all_orphan",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":true}",
+   "role": "orphan",
+   "session_id": "9c0d1e2f",
+   "member": false,
+   "expect_push": "done",
+   "envelope": {
+    "class": "state",
+    "push": "done",
+    "plaintext": "{\"t\":\"delta\",\"seq\":10,\"session_id\":\"9c0d1e2f\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": "{\"v\":1,\"t\":\"done\",\"session_id\":\"9c0d1e2f\",\"label\":\"orbweaver on MacBook Pro\",\"title\":\"orbweaver\"}"
+  },
+  {
+   "name": "leads_lead",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\",\"amber_members\":true}",
+   "role": "lead",
+   "session_id": "1a2b3c4d",
+   "member": false,
+   "expect_push": "done",
+   "envelope": {
+    "class": "state",
+    "push": "done",
+    "plaintext": "{\"t\":\"delta\",\"seq\":11,\"session_id\":\"1a2b3c4d\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": "{\"v\":1,\"t\":\"done\",\"session_id\":\"1a2b3c4d\",\"label\":\"orbweaver on MacBook Pro\",\"title\":\"orbweaver\"}"
+  },
+  {
+   "name": "leads_member",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\",\"amber_members\":true}",
+   "role": "member",
+   "session_id": "5e6f7a8b",
+   "member": true,
+   "expect_push": "none",
+   "envelope": {
+    "class": "state",
+    "push": "none",
+    "plaintext": "{\"t\":\"delta\",\"seq\":12,\"session_id\":\"5e6f7a8b\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": null
+  },
+  {
+   "name": "leads_orphan",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\",\"amber_members\":true}",
+   "role": "orphan",
+   "session_id": "9c0d1e2f",
+   "member": false,
+   "expect_push": "done",
+   "envelope": {
+    "class": "state",
+    "push": "done",
+    "plaintext": "{\"t\":\"delta\",\"seq\":13,\"session_id\":\"9c0d1e2f\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": "{\"v\":1,\"t\":\"done\",\"session_id\":\"9c0d1e2f\",\"label\":\"orbweaver on MacBook Pro\",\"title\":\"orbweaver\"}"
+  },
+  {
+   "name": "off_lead",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"off\",\"amber_members\":true}",
+   "role": "lead",
+   "session_id": "1a2b3c4d",
+   "member": false,
+   "expect_push": "none",
+   "envelope": {
+    "class": "state",
+    "push": "none",
+    "plaintext": "{\"t\":\"delta\",\"seq\":14,\"session_id\":\"1a2b3c4d\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": null
+  },
+  {
+   "name": "off_member",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"off\",\"amber_members\":true}",
+   "role": "member",
+   "session_id": "5e6f7a8b",
+   "member": true,
+   "expect_push": "none",
+   "envelope": {
+    "class": "state",
+    "push": "none",
+    "plaintext": "{\"t\":\"delta\",\"seq\":15,\"session_id\":\"5e6f7a8b\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": null
+  },
+  {
+   "name": "off_orphan",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"off\",\"amber_members\":true}",
+   "role": "orphan",
+   "session_id": "9c0d1e2f",
+   "member": false,
+   "expect_push": "none",
+   "envelope": {
+    "class": "state",
+    "push": "none",
+    "plaintext": "{\"t\":\"delta\",\"seq\":16,\"session_id\":\"9c0d1e2f\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": null
+  },
+  {
+   "name": "default_lead",
+   "prefs_plaintext": null,
+   "role": "lead",
+   "session_id": "1a2b3c4d",
+   "member": false,
+   "expect_push": "done",
+   "envelope": {
+    "class": "state",
+    "push": "done",
+    "plaintext": "{\"t\":\"delta\",\"seq\":17,\"session_id\":\"1a2b3c4d\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": "{\"v\":1,\"t\":\"done\",\"session_id\":\"1a2b3c4d\",\"label\":\"orbweaver on MacBook Pro\",\"title\":\"orbweaver\"}"
+  },
+  {
+   "name": "default_member",
+   "prefs_plaintext": null,
+   "role": "member",
+   "session_id": "5e6f7a8b",
+   "member": true,
+   "expect_push": "done",
+   "envelope": {
+    "class": "state",
+    "push": "done",
+    "plaintext": "{\"t\":\"delta\",\"seq\":18,\"session_id\":\"5e6f7a8b\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": "{\"v\":1,\"t\":\"done\",\"session_id\":\"5e6f7a8b\",\"label\":\"orbweaver on MacBook Pro\",\"title\":\"orbweaver\"}"
+  },
+  {
+   "name": "default_orphan",
+   "prefs_plaintext": null,
+   "role": "orphan",
+   "session_id": "9c0d1e2f",
+   "member": false,
+   "expect_push": "done",
+   "envelope": {
+    "class": "state",
+    "push": "done",
+    "plaintext": "{\"t\":\"delta\",\"seq\":19,\"session_id\":\"9c0d1e2f\",\"state\":\"idle\",\"since\":1794111822}"
+   },
+   "e_plaintext": "{\"v\":1,\"t\":\"done\",\"session_id\":\"9c0d1e2f\",\"label\":\"orbweaver on MacBook Pro\",\"title\":\"orbweaver\"}"
+  }
+ ],
+ "amber_matrix": [
+  {
+   "name": "true_lead",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":true}",
+   "role": "lead",
+   "session_id": "1a2b3c4d",
+   "member": false,
+   "expect_push": "amber",
+   "envelope": {
+    "class": "action",
+    "push": "amber",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"1a2b3c4d\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}"
+   }
+  },
+  {
+   "name": "true_member",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":true}",
+   "role": "member",
+   "session_id": "5e6f7a8b",
+   "member": true,
+   "expect_push": "amber",
+   "envelope": {
+    "class": "action",
+    "push": "amber",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"5e6f7a8b\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}"
+   }
+  },
+  {
+   "name": "false_lead",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":false}",
+   "role": "lead",
+   "session_id": "1a2b3c4d",
+   "member": false,
+   "expect_push": "amber",
+   "envelope": {
+    "class": "action",
+    "push": "amber",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"1a2b3c4d\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}"
+   }
+  },
+  {
+   "name": "false_member",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\",\"amber_members\":false}",
+   "role": "member",
+   "session_id": "5e6f7a8b",
+   "member": true,
+   "expect_push": "none",
+   "envelope": {
+    "class": "action",
+    "push": "none",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"5e6f7a8b\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}"
+   }
+  },
+  {
+   "name": "absent_lead",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\"}",
+   "role": "lead",
+   "session_id": "1a2b3c4d",
+   "member": false,
+   "expect_push": "amber",
+   "envelope": {
+    "class": "action",
+    "push": "amber",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"1a2b3c4d\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}"
+   }
+  },
+  {
+   "name": "absent_member",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\"}",
+   "role": "member",
+   "session_id": "5e6f7a8b",
+   "member": true,
+   "expect_push": "amber",
+   "envelope": {
+    "class": "action",
+    "push": "amber",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"5e6f7a8b\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}"
+   }
+  },
+  {
+   "name": "leads_false_lead",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\",\"amber_members\":false}",
+   "role": "lead",
+   "session_id": "1a2b3c4d",
+   "member": false,
+   "expect_push": "amber",
+   "envelope": {
+    "class": "action",
+    "push": "amber",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"1a2b3c4d\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}"
+   }
+  },
+  {
+   "name": "leads_false_member",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\",\"amber_members\":false}",
+   "role": "member",
+   "session_id": "5e6f7a8b",
+   "member": true,
+   "expect_push": "none",
+   "envelope": {
+    "class": "action",
+    "push": "none",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"5e6f7a8b\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}"
+   }
+  },
+  {
+   "name": "default_lead",
+   "prefs_plaintext": null,
+   "role": "lead",
+   "session_id": "1a2b3c4d",
+   "member": false,
+   "expect_push": "amber",
+   "envelope": {
+    "class": "action",
+    "push": "amber",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"1a2b3c4d\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}"
+   }
+  },
+  {
+   "name": "default_member",
+   "prefs_plaintext": null,
+   "role": "member",
+   "session_id": "5e6f7a8b",
+   "member": true,
+   "expect_push": "amber",
+   "envelope": {
+    "class": "action",
+    "push": "amber",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"5e6f7a8b\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}"
+   }
+  }
+ ],
+ "finish_sequences": [
+  {
+   "name": "leads_two_members_then_lead",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\"}",
+   "order": [
+    "5e6f7a8b",
+    "6a7b8c9d",
+    "1a2b3c4d"
+   ],
+   "events": [
+    {
+     "session_id": "5e6f7a8b",
+     "push": "none",
+     "label": null
+    },
+    {
+     "session_id": "6a7b8c9d",
+     "push": "none",
+     "label": null
+    },
+    {
+     "session_id": "1a2b3c4d",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro · 2 members finished since"
+    }
+   ],
+   "why": "members finish silently, the lead's one alert counts both"
+  },
+  {
+   "name": "all_member_then_lead",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"all\"}",
+   "order": [
+    "5e6f7a8b",
+    "1a2b3c4d",
+    "6a7b8c9d",
+    "1a2b3c4d"
+   ],
+   "events": [
+    {
+     "session_id": "5e6f7a8b",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro"
+    },
+    {
+     "session_id": "1a2b3c4d",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro · 1 member finished since"
+    },
+    {
+     "session_id": "6a7b8c9d",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro"
+    },
+    {
+     "session_id": "1a2b3c4d",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro · 1 member finished since"
+    }
+   ],
+   "why": "every finish pushes; a member's own label counts none, the lead's counts the members since its last alert, and the count restarts"
+  },
+  {
+   "name": "off_never_pushes",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"off\"}",
+   "order": [
+    "5e6f7a8b",
+    "6a7b8c9d",
+    "1a2b3c4d",
+    "1a2b3c4d"
+   ],
+   "events": [
+    {
+     "session_id": "5e6f7a8b",
+     "push": "none",
+     "label": null
+    },
+    {
+     "session_id": "6a7b8c9d",
+     "push": "none",
+     "label": null
+    },
+    {
+     "session_id": "1a2b3c4d",
+     "push": "none",
+     "label": null
+    },
+    {
+     "session_id": "1a2b3c4d",
+     "push": "none",
+     "label": null
+    }
+   ],
+   "why": "off pushes nothing, and the lead's count is dropped with its own withheld finish"
+  },
+  {
+   "name": "default_like_all",
+   "prefs_plaintext": null,
+   "order": [
+    "5e6f7a8b",
+    "1a2b3c4d"
+   ],
+   "events": [
+    {
+     "session_id": "5e6f7a8b",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro"
+    },
+    {
+     "session_id": "1a2b3c4d",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro · 1 member finished since"
+    }
+   ],
+   "why": "no prefs: the default pushes both"
+  },
+  {
+   "name": "leads_orphan_is_a_lead",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\"}",
+   "order": [
+    "9c0d1e2f",
+    "5e6f7a8b",
+    "9c0d1e2f"
+   ],
+   "events": [
+    {
+     "session_id": "9c0d1e2f",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro"
+    },
+    {
+     "session_id": "5e6f7a8b",
+     "push": "none",
+     "label": null
+    },
+    {
+     "session_id": "9c0d1e2f",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro"
+    }
+   ],
+   "why": "an orphan pushes under leads and counts as no lead's member"
+  },
+  {
+   "name": "leads_lead_after_lead",
+   "prefs_plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\"}",
+   "order": [
+    "1a2b3c4d",
+    "5e6f7a8b",
+    "1a2b3c4d"
+   ],
+   "events": [
+    {
+     "session_id": "1a2b3c4d",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro"
+    },
+    {
+     "session_id": "5e6f7a8b",
+     "push": "none",
+     "label": null
+    },
+    {
+     "session_id": "1a2b3c4d",
+     "push": "done",
+     "label": "orbweaver on MacBook Pro · 1 member finished since"
+    }
+   ],
+   "why": "a member after the lead's alert counts toward the lead's next one"
+  }
+ ],
+ "sealed": {
+  "_rules": "Sealed with session-vectors.json's epoch-0 key and ck key, direction 0 = desktop to phone, 1 = phone to desktop, counters from 3000 (no other file uses them). aad is from|to|class. The prefs frame and both replies are class pair, ck empty, push none. Finished deltas are class state, ck Ck(session_id), push done or none; amber prompts are class action, ck Ck(session_id), push amber or none. The push value is the only envelope field this file varies, and frames-v4 (done) and frames-v3 (amber) already define it. The done e (sealed to the phone's agreement key, push-vectors) is not reproduced: e_plaintext in done_matrix is what it would carry.",
+  "inputs": {
+   "desktop_id": "dsk_5f3c9a0e1b7d2468",
+   "phone_id": "ph_a1b2c3d4e5f60718",
+   "session_key_epoch0": "fd29e2fccfc9b572152a029f7daa4d30428fe4cd7e04a08aa4a2ad96e5dc2e52",
+   "ck_key": "92437d33c0840b762b12fb611f649fa9eb368478d7480db5965c5c69eea3e8cf"
+  },
+  "boxes": [
+   {
+    "name": "prefs",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "pair",
+    "push": "none",
+    "ck": "",
+    "ck_session": null,
+    "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"leads\",\"amber_members\":false}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c70616972",
+    "nonce": "000000010000000000000bb8",
+    "ct": "AAAAAQAAAAAAAAu4OyuXHhZzCRc9nOMR1L3bzhiZlKamfDI4EPfKhw13w/mfuaRyyflihWvdlKm2m0uyTeXb8s4Db47wGDzEtl1KLzfE2DPdpa0JmA=="
+   },
+   {
+    "name": "prefs.malformed",
+    "from": "ph_a1b2c3d4e5f60718",
+    "to": "dsk_5f3c9a0e1b7d2468",
+    "class": "pair",
+    "push": "none",
+    "ck": "",
+    "ck_session": null,
+    "plaintext": "{\"t\":\"prefs\",\"done_alerts\":\"members\",\"amber_members\":true}",
+    "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c70616972",
+    "nonce": "000000010000000000000bb9",
+    "ct": "AAAAAQAAAAAAAAu5DqifKzhqL0ThiSsePnR+tdj2WwMZi6U9460Ad4cOE60KIex2gc1fVmuel+3YfVIWiD2wKxzzIp+0858qlru9RK+9YeDgD6Jjlxk="
+   },
+   {
+    "name": "prefs.ok",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "pair",
+    "push": "none",
+    "ck": "",
+    "ck_session": null,
+    "plaintext": "{\"t\":\"prefs.ok\",\"ref\":\"01JCD3PREFS0000000000000A1\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c70616972",
+    "nonce": "000000000000000000000bb8",
+    "ct": "AAAAAAAAAAAAAAu4D8RQnDs5E6A4DJvS/KliNE21nUYKfw4N9RNCi/R1b2HypZy9fuxEnLoEsVGxEjEc4fFvgUREmzb8zkFoX0zJpPlT8g=="
+   },
+   {
+    "name": "prefs.err",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "pair",
+    "push": "none",
+    "ck": "",
+    "ck_session": null,
+    "plaintext": "{\"t\":\"prefs.err\",\"ref\":\"01JCD3PREFS0000000000000A2\",\"code\":\"malformed\"}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c70616972",
+    "nonce": "000000000000000000000bb9",
+    "ct": "AAAAAAAAAAAAAAu5nNbPho8R/5P5Q2BglRRCRs9ybFHCRVfSIPpxONayFetOahnayt3jmy0JMAr/VFb1P6Fho3q9IrmnefyYM/eVAYnhSZ0DyoTIA8srN3TSTV4ItFLNA5ZP"
+   },
+   {
+    "name": "done.all_lead",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "done",
+    "ck": "T0ilp3c5NrdrWVch2CuBUw",
+    "ck_session": "1a2b3c4d",
+    "plaintext": "{\"t\":\"delta\",\"seq\":8,\"session_id\":\"1a2b3c4d\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bba",
+    "ct": "AAAAAAAAAAAAAAu6UxYfouXFLgknkO04NO/Hz66MCwhJKfszWeBgvBoMmsAgO5ygir+/T52Ea4v0v8uI49xpEEY/tcVfvmyRB49Q3uacUQxTsJolsbuceuhl+LbOEMmGiinZcCb/epkYh4U="
+   },
+   {
+    "name": "done.all_member",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "done",
+    "ck": "sunptuVL5GdOyDIuVHRRMA",
+    "ck_session": "5e6f7a8b",
+    "plaintext": "{\"t\":\"delta\",\"seq\":9,\"session_id\":\"5e6f7a8b\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bbb",
+    "ct": "AAAAAAAAAAAAAAu7du32AQ7dr4oi9STM7DbUD/1SMSnRQ0xcvxDb8T+bxhFlIQQUiDmhSFzusCYX9Oo84x6v70KXQlBfpxyuUVe1a+rQbRqkgsiu+W906amgXztVpcZmwMHJ7wq1jniJZLM="
+   },
+   {
+    "name": "done.all_orphan",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "done",
+    "ck": "akguBAOt8KXlsOCgkqQY-g",
+    "ck_session": "9c0d1e2f",
+    "plaintext": "{\"t\":\"delta\",\"seq\":10,\"session_id\":\"9c0d1e2f\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bbc",
+    "ct": "AAAAAAAAAAAAAAu8BCVp/l319OQfh59LSi32d6RCyhaX6gjJkyfcgNmZ2iInJXecBNkmaXHR0KFO7vz0URTzRBR44KXEN7t+pERZwJzskKRgpoT/4STI0aX41iVTWvuj0vZ0OBfnJ1J2J5+w"
+   },
+   {
+    "name": "done.leads_lead",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "done",
+    "ck": "T0ilp3c5NrdrWVch2CuBUw",
+    "ck_session": "1a2b3c4d",
+    "plaintext": "{\"t\":\"delta\",\"seq\":11,\"session_id\":\"1a2b3c4d\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bbd",
+    "ct": "AAAAAAAAAAAAAAu9xn0dRpYtqQ0qMtDoqvwL5LMuvoMlOvwRi1+5gpu9Q4QPaSFX1RyC0iFHY1ZGpEwcndSaoDkDRpaFh8EujGjD6eMZcXAeGx5L/XFu5fMcGK4G+3dnUkzuFJDw3oYCXWFo"
+   },
+   {
+    "name": "done.leads_member",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "none",
+    "ck": "sunptuVL5GdOyDIuVHRRMA",
+    "ck_session": "5e6f7a8b",
+    "plaintext": "{\"t\":\"delta\",\"seq\":12,\"session_id\":\"5e6f7a8b\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bbe",
+    "ct": "AAAAAAAAAAAAAAu+PpmhKQsJNLoPsu1VQ/RHBUetfrUqm7dVKkvL0XicQfUWoao/2VPFTL5K8p/oWLv5XhfG+SMH1m8xoyNIWBETnMXQt14D2LyXgU72THbcdY7RPAjc2YUu3LX/Byx95LmL"
+   },
+   {
+    "name": "done.leads_orphan",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "done",
+    "ck": "akguBAOt8KXlsOCgkqQY-g",
+    "ck_session": "9c0d1e2f",
+    "plaintext": "{\"t\":\"delta\",\"seq\":13,\"session_id\":\"9c0d1e2f\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bbf",
+    "ct": "AAAAAAAAAAAAAAu/ZgzbsdlX/LQ2E/GpHZpy3JNC78s6VygSCE8HJBGnz3JaHOpEvPnfPOOyhqVQZG+tYvWjfl8RqFGXqQL66YYtB70m5DqDNJprJc7iSH00gmqBDCnQ54bBnijVYpmzddJs"
+   },
+   {
+    "name": "done.off_lead",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "none",
+    "ck": "T0ilp3c5NrdrWVch2CuBUw",
+    "ck_session": "1a2b3c4d",
+    "plaintext": "{\"t\":\"delta\",\"seq\":14,\"session_id\":\"1a2b3c4d\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bc0",
+    "ct": "AAAAAAAAAAAAAAvAMyxR/jPPJc8BWfyaaetXNgt22Syqdcauwhu/7Qm5iK7JGg8Zn+GRWUdzxQweGhbg0qS+g9y8N0MWMGgm59MavUF+3H0fsdnfp6WaGrWHjrMYobTnFJ3W1ofZxEQHu30L"
+   },
+   {
+    "name": "done.off_member",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "none",
+    "ck": "sunptuVL5GdOyDIuVHRRMA",
+    "ck_session": "5e6f7a8b",
+    "plaintext": "{\"t\":\"delta\",\"seq\":15,\"session_id\":\"5e6f7a8b\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bc1",
+    "ct": "AAAAAAAAAAAAAAvBXlsT7bQq4T8Iacu3JjaLEAywF1vsTD6kbD1uRe7aRZrpAIPJFmltG9raSWd+BkzqLkmkcU/7+ApceSI42EPvgKAevqGIAMQQsN6rN8i/eUkFMDLbaqp+DVfQboi2F9EH"
+   },
+   {
+    "name": "done.off_orphan",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "none",
+    "ck": "akguBAOt8KXlsOCgkqQY-g",
+    "ck_session": "9c0d1e2f",
+    "plaintext": "{\"t\":\"delta\",\"seq\":16,\"session_id\":\"9c0d1e2f\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bc2",
+    "ct": "AAAAAAAAAAAAAAvCRddLAJ3B+6Ub1NBOeh9fxkDccsz+oSJKpPUMcaMPw8pYe+wU7du7RCbAPS/lL2iD9WWN7Lg9PtbOr2zEMFwGMzLPMawfWly4UF1bRe3iEvMbhKtACtjVPbILdPA0rpHb"
+   },
+   {
+    "name": "done.default_lead",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "done",
+    "ck": "T0ilp3c5NrdrWVch2CuBUw",
+    "ck_session": "1a2b3c4d",
+    "plaintext": "{\"t\":\"delta\",\"seq\":17,\"session_id\":\"1a2b3c4d\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bc3",
+    "ct": "AAAAAAAAAAAAAAvDGSB5aQfm17I6FHrPzzA+D52qFTfOxuYB6HolpbuoCJkc798NkJ747Uulqxy4Re9Yt/1MmrNR6+fVv9drXwdOUA0TYPUzhh1HH1asu82IFcMezgVEPYxtzFjSuaXQXh+k"
+   },
+   {
+    "name": "done.default_member",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "done",
+    "ck": "sunptuVL5GdOyDIuVHRRMA",
+    "ck_session": "5e6f7a8b",
+    "plaintext": "{\"t\":\"delta\",\"seq\":18,\"session_id\":\"5e6f7a8b\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bc4",
+    "ct": "AAAAAAAAAAAAAAvE9toKuCSFDSwErOxKW0bpAbQWbdd3uxaRFSUpXYKHQQWPL9ercKz7gXvW9Z0bfopfwgdSw6bWUE7sKDSV1GaKnFMX5bPeuOKNHALKoN2QazYBkxyLxNShn2SQn//gC0Ms"
+   },
+   {
+    "name": "done.default_orphan",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "done",
+    "ck": "akguBAOt8KXlsOCgkqQY-g",
+    "ck_session": "9c0d1e2f",
+    "plaintext": "{\"t\":\"delta\",\"seq\":19,\"session_id\":\"9c0d1e2f\",\"state\":\"idle\",\"since\":1794111822}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "000000000000000000000bc5",
+    "ct": "AAAAAAAAAAAAAAvFijhcuuI3rDM5tyyL2hY9yuYUuzpN+kqn/Y0ailZCYIKPt+Z/PbHJJU2VTONk+zFyrth+AFGpHRkJtkEGg+Tr7LVTdKrxLNtJ0XLLqGsF+NP1GLKxdpvVGHCuRO439EKb"
+   },
+   {
+    "name": "amber.true_lead",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "amber",
+    "ck": "T0ilp3c5NrdrWVch2CuBUw",
+    "ck_session": "1a2b3c4d",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"1a2b3c4d\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000bc6",
+    "ct": "AAAAAAAAAAAAAAvG+PwOqre0KD1KIT3jrDs+b3vk7d4WsRH88g0i0/j/3RfhkNaWJmSg105xCYa90CVCk5YfB/UlXUsBaHC5dkHablX2jZGKfLibId3mcx9oT/RkVN7ZoLEmECss+TvbW9Cv5xqnQ9xDcNOuk+IcEXQkZYiFeuE6SblmA7Siikk5F4yFntIXnCx6ug+3jjURTKqatJDwUaqIhgBz1Y+VMu2/wF8FHI2iTp9j+u5n81wXp0dkKio9hoBbg7umGQXPvfZPsk725t3KAZRiTSMWku0AqHaz2Bzl8Mbsi4AXGfV/gFBLCHG8qMcW8LCZmEI+TcmNzxUoFyWYm/rO8Zrn7bcdeCcyY+JyrvMK+B9S4anICdJQD/FVecLvpFYqlk1SaZD37knpRW7Fj7DYgBBjB4d08QtS7B0xRCRErQSCmNQyI5gJhPSfgtxsqnn+5QLLSlUE5czg0mWUSRjoeyNW9GTZz6B4tQ=="
+   },
+   {
+    "name": "amber.true_member",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "amber",
+    "ck": "sunptuVL5GdOyDIuVHRRMA",
+    "ck_session": "5e6f7a8b",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"5e6f7a8b\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000bc7",
+    "ct": "AAAAAAAAAAAAAAvHo2ZIj+Q3ks5R8nze5+ToFmSEKr5J1PkMvLRclEpEuqTS/XnRdnYYBnqgOxk8Q9Xwz/SlB2JOpBVa9v53LHWxscydbN5OvU/N37SViOzLkXUle7CaL8xHQ89+s5K2O05u/+KBTW+a7jRMEeCYXdbFKBG4YwvyxCSijB2N/X28/6V9PDtAdjyfm5CwsfqppfGWPpGxwPZR5Mdv5e1Rr+LAwR3cLL0glsQv4Q5hfZXRndOfCaZevoORUclkLNtDusYiRp/Mu2p7LGOSnsljwFVHBHQoCdvR3yLOtSADykEl5zBfTAszPNC8DTJ6sWQC9Lu4JQGTafsK6g+s7Hzgb1LmZ1oaGLeV03YDDwQZcdimEx8+o79fACdPX41skgijgNRIOfbyrENZaba9Op2eX79OX8IzoSUWdpAX1sUpkWaO5r0p3g3cG7pg3c0SmgDo/JXfU7ckcgQZeXXEwKpYZ8H7fgWb2w=="
+   },
+   {
+    "name": "amber.false_lead",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "amber",
+    "ck": "T0ilp3c5NrdrWVch2CuBUw",
+    "ck_session": "1a2b3c4d",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"1a2b3c4d\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000bc8",
+    "ct": "AAAAAAAAAAAAAAvI2JsOm76QIzfy1fgw151Vz9nwjmF9kEmf3ojAmcc98hXN8gUlqd8PIdwLIpBlTsKLe/EhrbCiBes077/hgfHwuTnH+eoBVAu+T2Lh/eWLIqRkGBCGOpzmbNPTculAQ87j6z5ZMI5OEdIl5Yj7fHOCAVrWntOtjGDThkmdKYKi+crJZWTC0d0i32p1T5irVQ1Ftt6kUA8h4IhXZLC4IxIYvBgGd0Ecd986mZ+SuprTsR0sCs6bKP8RopXI+dG66QJr7JHpwSGSGyt8WErCWMG5EQf7H/F91nhLsDT+xG7xv2ZLxFAhfuD/fBIQhtp6K2xtAxvHHyXnKT3Cw+nTdo249bVhkes+ESxcTvHw75GgfH9eJyPEQZRdfw8h8xgRqpWFEXGkpK8xFq9tS6ntO/tYVxJ4CN6zALDL+KIqPRquDgj3o3Z/EeXYh5xqbNMRl83A19+tQs4AuNiuPjyv1uWQySnP2w=="
+   },
+   {
+    "name": "amber.false_member",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "sunptuVL5GdOyDIuVHRRMA",
+    "ck_session": "5e6f7a8b",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"5e6f7a8b\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000bc9",
+    "ct": "AAAAAAAAAAAAAAvJnwDcb59/u5E8MPXHQi6vUtm5emaJ6T+NFTO3IYJUj6hL4q7exzQwROcBMmpH8Fw/dwfoPq59kqH+SXzXwtejNWLDROnG25maA9EnzwWumc0TGAx4THUN86DtTV4NlBQkoIjjQi+JW6e/otz17aeI+bADBGhgjW18qvGiFdW5azvY5l29PzBqkcY4kgMDKW9zrw0sJT8UaeiSGVNKQUZKTL4hl7GALgfvHp5OUt4v4g0rBn1EbUNrdtmtXzCMdoNHAKRU/ymxJEQkJ+85nDluxB87p7sXg2mKghtNGHbw71sjeDkwdm286GjWHImsXJ+b53CGP9Q4RVWuUr58vLb7nZXgw4QgQXIK3dQeyu3/8Pxtp4tIUwIQb9t/UdWMNiIHniQzm8ZgVgZz+YSiZiPgckbwUFV4TDyPit74YIYZgIJkWQ3CjquodTYjLpAGYWsxRA/T1HWIVmpDMPom6WzV9DEZyQ=="
+   },
+   {
+    "name": "amber.absent_lead",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "amber",
+    "ck": "T0ilp3c5NrdrWVch2CuBUw",
+    "ck_session": "1a2b3c4d",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"1a2b3c4d\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000bca",
+    "ct": "AAAAAAAAAAAAAAvK28aqvVgWnAWYLvIDmelSiLAuj8mHzRyxbyO4B7saaGaDcADUK/JfEar/f2Uu1c6PUzER5j6YN/eYwC/rU2YVIgX/Jwhhx8o9/PMuVWZkFVSxnYSM1wjSuDtgcKQxLYGn6OUO0lsVUOltM8FdxNaWQ+zczaNljqAmvzzgt2tLyqk3sjkLW2YhGrPtMpEICtlXj8ra9m4O0Ws/hEQAIrkwtsX9zFsQ262hIXubbY8CuOGFhVZdGT1HommW+28vqzXNF5mEsoDC0rr6jcgIJtjgzfhKlyGqL9iVu89a9P94OfyanxM/leNf4ikPWSVucurSKGV9sjN65V6qZduFDEuqyXTrNRj99B4hx2QJ8y3SPMX/a+4zz6vGaenqAX+/uRIFI+ELonkyTYCjay3DVQc1jWilcTlTF/N3wp6ZUZ6dbckYgVQYioFpCtyoxfMD/9R445EX1Q1+ArX/bXJ0fBm/qwMZYw=="
+   },
+   {
+    "name": "amber.absent_member",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "amber",
+    "ck": "sunptuVL5GdOyDIuVHRRMA",
+    "ck_session": "5e6f7a8b",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"5e6f7a8b\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000bcb",
+    "ct": "AAAAAAAAAAAAAAvLHTAKDdXtkqRHaTtRRcy6W+f+IwPyK4EvvfYn43QmQuV2muOoxUMC0KZVIO51TgV2BaTrQDHugwGPl4WpYoTSYmZU6p9F11P894wNw0yygZqkgmcANbvKqcXIjoDjUY/3mVM+jHfNLpcyUIJqSPMgp80zticyY3YSqPHjRAhcr56ZxTx1/qNdbxTe54yk6MvN+gSWFomigr536lR7HCBAs/RzSI/qFe456Hley1KVcBL8Yt2m5A9e2DEufMG/PU6SzTRfNHPEMEqKQOUO7xDENTKpWebpOsW2iOkTIeQrs/NLQdUU7jw1znM8udmPmYemEslik0djFmeP5I3F4Mxcp13pNvOOQlL3E1tBtpY9xVUgxv9H82OSxTRevYrKq9pLyDmW0RSYb2FvCSTvjYAcbQLsCerbJG4JkMsQ+CKZK/VgHNDeGQUoIfnk5ol4cXKIUQLCySGOytFhI7sPCjEjxFZLWQ=="
+   },
+   {
+    "name": "amber.leads_false_lead",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "amber",
+    "ck": "T0ilp3c5NrdrWVch2CuBUw",
+    "ck_session": "1a2b3c4d",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"1a2b3c4d\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000bcc",
+    "ct": "AAAAAAAAAAAAAAvMNFWG3czyPZ968MRFdgDjtuusAGLoDLhHtUz7KOnRKrhIclFz9bXIGIPY6u5rBNXCyPHZkkdMXoSYsdfn/jYiQcLGshGQ0YIWJ73Os/KFvsGM7/5gh21pFBW5eMAAM0JWzQ8tvBvHKUW4wT6xspBXR9ipyqy2/PiqZvIAZ8x+u8QIxn2fqhBaHeLliigcHnXkHpXAPo7KX3wbgjGVlAa8mmgJ9/H/gRntGbpvQatzo41jZBLylsg2ZsfPvvFlPXdA5HBiNKyu43et0dFyUQLZLCuduH3uEYbNQ9jyyBFJCtW7OhofKNDF+O0Jm0KRP/L5yo/o9TKmyEqxxWDJaej2L2I5odxncBdyaCUK6kHs+a3PXW0j79cNBbRahT6cB8MFDKjAQZa0teH0i/pGZ1zn5wkqF2Wnp1/UPrXriyTXR/ie8eDGdThPhrWAW7entNTRI2G/+DIdWJRcV1GZZL5NTzdeZQ=="
+   },
+   {
+    "name": "amber.leads_false_member",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "none",
+    "ck": "sunptuVL5GdOyDIuVHRRMA",
+    "ck_session": "5e6f7a8b",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"5e6f7a8b\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000bcd",
+    "ct": "AAAAAAAAAAAAAAvNAaPu6phuUescyw0a61n23hRRIT73Id7OQte0CVs0j3CienO8qWqLvkOeuz74CHXwi4NH04Sg/E/KZcW0+AF/H3P2JDFyNH9409PAd7TS8ZPh9vID8WNZIIeAPEcwycnw4+VaNpJJPjAzhAHMzMpTQkqmYDuMppiz9CCLMKK2rdbFOykW2zXxpWTIXacme06DgUGhkGdwRU5l9WDlV4PsWgOZL58Bf5kQv6s0vjiXG0NV0uyOmc7/6DehDQXhyFexakbhFvZeSLrEpHmrBln/0kxtm354PYsnNVy96R/czlkiiznNwjJZraIKRUhN1XGboPCBCGcSAwx4Wl3davqdXiv2r4u05qSvMQSF8F696yz342v6NK/o8kEABDW/wK9VVCs7GtkIpLkOL6hkaoRW4cIU8kwwSmfIPw99GcTsCCXlB+6e4FqMsFmlMnNGkUFMaqkDvEw05yRg5r3ojqVGZoQZ7Q=="
+   },
+   {
+    "name": "amber.default_lead",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "amber",
+    "ck": "T0ilp3c5NrdrWVch2CuBUw",
+    "ck_session": "1a2b3c4d",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"1a2b3c4d\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000bce",
+    "ct": "AAAAAAAAAAAAAAvO/ITpPGTWwW43Rtoj6B7CbTrrBIx4N/Gb8qr+L3hR/x/fyxIi52BncREAtH2Spky0FKF/KhxBPo97Rs886wZ/Sy15xvUuGw4FuDtIgT/B5VcesG+Zc+LWs46cYmnBttqu/ZtjxkZx8Z88tkncC/SaHp9EW5OIyom+AXsqtrX0vfvfrjGxZALY7Mq0MyPXl3Q0M74HRMQCiHZzmRKJooP864zx/Xu/RpHlk9NC5qX+P7hX3KJqmGhFeFHsKEvqa6ADC5pLlnDKVnOyC2XAVn08887NPtxtGkv0r9JW6kpUFQ+QXxayx0ra5wr/zjw0drQDn4lkF89iV5c3Efsdf+sPOPWpOORVq7rF/L/3ebhbFezT+IRAp6tAESEkimqorm5jSkRe2oWpoHPJyO3UP41FNnWXuNDOTubWz8sZY0cLe9YpmAIF3YJ0qkfYGoaljD82byFwbepIOKpzpEoVbLNSuF5caw=="
+   },
+   {
+    "name": "amber.default_member",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "action",
+    "push": "amber",
+    "ck": "sunptuVL5GdOyDIuVHRRMA",
+    "ck_session": "5e6f7a8b",
+    "plaintext": "{\"t\":\"prompt\",\"request_id\":\"01JC9R0A5N2Q7W8X3E4T6Y9ZBD\",\"session_id\":\"5e6f7a8b\",\"kind\":\"permission\",\"cli\":\"claude\",\"tool\":\"Bash\",\"preview\":\"Bash command\\u000adotnet test\\u000aDo you want to proceed?\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\",\"kind\":\"approve\"}],\"screen_hash\":\"4hXyRkvjGjfb7YA1VBxYG6Oy7ktnetl3wQHh2sHerG4\",\"expires_at\":1794113592}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+    "nonce": "000000000000000000000bcf",
+    "ct": "AAAAAAAAAAAAAAvPf8SMGTo2dVsI9MVDh316tgfhWKE4sXcCPOfzAq6hLQOZCeWEbT2w0h9lZikNIrMcgJyR5RrpBuVs/S0lOHV/FOMZCRvAmJTu2AANWZO0BsB586H5MPaSSVBQvvoa4wrI94YGM96Yl6jMkCIKiC56fdAQvDy63XZb8gSy66z6QxagkM+ox3zUs2WfVqH02tLQaejq6XZuHEgzQeFcQHGDKvF6BK6lT69Hu2SSVG2EFqKRldPDhtTLjzUvtInDSxtBh0oKMWGe5jJUBt9RR0Ytri9ww0cztu2xBowhNNGbm9Hq1yaCwdkUdv4k7SkQtw8esNOqJ6ZSh9gC/HzbMW9ROgdab1Fz6oKx+3N5RfxOjVNN/1UGJ+MSasH6KlzyUHrPPT6y/+pTdtBNbqemByB4O2uVGSgM17x40D0QFE8jPuDb8c+cwffE+2AHgavB27b6KUcmlaI/b5ymZbbH1keEhcVksg=="
+   }
+  ]
+ }
+}
