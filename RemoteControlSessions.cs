@@ -468,7 +468,8 @@ namespace Orbweaver
                     string.IsNullOrWhiteSpace(k.Entry.Agent) ? null : k.Entry.Agent,
                     string.IsNullOrWhiteSpace(k.Entry.AgentColor) ? null : k.Entry.AgentColor,
                     k.Entry.Parked == true,
-                    k.Entry.Muse))
+                    k.Entry.Muse,
+                    k.Entry.End ?? 0))
                 .ToList();
 
         // CB-276: the session keys each peer's roster lists, as the keys the scan
