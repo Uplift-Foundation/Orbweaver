@@ -44,11 +44,18 @@ public class PaperclipRosterTests : IDisposable
 
     // CB-459: a live step over one company, its agents stamped with it, as StepAllAsync publishes them.
     private static MultiState LiveState(params PaperclipAgent[] agents) =>
-        MultiState.Initial with
+        Read(MultiState.Initial with
         {
             Companies = [Company], Published = agents.Select(a => Stamp(a, Company)).ToList(),
             Link = PaperclipLink.Connected, Status = "Connected",
-        };
+        });
+
+    // Every listed company read live this tick, as StepAllAsync leaves it: each with its own published agents.
+    private static MultiState Read(MultiState s) => s with
+    {
+        PerCompany = s.Companies!.ToDictionary(c => c.Id,
+            c => PollState.Initial with { CompanyId = c.Id, Published = s.Published!.Where(a => a.CompanyId == c.Id).ToList() }),
+    };
 
     private IReadOnlyList<PaperclipAgent> Remember(params PaperclipAgent[] agents)
     {
@@ -435,13 +442,13 @@ public class PaperclipRosterTests : IDisposable
     [Fact]
     public void EveryCompanyIsRemembered_InTheListsOrder_AndEachRowComesBackWithItsCompany()
     {
-        var state = MultiState.Initial with
+        var state = Read(MultiState.Initial with
         {
             Companies = [Company, Second],
             Published = [Stamp(Live("lead", name: "Lead"), Company), Stamp(Live("ceo", name: "CEO"), Second),
                 Stamp(Live("x", "lead", name: "X"), Company)],
             Link = PaperclipLink.Connected, Status = "Connected",
-        };
+        });
         PublishStep(state, Cfg(), [], _store, Now);
 
         var file = _store.Load()!;
@@ -501,12 +508,12 @@ public class PaperclipRosterTests : IDisposable
     public void TheSignatureCoversEveryCompany_SoAnAgentMovingToAnotherCompanyIsRewritten()
     {
         var counting = new CountingStore();
-        MultiState Two(string xIn) => MultiState.Initial with
+        MultiState Two(string xIn) => Read(MultiState.Initial with
         {
             Companies = [Company, Second],
             Published = [Stamp(Live("lead", name: "Lead"), Company), Stamp(Live("x", name: "X"), xIn == "co1" ? Company : Second)],
             Link = PaperclipLink.Connected, Status = "Connected",
-        };
+        });
         PublishStep(Two("co1"), Cfg(), [], counting, Now);
         PublishStep(Two("co1"), Cfg(), [], counting, Now.AddSeconds(2));
         Assert.Equal(1, counting.Saves);

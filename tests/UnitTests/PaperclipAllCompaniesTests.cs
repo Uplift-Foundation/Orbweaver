@@ -417,4 +417,75 @@ public class PaperclipAllCompaniesTests
         Assert.Equal(new[] { "x" }, PaperclipScan.WithCompany(["x"], null).ToArray());
         Assert.Equal(new[] { "x" }, PaperclipScan.WithCompany(["x"], "").ToArray());
     }
+
+    // ---- QA batch 1: a company whose read fails is not remembered as empty ----
+
+    private sealed class MemStore : IRosterStore
+    {
+        internal RosterFile? File;
+        internal bool ThrowOnLoad;
+        internal int Loads;
+        public RosterFile? Load() { Loads++; if (ThrowOnLoad) throw new IOException(); return File; }
+        public bool Save(RosterFile r) { File = r; return true; }
+        public void Delete() => File = null;
+    }
+
+    private static int Remembered(MemStore store, string company) =>
+        PaperclipRoster.CompaniesOf(store.File!).Single(c => c.CompanyId == company).Agents.Count;
+
+    [Fact]
+    public async Task ACompanyWhoseFirstReadFails_KeepsItsRememberedAgents_WhileTheOtherIsSavedLive()
+    {
+        var f = TwoCompanies();
+        var store = new MemStore();
+        var r = await Step(f, MultiState.Initial, T0);
+        PublishStep(r.Next, Cfg(), [], store, T0);
+        Assert.Equal((1, 1), (Remembered(store, "orb"), Remembered(store, "qaf")));
+
+        // The next launch: qaf's agents read fails, orb's works and gains an agent.
+        ForgetRoster();
+        f.Gets[P("qaf", "agents")] = FakePaperclip.Status(PaperclipHttpKind.ServerError, 500);
+        f.Gets[P("orb", "agents")] = FakePaperclip.Ok(Agents("ceo-orb", "eng-orb"));
+        var rem = PaperclipRoster.Remembered(store, PaperclipFx.Base, out _);
+        var r2 = await Step(f, MultiState.Initial, T0.AddMinutes(5));
+        Assert.Null(r2.Next.PerCompany!["qaf"].Published);
+        PublishStep(r2.Next, Cfg(), rem, store, T0.AddMinutes(5));
+
+        Assert.Equal((2, 1), (Remembered(store, "orb"), Remembered(store, "qaf")));   // qaf kept, orb live
+        Assert.Equal("ceo-qaf", PaperclipRoster.CompaniesOf(store.File!).Single(c => c.CompanyId == "qaf").Agents[0].Id);
+    }
+
+    [Fact]
+    public async Task TheControl_ACompanyReadLiveWithNoAgents_IsSavedEmpty_AndTheFileIsNotReadForIt()
+    {
+        var f = TwoCompanies();
+        var store = new MemStore();
+        PublishStep((await Step(f, MultiState.Initial, T0)).Next, Cfg(), [], store, T0);
+        ForgetRoster();
+
+        f.Gets[P("qaf", "agents")] = FakePaperclip.Ok("[]");
+        store.Loads = 0;
+        PublishStep((await Step(f, MultiState.Initial, T0.AddMinutes(5))).Next, Cfg(), [], store, T0.AddMinutes(5));
+        Assert.Equal(0, Remembered(store, "qaf"));
+        Assert.Equal(0, store.Loads);   // every company was read: nothing to hold, so no read of the file
+    }
+
+    [Fact]
+    public async Task AnUnreadCompany_WithNoHeldFile_OrAFileForAnotherAddress_OrAStoreThatThrows_IsSavedEmpty()
+    {
+        var f = TwoCompanies();
+        f.Gets[P("qaf", "agents")] = FakePaperclip.Status(PaperclipHttpKind.ServerError, 500);
+
+        foreach (var store in new[]
+        {
+            new MemStore(),
+            new MemStore { File = new RosterFile("http://elsewhere:3100", T0, [new("qaf", "F", "QAF", [new("q", "Q", "r", "t", null)])]) },
+            new MemStore { ThrowOnLoad = true },
+        })
+        {
+            ForgetRoster();
+            PublishStep((await Step(f, MultiState.Initial, T0)).Next, Cfg(), [], store, T0);
+            Assert.Equal((1, 0), (Remembered(store, "orb"), Remembered(store, "qaf")));
+        }
+    }
 }

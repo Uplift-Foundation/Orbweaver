@@ -234,7 +234,15 @@ namespace Orbweaver
             IRosterStore store, DateTime now)
         {
             if (st.Companies is not { Count: > 0 } companies) return;
-            var file = PaperclipRoster.FromLive(cfg.BaseUrl, companies, live, now);
+            // A company with no live read this tick (its first read failed while another's worked) keeps what was
+            // remembered of it, or its agents would be written away and the next launch with the host down would
+            // draw nothing for it. The file is read only then: a healthy Paperclip still costs no reads.
+            var read = companies.Where(c => st.PerCompany?.GetValueOrDefault(c.Id)?.Published != null)
+                .Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            RosterFile? held = null;
+            if (read.Count < companies.Count)
+                try { held = store.Load(); } catch { }
+            var file = PaperclipRoster.FromLive(cfg.BaseUrl, companies, live, now, read, held);
             var signature = PaperclipRoster.Signature(file);
             if (signature == _lastRosterSignature) return;
             // Taken only once the save landed: a write lost to an IO error is tried again at the

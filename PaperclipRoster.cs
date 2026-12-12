@@ -57,11 +57,23 @@ namespace Orbweaver
             : Array.Empty<RosterCompany>();
 
         // The live picture as a file: every listed company, in the list's order, with the agents stamped with it.
+        // `read` names the companies that were actually read this tick (null: all of them). One that was not keeps
+        // its agents from `held`, the file as it was, so a company whose read failed is not remembered as empty.
         internal static RosterFile FromLive(string baseUrl, IReadOnlyList<PaperclipApi.Company> companies,
-            IReadOnlyList<PaperclipAgent> agents, DateTime now) =>
+            IReadOnlyList<PaperclipAgent> agents, DateTime now,
+            IReadOnlySet<string>? read = null, RosterFile? held = null) =>
             new(Normalise(baseUrl), now, companies.Select(c => new RosterCompany(c.Id, c.Name, c.IssuePrefix,
-                agents.Where(a => a.CompanyId == c.Id)
-                    .Select(a => new RosterAgent(a.Id, a.Name, a.Role, a.Title, a.ReportsTo)).ToList())).ToList());
+                read is null || read.Contains(c.Id)
+                    ? agents.Where(a => a.CompanyId == c.Id)
+                        .Select(a => new RosterAgent(a.Id, a.Name, a.Role, a.Title, a.ReportsTo)).ToList()
+                    : HeldAgents(held, baseUrl, c.Id))).ToList());
+
+        // What the file on disk says of one company, if it is this address's file; otherwise nothing.
+        private static List<RosterAgent> HeldAgents(RosterFile? held, string baseUrl, string companyId) =>
+            held is not null && held.Url == Normalise(baseUrl)
+                ? CompaniesOf(held).FirstOrDefault(c => c.CompanyId == companyId)?.Agents
+                    .Where(a => a is not null && !string.IsNullOrEmpty(a.Id)).ToList() ?? new List<RosterAgent>()
+                : new List<RosterAgent>();
 
         // What decides whether the file needs rewriting: everything but the time.
         internal static string Signature(RosterFile f) =>
