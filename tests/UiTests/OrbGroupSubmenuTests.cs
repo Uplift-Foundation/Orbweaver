@@ -74,7 +74,7 @@ public class OrbGroupSubmenuTests : IDisposable
         Assert.False(header.IsEnabled);
         Assert.IsType<Separator>(Submenu(orb).Items[1]);
         Assert.Equal(
-            new[] { "Shape", "Move to", "Rename…", "Style…", "New random colour", "Leave group" },
+            new[] { "Shape", "Move to", "Rename…", "Style…", "Colour", "New random colour", "Leave group" },
             Items(Submenu(orb)).Skip(1).Select(i => (string)i.Header!));
     }
 
@@ -328,5 +328,122 @@ public class OrbGroupSubmenuTests : IDisposable
         Click(Child(Submenu(orb), "New random colour"));
 
         Assert.Equal(1, OrbweaverSettings.OrbGroupFor(group.Id)!.ColourSalt);
+    }
+
+    // CB-535: Group › Colour › Outline / Fill, More…
+    private static MenuItem ColourField(OrbWindow orb, string field) => Child(Child(Submenu(orb), "Colour"), field);
+
+    private (OrbWindow Orb, OrbGroup Group) OrbInGroup(GroupStyle? style = null)
+    {
+        var group = NewGroup();
+        if (style is not null) OrbweaverSettings.SetOrbGroupStyle(group.Id, style);
+        var orb = NewOrb();
+        OrbweaverSettings.MoveOrbToGroup(orb.PositionKey, group.Id);
+        orb.RebuildGroupSubmenu();
+        return (orb, group);
+    }
+
+    [AvaloniaFact]
+    public void ColourHoldsOutlineFillAndMoreAfterStyle()
+    {
+        var (orb, _) = OrbInGroup();
+
+        var colour = Child(Submenu(orb), "Colour");
+
+        Assert.Equal(new[] { "Outline", "Fill", "More…" }, Items(colour).Select(i => (string)i.Header!));
+        Assert.IsType<Separator>(colour.Items[2]);
+        var field = Items(ColourField(orb, "Outline"));
+        Assert.Equal(
+            GroupColourMenu.Swatches.Select(sw => sw.Name).Append("Default"),
+            field.Select(i => (string)i.Header!));
+        Assert.All(field.Take(GroupColourMenu.Swatches.Count), i =>
+        {
+            Assert.Equal(MenuItemToggleType.CheckBox, i.ToggleType);
+            Assert.IsType<Avalonia.Controls.Shapes.Ellipse>(i.Icon);
+        });
+    }
+
+    [AvaloniaFact]
+    public void OutlineSwatchSetsOnlyTheStrokeAndFillSwatchOnlyTheFill()
+    {
+        var (orb, group) = OrbInGroup(new GroupStyle(null, 0.5, "#112233", 0.25));
+        var red = GroupColourMenu.Swatches[0].Hex;
+
+        Click(Child(ColourField(orb, "Outline"), "Red"));
+
+        var style = OrbweaverSettings.OrbGroupFor(group.Id)!.Style!;
+        Assert.Equal(red, style.Stroke);
+        Assert.Equal("#112233", style.Fill);
+        Assert.Equal(0.5, style.StrokeOpacity);
+        Assert.Equal(0.25, style.FillOpacity);
+
+        orb.RebuildGroupSubmenu();
+        Click(Child(ColourField(orb, "Fill"), "Sky"));
+
+        style = OrbweaverSettings.OrbGroupFor(group.Id)!.Style!;
+        Assert.Equal(red, style.Stroke);
+        Assert.Equal(GroupColourMenu.Swatches.Single(sw => sw.Name == "Sky").Hex, style.Fill);
+        Assert.Equal(0.5, style.StrokeOpacity);
+    }
+
+    [AvaloniaFact]
+    public void TheTickFollowsTheGroupsOwnOverrideAndDefaultIsHiddenWhenNull()
+    {
+        var (orb, _) = OrbInGroup(new GroupStyle(GroupColourMenu.Swatches[3].Hex.ToLowerInvariant(), null, null, 0.2));
+
+        var outline = Items(ColourField(orb, "Outline"));
+        Assert.Equal(GroupColourMenu.Swatches[3].Name, Assert.Single(outline, i => i.IsChecked).Header);
+        Assert.True(Child(ColourField(orb, "Outline"), "Default").IsVisible);
+        Assert.False(Child(ColourField(orb, "Fill"), "Default").IsVisible);
+        Assert.DoesNotContain(Items(ColourField(orb, "Fill")), i => i.IsChecked);
+    }
+
+    [AvaloniaFact]
+    public void DefaultClearsOnlyItsOwnFieldAndAnEmptiedStyleBecomesNull()
+    {
+        var (orb, group) = OrbInGroup(new GroupStyle("#E5484D", null, "#2F9E8F", null));
+
+        Click(Child(ColourField(orb, "Outline"), "Default"));
+        var style = OrbweaverSettings.OrbGroupFor(group.Id)!.Style!;
+        Assert.Null(style.Stroke);
+        Assert.Equal("#2F9E8F", style.Fill);
+
+        orb.RebuildGroupSubmenu();
+        Click(Child(ColourField(orb, "Fill"), "Default"));
+        Assert.Null(OrbweaverSettings.OrbGroupFor(group.Id)!.Style);
+    }
+
+    [AvaloniaFact]
+    public void MoreOpensTheStyleDialogOnThisGroup()
+    {
+        var (orb, group) = OrbInGroup();
+        var presented = new List<GroupStyleWindow>();
+        GroupStyleWindow.PresentForTests = presented.Add;
+
+        Click(Child(Child(Submenu(orb), "Colour"), "More…"));
+
+        Assert.Equal(group.Id, Assert.Single(presented).GroupId);
+    }
+
+    [AvaloniaFact]
+    public void AnOpenStyleDialogOnTheGroupReflectsASwatchAndOneOnAnotherGroupIsLeftAlone()
+    {
+        var (orb, group) = OrbInGroup();
+        var other = NewGroup();
+        GroupStyleWindow.PresentForTests = _ => { };
+        GroupStyleWindow.Toggle(group.Id);
+        var dialog = GroupStyleWindow.OpenForTests!;
+        var before = dialog.Content;
+        Assert.True(dialog.UseDefaultBox.IsChecked);
+
+        GroupStyleWindow.ReloadIfOpenOn(other.Id);
+        Assert.Same(before, dialog.Content);
+
+        Click(Child(ColourField(orb, "Outline"), "Red"));
+
+        Assert.NotSame(before, dialog.Content);
+        Assert.False(dialog.UseDefaultBox.IsChecked);
+        GroupStyleWindow.OpenForTests = null;
+        GroupStyleWindow.ReloadIfOpenOn(group.Id);   // nothing open: a no-op
     }
 }
