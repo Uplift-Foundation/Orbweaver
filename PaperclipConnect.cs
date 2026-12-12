@@ -198,16 +198,6 @@ namespace Orbweaver
             }
         }
 
-        // Several companies means the user picks; one means it is chosen; the
-        // stored choice wins while it is still in the list.
-        internal static PaperclipApi.Company? ChooseCompany(
-            IReadOnlyList<PaperclipApi.Company> companies, string? storedId)
-        {
-            if (companies.Count == 0) return null;
-            foreach (var c in companies) if (c.Id == storedId) return c;
-            return companies.Count == 1 ? companies[0] : null;
-        }
-
         internal static async Task<IReadOnlyList<PaperclipApi.Company>> ListCompaniesAsync(IPaperclipApi api, CancellationToken ct)
         {
             var res = await api.GetAsync("/api/companies", ct).ConfigureAwait(false);

@@ -68,7 +68,7 @@ public class PaperclipChatLiveProofTests : IDisposable
     private static readonly TimeSpan ReplyWindow = TimeSpan.FromSeconds(37);
 
     private readonly bool _enabled = OrbweaverSettings.PaperclipEnabled;
-    private readonly Func<Func<ChatTarget>, IPaperclipChatFeed> _feeds = SessionManager.PaperclipFeedFactory;
+    private readonly Func<string, Func<ChatTarget>, IPaperclipChatFeed> _feeds = SessionManager.PaperclipFeedFactory;
     private readonly Func<PaperclipSessions.PaperclipConfig> _config = PaperclipSessions.ConfigSource;
     private readonly string _scratch = Path.Combine(Path.GetTempPath(), "cb443-live-" + Guid.NewGuid());
     private readonly List<string> _transcript = new();
@@ -139,7 +139,7 @@ public class PaperclipChatLiveProofTests : IDisposable
 
         // The real feed, over a real PaperclipHttp that records each request's method-less path and status (never a body,
         // a key or a query), so the run shows the reads start on open and stop on close.
-        SessionManager.PaperclipFeedFactory = target =>
+        SessionManager.PaperclipFeedFactory = (_, target) =>
             new LiveChatFeed(new PaperclipChatFeed(
                 new PaperclipHttp(url, key, log: line => { lock (_requests) _requests.Add(line); }, logSuccess: true), company, target));
 

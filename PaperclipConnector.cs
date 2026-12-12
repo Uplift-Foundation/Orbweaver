@@ -24,7 +24,6 @@ namespace Orbweaver
         Task ConnectAsync(string baseUrl, CancellationToken ct);
         void CancelConnect();
         Task DisconnectAsync(CancellationToken ct);
-        void ChooseCompany(string companyId);
     }
 
     // The real connector: PaperclipConnect's flow, plus what happens to its
@@ -166,18 +165,15 @@ namespace Orbweaver
 
         private async Task FinishAsync(string baseUrl, string? key, CancellationToken ct)
         {
-            // Exactly one company means it is chosen; several means Settings shows
-            // the picker and the loop waits for the choice.
+            // CB-459: every company the key can see is drawn, so nothing is chosen here; the list is
+            // read only so Settings can say which companies are showing.
             Companies = await PaperclipConnect.ListCompaniesAsync(_apiFor(baseUrl, key), ct).ConfigureAwait(false);
-            var chosen = PaperclipConnect.ChooseCompany(Companies, OrbweaverSettings.PaperclipCompanyId);
 
-            // A different address or company is a different picture: the remembered
-            // roster of the old one is forgotten.
-            if (!string.Equals(PaperclipRoster.Normalise(OrbweaverSettings.PaperclipUrl), PaperclipRoster.Normalise(baseUrl), StringComparison.Ordinal)
-                || OrbweaverSettings.PaperclipCompanyId != (chosen?.Id ?? ""))
+            // A different address is a different picture: the remembered roster of the old one is
+            // forgotten. Reconnecting to the same address keeps it, every company in it.
+            if (!string.Equals(PaperclipRoster.Normalise(OrbweaverSettings.PaperclipUrl), PaperclipRoster.Normalise(baseUrl), StringComparison.Ordinal))
                 PaperclipSessions.ForgetRoster();
             OrbweaverSettings.PaperclipUrl = baseUrl;
-            OrbweaverSettings.PaperclipCompanyId = chosen?.Id ?? "";
             OrbweaverSettings.PaperclipEnabled = true;
             OrbweaverSettings.PaperclipHintShown = true;
             Phase = PaperclipPhase.Idle;
@@ -187,13 +183,6 @@ namespace Orbweaver
 
         public void CancelConnect() => _connectCts?.Cancel();
 
-        public void ChooseCompany(string companyId)
-        {
-            if (OrbweaverSettings.PaperclipCompanyId != companyId) PaperclipSessions.ForgetRoster();
-            OrbweaverSettings.PaperclipCompanyId = companyId;
-            _restart();
-        }
-
         public async Task DisconnectAsync(CancellationToken ct)
         {
             var url = OrbweaverSettings.PaperclipUrl;
@@ -201,7 +190,8 @@ namespace Orbweaver
             var revoked = await PaperclipConnect.DisconnectAsync(
                 key == null ? null : _apiFor(url, key), () => { if (url.Length > 0) _creds.Delete(url); }, ct).ConfigureAwait(false);
 
-            // Disconnecting forgets the company: its picture is removed with its key.
+            // Disconnecting forgets the companies: their picture is removed with the key. The old
+            // paperclipCompanyId setting is cleared too, though nothing reads it since CB-459.
             PaperclipSessions.ForgetRoster();
             OrbweaverSettings.PaperclipEnabled = false;
             OrbweaverSettings.PaperclipCompanyId = "";
@@ -224,7 +214,8 @@ namespace Orbweaver
             if (!OrbweaverSettings.PaperclipEnabled) return PaperclipSessions.PaperclipConfig.Off;
             var url = OrbweaverSettings.PaperclipUrl;
             var entry = url.Length == 0 ? null : creds.Get(url);
-            return new PaperclipSessions.PaperclipConfig(true, url, OrbweaverSettings.PaperclipCompanyId,
+            // No company: since CB-459 the loop polls every company the key can see.
+            return new PaperclipSessions.PaperclipConfig(true, url, "",
                 entry?.Key ?? "", entry?.Expires, OrbweaverSettings.PaperclipSleeping);
         }
     }

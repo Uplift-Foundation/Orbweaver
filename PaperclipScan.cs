@@ -38,6 +38,9 @@ namespace Orbweaver
 
             var folded = PaperclipApi.Fold(snapshot, sleeping, PaperclipApi.DefaultFoldLimit, awake);
             var drawn = folded.Drawn.Select(a => a.Id).ToHashSet();
+            // CB-459: with more than one company on screen, two agents can share a name (every company has a CEO),
+            // so each orb's hover ends with its company's name. One company draws exactly as before.
+            var several = folded.Drawn.Select(a => a.CompanyId).Where(c => !string.IsNullOrEmpty(c)).Distinct().Skip(1).Any();
             // Remembered rows are a picture from the last launch, not a live read, so
             // they are parked exactly as a refused key parks the company (plan 2.4):
             // dimmed, no mark, no ring, one line saying why.
@@ -81,7 +84,8 @@ namespace Orbweaver
                     FoldedNames = names,
                     // The orb's own tooltip composes the folded-count line, so this
                     // is just the agent's lines; parked says only why.
-                    HoverLines = parked ? new[] { linkText } : PaperclipHover.Lines(a, now),
+                    HoverLines = WithCompany(parked ? new[] { linkText } : PaperclipHover.Lines(a, now),
+                        several ? a.CompanyName : null),
                 };
 
                 // The agent's own last activity, never `now`: a scan entry's
@@ -91,6 +95,10 @@ namespace Orbweaver
             }
             return rows;
         }
+
+        // The hover's lines with the company's name last, when there is one to add.
+        internal static IReadOnlyList<string> WithCompany(IReadOnlyList<string> lines, string? company) =>
+            string.IsNullOrEmpty(company) ? lines : lines.Append(company).ToList();
     }
 
     // CB-524: the machine Paperclip itself runs on, as a phone should name it. Derived from the configured

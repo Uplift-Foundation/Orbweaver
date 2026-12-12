@@ -29,7 +29,6 @@ public class PaperclipSettingsRowsTests : IDisposable
         public Task ConnectAsync(string baseUrl, CancellationToken ct) { Calls.Add("connect " + baseUrl); OnConnect?.Invoke(); return Task.CompletedTask; }
         public void CancelConnect() => Calls.Add("cancel");
         public Task DisconnectAsync(CancellationToken ct) { Calls.Add("disconnect"); return Task.CompletedTask; }
-        public void ChooseCompany(string companyId) => Calls.Add("choose " + companyId);
     }
 
     private readonly FakeConnector _fake = new();
@@ -282,7 +281,7 @@ public class PaperclipSettingsRowsTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void Connected_ShowsTheStatusLine_TheSleepingChoice_AndDisconnect_ButNoPickerOrReconnect()
+    public void Connected_ShowsTheStatusLine_TheCompany_TheSleepingChoice_AndDisconnect_ButNoPickerOrReconnect()
     {
         Connected();
         _fake.Companies = [One];
@@ -290,28 +289,33 @@ public class PaperclipSettingsRowsTests : IDisposable
         var rows = w.PaperclipRows();
         Assert.Equal("Connected to 127.0.0.1:3100. 4 agents.", w.PaperclipStatusText);
         Assert.Contains("When agents are asleep", Text(rows));
+        Assert.Contains("Showing: One", Text(rows));
         Assert.Equal(new[] { "Disconnect" }, Buttons(rows).Select(b => (string?)b.Content).ToArray());
         Assert.Empty(rows.SelectMany(r => r.GetLogicalDescendants().OfType<ComboBox>()).Skip(1));   // only the sleeping choice
         Assert.DoesNotContain("unencrypted", Text(rows));
     }
 
+    // CB-459: every company is drawn, so there is no picker, only a line naming them.
     [AvaloniaFact]
-    public void ThePicker_AppearsOnlyWithSeveralCompanies_AndChoosingCallsTheConnector()
+    public void SeveralCompanies_AreNamedOnOneReadOnlyLine_AndThereIsNoPicker()
     {
         Connected();
         _fake.Companies = [One, Two];
         var rows = NewWindow().PaperclipRows();
-        Assert.Contains("Company", Text(rows));
-        var combos = rows.SelectMany(r => r.GetLogicalDescendants().OfType<ComboBox>()).ToList();
-        Assert.Equal(2, combos.Count);
-        var picker = combos.Single(c => ((IEnumerable<string>)c.ItemsSource!).Contains("Two"));
-        Assert.Equal(0, picker.SelectedIndex);   // c1 is chosen
-
-        picker.SelectedIndex = 1;
-        Assert.Contains("choose c2", _fake.Calls);
-        picker.SelectedIndex = 0;                // back to the stored one: no call
-        Assert.DoesNotContain("choose c1", _fake.Calls);
+        Assert.Contains("Showing: One, Two", Text(rows));
+        Assert.DoesNotContain("Company", Text(rows));
+        Assert.Single(rows.SelectMany(r => r.GetLogicalDescendants().OfType<ComboBox>()));   // only the sleeping choice
     }
+
+    [AvaloniaFact]
+    public void NoCompanyListYet_DrawsNoShowingLine()
+    {
+        Connected();
+        _fake.Companies = [];
+        Assert.DoesNotContain("Showing:", Text(NewWindow().PaperclipRows()));
+        Assert.Null(SettingsWindow.ShowingText([]));
+    }
+
 
     [AvaloniaFact]
     public void TheSleepingChoice_WritesTheSetting_AndShowsTheCurrentOne()

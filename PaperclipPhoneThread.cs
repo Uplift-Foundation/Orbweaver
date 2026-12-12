@@ -237,7 +237,7 @@ namespace Orbweaver
     internal sealed class PaperclipPhoneThreads : IPaperclipPhoneHost
     {
         private readonly Func<bool> _available;
-        private readonly Func<Func<ChatTarget>, IPaperclipChatFeed> _feeds;
+        private readonly Func<string, Func<ChatTarget>, IPaperclipChatFeed> _feeds;
         private readonly Func<IPaperclipActions?> _actions;
         private readonly Func<IReadOnlyList<PaperclipAgent>> _roster;
         private readonly Func<PaperclipSessions.ChatView> _view;
@@ -249,7 +249,7 @@ namespace Orbweaver
         private readonly Dictionary<string, PaperclipPhoneThread> _threads = new(StringComparer.Ordinal);
 
         internal PaperclipPhoneThreads(
-            Func<bool> available, Func<Func<ChatTarget>, IPaperclipChatFeed> feeds, Func<IPaperclipActions?> actions,
+            Func<bool> available, Func<string, Func<ChatTarget>, IPaperclipChatFeed> feeds, Func<IPaperclipActions?> actions,
             Func<IReadOnlyList<PaperclipAgent>> roster, Func<PaperclipSessions.ChatView> view, Func<PaperclipLink> link,
             Func<string, CancellationToken, Task<IReadOnlyList<PaperclipChat.AssignedIssue>?>> readAssigned,
             Func<DateTime> now, TimeSpan? assignedWait = null)
@@ -270,7 +270,7 @@ namespace Orbweaver
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
         internal static PaperclipPhoneThreads Live { get; } = new(
             () => RelayService.PaperclipChatAvailable,
-            target => SessionManager.PaperclipFeedFactory(target),
+            (agentId, target) => SessionManager.PaperclipFeedFactory(agentId, target),
             () => PaperclipSessions.Actions,
             PaperclipSessions.Snapshot,
             () => PaperclipSessions.CurrentChatView,
@@ -294,7 +294,7 @@ namespace Orbweaver
                 {
                     PaperclipPhoneThread? made = null;
                     var picker = new PaperclipTaskPicker(agentId, _view, _roster);
-                    made = new PaperclipPhoneThread(agentId, agentName, _feeds(() => made!.Target()), picker, _actions, _roster, _link,
+                    made = new PaperclipPhoneThread(agentId, agentName, _feeds(agentId, () => made!.Target()), picker, _actions, _roster, _link,
                         ct => _readAssigned(agentId, ct), _now, Forget, _assignedWait);
                     _threads[agentId] = existing = made;
                 }
