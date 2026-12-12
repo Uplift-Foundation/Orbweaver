@@ -140,7 +140,7 @@ public class RelayV9PrefsVectorTests
             var ckSession = box.GetProperty("ck_session");
             Assert.Equal(ckSession.ValueKind == JsonValueKind.Null ? "" : Ck(ckKey, ckSession.GetString()!), Str(box, "ck"));
         }
-        Assert.Equal(26, boxes.Count);
+        Assert.Equal(34, boxes.Count);
     }
 
     // A box named for a matrix case seals that case's envelope plaintext, so the file's two halves cannot drift apart.
@@ -158,6 +158,36 @@ public class RelayV9PrefsVectorTests
             count++;
         }
         Assert.Equal(12, count);
+    }
+
+    [Fact]
+    public void PushAmber_decides_whether_the_e_rides_every_amber_matrix_case()
+    {
+        var cases = V.GetProperty("amber_matrix").EnumerateArray().ToList();
+        foreach (var c in cases)
+        {
+            var prefs = c.GetProperty("prefs_plaintext").ValueKind == JsonValueKind.Null ? AlertPrefs.Default : AlertPrefs.Parse(Body(Str(c, "prefs_plaintext")))!.Value;
+            Assert.Equal(c.GetProperty("expect_e").GetBoolean(), RelayAlertRules.PushAmber(prefs, c.GetProperty("member").GetBoolean()));
+            Assert.Equal("amber", Str(c, "expect_push"));            // the push is amber whatever the choice; only the e is withheld
+            Assert.Equal("amber", Str(c.GetProperty("envelope"), "push"));
+        }
+        Assert.Equal(18, cases.Count);
+    }
+
+    [Fact]
+    public void An_amber_box_seals_the_plaintext_of_the_amber_matrix_case_it_is_named_for()
+    {
+        var boxes = V.GetProperty("sealed").GetProperty("boxes").EnumerateArray().ToDictionary(b => Str(b, "name"));
+        var count = 0;
+        foreach (var c in V.GetProperty("amber_matrix").EnumerateArray())
+        {
+            var box = boxes["amber." + Str(c, "name")];
+            Assert.Equal(Str(c.GetProperty("envelope"), "plaintext"), Str(box, "plaintext"));
+            Assert.Equal(Str(c, "expect_push"), Str(box, "push"));
+            Assert.Equal("action", Str(box, "class"));
+            count++;
+        }
+        Assert.Equal(18, count);
     }
 }
 
@@ -256,14 +286,14 @@ public partial class RelayLinkTests
         {
             Fresh();
             var (link, _, phone, _, _) = Paired();
-            var body = V9Str(b, "kind") == "ok" ? """{"t":"prefs","done_alerts":"leads"}""" : """{"t":"prefs","done_alerts":"members"}""";
+            var body = V9Str(b, "kind").StartsWith("ok", StringComparison.Ordinal) ? """{"t":"prefs","done_alerts":"leads"}""" : """{"t":"prefs","done_alerts":"members"}""";
             var frame = WithEnvelopeId(phone.Sealed("pair", body), V9Str(b, "envelope_id"));
             var reply = Assert.Single(link.OnFrame(frame));
             var sent = J(reply);
             Assert.Equal(("pair", "none", ""), (sent.GetProperty("class").GetString(), sent.GetProperty("push").GetString(), sent.GetProperty("ck").GetString()));
             Assert.Equal(V9Str(b, "plaintext"), phone.OpenFromDesktop(reply).GetRawText());
         }
-        Assert.Equal(2, builds.Count);
+        Assert.Equal(4, builds.Count);
     }
 
     // The contract: prefs.ok is sent for every accepted frame, including when the choice cannot be saved. The
@@ -271,7 +301,7 @@ public partial class RelayLinkTests
     [Fact]
     public void A_failed_save_is_still_answered_with_the_vectors_prefs_ok_bytes()
     {
-        var ok = V9.GetProperty("reply_builds").EnumerateArray().Single(b => V9Str(b, "kind") == "ok");
+        var ok = V9.GetProperty("reply_builds").EnumerateArray().Single(b => V9Str(b, "name") == "ok");
         Fresh();
         var (link, identity, phone, notes, _) = Paired();
         var moved = Block();
@@ -298,8 +328,8 @@ public partial class RelayLinkTests
         foreach (var r in reads.Where(r => V9Str(r, "expect") == "none")) Assert.DoesNotContain(V9Str(r, "plaintext"), builds);
         foreach (var r in reads.Where(r => V9Str(r, "expect") != "none" && builds.Contains(V9Str(r, "plaintext"))))
             Assert.Equal(V9Str(r, "expect") == "accepted", V9Str(r, "plaintext").Contains("prefs.ok"));
-        Assert.Equal(2, reads.Count(r => builds.Contains(V9Str(r, "plaintext"))));
-        Assert.Equal(15, reads.Count);
+        Assert.Equal(4, reads.Count(r => builds.Contains(V9Str(r, "plaintext"))));
+        Assert.Equal(17, reads.Count);
     }
 
     // ---- what a finish pushes ----------------------------------------------------------------------------
@@ -369,5 +399,27 @@ public partial class RelayLinkTests
             }
         }
         Assert.Equal((6, 19), (sequences.Count, events));
+    }
+
+    // The prompt always goes and always rides push amber; the phone's choice only decides whether the sealed e does.
+    [Fact]
+    public void Every_amber_matrix_case_sends_the_prompt_with_push_amber_and_the_e_only_where_the_vectors_say()
+    {
+        var inputs = V9.GetProperty("inputs");
+        var cases = V9.GetProperty("amber_matrix").EnumerateArray().ToList();
+        foreach (var c in cases)
+        {
+            var (link, _, phone) = PairedOnMachine(V9Str(inputs, "machine"));
+            if (c.GetProperty("prefs_plaintext").ValueKind != JsonValueKind.Null) link.OnFrame(phone.Sealed("pair", V9Str(c, "prefs_plaintext")));
+            link.OnScan(V9Roster(V9Str(inputs, "title"), new HashSet<string>()));
+            var prompt = V9Str(c.GetProperty("envelope"), "plaintext");
+            var requestId = JsonDocument.Parse(prompt).RootElement.GetProperty("request_id").GetString()!;
+            var frame = Assert.Single(link.SendPrompt(requestId, V9Str(c, "session_id"), prompt, "alert"));
+            var sent = J(frame);
+            Assert.Equal(("action", "amber", requestId), (sent.GetProperty("class").GetString(), sent.GetProperty("push").GetString(), sent.GetProperty("id").GetString()));
+            Assert.Equal(c.GetProperty("expect_e").GetBoolean(), sent.TryGetProperty("e", out _));
+            Assert.Equal(prompt, phone.OpenFromDesktop(frame).GetRawText());
+        }
+        Assert.Equal(18, cases.Count);
     }
 }
