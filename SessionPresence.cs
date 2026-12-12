@@ -741,6 +741,25 @@ namespace Orbweaver
         internal static bool CanEndSession(SessionStatus status) =>
             status.IsLocalCli && !status.IsDesktopHosted && status.SessionPid > 0;
 
+        // CB-437: "End this session" for a session on another desktop, over the
+        // peer link. Offered only where the far desk has said it can do it
+        // (`farEnd`, the roster entry's `end`, which an older far desk never
+        // writes, so nothing is ever sent to one) and the link to it is up right
+        // now. A Muse row is another desktop's orb too, but it has no process
+        // to end, so only the three CLIs qualify. The far desk decides
+        // everything else (pid, husk guard) when asked: nothing local is read
+        // for a remote orb.
+        internal static bool CanEndRemote(SessionStatus status, int farEnd, bool peerOnline) =>
+            status.Source == SessionSource.RemoteControl
+            && IsEndableRemoteCli(status.RemoteCli)
+            && farEnd >= PeerEndContract.RosterCapability
+            && peerOnline;
+
+        private static bool IsEndableRemoteCli(string? cli) =>
+            string.Equals(cli, MirrorProtocol.CliClaudeCode, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(cli, MirrorProtocol.CliCodex, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(cli, MirrorProtocol.CliGrok, StringComparison.OrdinalIgnoreCase);
+
         // CB-170: the two OpenClaw rows. An OpenClaw conversation has no pid, so
         // CanEndSession is correctly false for every one of them and these are
         // different operations rather than a wider gate on it — requests to the

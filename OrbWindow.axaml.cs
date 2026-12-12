@@ -451,7 +451,11 @@ namespace Orbweaver
             // than one that is not there.
             AgentsViewItem.IsVisible = ClickRouting.OffersTheAgentsView(status);
             DismissItem.IsVisible = SessionPresence.CanDismiss(status);
-            EndSessionItem.IsVisible = SessionPresence.CanEndSession(status);
+            _remoteEndOffered = !SessionPresence.CanEndSession(status)
+                && SessionPresence.CanEndRemote(status, status.RemoteEnd, PeerOnline(status.RemoteMachine));
+            EndSessionItem.IsVisible = SessionPresence.CanEndSession(status) || _remoteEndOffered;
+            EndSessionItem.StaysOpenOnClick = _remoteEndOffered;
+            if (_remoteEndOffered && !_remoteEndHeld) RestoreRemoteEndRow();
 
             // CB-170. Asked only of an OpenClaw orb — the context is read off
             // the live gateway connection, and no other orb has one.
@@ -505,7 +509,7 @@ namespace Orbweaver
             // Except while the menu is open (CB-228): the answer on screen then
             // is the one the user is reading, and RefreshEndSessionGuardAsync
             // owns it until SessionMenu_Closed lets go.
-            if (!_endGuardHeld) ApplyEndSessionGuard(SessionDependents.Nothing);
+            if (!_endGuardHeld && !_remoteEndOffered) ApplyEndSessionGuard(SessionDependents.Nothing);
             var resetIdleExplanation = status.Source switch
             {
                 SessionSource.OpenClaw => (
@@ -3307,7 +3311,100 @@ namespace Orbweaver
 
         internal void EndSession_Click(object? sender, RoutedEventArgs e)
         {
+            if (_remoteEndOffered)
+            {
+                _ = EndRemoteAsync();
+                return;
+            }
+
             _ = EndSessionRecordingFailureAsync();
+        }
+
+        // --- End on another desktop (CB-437) ------------------------------------
+
+        // The request itself. Settable so a test can answer it without a peer
+        // link; production asks the paired link's client, which signs it and
+        // never throws (every failure is a code).
+        internal Func<string, string, CancellationToken, Task<PeerEndResult>> RemoteEndAction { get; set; } =
+            RealRemoteEnd;
+
+        // Whether the paired link to a machine is up right now. A test says.
+        internal Func<string, bool> PeerOnline { get; set; } = RealPeerOnline;
+
+        [ExcludeFromCodeCoverage]
+        private static Task<PeerEndResult> RealRemoteEnd(string machine, string route, CancellationToken ct) =>
+            (PeerSessions.Host?.LaunchClient as object as IPeerEnder)?.EndAsync(machine, route, ct)
+            ?? Task.FromResult(PeerEndResult.Fail(PeerEndCodes.LinkLost));
+
+        [ExcludeFromCodeCoverage]
+        private static bool RealPeerOnline(string machine) =>
+            !string.IsNullOrEmpty(machine) && (PeerSessions.Host?.Link.IsConnected(machine) ?? false);
+
+        // Whether the row on screen is the remote one, and whether it is saying
+        // something UpdateFrom must not overwrite (a request is out, or its
+        // refusal is being read). Busy stops a second click sending a second
+        // request. ReleaseWhenDone: the menu closed while the request was out,
+        // so the answer has nobody to be shown to.
+        private bool _remoteEndOffered;
+        private bool _remoteEndHeld;
+        private bool _remoteEndBusy;
+        private bool _remoteEndReleaseWhenDone;
+
+        // No confirmation, as the local item has none (right-click and then
+        // aim is the two-step gesture); the row reports on itself instead, the
+        // way the OpenClaw rows do. Stays open on click so the report can be
+        // read where the click was.
+        internal async Task EndRemoteAsync()
+        {
+            if (_remoteEndBusy || _lastStatus is not { } status) return;
+
+            _remoteEndBusy = true;
+            _remoteEndHeld = true;
+            SetRow(EndSessionItem, PeerEndCopy.Working(status.RemoteMachine), PeerEndCopy.Tip, enabled: false);
+
+            PeerEndResult result;
+            try
+            {
+                result = await RemoteEndAction(status.RemoteMachine, status.RemoteRoute, CancellationToken.None);
+            }
+            catch (Exception error)
+            {
+                CrashLog.Record("End this session (remote)", error);
+                result = PeerEndResult.Fail(PeerEndCodes.EndFailed);
+            }
+
+            _remoteEndBusy = false;
+
+            if (result.Ok)
+            {
+                // The orb leaves with the next roster; the menu goes now.
+                MirrorLog.Say("end-remote-ok", status.RemoteMachine);
+                ReleaseRemoteEndRow();
+                Root.ContextMenu?.Close();
+                return;
+            }
+
+            // The code only, never the route, title or folder.
+            MirrorLog.Say("end-remote-failed", status.RemoteMachine + " " + result.Code);
+
+            if (_remoteEndReleaseWhenDone)
+            {
+                ReleaseRemoteEndRow();
+                return;
+            }
+
+            var sentence = PeerEndCopy.Failure(result.Code, result.Why, status.RemoteMachine);
+            SetRow(EndSessionItem, sentence, sentence, enabled: true);
+        }
+
+        private void RestoreRemoteEndRow() =>
+            SetRow(EndSessionItem, PeerEndCopy.Header, PeerEndCopy.Tip, enabled: true);
+
+        private void ReleaseRemoteEndRow()
+        {
+            _remoteEndHeld = false;
+            _remoteEndReleaseWhenDone = false;
+            if (_remoteEndOffered) RestoreRemoteEndRow();
         }
 
         // The click's task, observed (CB-228). EndSession fails closed — a read
@@ -3516,6 +3613,9 @@ namespace Orbweaver
             // the next scan's UpdateFrom is free to put the plain wording back.
             _endGuardRequests.Retire();
             _endGuardHeld = false;
+
+            if (_remoteEndBusy) _remoteEndReleaseWhenDone = true;
+            else if (_remoteEndHeld) ReleaseRemoteEndRow();
 
             if (_cloudBusy) _cloudReleaseWhenDone = true;
             else ReleaseCloudRows();
@@ -3795,7 +3895,7 @@ namespace Orbweaver
         internal async Task RefreshEndSessionGuardAsync(
             Func<string, Task<SessionDependents.Verdict>> read, TimeSpan? timeout = null)
         {
-            if (!EndSessionItem.IsVisible) return;
+            if (!EndSessionItem.IsVisible || _remoteEndOffered) return;
 
             var ticket = _endGuardRequests.Begin();
             _endGuardHeld = true;

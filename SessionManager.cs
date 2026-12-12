@@ -230,6 +230,20 @@ namespace Orbweaver
         [JsonIgnore]
         public string RemoteCli { get; set; } = "";
 
+        // CB-437: where a remote-control orb lives and how to name it there.
+        // The machine is the paired peer's name and the route is the far desk's
+        // own address for the session (RemoteMirrorServer.RouteFor), both
+        // straight off the roster. RemoteEnd is the roster's `end` capability:
+        // 0 for a far desk that never wrote it.
+        [JsonIgnore]
+        public string RemoteMachine { get; set; } = "";
+
+        [JsonIgnore]
+        public string RemoteRoute { get; set; } = "";
+
+        [JsonIgnore]
+        public int RemoteEnd { get; set; }
+
         // Whether this session is a CLI running in a terminal on this machine.
         //
         // Most of the rules in this file that name ClaudeCode mean this and not
@@ -3027,6 +3041,9 @@ namespace Orbweaver
                     {
                         Source = SessionSource.RemoteControl,
                         RemoteCli = remote.Cli ?? MirrorProtocol.CliClaudeCode,
+                        RemoteMachine = remote.Ref,
+                        RemoteRoute = remote.Route ?? remote.Name,
+                        RemoteEnd = remote.End,
 
                         // The peer list's own word, translated into the two
                         // states an orb draws. Anything that isn't recognisably
