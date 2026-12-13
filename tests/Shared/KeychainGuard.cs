@@ -34,6 +34,7 @@ internal sealed class NoTemporaryKeychainsAttribute : BeforeAfterTestAttribute
 {
     private readonly string? _directory;
     private readonly ISet<string>? _reported;
+    private readonly KeychainWatch? _watch;
 
     // What xUnit uses: the real temp directory, one process-wide record of
     // what has been charged already.
@@ -41,16 +42,21 @@ internal sealed class NoTemporaryKeychainsAttribute : BeforeAfterTestAttribute
 
     // A scratch directory and a record of its own, so a test of the guard
     // never puts a file where another test's guard would find it.
-    internal NoTemporaryKeychainsAttribute(string directory, ISet<string> reported)
+    internal NoTemporaryKeychainsAttribute(string directory, ISet<string> reported, KeychainWatch watch)
     {
         _directory = directory;
         _reported = reported;
+        _watch = watch;
     }
+
+    // Touching the guard starts its watcher, so it is running before the first
+    // test's body rather than from its first look.
+    public override void Before(MethodInfo methodUnderTest) => _ = (_watch ?? KeychainGuard.Watch);
 
     public override void After(MethodInfo methodUnderTest)
     {
         var directory = _directory ?? Path.GetTempPath();
-        var made = KeychainGuard.TakeNew(directory, _reported ?? KeychainGuard.Reported);
+        var made = KeychainGuard.TakeNew(directory, _reported ?? KeychainGuard.Reported, _watch ?? KeychainGuard.Watch);
         if (made.Count == 0) return;
 
         throw new InvalidOperationException(
@@ -65,6 +71,11 @@ internal static class KeychainGuard
 {
     private static readonly DateTime Started = Process.GetCurrentProcess().StartTime.ToUniversalTime();
     internal static readonly HashSet<string> Reported = [];
+
+    // Started with the process, so a keychain a test makes and disposes inside
+    // the test (`using var cert = ...`, the normal pattern) is still seen: the
+    // directory scan would find it already gone.
+    internal static readonly KeychainWatch Watch = new(Path.GetTempPath());
 
     // The keychain files in `directory` made at or after `since` that have not
     // been reported yet. Pure over the directory, so a test can point it at a
@@ -82,10 +93,48 @@ internal static class KeychainGuard
         return found;
     }
 
-    internal static IReadOnlyList<string> TakeNew(string directory, ISet<string> reported)
+    internal static IReadOnlyList<string> TakeNew(string directory, ISet<string> reported, KeychainWatch watch)
     {
         if (!OperatingSystem.IsMacOS()) return [];
 
-        lock (reported) return NewIn(directory, Started, reported);
+        lock (reported)
+        {
+            // The scan is the backstop for anything the watcher missed; the
+            // watcher's names cover what was gone by the time of the scan.
+            var found = NewIn(directory, Started, reported).ToList();
+            foreach (var name in watch.Drain())
+                if (reported.Add(Path.Combine(directory, name))) found.Add(name);
+            return found;
+        }
     }
+}
+
+// Records the name of every keychain file that appears in a directory, as it
+// appears, so one deleted a moment later is still on record. A FileSystemWatcher
+// is FSEvents on macOS; events can arrive a moment after the file does, so a
+// transient keychain is charged to the test that finishes just after it, or the
+// next one, which is the same neighbourhood the scan already names.
+internal sealed class KeychainWatch : IDisposable
+{
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _names = new();
+    private readonly FileSystemWatcher? _watcher;
+
+    internal KeychainWatch(string directory)
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+
+        _watcher = new FileSystemWatcher(directory, "*.keychain*") { InternalBufferSize = 64 * 1024 };
+        _watcher.Created += (_, e) => _names.Enqueue(e.Name ?? Path.GetFileName(e.FullPath));
+        _watcher.Renamed += (_, e) => _names.Enqueue(e.Name ?? Path.GetFileName(e.FullPath));
+        _watcher.EnableRaisingEvents = true;
+    }
+
+    internal IReadOnlyList<string> Drain()
+    {
+        var names = new List<string>();
+        while (_names.TryDequeue(out var name)) names.Add(name);
+        return names;
+    }
+
+    public void Dispose() => _watcher?.Dispose();
 }

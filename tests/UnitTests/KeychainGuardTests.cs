@@ -14,9 +14,19 @@ public class KeychainGuardTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "cb559-guard-" + Guid.NewGuid());
 
-    public KeychainGuardTests() => Directory.CreateDirectory(_dir);
+    private readonly KeychainWatch _watch;
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public KeychainGuardTests()
+    {
+        Directory.CreateDirectory(_dir);
+        _watch = new KeychainWatch(_dir);
+    }
+
+    public void Dispose()
+    {
+        _watch.Dispose();
+        Directory.Delete(_dir, recursive: true);
+    }
 
     private string Touch(string name, DateTime? created = null)
     {
@@ -73,7 +83,7 @@ public class KeychainGuardTests : IDisposable
         var after = typeof(KeychainGuardTests).GetMethod(nameof(A_keychain_made_since_the_start_is_found_once))!;
         var name = $"cb559-{Guid.NewGuid():N}.keychain-db";
         Touch(name);
-        var attribute = new NoTemporaryKeychainsAttribute(_dir, new HashSet<string>());
+        var attribute = new NoTemporaryKeychainsAttribute(_dir, new HashSet<string>(), _watch);
 
         if (OperatingSystem.IsMacOS())
         {
@@ -81,6 +91,39 @@ public class KeychainGuardTests : IDisposable
             Assert.Contains(name, failure.Message);
             Assert.Contains("TestCert", failure.Message);
             attribute.After(after);   // reported once, so the next test is not blamed
+        }
+        else
+        {
+            attribute.After(after);
+        }
+    }
+
+    // The case the scan alone missed: a keychain made and deleted inside one
+    // test (`using var cert = CreateSelfSigned(...)`), gone before After runs.
+    // On macOS the watcher has its name; elsewhere nothing can make one.
+    [Fact]
+    public async Task A_keychain_made_and_deleted_inside_the_test_is_still_found()
+    {
+        var after = typeof(KeychainGuardTests).GetMethod(nameof(A_keychain_made_since_the_start_is_found_once))!;
+        var name = $"cb559-{Guid.NewGuid():N}.keychain";
+        var attribute = new NoTemporaryKeychainsAttribute(_dir, new HashSet<string>(), _watch);
+
+        File.WriteAllText(Path.Combine(_dir, name), "");
+        File.Delete(Path.Combine(_dir, name));
+
+        if (OperatingSystem.IsMacOS())
+        {
+            // FSEvents delivers a moment after the fact.
+            InvalidOperationException? failure = null;
+            for (var i = 0; i < 100 && failure is null; i++)
+            {
+                try { attribute.After(after); }
+                catch (InvalidOperationException e) { failure = e; }
+                if (failure is null) await Task.Delay(50);
+            }
+
+            Assert.NotNull(failure);
+            Assert.Contains(name, failure!.Message);
         }
         else
         {
