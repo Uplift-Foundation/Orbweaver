@@ -298,6 +298,61 @@ public class FormAnswerTests
         Assert.Empty(single.Pressed);
     }
 
+    // CB-557: on 2.1.346 a single-question multi-select has no tab to move on to; Right only puts the cursor
+    // on its Submit row (Captures/cb557 b-multi-tab1-oncommit), and Enter there submits.
+    private static readonly string OneQuestionMulti = Cb557Captures.Screen("b-multi-tab1-w100");
+    private static readonly string OneQuestionOnSubmit = Cb557Captures.Screen("b-multi-tab1-oncommit-w100");
+    // The same screen before Right, with option 2 ticked as in the capture: the cursor back on option 1.
+    private static readonly string OneQuestionTicked = OneQuestionOnSubmit
+        .Replace("  ❯    Submit", "       Submit").Replace("    1. [ ] Small", "  ❯ 1. [ ] Small")
+        .Replace("enter to confirm", "space to toggle");
+
+    [Fact]
+    public async Task CommitOnASingleQuestionMultiSelectMovesToSubmitThenPressesEnterOnTheReadBack()
+    {
+        var pane = new Pane(OneQuestionTicked) { AfterPress = k => k == "Right" ? OneQuestionOnSubmit : null };
+
+        Assert.Null(await pane.Answer(null, MirrorProtocol.ActionCommit));
+        Assert.Equal(new[] { "Right", "Enter" }, pane.Pressed);
+    }
+
+    [Fact]
+    public async Task CommitIsRefusedWithoutEnterWhenTheCursorIsNotOnSubmitAfterRight()
+    {
+        var pane = new Pane(OneQuestionTicked);
+
+        Assert.Equal(MirrorProtocol.ErrTypeFailed, await pane.Answer(null, MirrorProtocol.ActionCommit));
+        Assert.Equal(new[] { "Right" }, pane.Pressed);
+    }
+
+    [Fact]
+    public async Task CommitPressesNoEnterWhenTheFormMovedOnAfterRight()
+    {
+        var pane = new Pane(OneQuestionTicked) { AfterPress = k => k == "Right" ? PaneFixtures.MacPromptAfterEsc : null };
+
+        Assert.Null(await pane.Answer(null, MirrorProtocol.ActionCommit));
+        Assert.Equal(new[] { "Right" }, pane.Pressed);
+    }
+
+    [Fact]
+    public async Task CommitOnATwoQuestionFormIsRightAlone()
+    {
+        var pane = new Pane(Cb557Captures.Screen("c-two-tab1-w100"));
+        var status = new SessionStatus { Title = "qa", TranscriptPath = Cb557Captures.PathOf("c-two-tab1.jsonl") };
+        var fp = MirrorProtocol.PromptFromScreen(pane.Screen, AskFormTranscript.CallFor(pane.Screen, status.TranscriptPath))!.Fingerprint;
+
+        Assert.Null(await FormAnswer.AnswerAsync(status, pane.Capture, pane.Press, pane.Type, fp, null, MirrorProtocol.ActionCommit, null));
+        Assert.Equal(new[] { "Right" }, pane.Pressed);
+    }
+
+    [Fact]
+    public void TheCommitRowCursorIsReadOffTheScreenOnly()
+    {
+        Assert.True(FormAnswer.CursorOnCommitRow(OneQuestionOnSubmit));
+        Assert.False(FormAnswer.CursorOnCommitRow(OneQuestionMulti));
+        Assert.False(FormAnswer.CursorOnCommitRow(null));
+    }
+
     [Fact]
     public async Task APressThatFailsOrThrowsIsATypeFailure()
     {

@@ -1036,6 +1036,16 @@ namespace Orbweaver
                     review.Add(new AskReviewItem(cleaned[i][2..].Trim(), cleaned[i + 1][2..].Trim()));
             }
 
+            // CB-557: 2.1.346's review tab has no "Review your answers" heading. It lists each answer as
+            // "Question:   answer" under the tab bar and offers exactly "Submit answers" / "Cancel".
+            if (!isReview && options.Count == 2 && options[0].Label == SubmitAnswersLabel && options[1].Label == CancelLabel)
+            {
+                isReview = true;
+                for (var i = Math.Max(0, first - HeadWithin); i < first; i++)
+                    if (ReviewAnswerLine.Match(cleaned[i]) is { Success: true } m)
+                        review.Add(new AskReviewItem(m.Groups[1].Value.Trim(), m.Groups[2].Value.Trim()));
+            }
+
             if (head < 0 && freeText is null && !isReview) return null;
 
             // A bar too wide for the pane wraps onto a second row that carries the
@@ -1128,6 +1138,8 @@ namespace Orbweaver
             !form.IsReview && form.FreeTextKey is null
             && int.TryParse(form.ChatAboutKey, out var chat)
             && form.CursorKey == (chat - 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        private static readonly Regex ReviewAnswerLine = new(@"^(\S.*?):\s{2,}(\S.*)$", RegexOptions.CultureInvariant);
 
         internal const string ReviewHeading = "Review your answers";
         internal const string SubmitAnswersLabel = "Submit answers";

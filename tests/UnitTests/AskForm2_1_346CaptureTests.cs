@@ -178,4 +178,37 @@ public class AskForm2_1_346CaptureTests : IDisposable
         Assert.DoesNotContain(log, l => l.Contains("found"));
         Assert.False(AskFormTranscript.HasFormFooter(overlay));
     }
+
+    // ---- the review tab (no "Review your answers" heading) ----
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(64)]
+    public void The_review_tab_reads_as_the_review_with_its_answers(int width)
+    {
+        var form = ChatTranscript.ParseAskForm(Cb557Captures.Screen($"c-two-tab3-submit-w{width}"));
+
+        Assert.True(form!.IsReview);
+        Assert.Equal("1", form.SubmitAnswersKey);
+        Assert.Equal("2", form.CancelKey);
+        Assert.Equal([("Send what", "Invoice, Report"), ("Mail class", "First")],
+            form.Review!.Select(r => (r.Question, r.Answer)));
+    }
+
+    [Fact]
+    public async Task The_review_tab_offers_only_Submit_answers_to_the_phone()
+    {
+        var (p, sent, _) = Pipeline(Cb557Captures.Screen("c-two-tab3-submit-w100"));
+
+        await p.OnScannedAsync([("s1", Waiting("c-two-tab3-submit.jsonl"))]);
+
+        var prompt = JsonDocument.Parse(Assert.Single(sent.Prompts)).RootElement;
+        Assert.Equal(["1"], prompt.GetProperty("options").EnumerateArray().Select(o => o.GetProperty("key").GetString()));
+        Assert.Contains("Submit answers", prompt.GetRawText());
+        Assert.DoesNotContain("Cancel", prompt.GetRawText());
+    }
+
+    [Fact]
+    public void Negative_control_two_options_of_another_name_are_not_a_review() =>
+        Assert.Null(ChatTranscript.ParseAskForm("  Do it?\n  ❯ 1. Yes\n    2. No\n\n  esc to cancel\n"));
 }
