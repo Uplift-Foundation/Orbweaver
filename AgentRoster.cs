@@ -187,59 +187,30 @@ namespace Orbweaver
             static ReadResult Fail(string why) => new(Array.Empty<Entry>(), why);
         }
 
-        // Excluded from coverage: launches `claude agents --json` as a real
-        // subprocess against a real account's config directory. What comes back
-        // is turned into entries by ParseAgentsJson and into a verdict by
-        // Interpret, both pure and covered — this is only the asking, its
-        // timeout, and the kill for a CLI that never answers.
+        // Asks through the shared per-account listing (CB-559), which launches
+        // `claude agents --json` only when something it is made of has changed
+        // or its last good answer is two minutes old, and shares one launch
+        // between callers that arrive together. What comes back is turned into
+        // entries by ParseAgentsJson and into a verdict by Interpret, both pure
+        // and covered. The timeout is the listing's own five seconds, which is
+        // what every caller passed.
         [ExcludeFromCodeCoverage]
-        private static RunOutcome Run(string profileDir, int timeoutMs)
+        private static RunOutcome Run(string profileDir)
         {
-            var claude = ClaudeBinary.Path;
-            if (claude is null) return new RunOutcome(false, false, false, 0, null, null);
-
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
-            try
-            {
-                var psi = AgentsProcess(claude, ClaudeProfile.ConfigDirFor(home, profileDir));
-
-                using var process = Process.Start(psi);
-                if (process is null) return new RunOutcome(true, false, false, 0, null, null);
-
-                // Both pipes drained before waiting, for two reasons: a
-                // blocking read makes the timeout unreachable, and an undrained
-                // stderr can deadlock a chatty child.
-                var outTask = process.StandardOutput.ReadToEndAsync();
-                var errTask = process.StandardError.ReadToEndAsync();
-
-                if (!process.WaitForExit(timeoutMs))
-                {
-                    try { ProcessTreeKill.Kill(process); } catch { }
-                    return new RunOutcome(true, true, true, 0, null, null);
-                }
-
-                var stdout = outTask.GetAwaiter().GetResult();
-                errTask.GetAwaiter().GetResult();
-
-                return new RunOutcome(true, true, false, process.ExitCode, stdout, null);
-            }
-            catch (Exception ex)
-            {
-                return new RunOutcome(true, true, false, 0, null, ex.GetType().Name);
-            }
+            return ClaudeAgentsListing.Shared.Get(ClaudeProfile.ConfigDirFor(home, profileDir));
         }
 
         [ExcludeFromCodeCoverage]
-        internal static ReadResult ReadChecked(string profileDir, int timeoutMs = 5000) =>
-            Interpret(Run(profileDir, timeoutMs));
+        internal static ReadResult ReadChecked(string profileDir) =>
+            Interpret(Run(profileDir));
 
         // The empty-list contract every existing caller relies on: a failure is
         // an empty list here, and ReadChecked is for the caller that wants to
         // know why.
         [ExcludeFromCodeCoverage]
-        public static IReadOnlyList<Entry> Read(string profileDir, int timeoutMs = 5000) =>
-            ReadChecked(profileDir, timeoutMs).Entries;
+        public static IReadOnlyList<Entry> Read(string profileDir) =>
+            ReadChecked(profileDir).Entries;
 
         private static string? Str(JsonElement element, string name) =>
             element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
