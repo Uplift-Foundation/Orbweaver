@@ -1,0 +1,95 @@
+using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.Threading.Tasks;
+
+namespace Orbweaver
+{
+    // CB-554: how big a session's tmux pane is, and the one thing the typing gate
+    // may do about a pane too small to read.
+    //
+    // Claude Code draws its input box from the bottom of the pane up, and below a
+    // certain height it simply does not draw it: `capture-pane` then returns a
+    // status line and nothing else, no `❯` and no rule, and PaneScreen.Read has
+    // nothing to find. Measured 2026-12-12 against Claude Code 2.1.346 in a
+    // detached tmux server, one pane at 80 columns, idle at its prompt:
+    //
+    //   rows  3-5   no prompt mark, no rule             -> Unknown (no-prompt-mark)
+    //   rows  6-7   `❯ Try ...` drawn, bottom rule not  -> Unknown (no-box-bottom)
+    //   rows  8-12  both rules and the `❯` line         -> Prompt
+    //
+    // so the smallest pane that reads is 8 rows, and MinReadableRows is 8. A footer
+    // or a status line takes rows off the same pane, so a taller box can still be
+    // short in practice; the refusal names the real height so a person sees why.
+    internal readonly record struct PaneGeometry(int Width, int Height, int Attached, bool Zoomed)
+    {
+        internal const int MinReadableRows = 8;
+
+        internal bool TooShort => Height < MinReadableRows;
+
+        // What every refusal log line carries: `pane=55x3 attached=0`.
+        internal string Describe() =>
+            string.Create(CultureInfo.InvariantCulture, $"pane={Width}x{Height} attached={Attached}");
+
+        // `display-message -p` output for GeometryFormat: "<w> <h> <attached> <zoomed>".
+        // Null for anything else (a tmux that printed nothing, an error banner), so a
+        // pane that cannot be measured is never called short.
+        internal static PaneGeometry? Parse(string? output)
+        {
+            var parts = (output ?? "").Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length != 4) return null;
+            if (!int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var w)
+                || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var h)
+                || !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out var a)
+                || parts[3] is not ("0" or "1")) return null;
+            return new PaneGeometry(w, h, a, parts[3] == "1");
+        }
+
+        internal const string Format = "#{pane_width} #{pane_height} #{session_attached} #{window_zoomed_flag}";
+    }
+
+    // The two things the gate asks of tmux beyond the capture. Both are seams, so
+    // the gate's decisions are tests of pure code and the real tmux calls sit in
+    // PaneProbe.Real. Null on a caller means "no geometry": the gate behaves as it
+    // did before CB-554 (unreadable stays unreadable, nothing is zoomed).
+    //
+    // Toggle is `resize-pane -Z`, which flips: the gate calls it once to zoom and
+    // once to restore, and only ever after seeing Zoomed == false and Attached == 0.
+    internal sealed record PaneProbe(
+        Func<SessionStatus, Task<PaneGeometry?>> Geometry,
+        Func<SessionStatus, Task<bool>> Toggle)
+    {
+        internal static string[] GeometryArgs(SessionStatus status) =>
+            TerminalFocuser.TmuxArgs(status, "display-message", "-p", "-t", status.TmuxPane, PaneGeometry.Format);
+
+        internal static string[] ToggleArgs(SessionStatus status) =>
+            TerminalFocuser.TmuxArgs(status, "resize-pane", "-Z", "-t", status.TmuxPane);
+
+        internal static readonly PaneProbe Real = new(RealGeometry, RealToggle);
+
+        [ExcludeFromCodeCoverage]
+        private static Task<PaneGeometry?> RealGeometry(SessionStatus status) => Task.Run<PaneGeometry?>(() =>
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(status.TmuxPane)) return null;
+                var tmux = TerminalFocuser.ResolveTmuxBinary(status.TmuxBin);
+                return tmux is not null && TerminalFocuser.TryRun(tmux, out var o, GeometryArgs(status))
+                    ? PaneGeometry.Parse(o) : null;
+            }
+            catch { return null; }
+        });
+
+        [ExcludeFromCodeCoverage]
+        private static Task<bool> RealToggle(SessionStatus status) => Task.Run(() =>
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(status.TmuxPane)) return false;
+                var tmux = TerminalFocuser.ResolveTmuxBinary(status.TmuxBin);
+                return tmux is not null && TerminalFocuser.TryRun(tmux, out _, ToggleArgs(status));
+            }
+            catch { return false; }
+        });
+    }
+}

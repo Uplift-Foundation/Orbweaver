@@ -1,4 +1,6 @@
 using System;
+using System.Globalization;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Orbweaver
@@ -52,12 +54,40 @@ namespace Orbweaver
         // screen that was read and refused as a teammate's view or as unreadable,
         // and only ever written to the log. Null otherwise.
         internal string? ScreenShape { get; init; }
+
+        // CB-554: the pane's size when the screen was read and refused. Set on the
+        // unreadable arm only, from PaneProbe.Geometry; null when no probe was
+        // wired or tmux would not say.
+        internal PaneGeometry? Pane { get; init; }
+
+        // CB-554: Allowed after the gate zoomed a short, detached pane to read it.
+        // The caller types, then awaits this, always (a finally): it puts the pane
+        // back. Null for every other verdict.
+        internal Func<Task>? Release { get; init; }
     }
 
     internal static class TypingGate
     {
         internal const string WaitingWhy = "Claude Code reports it is waiting on a dialog";
         internal const string UnreadableWhy = "its screen could not be read as a prompt";
+
+        // CB-554: the pane is too short for Claude Code to draw its prompt box, so
+        // the screen holds nothing to read. Names the size; the way out is
+        // TooShortWayOut, which each surface words in its own sentence.
+        internal const string TooShortOpen = "its pane is ";
+        internal const string TooShortClose = " rows tall, too small to draw its prompt";
+        internal const string TooShortWayOut = "make its tmux window bigger";
+
+        internal static string TooShortWhy(int rows) =>
+            TooShortOpen + rows.ToString(CultureInfo.InvariantCulture) + TooShortClose;
+
+        // The row count in a TooShortWhy sentence, or null for any other reason.
+        internal static int? TooShortRows(string? why) =>
+            why is not null && why.StartsWith(TooShortOpen, StringComparison.Ordinal)
+                && why.EndsWith(TooShortClose, StringComparison.Ordinal)
+                && int.TryParse(why[TooShortOpen.Length..^TooShortClose.Length],
+                    NumberStyles.None, CultureInfo.InvariantCulture, out var rows)
+                ? rows : null;
 
         // CB-527: the terminal is showing a teammate's view (Enter on its footer
         // row), where a typed message would go to that teammate and not to the
@@ -112,27 +142,41 @@ namespace Orbweaver
             Func<bool>? shadow = null,
             Action<string, string>? log = null,
             string? who = null,
-            Func<TimeSpan, Task>? delay = null)
+            Func<TimeSpan, Task>? delay = null,
+            PaneProbe? probe = null)
         {
-            if (recordStatus is not null || capturePane is not null)
+            // CB-554: a verdict that zoomed a short pane to read it holds the pane
+            // zoomed until this returns, typing included, and puts it back on every
+            // way out, a throwing typeInto too.
+            Func<Task>? release = null;
+            try
             {
-                var readable = capturePane is not null && (canReadPane?.Invoke(status) ?? true);
-                var verdict = await JudgeWithWaitAsync(
-                    status,
-                    recordStatus ?? (_ => null),
-                    capturePane,
-                    readable,
-                    delay).ConfigureAwait(false);
-
-                if (shadow?.Invoke() == true)
+                if (recordStatus is not null || capturePane is not null)
                 {
-                    log?.Invoke(verdict.Allowed ? "remote-typing-allowed" : "remote-typing-refused",
-                        LocalCliChatSession.RefusalLogDetail(who ?? "?", verdict, status, readable, shadow: true));
-                }
-                else if (!verdict.Allowed) return (false, verdict.Why, verdict.Diagnostic);
-            }
+                    var readable = capturePane is not null && (canReadPane?.Invoke(status) ?? true);
+                    var verdict = await JudgeWithWaitAsync(
+                        status,
+                        recordStatus ?? (_ => null),
+                        capturePane,
+                        readable,
+                        delay,
+                        probe).ConfigureAwait(false);
+                    release = verdict.Release;
 
-            return (await typeInto(status, text).ConfigureAwait(false), null, null);
+                    if (shadow?.Invoke() == true)
+                    {
+                        log?.Invoke(verdict.Allowed ? "remote-typing-allowed" : "remote-typing-refused",
+                            LocalCliChatSession.RefusalLogDetail(who ?? "?", verdict, status, readable, shadow: true));
+                    }
+                    else if (!verdict.Allowed) return (false, verdict.Why, verdict.Diagnostic);
+                }
+
+                return (await typeInto(status, text).ConfigureAwait(false), null, null);
+            }
+            finally
+            {
+                if (release is not null) await release().ConfigureAwait(false);
+            }
         }
 
         // How long a screen that is not yet a prompt is given to become one
@@ -153,22 +197,96 @@ namespace Orbweaver
             Func<SessionStatus, string?> recordStatus,
             Func<SessionStatus, Task<string?>>? capturePane,
             bool paneReadable,
-            Func<TimeSpan, Task>? delay = null)
+            Func<TimeSpan, Task>? delay = null,
+            PaneProbe? probe = null)
         {
             var wait = delay ?? (t => Task.Delay(t));
-            var verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable).ConfigureAwait(false);
-            // Any refusal that came from a `waiting` record — the plain dialog
-            // wording or CB-400's named overlay — is final at once: the record
-            // is Claude Code's own word, and what it is waiting on needs a person.
+            var verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe).ConfigureAwait(false);
+
+            // CB-554: a pane too short to draw its prompt is not mid-redraw, so the
+            // wait below would only spend two seconds on a screen that cannot change.
+            // A detached, unzoomed one is read zoomed instead; anything else is refused
+            // with its size.
+            if (verdict.Pane is { TooShort: true } pane && probe is not null)
+            {
+                if (pane is { Attached: 0, Zoomed: false }
+                    && await JudgeZoomedAsync(status, recordStatus, capturePane, paneReadable, probe, wait).ConfigureAwait(false) is { } zoomed)
+                    return zoomed;
+                return verdict;
+            }
+
+            return await RetryAsync(verdict, status, recordStatus, capturePane, paneReadable, probe, wait).ConfigureAwait(false);
+        }
+
+        // Re-judge a verdict that is not final until RetryWindow is spent. Any
+        // refusal that came from a `waiting` record — the plain dialog wording or
+        // CB-400's named overlay — is final at once: the record is Claude Code's
+        // own word, and what it is waiting on needs a person.
+        private static async Task<TypingVerdict> RetryAsync(
+            TypingVerdict verdict,
+            SessionStatus status,
+            Func<SessionStatus, string?> recordStatus,
+            Func<SessionStatus, Task<string?>>? capturePane,
+            bool paneReadable,
+            PaneProbe? probe,
+            Func<TimeSpan, Task> wait)
+        {
             for (var spent = TimeSpan.Zero;
                  !verdict.Allowed && !verdict.FromWaitingRecord && spent < RetryWindow;
                  spent += RetryInterval)
             {
                 await wait(RetryInterval).ConfigureAwait(false);
-                verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable).ConfigureAwait(false);
+                verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe).ConfigureAwait(false);
             }
 
             return verdict;
+        }
+
+        // CB-554: zoom a short pane nobody is attached to, read it through the normal
+        // judgement once Claude Code has redrawn at the window's size, and put it back.
+        // Returns the verdict to use, or null to keep the TooShort one (the zoom did not
+        // happen, or changed nothing). An Allowed verdict comes back still zoomed, with
+        // Release to undo it after the caller has typed; every other outcome has
+        // already undone it. Callers only get here for Attached == 0 and Zoomed == false.
+        internal static async Task<TypingVerdict?> JudgeZoomedAsync(
+            SessionStatus status,
+            Func<SessionStatus, string?> recordStatus,
+            Func<SessionStatus, Task<string?>>? capturePane,
+            bool paneReadable,
+            PaneProbe probe,
+            Func<TimeSpan, Task> wait)
+        {
+            bool toggled;
+            try { toggled = await probe.Toggle(status).ConfigureAwait(false); }
+            catch (Exception) { toggled = false; }
+            if (!toggled) return null;
+
+            var restored = 0;
+            async Task Restore()
+            {
+                // Once only: a second toggle would zoom it again.
+                if (Interlocked.Exchange(ref restored, 1) == 1) return;
+                try { await probe.Toggle(status).ConfigureAwait(false); }
+                catch (Exception) { }
+            }
+
+            TypingVerdict verdict;
+            try
+            {
+                verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe).ConfigureAwait(false);
+                verdict = await RetryAsync(verdict, status, recordStatus, capturePane, paneReadable, probe, wait).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                await Restore().ConfigureAwait(false);
+                throw;
+            }
+
+            if (verdict.Allowed) return verdict with { Release = Restore };
+
+            await Restore().ConfigureAwait(false);
+            // Still unreadable after the zoom says nothing the short-pane sentence does not.
+            return verdict.Why == UnreadableWhy ? null : verdict;
         }
 
         private static async Task<string?> OverlayTitleAsync(SessionStatus status, Func<SessionStatus, Task<string?>> capturePane)
@@ -185,7 +303,8 @@ namespace Orbweaver
             SessionStatus status,
             Func<SessionStatus, string?> recordStatus,
             Func<SessionStatus, Task<string?>>? capturePane,
-            bool paneReadable)
+            bool paneReadable,
+            PaneProbe? probe = null)
         {
             var waiting = string.Equals(recordStatus(status), "waiting", StringComparison.Ordinal);
             if (waiting)
@@ -234,7 +353,29 @@ namespace Orbweaver
                 PaneReading.Dialog => ChatTranscript.ParseDialog(screen)! is { Body: not null } overlay
                     ? new TypingVerdict(false, OverlayWhy(overlay.Title)) { Diagnostic = diagnostic }
                     : new TypingVerdict(false, DialogWhy(ChatTranscript.ParseDialog(screen)!.Title)) { Diagnostic = diagnostic },
-                _ => new TypingVerdict(false, UnreadableWhy) { Diagnostic = diagnostic, ScreenShape = shape },
+                _ => await UnreadableAsync(status, probe, diagnostic, shape).ConfigureAwait(false),
+            };
+        }
+
+        // CB-554: the screen read as neither prompt nor dialog. Say how big the pane
+        // is, and when that is under what Claude Code needs to draw a prompt, say
+        // that instead of the generic sentence: there is no screen to answer.
+        private static async Task<TypingVerdict> UnreadableAsync(
+            SessionStatus status, PaneProbe? probe, string diagnostic, string? shape)
+        {
+            PaneGeometry? pane = null;
+            if (probe is not null)
+            {
+                try { pane = await probe.Geometry(status).ConfigureAwait(false); }
+                catch (Exception) { pane = null; }
+            }
+
+            if (pane is { } g) diagnostic += " " + g.Describe();
+            return new TypingVerdict(false, pane is { TooShort: true } ? TooShortWhy(pane.Value.Height) : UnreadableWhy)
+            {
+                Diagnostic = diagnostic,
+                ScreenShape = shape,
+                Pane = pane,
             };
         }
     }

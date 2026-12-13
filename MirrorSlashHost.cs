@@ -35,6 +35,7 @@ namespace Orbweaver
             Func<SessionStatus, string?>? RecordStatus = null,
             Func<SessionStatus, Task<string?>>? CapturePane = null,
             Func<SessionStatus, bool>? CanReadPane = null,
+            PaneProbe? Probe = null,
 
             // CB-307: shadow mode and where its verdicts are logged, as on the
             // server's own seams. Null shadow is off.
@@ -97,7 +98,7 @@ namespace Orbweaver
                 case SlashRouteKind.Typed:
                     var (typed, notAtPrompt, _) = await TypingGate.GuardedTypeAsync(status, line, _seams.TypeInto,
                         _seams.RecordStatus, _seams.CapturePane, _seams.CanReadPane,
-                        _seams.Shadow, _seams.Log ?? ((what, detail) => MirrorLog.Say(what, detail)), "slash-host", _seams.Delay)
+                        _seams.Shadow, _seams.Log ?? ((what, detail) => MirrorLog.Say(what, detail)), "slash-host", _seams.Delay, _seams.Probe)
                         .ConfigureAwait(false);
                     if (notAtPrompt is not null) return Refused(TypingGate.NotAtPromptReason(notAtPrompt));
 

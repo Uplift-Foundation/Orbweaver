@@ -279,7 +279,8 @@ namespace Orbweaver
                 async (status, text) => RemoteMirrorServer.RegistryEntryFor(status) is { } entry
                     ? await messenger.DeliverAsync(entry.SessionId, fromName, text, CancellationToken.None).ConfigureAwait(false)
                     : new DeliveryReceipt(DeliveryResult.NoRegistryEntry, null),
-                RelayLog)),
+                RelayLog,
+                PaneProbe.Real)),
             LaunchRunner.DefaultLaunchSeams(RelayLog),
             RelayLog)
         {

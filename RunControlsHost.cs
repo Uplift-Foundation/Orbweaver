@@ -48,6 +48,7 @@ namespace Orbweaver
             Func<SessionStatus, string?>? RecordStatus = null,
             Func<SessionStatus, Task<string?>>? CapturePane = null,
             Func<SessionStatus, bool>? CanReadPane = null,
+            PaneProbe? Probe = null,
             Func<bool>? Shadow = null,
             Action<string, string>? Log = null,
             // CB-404: one key into the pane (a digit, "Escape", "Enter"), for the
@@ -421,7 +422,7 @@ namespace Orbweaver
 
             var (typed, notAtPrompt, _) = await TypingGate.GuardedTypeAsync(status, TypedLine(cli, field, value),
                 TypeInto, _seams.RecordStatus, CapturePane, _seams.CanReadPane, _seams.Shadow,
-                _seams.Log ?? ((what, detail) => MirrorLog.Say(what, detail)), "run-host").ConfigureAwait(false);
+                _seams.Log ?? ((what, detail) => MirrorLog.Say(what, detail)), "run-host", probe: _seams.Probe).ConfigureAwait(false);
             if (notAtPrompt is not null) return new(RunSetKind.Failed, TypingGate.NotAtPromptReason(notAtPrompt));
             return typed ? RunSetResult.Sent : new(RunSetKind.Failed, "the terminal refused the text");
         }
@@ -454,7 +455,7 @@ namespace Orbweaver
                 {
                     var (typed, notAtPrompt, _) = await TypingGate.GuardedTypeAsync(status, line,
                         TypeInto, _seams.RecordStatus, CapturePane, _seams.CanReadPane, _seams.Shadow,
-                        _seams.Log ?? ((what, detail) => MirrorLog.Say(what, detail)), "run-host").ConfigureAwait(false);
+                        _seams.Log ?? ((what, detail) => MirrorLog.Say(what, detail)), "run-host", probe: _seams.Probe).ConfigureAwait(false);
                     if (notAtPrompt is not null) gateRefusal = TypingGate.NotAtPromptReason(notAtPrompt);
                     return typed && notAtPrompt is null;
                 },
@@ -526,6 +527,7 @@ namespace Orbweaver
                     ? SessionPark.RecordStatus(status.SessionPid, status.SessionId) : null,
                 CapturePane: TerminalFocuser.CapturePane,
                 CanReadPane: TerminalFocuser.CanReadPane,
+                Probe: PaneProbe.Real,
                 Log: (what, detail) => MirrorLog.Say(what, detail),
                 PressKey: TerminalFocuser.PressKey,
                 // A request the CLI does not handle: answered "does not handle"

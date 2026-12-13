@@ -159,6 +159,10 @@ namespace Orbweaver
             // a prompt. Null is real time.
             Func<TimeSpan, Task>? GateDelay = null,
 
+            // CB-554: the pane's size and zoom, so a prompt box too short to draw is
+            // named (and read zoomed when nobody is attached). Null: as before.
+            PaneProbe? Probe = null,
+
             // CB-363: what a FILE request is answered against — the browse
             // settings, the disk BrowseRules reads, and the file reader. Read
             // once per request, off the frame loop. Null means this server does
@@ -528,6 +532,7 @@ namespace Orbweaver
                 RecordStatus: status => RecordStatusFor(status, localSessions),
                 CapturePane: TerminalFocuser.CapturePane,
                 CanReadPane: TerminalFocuser.CanReadPane,
+                Probe: PaneProbe.Real,
                 Shadow: RealShadowOn));
 
             return new(
@@ -552,6 +557,7 @@ namespace Orbweaver
                 RecordStatus: status => RecordStatusFor(status, localSessions),
                 CapturePane: TerminalFocuser.CapturePane,
                 CanReadPane: TerminalFocuser.CanReadPane,
+                Probe: PaneProbe.Real,
                 PressKey: (status, key) => LocalCliChatSession.PickPress(TerminalFocuser.RouteFor(status))(status, key),
                 TypeLiteral: (status, text) => LocalCliChatSession.PickType(TerminalFocuser.RouteFor(status))(status, text),
                 Shadow: RealShadowOn,
@@ -2762,7 +2768,7 @@ namespace Orbweaver
         private Task<(bool Typed, string? Refusal, string? Diagnostic)> GuardedTypeAsync(
             SessionStatus status, string text, string who) =>
             TypingGate.GuardedTypeAsync(status, text, _seams.TypeInto,
-                _seams.RecordStatus, _seams.CapturePane, _seams.CanReadPane, _seams.Shadow, InputLog, who, _seams.GateDelay);
+                _seams.RecordStatus, _seams.CapturePane, _seams.CanReadPane, _seams.Shadow, InputLog, who, _seams.GateDelay, _seams.Probe);
 
         // --- sending ------------------------------------------------------------
 
