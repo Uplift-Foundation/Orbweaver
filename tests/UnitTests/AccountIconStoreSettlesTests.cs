@@ -67,8 +67,8 @@ public class AccountIconStoreSettlesTests
     [Theory]
     [InlineData(1)]
     [InlineData(8)]
-    [InlineData(9)]
-    [InlineData(16)]
+    [InlineData(PersonaImageStore.Capacity + 1)]
+    [InlineData(PersonaImageStore.Capacity * 2)]
     [InlineData(PersonaImageStore.AccountCapacity)]
     public void Up_to_the_capacity_every_icon_is_built_exactly_once_and_offered(int n)
     {
@@ -120,8 +120,8 @@ public class AccountIconStoreSettlesTests
     // The control that makes the above mean something: the persona store's own rule (rebuild an evicted
     // bundle on the next offer) driven the same way does not settle — which is what both reviews saw.
     [Theory]
-    [InlineData(9)]
-    [InlineData(16)]
+    [InlineData(PersonaImageStore.Capacity + 1)]
+    [InlineData(PersonaImageStore.Capacity * 2)]
     public void The_persona_stores_rule_would_loop_here_which_is_why_accounts_do_not_use_it(int n)
     {
         var w = new World(forAccounts: false);
