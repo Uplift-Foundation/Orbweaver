@@ -1,0 +1,572 @@
+{
+  "version": 27,
+  "inputs": {
+    "desktops": [
+      "dsk_5f3c9a0e1b7d2468",
+      "dsk_7a1e0c3b9d2f4568"
+    ],
+    "phones": [
+      "ph_a1b2c3d4e5f60718",
+      "ph_b7c6d5e4f3a29180"
+    ],
+    "last_seen": 1794000000,
+    "presence_rule": "last_seen is the relay's clock: a replay compares presence frames by shape (t, device_id, online, an integer last_seen), every other frame byte for byte"
+  },
+  "http": [
+    {
+      "name": "phone-live-token",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": "phone",
+      "status": 200,
+      "body": "{\"ok\":true}"
+    },
+    {
+      "name": "repeat-after-success",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": "deleted",
+      "status": 401,
+      "body": "{\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "no-header",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": null,
+      "status": 401,
+      "body": "{\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "empty-token",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": "",
+      "status": 401,
+      "body": "{\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "unknown-token",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": "unknown",
+      "status": 401,
+      "body": "{\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "desktop-token",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": "desktop",
+      "status": 403,
+      "body": "{\"error\":\"forbidden\",\"message\":\"only a phone removes itself\"}"
+    }
+  ],
+  "lifecycle": [
+    {
+      "name": "phone-unlinks-last-link-desk-online",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468",
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
+        ]
+      },
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"dsk_5f3c9a0e1b7d2468\"}"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "links": []
+      },
+      "to": {
+        "ph_a1b2c3d4e5f60718": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
+        ],
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"presence\",\"device_id\":\"ph_a1b2c3d4e5f60718\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
+        ]
+      },
+      "queued": {},
+      "close": {
+        "ph_a1b2c3d4e5f60718": 4004
+      }
+    },
+    {
+      "name": "phone-unlinks-last-link-desk-offline",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ],
+        "online": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
+        ]
+      },
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"dsk_5f3c9a0e1b7d2468\"}"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "links": []
+      },
+      "to": {
+        "ph_a1b2c3d4e5f60718": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
+        ]
+      },
+      "queued": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
+        ]
+      },
+      "close": {
+        "ph_a1b2c3d4e5f60718": 4004
+      }
+    },
+    {
+      "name": "desktop-unlinks-last-link-phone-online",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468",
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
+        ]
+      },
+      "event": {
+        "by": "dsk_5f3c9a0e1b7d2468",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"ph_a1b2c3d4e5f60718\"}"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "links": []
+      },
+      "to": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
+        ],
+        "ph_a1b2c3d4e5f60718": [
+          "{\"t\":\"presence\",\"device_id\":\"dsk_5f3c9a0e1b7d2468\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"dsk_5f3c9a0e1b7d2468\",\"message\":\"dsk_5f3c9a0e1b7d2468\"}"
+        ]
+      },
+      "queued": {},
+      "close": {
+        "ph_a1b2c3d4e5f60718": 4004
+      }
+    },
+    {
+      "name": "desktop-unlinks-last-link-phone-offline",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
+        ]
+      },
+      "event": {
+        "by": "dsk_5f3c9a0e1b7d2468",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"ph_a1b2c3d4e5f60718\"}"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "links": []
+      },
+      "to": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
+        ]
+      },
+      "queued": {},
+      "close": {}
+    },
+    {
+      "name": "phone-unlinks-one-of-two",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ],
+          [
+            "dsk_7a1e0c3b9d2f4568",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468",
+          "dsk_7a1e0c3b9d2f4568",
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468",
+          "dsk_7a1e0c3b9d2f4568"
+        ]
+      },
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"dsk_5f3c9a0e1b7d2468\"}"
+      },
+      "after": {
+        "devices_deleted": [],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "links": [
+          [
+            "dsk_7a1e0c3b9d2f4568",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ]
+      },
+      "to": {
+        "ph_a1b2c3d4e5f60718": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
+        ],
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"presence\",\"device_id\":\"ph_a1b2c3d4e5f60718\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
+        ]
+      },
+      "queued": {},
+      "close": {}
+    },
+    {
+      "name": "desktop-unlinks-one-of-its-two-phones",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ],
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_b7c6d5e4f3a29180"
+          ],
+          [
+            "dsk_7a1e0c3b9d2f4568",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468",
+          "ph_a1b2c3d4e5f60718",
+          "ph_b7c6d5e4f3a29180"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
+        ]
+      },
+      "event": {
+        "by": "dsk_5f3c9a0e1b7d2468",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"ph_a1b2c3d4e5f60718\"}"
+      },
+      "after": {
+        "devices_deleted": [],
+        "snapshots_deleted": [],
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_b7c6d5e4f3a29180"
+          ],
+          [
+            "dsk_7a1e0c3b9d2f4568",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ]
+      },
+      "to": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
+        ],
+        "ph_a1b2c3d4e5f60718": [
+          "{\"t\":\"presence\",\"device_id\":\"dsk_5f3c9a0e1b7d2468\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"dsk_5f3c9a0e1b7d2468\",\"message\":\"dsk_5f3c9a0e1b7d2468\"}"
+        ]
+      },
+      "queued": {},
+      "close": {}
+    },
+    {
+      "name": "delete-two-desks-one-online-one-offline",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ],
+          [
+            "dsk_7a1e0c3b9d2f4568",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468",
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468",
+          "dsk_7a1e0c3b9d2f4568"
+        ]
+      },
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "delete"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468",
+          "dsk_7a1e0c3b9d2f4568"
+        ],
+        "links": []
+      },
+      "to": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"presence\",\"device_id\":\"ph_a1b2c3d4e5f60718\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
+        ]
+      },
+      "queued": {
+        "dsk_7a1e0c3b9d2f4568": [
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
+        ]
+      },
+      "close": {
+        "ph_a1b2c3d4e5f60718": 4004
+      }
+    },
+    {
+      "name": "delete-desk-keeps-another-phone",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ],
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_b7c6d5e4f3a29180"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
+        ]
+      },
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "delete"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [],
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_b7c6d5e4f3a29180"
+          ]
+        ]
+      },
+      "to": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"presence\",\"device_id\":\"ph_a1b2c3d4e5f60718\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
+        ]
+      },
+      "queued": {},
+      "close": {}
+    },
+    {
+      "name": "delete-no-links",
+      "before": {
+        "links": [],
+        "online": [],
+        "snapshots": []
+      },
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "delete"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [],
+        "links": []
+      },
+      "to": {},
+      "queued": {},
+      "close": {}
+    }
+  ],
+  "activity_store": [
+    {
+      "name": "no-phone-linked",
+      "linked_phones": 0,
+      "reply": "activity",
+      "stored": false
+    },
+    {
+      "name": "one-phone-linked",
+      "linked_phones": 1,
+      "reply": "activity",
+      "stored": true
+    },
+    {
+      "name": "two-phones-linked",
+      "linked_phones": 2,
+      "reply": "activity",
+      "stored": true
+    }
+  ],
+  "unauthorized": [
+    {
+      "name": "no-pairings",
+      "pairings": 0,
+      "in_flight": false,
+      "reregistered_id": null,
+      "action": "clear_credentials",
+      "registers": false,
+      "http": []
+    },
+    {
+      "name": "pairing-in-flight-only",
+      "pairings": 0,
+      "in_flight": true,
+      "reregistered_id": "same",
+      "action": "reconnect",
+      "registers": true,
+      "http": []
+    },
+    {
+      "name": "pairings-same-id",
+      "pairings": 2,
+      "in_flight": false,
+      "reregistered_id": "same",
+      "action": "reconnect",
+      "registers": true,
+      "http": []
+    },
+    {
+      "name": "pairings-new-id",
+      "pairings": 2,
+      "in_flight": false,
+      "reregistered_id": "different",
+      "action": "forget_all_then_delete_then_clear",
+      "registers": true,
+      "http": [
+        "DELETE /v1/device"
+      ]
+    },
+    {
+      "name": "pairings-second-refusal",
+      "pairings": 2,
+      "in_flight": false,
+      "reregistered_id": "none",
+      "action": "stop",
+      "registers": true,
+      "http": []
+    }
+  ],
+  "settings_action": [
+    {
+      "name": "ok",
+      "status": 200,
+      "action": "wipe",
+      "screen": "pair",
+      "notice": null
+    },
+    {
+      "name": "already-gone",
+      "status": 401,
+      "action": "wipe",
+      "screen": "pair",
+      "notice": null
+    },
+    {
+      "name": "old-relay",
+      "status": 404,
+      "action": "none",
+      "screen": null,
+      "notice": "This relay can't remove phones yet, so nothing was removed."
+    },
+    {
+      "name": "server-error",
+      "status": 500,
+      "action": "none",
+      "screen": null,
+      "notice": "Couldn't reach the relay, so nothing was removed. Try again."
+    },
+    {
+      "name": "network-error",
+      "status": null,
+      "action": "none",
+      "screen": null,
+      "notice": "Couldn't reach the relay, so nothing was removed. Try again."
+    }
+  ]
+}
