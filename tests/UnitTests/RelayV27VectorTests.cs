@@ -11,7 +11,7 @@ namespace Orbweaver.Tests;
 /// and links are written out by hand below, independently of ChatSentFiles; the test runs the tool input through the
 /// shipped ChatTranscript.Map and compares, then renders the committed frames-v27-vectors.json from the same table and
 /// asserts byte equality. Orbweaver-Mobile's check_v27_vectors.py recomputes the text a third way, from the contract's
-/// words. Regenerate with ORBWEAVER_WRITE_V27_VECTORS=&lt;path&gt;. The four real inputs are scrubbed live captures (one is a real relative path); every
+/// words. Regenerate with CB_WRITE_RELAY_V27_VECTORS=&lt;path&gt;. The four real inputs are scrubbed live captures (one is a real relative path); every
 /// Windows, `../` and refusal case is hand-built, since none of those has been captured from a real session.
 /// </summary>
 public class RelayV27VectorTests
@@ -220,7 +220,7 @@ public class RelayV27VectorTests
     [Fact]
     public void The_committed_vectors_are_what_the_table_renders()
     {
-        if (Environment.GetEnvironmentVariable("ORBWEAVER_WRITE_V27_VECTORS") is { Length: > 0 } path)
+        if (Environment.GetEnvironmentVariable("CB_WRITE_RELAY_V27_VECTORS") is { Length: > 0 } path)
             File.WriteAllText(path, Render());
 
         Assert.Equal(Render(), Committed);
