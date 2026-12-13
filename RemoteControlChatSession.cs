@@ -1234,10 +1234,13 @@ namespace Orbweaver
                     + detail[TypingGate.TeammateViewOpen.Length..^TypingGate.TeammateViewClose.Length]
                     + $"'s view, not the lead. {TypingGate.TeammateViewWayBack} there, then send again. Nothing was typed.",
 
-                // CB-554: no screen to answer, so the sentence names the size and the fix.
-                MirrorProtocol.ErrNotAtPrompt when TypingGate.TooShortRows(detail) is { } rows =>
-                    $"{remoteName}'s pane is {rows.ToString(System.Globalization.CultureInfo.InvariantCulture)} rows tall, too small to draw its prompt. "
-                    + "Make its tmux window bigger and send again. Nothing was typed.",
+                // CB-554 reopened: typed into a pane too short to read, and it never arrived.
+                // Nothing to answer and nothing to resize: the sentence says what happened.
+                MirrorProtocol.ErrNotAtPrompt when detail == TypingGate.UnconfirmedWhy =>
+                    $"Sent, but {remoteName}'s terminal did not take it as a message. It may be showing something "
+                    + "other than its prompt, such as history search or the transcript view. Nothing more is typed there until it changes.",
+                MirrorProtocol.ErrNotAtPrompt when detail == TypingGate.LatchedWhy =>
+                    $"Not sent: the last message sent to {remoteName} did not arrive, so nothing more is typed there until its terminal changes.",
 
                 MirrorProtocol.ErrNotAtPrompt =>
                     $"{remoteName}'s terminal isn't at its prompt"

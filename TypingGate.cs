@@ -55,39 +55,55 @@ namespace Orbweaver
         // and only ever written to the log. Null otherwise.
         internal string? ScreenShape { get; init; }
 
-        // CB-554: the pane's size when the screen was read and refused. Set on the
-        // unreadable arm only, from PaneProbe.Geometry; null when no probe was
+        // CB-554: the pane's size when the screen was read and not a prompt. Set on
+        // the unreadable arm only, from PaneProbe.Geometry; null when no probe was
         // wired or tmux would not say.
         internal PaneGeometry? Pane { get; init; }
 
-        // CB-554: Allowed after the gate zoomed a short, detached pane to read it.
-        // The caller types, then awaits this, always (a finally): it puts the pane
-        // back. Null for every other verdict.
+        // CB-554: Allowed after the gate zoomed a short pane to read it. The caller
+        // types, then awaits this, always (a finally): it puts the pane back. Null
+        // for every other verdict.
         internal Func<Task>? Release { get; init; }
+
+        // CB-554 reopened: decided by TypingGate.JudgeBlind, for a pane too short to
+        // draw its prompt box, without the box being seen.
+        internal bool Blind { get; init; }
+
+        // CB-554 reopened: JudgeBlind's Zoom, never handed to a caller. ResolveShortAsync
+        // turns it into the zoomed read's verdict, or a blind one when the zoom cannot run.
+        internal bool NeedsZoom { get; init; }
+
+        // CB-554 reopened: on a blind Allow, awaited with the typed text after typing.
+        // False means the message never reached the session's transcript; the caller
+        // says so (UnconfirmedWhy). Null when there is no transcript to watch.
+        internal Func<string, Task<bool>>? Receipt { get; init; }
     }
+
+    // CB-554 reopened: what JudgeBlind decides for a short pane.
+    internal enum BlindCall { Allow, Refuse, Zoom }
 
     internal static class TypingGate
     {
         internal const string WaitingWhy = "Claude Code reports it is waiting on a dialog";
         internal const string UnreadableWhy = "its screen could not be read as a prompt";
 
-        // CB-554: the pane is too short for Claude Code to draw its prompt box, so
-        // the screen holds nothing to read. Names the size; the way out is
-        // TooShortWayOut, which each surface words in its own sentence.
-        internal const string TooShortOpen = "its pane is ";
-        internal const string TooShortClose = " rows tall, too small to draw its prompt";
-        internal const string TooShortWayOut = "make its tmux window bigger";
+        // CB-554 reopened: the refusals a short pane can get. None names a size, and none
+        // asks anyone to resize, zoom or touch a terminal: a pane's size is never a reason.
+        //
+        // ShortDialogWhy starts like DialogWhy so every surface that recognises a dialog
+        // refusal recognises this one too; there is no title to name, since the box that
+        // holds it is what a short pane does not draw.
+        internal const string ShortDialogWhy = "it is showing a dialog";
+        internal const string HookWaitingWhy = "it reports it is waiting on an answer";
+        internal const string WorkingWhy = "it is still working on a turn";
 
-        internal static string TooShortWhy(int rows) =>
-            TooShortOpen + rows.ToString(CultureInfo.InvariantCulture) + TooShortClose;
+        // A blind send typed, and the message never reached the session's transcript.
+        internal const string UnconfirmedWhy = "sent, but the terminal did not take it as a message";
 
-        // The row count in a TooShortWhy sentence, or null for any other reason.
-        internal static int? TooShortRows(string? why) =>
-            why is not null && why.StartsWith(TooShortOpen, StringComparison.Ordinal)
-                && why.EndsWith(TooShortClose, StringComparison.Ordinal)
-                && int.TryParse(why[TooShortOpen.Length..^TooShortClose.Length],
-                    NumberStyles.None, CultureInfo.InvariantCulture, out var rows)
-                ? rows : null;
+        // The latch after UnconfirmedWhy (BlindSendReceipt): the next Enter could submit
+        // whatever the terminal is holding, so nothing more is typed until it changes.
+        internal const string LatchedWhy =
+            "the last message sent there did not arrive, so nothing more is typed until that terminal changes";
 
         // CB-527: the terminal is showing a teammate's view (Enter on its footer
         // row), where a typed message would go to that teammate and not to the
@@ -170,6 +186,16 @@ namespace Orbweaver
                             LocalCliChatSession.RefusalLogDetail(who ?? "?", verdict, status, readable, shadow: true));
                     }
                     else if (!verdict.Allowed) return (false, verdict.Why, verdict.Diagnostic);
+
+                    // CB-554 reopened: a blind send is checked against the transcript. One
+                    // that never arrived is answered as such, never as an ordinary success.
+                    if (verdict.Receipt is { } receipt)
+                    {
+                        if (!await typeInto(status, text).ConfigureAwait(false)) return (false, null, null);
+                        var arrived = await receipt(text).ConfigureAwait(false);
+                        log?.Invoke("blind-send", (arrived ? "confirmed " : "unconfirmed ") + verdict.Diagnostic);
+                        return arrived ? (true, null, null) : (false, UnconfirmedWhy, verdict.Diagnostic);
+                    }
                 }
 
                 return (await typeInto(status, text).ConfigureAwait(false), null, null);
@@ -207,17 +233,75 @@ namespace Orbweaver
 
             // CB-554: a pane too short to draw its prompt is not mid-redraw, so the
             // wait below would only spend two seconds on a screen that cannot change.
-            // A detached, unzoomed one is read zoomed instead; anything else is refused
-            // with its size.
-            if (verdict.Pane is { TooShort: true } pane && probe is not null)
+            // JudgeBlind has decided it already; only its Zoom needs more work.
+            if (verdict.Pane is { TooShort: true } && probe is not null)
             {
-                if (pane is { Attached: 0, Zoomed: false }
-                    && await JudgeZoomedAsync(status, recordStatus, capturePane, paneReadable, probe, wait, log).ConfigureAwait(false) is { } zoomed)
-                    return zoomed;
-                return verdict;
+                log?.Invoke("blind-arm", verdict.Diagnostic ?? "");
+                return await ResolveShortAsync(verdict, status, recordStatus, capturePane, paneReadable, probe, wait, log).ConfigureAwait(false);
             }
 
             return await RetryAsync(verdict, status, recordStatus, capturePane, paneReadable, probe, wait).ConfigureAwait(false);
+        }
+
+        // CB-554 reopened: JudgeBlind's Zoom, carried out. The one corner where nothing but
+        // the screen can see a slash dialog: no session record, a pane of 1-2 rows (where
+        // dialogs draw no mark, PaneScreen.ShortDialogEvidence), in a window with other panes
+        // to zoom over. Attached or not, and nobody is asked to do anything. When the zoom
+        // cannot run (another send holds it, or tmux would not zoom), the send goes ahead
+        // blind, as it would in a one-pane window: the permission prompt has already been
+        // ruled out by its marks, which show at every height.
+        internal static async Task<TypingVerdict> ResolveShortAsync(
+            TypingVerdict verdict,
+            SessionStatus status,
+            Func<SessionStatus, string?> recordStatus,
+            Func<SessionStatus, Task<string?>>? capturePane,
+            bool paneReadable,
+            PaneProbe probe,
+            Func<TimeSpan, Task> wait,
+            Action<string, string>? log = null)
+        {
+            if (!verdict.NeedsZoom) return verdict;
+            return await JudgeZoomedAsync(status, recordStatus, capturePane, paneReadable, probe, wait, log).ConfigureAwait(false)
+                ?? BlindAllow(status, probe, verdict.Diagnostic + " zoom=unavailable");
+        }
+
+        // A blind Allow, with its receipt when there is a transcript to watch.
+        internal static TypingVerdict BlindAllow(SessionStatus status, PaneProbe probe, string? diagnostic)
+        {
+            Func<string, Task<bool>>? receipt = null;
+            if (probe.Receipt is { } seams && BlindSendReceipt.Mark(status, seams) is { } start)
+                receipt = text => BlindSendReceipt.AwaitAsync(status, text, start, seams);
+            return TypingVerdict.Allow with { Diagnostic = diagnostic, Blind = true, Receipt = receipt };
+        }
+
+        // CB-554 reopened: the gate for a pane too short to draw Claude Code's prompt box,
+        // decided without the box. Pure. Claude Code takes a typed message at any height,
+        // attached or not (measured at 1-3 rows); what the box was there to prove is that no
+        // dialog is up, and this proves it another way:
+        //
+        //  1. Claude Code's own record says `waiting`: refused (CB-307, unchanged).
+        //  2. The rows that are visible show a dialog mark: refused.
+        //  3. A blind send to this pane was not taken and nothing has changed since: refused.
+        //  4. Codex or Grok in a turn: refused, as the phone always has.
+        //  5. A record that is there and not `waiting`: allowed. The record named every modal
+        //     dialog the architect opened, at 30 rows and at 3, within 0.06 s.
+        //  6. No record (an agent-team teammate, Codex, Grok) and the hook says waiting: refused.
+        //  7. No record, 1-2 rows, other panes in the window: Zoom (ResolveShortAsync).
+        //  8. Otherwise: allowed.
+        //
+        // A record that exists but names no status reads as no record here: the safer side.
+        internal static (BlindCall Call, string? Why) JudgeBlind(
+            SessionSource source, string? record, string? hook, string? mark, PaneGeometry pane, bool latched)
+        {
+            if (record == "waiting") return (BlindCall.Refuse, WaitingWhy);
+            if (mark is not null) return (BlindCall.Refuse, ShortDialogWhy);
+            if (latched) return (BlindCall.Refuse, LatchedWhy);
+            if (source is SessionSource.Codex or SessionSource.Grok && hook is RelayRoster.Generating or "working")
+                return (BlindCall.Refuse, WorkingWhy);
+            if (record is not null) return (BlindCall.Allow, null);
+            if (hook == RelayRoster.Waiting) return (BlindCall.Refuse, HookWaitingWhy);
+            if (pane.Height <= 2 && pane.Panes > 1) return (BlindCall.Zoom, null);
+            return (BlindCall.Allow, null);
         }
 
         // Re-judge a verdict that is not final until RetryWindow is spent. Any
@@ -244,12 +328,12 @@ namespace Orbweaver
             return verdict;
         }
 
-        // CB-554: zoom a short pane nobody is attached to, read it through the normal
-        // judgement once Claude Code has redrawn at the window's size, and put it back.
-        // Returns the verdict to use, or null to keep the TooShort one (the zoom did not
-        // happen, or changed nothing). An Allowed verdict comes back still zoomed, with
-        // Release to undo it after the caller has typed; every other outcome has
-        // already undone it. Callers only get here for Attached == 0 and Zoomed == false.
+        // CB-554: zoom a short pane, read it through the normal judgement once Claude Code
+        // has redrawn at the window's size, and put it back. Returns the verdict to use, or
+        // null when the zoom did not happen (ResolveShortAsync then goes ahead blind). An
+        // Allowed verdict comes back still zoomed, with Release to undo it after the caller
+        // has typed; every other outcome has already undone it. Callers only get here for
+        // JudgeBlind's Zoom (CB-554 reopened lifted #564's detached-only rule).
         // One zoom per pane at a time (CB-554): two sends to the same short pane must not both
         // see it unzoomed and both flip it. The lock is keyed on socket + pane id, so a send to
         // another pane never waits on it, and it is held from the zoom until the typing caller
@@ -327,10 +411,10 @@ namespace Orbweaver
             TypingVerdict verdict;
             try
             {
-                // Whoever held the lock before us may have left the pane tall, zoomed or attached.
-                // Judge again under the lock and zoom only if it is still short and detached.
+                // Whoever held the lock before us may have left the pane tall or zoomed. Judge
+                // again under the lock and zoom only if it still needs it.
                 verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe).ConfigureAwait(false);
-                if (verdict.Pane is not { TooShort: true, Attached: 0 } before)
+                if (!verdict.NeedsZoom || verdict.Pane is not { } before)
                 {
                     await Restore().ConfigureAwait(false);
                     return verdict;
@@ -372,8 +456,9 @@ namespace Orbweaver
 
             log?.Invoke("short-pane-zoom-undone", size);
             await Restore().ConfigureAwait(false);
-            // Still unreadable after the zoom says nothing the short-pane sentence does not.
-            return verdict.Why == UnreadableWhy ? null : verdict;
+            // Read at the window's full height and still not a prompt: that is the screen's
+            // answer (a transcript view, a dialog), not the pane's size, so it stands.
+            return verdict;
         }
 
         private static async Task<PaneGeometry?> ReadGeometryAsync(PaneProbe probe, SessionStatus status)
@@ -409,7 +494,8 @@ namespace Orbweaver
             bool paneReadable,
             PaneProbe? probe = null)
         {
-            var waiting = string.Equals(recordStatus(status), "waiting", StringComparison.Ordinal);
+            var record = recordStatus(status);
+            var waiting = string.Equals(record, "waiting", StringComparison.Ordinal);
             if (waiting)
             {
                 // The record says waiting for an overlay as for a dialog; the
@@ -450,21 +536,25 @@ namespace Orbweaver
                 return new TypingVerdict(false, TeammateViewWhy(who)) { Diagnostic = diagnostic, ScreenShape = shape };
             }
 
+            // A pane read as its prompt has nothing hidden: a blind send's latch is over.
+            if (reading == PaneReading.Prompt) BlindSendReceipt.Clear(status);
+
             return reading switch
             {
                 PaneReading.Prompt => TypingVerdict.Allow with { Diagnostic = diagnostic },
                 PaneReading.Dialog => ChatTranscript.ParseDialog(screen)! is { Body: not null } overlay
                     ? new TypingVerdict(false, OverlayWhy(overlay.Title)) { Diagnostic = diagnostic }
                     : new TypingVerdict(false, DialogWhy(ChatTranscript.ParseDialog(screen)!.Title)) { Diagnostic = diagnostic },
-                _ => await UnreadableAsync(status, probe, diagnostic, shape).ConfigureAwait(false),
+                _ => await UnreadableAsync(status, probe, diagnostic, shape, record, screen).ConfigureAwait(false),
             };
         }
 
         // CB-554: the screen read as neither prompt nor dialog. Say how big the pane
-        // is, and when that is under what Claude Code needs to draw a prompt, say
-        // that instead of the generic sentence: there is no screen to answer.
+        // is, and when that is under what Claude Code needs to draw a prompt, let
+        // JudgeBlind decide (CB-554 reopened) instead of refusing: the pane's size is
+        // never the answer.
         private static async Task<TypingVerdict> UnreadableAsync(
-            SessionStatus status, PaneProbe? probe, string diagnostic, string? shape)
+            SessionStatus status, PaneProbe? probe, string diagnostic, string? shape, string? record, string screen)
         {
             PaneGeometry? pane = null;
             if (probe is not null)
@@ -474,7 +564,27 @@ namespace Orbweaver
             }
 
             if (pane is { } g) diagnostic += " " + g.Describe();
-            return new TypingVerdict(false, pane is { TooShort: true } ? TooShortWhy(pane.Value.Height) : UnreadableWhy)
+            if (pane is { TooShort: true } shortPane)
+            {
+                var mark = PaneScreen.ShortDialogEvidence(ChatTranscript.ScreenLines(screen).ToArray());
+                var latched = probe!.Receipt is { } seams && BlindSendReceipt.IsLatched(status, seams);
+                var (call, why) = JudgeBlind(status.Source, record, status.State, mark, shortPane, latched);
+                diagnostic += string.Create(CultureInfo.InvariantCulture,
+                    $" panes={shortPane.Panes} record={record ?? "absent"} hook={status.State} marks={mark ?? "none"}"
+                    + $"{(latched ? " latched" : "")} -> {call switch { BlindCall.Allow => "allowed", BlindCall.Zoom => "zoom", _ => "refused" }}");
+
+                if (call == BlindCall.Allow) return BlindAllow(status, probe, diagnostic) with { Pane = pane };
+                return new TypingVerdict(false, why ?? UnreadableWhy)
+                {
+                    Diagnostic = diagnostic,
+                    ScreenShape = shape,
+                    Pane = pane,
+                    Blind = true,
+                    NeedsZoom = call == BlindCall.Zoom,
+                };
+            }
+
+            return new TypingVerdict(false, UnreadableWhy)
             {
                 Diagnostic = diagnostic,
                 ScreenShape = shape,

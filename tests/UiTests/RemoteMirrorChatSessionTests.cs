@@ -1045,16 +1045,37 @@ public partial class RemoteMirrorChatSessionTests : IDisposable
         Assert.EndsWith("answer that screen in the terminal and send again.", last.Text);
     }
 
-    // CB-554: the far pane is 3 rows tall and someone is attached, so there is no screen to
-    // answer and nothing may be changed. The note says how tall it is and what to do about
-    // it, in place of "answer that screen in the terminal".
+    // CB-554 reopened: the far pane is 3 rows tall and someone is attached. Nothing is zoomed,
+    // nobody is asked to resize anything, and the message goes through: the case Warren hit.
     [AvaloniaFact]
-    public async Task ASendToAnAttachedShortFarPaneIsRefusedWithItsSizeAndTheWayOut()
+    public async Task ASendToAnAttachedShortFarPaneGoesThroughWithoutTouchingThePane()
     {
         _farScreen = ShortPaneFixtures.Rows3;
         _farProbe = new PaneProbe(
-            _ => Task.FromResult<PaneGeometry?>(new PaneGeometry(55, 3, 1, false)),
-            _ => throw new InvalidOperationException("an attached pane must never be zoomed"));
+            _ => Task.FromResult<PaneGeometry?>(new PaneGeometry(55, 3, 1, false, 1)),
+            _ => throw new InvalidOperationException("a short pane is never zoomed outside JudgeBlind's one corner"));
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        var outcome = await session.SendAsync("please carry on");
+
+        Assert.Equal(ChatSendOutcome.Sent, outcome);
+        Assert.Equal("please carry on", Assert.Single(_typed).Text);
+    }
+
+    // CB-554 reopened: the far pane was typed into blind and the message never reached its
+    // transcript (history search, the transcript view). The panel says so, in words that ask
+    // nobody to resize anything, and the far side logs the reason.
+    [AvaloniaFact]
+    public async Task AFarBlindSendThatNeverArrivesIsReportedAsNotTaken()
+    {
+        _farScreen = ShortPaneFixtures.Rows3;
+        _farProbe = new PaneProbe(
+            _ => Task.FromResult<PaneGeometry?>(new PaneGeometry(55, 3, 1, false, 1)),
+            _ => Task.FromResult(false))
+        {
+            Receipt = new BlindSendReceipt.Seams(_ => 0, (_, _) => [], _ => Task.CompletedTask, () => DateTimeOffset.UnixEpoch),
+        };
         Wire("a", "b");
         Capture();
 
@@ -1062,22 +1083,24 @@ public partial class RemoteMirrorChatSessionTests : IDisposable
         var outcome = await session.SendAsync("please carry on");
 
         Assert.Equal(ChatSendOutcome.Failed, outcome);
-        Assert.Empty(_typed);
+        Assert.Single(_typed);
         Assert.Equal(
-            $"{Name}'s pane is 3 rows tall, too small to draw its prompt. Make its tmux window bigger and send again. Nothing was typed.",
+            $"Sent, but {Name}'s terminal did not take it as a message. It may be showing something other than its prompt, "
+            + "such as history search or the transcript view. Nothing more is typed there until it changes.",
             session.History[^1].Text);
-        Assert.Contains(_serverLog, l => l.Contains("why=" + TypingGate.TooShortWhy(3), StringComparison.Ordinal));
+        Assert.Contains(_serverLog, l => l.Contains("why=" + TypingGate.UnconfirmedWhy, StringComparison.Ordinal));
     }
 
-    // CB-554: the same pane with nobody attached is zoomed, read as the prompt it is, typed
-    // into and put back. The panel just sees a send that worked.
+    // CB-554: the one corner the zoom still owns (no record, 2 rows, other panes in the window)
+    // is zoomed, read as the prompt it is, typed into and put back, attached or not. The panel
+    // just sees a send that worked.
     [AvaloniaFact]
-    public async Task ASendToADetachedShortFarPaneGoesThroughAndThePaneIsPutBack()
+    public async Task ASendToATwoRowFarPaneInATiledWindowIsReadZoomedAndThePaneIsPutBack()
     {
         _farScreen = ShortPaneFixtures.Rows3;
         var toggles = 0;
         _farProbe = new PaneProbe(
-            _ => Task.FromResult<PaneGeometry?>(new PaneGeometry(55, toggles % 2 == 1 ? 12 : 3, 0, toggles % 2 == 1)),
+            _ => Task.FromResult<PaneGeometry?>(new PaneGeometry(55, toggles % 2 == 1 ? 12 : 2, 1, toggles % 2 == 1, 8)),
             _ =>
             {
                 toggles++;

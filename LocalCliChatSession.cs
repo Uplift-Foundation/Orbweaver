@@ -1562,7 +1562,7 @@ namespace Orbweaver
             // Before Add(mine), so a refused line never appears as a sent
             // bubble. The decision and the note are GateAsync's,
             // which is covered; only this one call line is not.
-            var (refused, release) = await GateAsync();
+            var (refused, release, receipt) = await GateAsync();
             try
             {
                 if (refused is { } r) return r;
@@ -1583,7 +1583,7 @@ namespace Orbweaver
                 _pendingAt = DateTimeOffset.Now;
 
                 var sent = await TerminalFocuser.SendTextAndSubmit(_status, typedText);
-                if (sent) return ChatSendOutcome.Sent;
+                if (sent) return await AfterTypedAsync(receipt, typedText);
 
                 _pending = null;
                 Note("Couldn't send that to the terminal.");
@@ -1617,9 +1617,10 @@ namespace Orbweaver
         // under the composer, nothing is pending, and the send has Failed — so
         // the composer keeps the user's text, which is the right thing to do
         // with words that never reached anything.
-        // The gate for one send, plus CB-554's lease: when the gate zoomed a short,
-        // detached pane to read it, the sender types and then awaits the second part.
-        internal async Task<(ChatSendOutcome? Refused, Func<Task>? Release)> GateAsync()
+        // The gate for one send, plus CB-554's lease: when the gate zoomed a short
+        // pane to read it, the sender types and then awaits the second part. The third
+        // is a blind send's receipt (CB-554 reopened), for AfterTypedAsync.
+        internal async Task<(ChatSendOutcome? Refused, Func<Task>? Release, Func<string, Task<bool>>? Receipt)> GateAsync()
         {
             var verdict = await (Gate ?? RealGate)(_status);
             var shadow = (ShadowOn ?? RealShadowOn)();
@@ -1634,18 +1635,36 @@ namespace Orbweaver
                 MirrorLog.Say(
                     verdict.Allowed ? "local-typing-allowed" : "local-typing-refused",
                     RefusalLogDetail(SessionId, verdict, _status, CanReadPane(_status), shadow: true));
-                return (null, verdict.Release);
+                return (null, verdict.Release, verdict.Receipt);
             }
 
-            if (verdict.Allowed) return (null, verdict.Release);
+            if (verdict.Allowed) return (null, verdict.Release, verdict.Receipt);
 
             _pending = null;
             Note(NotAtPromptNote(verdict.Why));
             MirrorLog.Say(
                 "local-typing-refused",
                 RefusalLogDetail(SessionId, verdict, _status, CanReadPane(_status), shadow: false));
-            return (ChatSendOutcome.Failed, null);
+            return (ChatSendOutcome.Failed, null, null);
         }
+
+        // CB-554 reopened: after typing into a pane the gate could not read, whether the
+        // message arrived. It stays in the history either way, as what was sent; when it
+        // never reached the transcript the note under it says so, and the panel stops
+        // waiting for an echo that will not come.
+        internal async Task<ChatSendOutcome> AfterTypedAsync(Func<string, Task<bool>>? receipt, string typedText)
+        {
+            if (receipt is null || await receipt(typedText)) return ChatSendOutcome.Sent;
+
+            _pending = null;
+            Note(BlindUnconfirmedNote);
+            MirrorLog.Say("local-typing-unconfirmed", $"session={SessionId}");
+            return ChatSendOutcome.Sent;
+        }
+
+        internal const string BlindUnconfirmedNote =
+            "Sent, but the terminal did not take it as a message. It may be showing something other than its prompt, "
+            + "such as history search or the transcript view. Nothing more is typed there until it changes.";
 
         // Whether the gate only logs. A seam so a test turns it on without a
         // file or an environment variable; the default reads the marker file
@@ -1677,13 +1696,16 @@ namespace Orbweaver
                 null => "allowed",
                 TypingGate.WaitingWhy => "record-waiting",
                 TypingGate.UnreadableWhy => "unreadable",
-                { } why when TypingGate.TooShortRows(why) is not null => "too-short",
+                TypingGate.LatchedWhy => "latched",
+                TypingGate.HookWaitingWhy => "hook-waiting",
+                TypingGate.WorkingWhy => "working",
                 { } why when why.StartsWith("it is showing a dialog", StringComparison.Ordinal) => "dialog",
                 { } why when why.StartsWith(TypingGate.TeammateViewOpen, StringComparison.Ordinal) => "teammate-view",
                 _ => "other",
             };
 
             var line = $"session={sessionId} kind={kind} diag={verdict.Diagnostic ?? "none"}";
+            if (verdict.Blind) line += " blind=1";
             if (shadow) line += " shadow=1";
             if (verdict.ScreenShape is { Length: > 0 } shape) line += " screen=" + shape;
             if (status is not null)
@@ -1705,9 +1727,8 @@ namespace Orbweaver
         private const string OverlayWhyClose = "\", which has to be closed first";
 
         internal static string NotAtPromptNote(string? why) =>
-            TypingGate.TooShortRows(why) is { } rows
-                ? "Not sent: this session's pane is " + rows.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                  + " rows tall, too small to draw its prompt. Make its tmux window bigger and send again. Your message is still in the box."
+            why == TypingGate.LatchedWhy
+                ? "Not sent: the last message sent to this session did not arrive, so nothing more is typed there until its terminal changes. Your message is still in the box."
                 : why is not null && why.StartsWith(TypingGate.TeammateViewOpen, StringComparison.Ordinal)
                 && why.EndsWith(TypingGate.TeammateViewClose, StringComparison.Ordinal)
                 ? "Not sent: this terminal is showing teammate "

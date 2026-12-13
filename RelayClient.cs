@@ -280,7 +280,9 @@ namespace Orbweaver
                     ? await messenger.DeliverAsync(entry.SessionId, fromName, text, CancellationToken.None).ConfigureAwait(false)
                     : new DeliveryReceipt(DeliveryResult.NoRegistryEntry, null),
                 RelayLog,
-                PaneProbe.Real)),
+                PaneProbe.Real,
+                // CB-554 reopened: the record, read when the phone's message arrives.
+                (status, sessionId) => sessionId is { Length: > 0 } id ? SessionPark.RecordStatus(status.SessionPid, id) : null)),
             LaunchRunner.DefaultLaunchSeams(RelayLog),
             RelayLog)
         {
