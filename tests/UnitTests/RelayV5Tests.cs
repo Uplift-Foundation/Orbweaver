@@ -669,6 +669,22 @@ public class PersonaImageStoreTests
     }
 
     [Fact]
+    public void The_ready_line_names_the_store_a_digest_of_the_key_and_how_full_it_is_but_never_the_path()
+    {
+        var w = new World();
+        w.Put("/p/a.gif", "A");
+        w.Store.Offer("/p/a.gif");
+        w.Store.OfferComputed("muse:1|2|idle|dark", () => Bundle("C"u8.ToArray()));
+        w.RunAll();
+        var lines = w.Log.Where(l => l.Contains("ready frames")).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.All(lines, l => Assert.Matches(@"store persona key [0-9a-f]{8} held \d/\d+B$", l));
+        Assert.Contains("held 2/20B", lines[1]);
+        Assert.NotEqual(lines[0].Split("key ")[1][..8], lines[1].Split("key ")[1][..8]);
+        Assert.DoesNotContain(w.Log, l => l.Contains("/p/") || l.Contains("muse:1"));
+    }
+
+    [Fact]
     public void The_account_store_still_answers_null_while_a_changed_icon_rebuilds()
     {
         var w = new World();

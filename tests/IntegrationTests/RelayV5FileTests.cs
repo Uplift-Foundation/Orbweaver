@@ -130,15 +130,17 @@ public class RelayV5FileTests : IDisposable
     }
 
     [Fact]
-    public void A_changed_picture_on_disk_is_offered_under_its_new_hash()
+    public async Task A_changed_picture_on_disk_is_offered_under_its_new_hash()
     {
         var path = Gif("nova.gif", 32, 32, 2);
         var store = RealStore();
         store.Offer(path);
+        await Until(() => store.Offer(path) is not null);
         var first = store.Offer(path);
         File.WriteAllBytes(path, TinyGif.Write(32, 32, [TinyGif.Solid(32, 32, 3)], [10]));
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
-        Assert.Null(store.Offer(path));
+        Assert.Equal(first, store.Offer(path));                                          // CB-553: the old hash until the new bundle is ready
+        await Until(() => store.Offer(path) != first);
         var second = store.Offer(path);
         Assert.NotNull(second);
         Assert.NotEqual(first, second);

@@ -44,6 +44,7 @@ namespace Orbweaver
         private readonly Func<byte[], PersonaImageBundle?> _build;
         private readonly Action<Action> _startWorker;
         private readonly Action<string> _log;
+        private readonly string _name;
         private readonly int _capacity;
         private readonly bool _rebuildEvicted;
         private readonly object _gate = new();
@@ -54,8 +55,9 @@ namespace Orbweaver
         internal PersonaImageStore(
             Func<string, (long Length, DateTime Written)?> stat, Func<string, byte[]?> read,
             Func<byte[], PersonaImageBundle?> build, Action<Action> startWorker, Action<string> log,
-            int capacity = Capacity, bool rebuildEvicted = true)
+            int capacity = Capacity, bool rebuildEvicted = true, string name = "persona")
         {
+            _name = name;
             _capacity = capacity;
             _rebuildEvicted = rebuildEvicted;
             _stat = stat;
@@ -88,7 +90,7 @@ namespace Orbweaver
         internal static PersonaImageStore ForAccounts(
             Func<string, (long Length, DateTime Written)?> stat, Func<string, byte[]?> read,
             Func<byte[], PersonaImageBundle?> build, Action<Action> startWorker, Action<string> log) =>
-            new(stat, read, build, startWorker, log, AccountCapacity, rebuildEvicted: false);
+            new(stat, read, build, startWorker, log, AccountCapacity, rebuildEvicted: false, name: "accounts");
 
         internal static PersonaImageStore Accounts { get; } = ForAccounts(
             PeerAvatarStore.StatFile, PersonaFiles.ReadAvatarFile, b => PersonaImageBundle.Build(b),
@@ -102,7 +104,7 @@ namespace Orbweaver
         // pictures out of the roster's offers, and the other way round.
         internal static PersonaImageStore Muse { get; } = new(
             PeerAvatarStore.StatFile, PersonaFiles.ReadAvatarFile, b => PersonaImageBundle.Build(b),
-            OffThread.OnOwnThread, line => MirrorLog.Say("relay", line));
+            OffThread.OnOwnThread, line => MirrorLog.Say("relay", line), name: "muse");
 
         internal static PersonaImageBundle? Find(string hash, PersonaImageStore first, PersonaImageStore second, PersonaImageStore third) =>
             Find(hash, first, second) ?? third.ById(hash);
@@ -200,10 +202,20 @@ namespace Orbweaver
                     _byPath[key] = _byPath[key] with { State = State.Ready, Hash = bundle.Hash };
                     Insert(bundle);
                 }
-                _log($"persona_image {PersonaFrames.Short(bundle.Hash)} ready frames {bundle.Frames.Count} {bundle.W}x{bundle.H} {bundle.Bytes}B");
+                _log(ReadyLine(bundle, key));
                 Built?.Invoke();
             });
             return null;
+        }
+
+        // CB-553: which store built it and for which key (a short digest, never the path itself), and how full the
+        // store is, so a rebuild that repeats can be traced to the one key driving it.
+        private string ReadyLine(PersonaImageBundle bundle, string key)
+        {
+            int count; long bytes;
+            lock (_gate) { count = _byHash.Count; bytes = _byHash.Values.Sum(b => b.Bytes); }
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..8].ToLowerInvariant();
+            return $"persona_image {PersonaFrames.Short(bundle.Hash)} ready frames {bundle.Frames.Count} {bundle.W}x{bundle.H} {bundle.Bytes}B store {_name} key {digest} held {count}/{bytes}B";
         }
 
         // The bundle offered under a hash, or null for one this desktop never
@@ -243,7 +255,7 @@ namespace Orbweaver
                 _byPath[path] = e with { State = State.Ready, Hash = bundle.Hash, Prev = null };
                 Insert(bundle);
             }
-            _log($"persona_image {PersonaFrames.Short(bundle.Hash)} ready frames {bundle.Frames.Count} {bundle.W}x{bundle.H} {bundle.Bytes}B");
+            _log(ReadyLine(bundle, path));
             Built?.Invoke();
         }
     }
