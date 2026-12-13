@@ -151,6 +151,7 @@ public class RelayMuseTests : IAsyncLifetime
         identity.Keys();
         var phone = new Phone("ph_00000000000000d2", GenerateKeyPair(), GenerateKeyPair());
         identity.AddPhone(phone.Id, "Test iPhone", phone.IdKey.Public, phone.KaKey.Public);
+        _stub.LinkPhone(phone.Id);
         var options = new RelayClient.Options(_stub.Base, "mac", "9.9.9", "Test Mac")
         {
             PingInterval = TimeSpan.FromMinutes(5), Silence = TimeSpan.FromMinutes(5),

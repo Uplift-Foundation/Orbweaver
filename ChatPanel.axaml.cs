@@ -73,6 +73,13 @@ namespace Orbweaver
         // and unsubscribe rather than assuming it is still the only one.
         private int _scrollSettleGeneration;
 
+        // CB-552 (qa-win F-A1): whether the view is following the newest turn. Set whenever the panel scrolls itself to
+        // the end; afterwards only a scroll that moved the offset without the content or the viewport changing (the
+        // user's own) decides it, by where that scroll left the view. While it is set, content that grows (a picture
+        // resolved off disk or fetched from another machine after the settle loop below has stopped) scrolls the panel
+        // to the end again, so a chat opened at its newest turn stays there as its pictures land.
+        private bool _followBottom;
+
         // The panel that dismiss-on-deactivate still applies to, if there is
         // one. Every caller that used to say "the panel" and mean the singleton
         // means this: an orb about to move under it, an arrangement animation,
@@ -543,6 +550,17 @@ namespace Orbweaver
                 _ = LoadOlderAsync();
             };
 
+            // CB-552: keep a panel that was showing its newest turn there while rows above it grow.
+            Scroll.ScrollChanged += (_, e) =>
+            {
+                if (e.ExtentDelta.Y > 0 || e.ViewportDelta.Y != 0)
+                {
+                    if (_followBottom && !IsPinnedToBottom) Scroll.ScrollToEnd();
+                    return;
+                }
+                if (e.OffsetDelta.Y != 0) _followBottom = IsPinnedToBottom;
+            };
+
             // Whatever closes this window, the registry stops holding it. On
             // the event rather than beside the one Close() call, because a
             // stale entry is not a visible bug — it is Transient or PanelFor
@@ -770,6 +788,7 @@ namespace Orbweaver
             _session.TurnUpdated -= OnTurnUpdated;
             _session.StateChanged -= OnStateChanged;
             if (_session is OpenClawChatSession gatewayChat) gatewayChat.TurnsRemoved -= OnTurnsRemoved;
+            (_session as IRemoteChatPictures)?.PicturesHidden();
 
             if (_session is IRemoteChatBacklog previous)
             {
@@ -891,6 +910,9 @@ namespace Orbweaver
             session.TurnUpdated += OnTurnUpdated;
             if (session is OpenClawChatSession gateway) gateway.TurnsRemoved += OnTurnsRemoved;
             session.StateChanged += OnStateChanged;
+
+            // CB-552: a CLI session's path pictures are read off disk only while a panel shows them.
+            (session as IRemoteChatPictures)?.PicturesShown();
 
             if (session is RemoteControlChatSession remote)
             {
@@ -4137,6 +4159,7 @@ namespace Orbweaver
         private void ScrollToEndAfterLayout()
         {
             var generation = ++_scrollSettleGeneration;
+            _followBottom = true;
 
             Dispatcher.UIThread.Post(() =>
             {
@@ -4511,7 +4534,13 @@ namespace Orbweaver
             public ChatRole Role => _turn.Role;
             public string Text => _turn.Text;
 
-            public bool HasText => !string.IsNullOrWhiteSpace(_turn.Text);
+            // CB-552: a picture turn's text is its file name, drawn as the caption under the picture, never as a body.
+            public bool HasText => !_turn.IsPicture && !string.IsNullOrWhiteSpace(_turn.Text);
+
+            // Null on every other turn, so the caption block never holds a copy of a streaming reply's text.
+            public string? PictureCaption => _turn.IsPicture ? _turn.Text : null;
+
+            public bool HasPictureCaption => _turn.IsPicture && HasImage && !string.IsNullOrWhiteSpace(_turn.Text);
 
             // The rendered Markdown, rebuilt when the text changes.
             //
@@ -4856,6 +4885,9 @@ namespace Orbweaver
                     _image = value;
                     PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Image)));
                     PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(HasImage)));
+                    // CB-552: a picture turn's row appears, with its caption, only once it has a picture.
+                    PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsBubble)));
+                    PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(HasPictureCaption)));
                 }
             }
 
@@ -5529,7 +5561,10 @@ namespace Orbweaver
 
             // The bubble template is for everything that is not a relay; a relay
             // draws its own row beside it (ChatPanel.axaml).
-            public bool IsBubble => !IsCompactRow;
+            //
+            // CB-552: a picture turn whose picture never arrived (a file that is gone, too large, not a picture) draws
+            // no row at all rather than an empty bubble or a caption naming nothing. The path stays in the reply above.
+            public bool IsBubble => !IsCompactRow && !(_turn.IsPicture && !HasImage);
 
             // CB-356: a Claude Code compaction, one row of the same family as a
             // relay. Not governed by the relay setting: it is always shown and

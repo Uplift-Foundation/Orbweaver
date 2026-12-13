@@ -239,8 +239,28 @@ namespace Orbweaver
         // later read keeps the same text, so without the body the phone would
         // never be sent the summary. Both are null on every other line, so the
         // rule there is unchanged.
+        //
+        // CB-552 (frames-v25): img too. A picture line's text is always empty, so a file that changed under the
+        // same path changes nothing else, and without the hash the phone would keep asking for the old picture.
+        // Null on every line without a picture, so the rule there is unchanged.
         internal static bool Same(WireLine a, WireLine b) =>
-            a.Role == b.Role && a.Text == b.Text && a.Kind == b.Kind && a.Body == b.Body;
+            a.Role == b.Role && a.Text == b.Text && a.Kind == b.Kind && a.Body == b.Body && a.Img == b.Img;
+
+        // CB-552 (frames-v25 desk.stable): the watcher's rule, every row compared. Diff above looks only at the
+        // first and last row sent, which was enough while rows were append-only and only the last could grow. A
+        // picture line is not: one appears mid-thread when its file becomes offerable, its hash changes when the
+        // file does, and it goes when the file does. So: a shrink or a changed first row is a reset backfill, as
+        // before; otherwise the tail runs from the first row that differs (a restate the phone replaces by index),
+        // or from the old count when rows were only appended; nothing differs and nothing is new, nothing. A
+        // restated last row, the Grok case Diff exists for, comes out exactly as it did.
+        internal static (Change Kind, int From) DiffRows(IReadOnlyList<WireLine> held, IReadOnlyList<WireLine> now)
+        {
+            if (now.Count < held.Count) return (Change.Reset, 0);
+            if (held.Count > 0 && !Same(held[0], now[0])) return (Change.Reset, 0);
+            for (var i = 1; i < held.Count; i++)
+                if (!Same(held[i], now[i])) return (Change.Restate, i);
+            return now.Count > held.Count ? (Change.Tail, held.Count) : (Change.None, 0);
+        }
 
         // Where the window a change produces starts: the previous count, or
         // one before it for a restated last row. Null for none and reset.

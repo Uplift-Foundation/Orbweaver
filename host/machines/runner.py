@@ -55,7 +55,10 @@ if __package__ in (None, ""):
 
 from host.machines.base import MachineError, stamp_matches  # noqa: E402
 
-DEFAULT_DIR = os.path.expanduser("~/.config/orbweaver-bugfix")
+# Outside ~/.config, where the org's credentials are, so a cleanup of
+# disposable state cannot take a key with it (CB-555).
+CONFIG_DIR = os.path.expanduser("~/.config/orbweaver-bugfix")
+DEFAULT_DIR = os.path.expanduser("~/.local/state/orbweaver-bugfix")
 DEFAULTS = {
     "repo": "Uplift-Foundation/Orbweaver",
     # `gh pr view --json author` names a GitHub App's PRs `app/<slug>`. The
@@ -968,7 +971,7 @@ def run_once(config_path, clock=time.time, gh=None, machines=None, lock=None, sl
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("command", choices=["run-once"])
-    p.add_argument("--config", default=os.path.join(DEFAULT_DIR, "machines.json"))
+    p.add_argument("--config", default=os.path.join(CONFIG_DIR, "machines.json"))
     return run_once(p.parse_args(argv).config)
 
 

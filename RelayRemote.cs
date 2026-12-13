@@ -110,8 +110,16 @@ namespace Orbweaver
             // unknown_image.
             internal Func<string, MusePictureOffer.Offered?>? ChatImages { get; init; }
 
+            // CB-552 (frames-v25): the pictures a watched Claude Code, Codex or Grok session's lines carry. Null offers
+            // none, and a picture turn is then left out of the lines, as one the desk does not offer always is.
+            internal RelayCliPictures? CliPictures { get; init; }
+
             // CB-505 (frames-v19): what an `interrupt` presses through, and what a `refresh_usage` makes due.
             // Null means this desk does neither: an interrupt is untypeable, a refresh unavailable.
+            // CB-437 (frames-v26): the desk's one End core (SessionEnder), asked for a session of this desk. Null means
+            // this desk cannot end a session for a phone: the cap is not offered and a request answers not_endable.
+            internal Func<string, Task<EndReport>>? End { get; init; }
+
             internal InterruptSeams? Interrupt { get; init; }
             internal UsageRefreshSeams? Refresh { get; init; }
         }
@@ -307,7 +315,8 @@ namespace Orbweaver
         // Under _gate.
         private void Drop((string Phone, string Session) key)
         {
-            _watches.Remove(key);
+            // CB-552: the watch's picture pins go with it. Only the store's counts move, so this is safe under the lock.
+            if (_watches.Remove(key, out var watcher)) watcher.Release();
             _runSent.Remove(key);
         }
 
@@ -333,6 +342,7 @@ namespace Orbweaver
             List<MuseRelayWatcher> goneMuse;
             lock (_gate)
             {
+                foreach (var watcher in _watches.Values) watcher.Release();
                 _watches.Clear();
                 gone = _paperclipWatches.Values.ToList();
                 _paperclipWatches.Clear();
@@ -449,6 +459,8 @@ namespace Orbweaver
             LaunchAnswerRequest a => Task.Run(() => LaunchAnswer(phoneId, a)),
             // CB-363 (frames-v24): a batch of a linked file, off the pump: it stats and reads the disk.
             FileRequest f => Task.Run(() => FileAsync(phoneId, f)),
+            // CB-437 (frames-v26): End, off the pump: it waits on the process leaving.
+            EndSessionRequest e => Task.Run(() => EndAsync(phoneId, phoneIdPublic, e)),
             // The only other kind RelayRequests makes.
             _ => Task.Run(() => Err(phoneId, request.Ref, RelayReplies.BadFrame, ((BadFrameRequest)request).SessionId)),
         };
@@ -636,8 +648,10 @@ namespace Orbweaver
             var watcher = new TranscriptWatcher(phoneId, w.SessionId, WatchSeamsFor(w.SessionId));
             if (w.Before is { } before)
             {
-                // A page: one window run, and no change to the subscription.
-                foreach (var window in watcher.Page(before)) _send.Window(phoneId, w.SessionId, window);
+                // A page: one window run, and no change to the subscription. The subscription's own watcher holds
+                // the pins; this one only read the file.
+                try { foreach (var window in watcher.Page(before)) _send.Window(phoneId, w.SessionId, window); }
+                finally { watcher.Release(); }
                 return;
             }
             // Subscribe (idempotent): a fresh watcher and a fresh backfill, so a
@@ -645,6 +659,7 @@ namespace Orbweaver
             var (total, windows) = watcher.Start();
             lock (_gate)
             {
+                if (_watches.TryGetValue((phoneId, w.SessionId), out var replaced)) replaced.Release();
                 _watches[(phoneId, w.SessionId)] = watcher;
                 _runSent.Remove((phoneId, w.SessionId));
             }
@@ -771,9 +786,21 @@ namespace Orbweaver
         private TranscriptWatcher.Seams WatchSeamsFor(string sessionId)
         {
             var initial = _seams.WatchSeams(Local(sessionId)!);
-            return initial with
+            var seams = initial with
             {
                 PathOf = () => Local(sessionId) is { } now ? _seams.WatchSeams(now).PathOf() : null,
+            };
+            // CB-552 (frames-v25): with a picture host, the session's turns become lines through this watch's lease,
+            // gated by the phone's browse roots plus the session's working folder, read as a file_request reads them.
+            if (_seams.CliPictures is not { } pictures || initial.Turns is not { } turns) return seams;
+            var browse = _seams.Browse;
+            var lease = pictures.Watch(
+                () => browse is null ? null : new PeerFileEnv(browse.Settings(), browse.Fs, browse.Files),
+                () => Local(sessionId)?.Cwd);
+            return seams with
+            {
+                Parse = path => turns(path) is { } read ? lease.Lines(read) : null,
+                Release = lease.Release,
             };
         }
 

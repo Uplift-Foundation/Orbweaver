@@ -279,7 +279,8 @@ namespace Orbweaver
                 async (status, text) => RemoteMirrorServer.RegistryEntryFor(status) is { } entry
                     ? await messenger.DeliverAsync(entry.SessionId, fromName, text, CancellationToken.None).ConfigureAwait(false)
                     : new DeliveryReceipt(DeliveryResult.NoRegistryEntry, null),
-                RelayLog)),
+                RelayLog,
+                PaneProbe.Real)),
             LaunchRunner.DefaultLaunchSeams(RelayLog),
             RelayLog)
         {
@@ -298,7 +299,10 @@ namespace Orbweaver
             Paperclip = PaperclipPhoneThreads.Live,
             // CB-521 round 2: a phone's watch and input on a Muse row, through the desktop's own Muse session.
             Muse = MuseRemoteThreads.Live,
-            ChatImages = MusePictureOffer.Shared.ByHash,
+            // CB-552: one store for Muse's pictures and a CLI session's; a CLI path picture the store has let go is
+            // made again from its path.
+            ChatImages = RelayCliPictures.Shared.ByHash,
+            CliPictures = RelayCliPictures.Shared,
             // CB-505 (frames-v19): Escape through the same press the prompt answers use, and a usage read made
             // due through whichever side owns the pump.
             Interrupt = new RelayRemote.InterruptSeams(
@@ -311,6 +315,9 @@ namespace Orbweaver
                 TerminalFocuser.TmuxPaneHolds,
                 // CB-512: the transcript says the turn ended (an interrupt no hook reported), asked at the moment of the press.
                 TranscriptInterrupt.EndedSinceHook),
+            // CB-437 (frames-v26): the one End core the orb menu and the peer link end through, over the headless
+            // snapshot so it works on a desk whose UI thread never started.
+            End = async sid => RelayRemote.ReportOf(await SessionEnder.Shared.EndAsync(sid).ConfigureAwait(false)),
             Refresh = // Usage on, and a pump to make due: with neither, `unavailable` is the truthful answer rather than an
             // ok the phone then waits 30 s on.
             new RelayRemote.UsageRefreshSeams(() => AccountOrbs.AnyEnabled() && RelayService.CurrentUsagePump is not null, RelayService.MakeUsageDue),

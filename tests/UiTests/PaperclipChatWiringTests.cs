@@ -9,7 +9,7 @@ namespace Orbweaver.Tests;
 public class PaperclipChatWiringTests : IDisposable
 {
     private readonly bool _enabled = OrbweaverSettings.PaperclipEnabled;
-    private readonly Func<Func<ChatTarget>, IPaperclipChatFeed> _factory = SessionManager.PaperclipFeedFactory;
+    private readonly Func<string, Func<ChatTarget>, IPaperclipChatFeed> _factory = SessionManager.PaperclipFeedFactory;
     private readonly string _scratch = Path.Combine(Path.GetTempPath(), "cb443-wire-" + Guid.NewGuid());
 
     public PaperclipChatWiringTests() => Directory.CreateDirectory(_scratch);
@@ -40,7 +40,8 @@ public class PaperclipChatWiringTests : IDisposable
     public void APaperclipOrbGetsOneCachedSession_BuiltWithItsAgentIdAndTitle_AndDroppedWithTheOrb()
     {
         var feeds = new List<PaperclipChatPanelTests.FakeFeed>();
-        SessionManager.PaperclipFeedFactory = _ => { var f = new PaperclipChatPanelTests.FakeFeed(); feeds.Add(f); return f; };
+        var asked = new List<string>();
+        SessionManager.PaperclipFeedFactory = (agentId, _) => { asked.Add(agentId); var f = new PaperclipChatPanelTests.FakeFeed(); feeds.Add(f); return f; };
         OrbweaverSettings.PaperclipEnabled = true;
         PaperclipSessions.SetLinkForTests(PaperclipLink.Connected, "Connected");
         PaperclipSessions.SetSnapshotForTests([A("x")]);
@@ -51,6 +52,7 @@ public class PaperclipChatWiringTests : IDisposable
         var session = Assert.IsType<PaperclipChatSession>(chat);
         Assert.Same(chat, m.RemoteChatFor("paperclip:x"));
         Assert.Single(feeds);
+        Assert.Equal(new[] { "x" }, asked);   // CB-459: the feed is told whose company to read in
         Assert.Equal("paperclip:x", session.SessionId);
         Assert.Equal("https://p/EX/agents/x", session.ReplyUrl);
         Assert.Contains("Agent x", session.ComposerHint);
@@ -73,29 +75,41 @@ public class PaperclipChatWiringTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void TheLiveFeedNeedsAConnectedCompany_AndIsIdleWithout()
+    public void TheLiveFeedReadsInTheAgentsOwnCompany_AndIsIdleWithoutOne()
     {
         var before = PaperclipSessions.ConfigSource;
         try
         {
+            PaperclipSessions.SetSnapshotForTests([A("a") with { CompanyId = "co1" }, A("b") with { CompanyId = "co2" }, A("c")]);
             PaperclipSessions.ConfigSource = () => PaperclipSessions.PaperclipConfig.Off;
-            Assert.Null(PaperclipSessions.LiveChatApi());
-            var idle = SessionManager.PaperclipFeedFactory(() => new ChatTarget("a", null, null, false));
+            Assert.Null(PaperclipSessions.LiveChatApi("a"));
+            var idle = SessionManager.PaperclipFeedFactory("a", () => new ChatTarget("a", null, null, false));
             Assert.IsType<IdleChatFeed>(idle);
             idle.Updated += _ => { }; idle.Updated -= _ => { };
             idle.Opened(); idle.Nudge(); idle.Closed();
 
-            PaperclipSessions.PaperclipConfig On(string key, string url, string company) =>
-                new(true, url, company, key, null, "fold");
-            PaperclipSessions.ConfigSource = () => On("k1", "http://127.0.0.1:1", "co1");
-            var first = PaperclipSessions.LiveChatApi();
+            // The settings no longer name a company: it is the agent's, off the snapshot.
+            PaperclipSessions.PaperclipConfig On(string key, string url) => new(true, url, "", key, null, "fold");
+            PaperclipSessions.ConfigSource = () => On("k1", "http://127.0.0.1:1");
+            var first = PaperclipSessions.LiveChatApi("a");
             Assert.NotNull(first);
             Assert.Equal("co1", first!.Value.CompanyId);
-            Assert.Same(first.Value.Api, PaperclipSessions.LiveChatApi()!.Value.Api);
+            var second = PaperclipSessions.LiveChatApi("b");
+            Assert.Equal("co2", second!.Value.CompanyId);
+            Assert.Same(first.Value.Api, second.Value.Api);   // one client, two companies
+            Assert.IsType<LiveChatFeed>(SessionManager.PaperclipFeedFactory("b", () => new ChatTarget("b", null, null, false)));
 
-            // A new key rebuilds the client.
-            PaperclipSessions.ConfigSource = () => On("k2", "http://127.0.0.1:1", "co1");
-            Assert.NotSame(first.Value.Api, PaperclipSessions.LiveChatApi()!.Value.Api);
+            // An agent not in the snapshot, or one never stamped with a company, gets no feed.
+            Assert.Null(PaperclipSessions.LiveChatApi("gone"));
+            Assert.Null(PaperclipSessions.LiveChatApi("c"));
+            Assert.IsType<IdleChatFeed>(SessionManager.PaperclipFeedFactory("gone", () => new ChatTarget("gone", null, null, false)));
+
+            // A new key rebuilds the client; so does a new address.
+            PaperclipSessions.ConfigSource = () => On("k2", "http://127.0.0.1:1");
+            var rekeyed = PaperclipSessions.LiveChatApi("a")!.Value.Api;
+            Assert.NotSame(first.Value.Api, rekeyed);
+            PaperclipSessions.ConfigSource = () => On("k2", "http://127.0.0.1:2");
+            Assert.NotSame(rekeyed, PaperclipSessions.LiveChatApi("a")!.Value.Api);
         }
         finally { PaperclipSessions.ConfigSource = before; }
     }
@@ -106,9 +120,18 @@ public class PaperclipChatWiringTests : IDisposable
         PaperclipSessions.SetChatViewForTests(new([], [], []));
         var live = new PaperclipApi.RawLiveRun("r1", "a", "running", null, "i1", null, null);
         var blocked = new PaperclipApi.RawIssue("i2", "CB-2", "t", "blocked", "a");
-        var st = PaperclipSessions.PollState.Initial with { LiveRuns = [live], Blocked = [blocked] };
+        var live2 = new PaperclipApi.RawLiveRun("r2", "b", "running", null, "i3", null, null);
+        // CB-459: every company's runs and blocked tasks, one view.
+        var st = PaperclipSessions.MultiState.Initial with
+        {
+            PerCompany = new Dictionary<string, PaperclipSessions.PollState>
+            {
+                ["co1"] = PaperclipSessions.PollState.Initial with { LiveRuns = [live], Blocked = [blocked] },
+                ["co2"] = PaperclipSessions.PollState.Initial with { LiveRuns = [live2] },
+            },
+        };
         PaperclipSessions.PublishStep(st, PaperclipSessions.PaperclipConfig.Off, [], new NullRosterStore(), DateTime.UtcNow);
-        Assert.Equal("r1", Assert.Single(PaperclipSessions.CurrentChatView.Live).Id);
+        Assert.Equal(new[] { "r1", "r2" }, PaperclipSessions.CurrentChatView.Live.Select(r => r.Id).ToArray());
         Assert.Equal("i2", Assert.Single(PaperclipSessions.CurrentChatView.Blocked).Id);
         Assert.Empty(PaperclipSessions.CurrentChatView.Runs);
         PaperclipSessions.SetChatViewForTests(new([], [], []));
@@ -168,7 +191,7 @@ public class PaperclipChatWiringTests : IDisposable
         // ...which asks the manager for the session, and the manager always has one for this orb.
         PaperclipSessions.SetSnapshotForTests([A("a1")]);
         OrbweaverSettings.PaperclipEnabled = true;
-        SessionManager.PaperclipFeedFactory = _ => new PaperclipChatPanelTests.FakeFeed();
+        SessionManager.PaperclipFeedFactory = (_, _) => new PaperclipChatPanelTests.FakeFeed();
         var m = Manager();
         m.ScanAndUpdate();
         Assert.IsType<PaperclipChatSession>(m.RemoteChatFor("paperclip:a1"));
@@ -201,7 +224,7 @@ public class PaperclipChatWiringTests : IDisposable
         var fake = new PaperclipChatPanelTests.FakeActions();
         try
         {
-            SessionManager.PaperclipFeedFactory = _ => new PaperclipChatPanelTests.FakeFeed();
+            SessionManager.PaperclipFeedFactory = (_, _) => new PaperclipChatPanelTests.FakeFeed();
             OrbweaverSettings.PaperclipEnabled = true;
             PaperclipSessions.SetLinkForTests(PaperclipLink.Connected, "Connected");
             PaperclipSessions.SetSnapshotForTests([A("a1")]);

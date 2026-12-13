@@ -335,6 +335,42 @@ public sealed class PaperclipHttpTests : IDisposable
         lock (_seen) Assert.All(_seen, s => Assert.Equal("Bearer KEY", s.Auth));
     }
 
+    // CB-459: two companies over the real transport. Both are polled with the one key, every agent comes back
+    // stamped with its company, and an answer to a tool action raised in the second company carries that
+    // company's id in the body Paperclip receives.
+    [Fact]
+    public async Task EveryCompany_OverTheRealTransport_IsPolled_AndAnAnswerReachesItsOwnCompany()
+    {
+        _handler = (req, r) => req.Url!.AbsolutePath switch
+        {
+            "/api/companies" => Reply(r, 200, "[{\"id\":\"orb\",\"name\":\"Triage\",\"issuePrefix\":\"ORB\"},{\"id\":\"qaf\",\"name\":\"Fix\",\"issuePrefix\":\"QAF\"}]"),
+            "/api/companies/orb/agents" => Reply(r, 200, "[{\"id\":\"a\",\"name\":\"CEO\",\"status\":\"idle\"}]"),
+            "/api/companies/qaf/agents" => Reply(r, 200, "[{\"id\":\"b\",\"name\":\"CEO\",\"status\":\"idle\"}]"),
+            "/api/companies/orb/tools/action-requests" => Reply(r, 200, "{\"actionRequests\":[]}"),
+            "/api/companies/qaf/tools/action-requests" => Reply(r, 200,
+                "{\"actionRequests\":[{\"id\":\"act-1\",\"agentId\":\"b\",\"status\":\"pending\",\"toolName\":\"deploy\"}]}"),
+            "/api/tool-gateway/action-requests/act-1/approve" => Reply(r, 200, "{\"status\":\"approved\"}"),
+            _ => Reply(r, 200, "[]"),
+        };
+        var cfg = new PaperclipSessions.PaperclipConfig(true, _root, "", "KEY", null, "fold");
+        var step = await PaperclipSessions.StepAllAsync(new PaperclipHttp(_root, "KEY"), cfg, PaperclipSessions.MultiState.Initial, DateTime.UtcNow, default);
+        Assert.Equal(PaperclipLink.Connected, step.Next.Link);
+        var agents = step.Next.Published!;
+        Assert.Equal(new[] { ("a", "orb"), ("b", "qaf") }, agents.Select(a => (a.Id, a.CompanyId!)).ToArray());
+
+        var router = new PaperclipCompanyRouter(c => new PaperclipActions(new PaperclipHttp(_root, "KEY"), c, pollNow: () => { }), () => agents);
+        var need = agents.Single(a => a.Id == "b").Needs.Single(n => n.Kind == "action");
+        Assert.Equal("qaf", need.CompanyId);
+        Assert.True((await router.DecideAsync(need, true, default)).IsDone);
+
+        lock (_seen)
+        {
+            var post = Assert.Single(_seen, x => x.Method == "POST");
+            Assert.Equal(("/api/tool-gateway/action-requests/act-1/approve", "{\"companyId\":\"qaf\"}"), (post.PathAndQuery, post.Body));
+            Assert.All(_seen, x => Assert.Equal("Bearer KEY", x.Auth));
+        }
+    }
+
     // ---- CB-445: a picture is bytes, fetched with the key ----
 
     private static readonly byte[] Png = Convert.FromBase64String(

@@ -552,18 +552,6 @@ public class PaperclipConnectTests
     }
 
     [Fact]
-    public void ChooseCompany_OneIsChosen_SeveralNeedAPick_StoredChoiceWins()
-    {
-        PaperclipApi.Company A = new("a", "A", "A"), B = new("b", "B", "B");
-        Assert.Null(PaperclipConnect.ChooseCompany([], null));
-        Assert.Equal(A, PaperclipConnect.ChooseCompany([A], null));
-        Assert.Null(PaperclipConnect.ChooseCompany([A, B], null));
-        Assert.Equal(B, PaperclipConnect.ChooseCompany([A, B], "b"));
-        Assert.Null(PaperclipConnect.ChooseCompany([A, B], "gone"));
-        Assert.Equal(A, PaperclipConnect.ChooseCompany([A], "gone"));
-    }
-
-    [Fact]
     public async Task ListCompanies_ParsesOk_EmptyOnFailure()
     {
         var f = new FakePaperclip(); f.Gets["/api/companies"] = FakePaperclip.Ok(PaperclipFx.Read("companies.json"));

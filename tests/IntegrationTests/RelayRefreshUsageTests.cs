@@ -98,8 +98,10 @@ public class RelayRefreshUsageTests : IAsyncLifetime
         _identity.Keys();
         var phone = new Phone("ph_00000000000000c9", GenerateKeyPair(), GenerateKeyPair());
         _identity.AddPhone(phone.Id, "Test iPhone", phone.IdKey.Public, phone.KaKey.Public);
+        _stub.LinkPhone(phone.Id);
         var second = new Phone("ph_00000000000000ca", GenerateKeyPair(), GenerateKeyPair());
         _identity.AddPhone(second.Id, "Second iPhone", second.IdKey.Public, second.KaKey.Public);
+        _stub.LinkPhone(second.Id);
 
         var options = new RelayClient.Options(_stub.Base, "mac", "9.9.9", "Locked Mac")
         {

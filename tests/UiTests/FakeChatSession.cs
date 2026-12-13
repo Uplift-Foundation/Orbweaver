@@ -17,8 +17,14 @@ internal sealed class FakeChatSession :
     IRemoteChatSession, IRemoteChatImages, IRemoteChatSlashCommands,
     IRemoteChatComposer, IRemoteChatElsewhere, IRemoteChatFetchWait, IRemoteChatRoom,
     IRemoteChatReadOnly, IRemoteChatInterrupt, IRemoteChatPeerInbound, IRemoteChatGatewayKey,
-    IRemoteChatRunOptions, IRemoteChatSlashRunner, IRemoteChatFiles
+    IRemoteChatRunOptions, IRemoteChatSlashRunner, IRemoteChatFiles, IRemoteChatPictures
 {
+    // CB-552: how often the panel said it started and stopped showing this conversation's pictures.
+    public int PicturesShownCount { get; private set; }
+    public int PicturesHiddenCount { get; private set; }
+    public void PicturesShown() => PicturesShownCount++;
+    public void PicturesHidden() => PicturesHiddenCount++;
+
     // CB-306: what RunSlashAsync was handed, in order, and what it answers.
     // Implemented unconditionally, like IsRoom, so one fake can show both
     // halves of the panel's decision: a slash line goes here and never to

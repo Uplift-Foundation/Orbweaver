@@ -106,6 +106,13 @@ namespace Orbweaver
 
         internal static void Forget() => _open = null;
 
+        // CB-535: the Colour submenu writes the same style this dialog shows, so
+        // an open dialog on that group re-reads it instead of showing stale colours.
+        internal static void ReloadIfOpenOn(string groupId)
+        {
+            if (_open is { } open && open.GroupId == groupId) open.Content = open.Body();
+        }
+
         private bool _focusName;
 
         // Built directly by tests too, through this constructor, never Show()n.

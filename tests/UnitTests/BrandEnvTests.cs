@@ -38,10 +38,12 @@ namespace Orbweaver.Tests
         // CB-394 adds HOOK_LOOKUP_TIMEOUT_DS, the status hook's lookup deadline.
         // CB-443 adds PAPERCLIP_LIVE, the opt-in gate on the chat panel's live proof.
         // CB-382 adds TEST_STALL_SECONDS, WATCHDOG_SELFTEST_HANG and WATCHDOG_REPORT, the test host watchdog's three.
+        // CB-552 adds PICTURES_LIVE and its five options, the opt-in gate on the CLI pictures live proof.
+        // CB-437 adds ORB_TEST_HOOKS, the opt-in gate on the orb-menu test seam.
         [Fact]
-        public void TheListHoldsThirtyTwoDistinctVariables()
+        public void TheListHoldsFortyFiveDistinctVariables()
         {
-            Assert.Equal(38, BrandEnv.All.Count);
+            Assert.Equal(45, BrandEnv.All.Count);
             Assert.Equal(BrandEnv.All.Count, BrandEnv.All.Distinct().Count());
         }
 

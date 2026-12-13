@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media;
 using Xunit;
@@ -222,6 +223,51 @@ public class GroupBackdropScreenshots : IDisposable
             GroupBackdrops.SetNamesVisible(false);
             OrbweaverSettings.GroupColourRandom = wasRandom;
             foreach (var id in created) OrbweaverSettings.DeleteOrbGroup(id);
+        }
+    }
+
+    // CB-536: a group's caption after a click on it, as the rename box. The caption
+    // is a transparent window of its own, so the box is put on a dark page for the
+    // photograph, as the backdrops above are.
+    [AvaloniaFact]
+    public void ACaptionBeingRenamed()
+    {
+        var g = OrbweaverSettings.CreateOrbGroup("circle");
+        GroupBackdrops.CaptionActivationForTests = (_, _, _) => { };
+        try
+        {
+            OrbweaverSettings.RenameOrbGroup(g.Id, "Evidence");
+            var orbs = Arranged("e", "circle", Enumerable.Repeat(-1, 4).ToArray(), new PixelRect(0, 0, 420, 420));
+            GroupBackdrops.SetNamesVisible(true);
+            GroupBackdrops.Update(new[] { new BackdropSpec(g.Id, "circle", orbs, null, CurveOf(orbs)) });
+
+            var caption = GroupBackdrops.CaptionWindowFor(g.Id)!;
+            caption.MouseDown(new Point(2, 2), Avalonia.Input.MouseButton.Left);
+            var box = Assert.IsType<TextBox>(caption.Content);
+
+            // The caption window is transparent and, headless, is not laid out at its
+            // edit width in a capture, so the box is photographed in a host of its own
+            // on the same dark page. The window's own width is asserted, so a narrow
+            // edit window fails here rather than passing as a blank picture.
+            Assert.True(caption.Width >= GroupCaption.EditMinWidthDip - 1e-6);
+
+            caption.Content = null;
+            var host = new Window
+            {
+                Width = 220, Height = 60, CanResize = false, SizeToContent = SizeToContent.Manual,
+                Background = new SolidColorBrush(Color.Parse("#1E1E24")),
+                Content = new Border { Padding = new Thickness(20, 16), Child = box },
+            };
+            ScreenshotHelper.Capture(host, "group-caption-rename.png");
+
+            caption.Content = null;
+            box.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Escape });
+        }
+        finally
+        {
+            GroupBackdrops.CaptionActivationForTests = null;
+            GroupBackdrops.SetNamesVisible(false);
+            OrbweaverSettings.DeleteOrbGroup(g.Id);
         }
     }
 

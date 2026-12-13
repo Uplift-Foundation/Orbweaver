@@ -692,7 +692,19 @@ namespace Orbweaver
 
             // CB-521: set only on a Muse orb. Trailing and optional like every member since
             // Status, so an ordinary entry serialises exactly as before and keeps its CB-216 hash.
-            [property: JsonPropertyName("muse")] PeerMuse? Muse = null);
+            [property: JsonPropertyName("muse")] PeerMuse? Muse = null,
+
+            // CB-437: this desk can end this session for a paired peer, at
+            // PeerEndContract's version (1). Written only where this desk's own
+            // SessionPresence.CanEndSession holds, and omitted otherwise, so an
+            // older desk (which never writes it) gets no End item on its orbs
+            // and is never sent a request it would ignore. Trailing and
+            // optional like every member since Status. It does change the bytes,
+            // and so the CB-216 hash, of an entry for an endable session: once,
+            // when a desk first runs this build. A version the near desk does
+            // not know (anything but 1 today) hides the item rather than sending
+            // a body that desk may refuse.
+            [property: JsonPropertyName("end")] int? End = null);
 
         // CB-521: what a near Buddy needs to draw another desktop's Muse orb: whether it is a
         // chat, a scheduled task or a heartbeat; the orb's first hover line (which carries "sign-in
@@ -928,7 +940,12 @@ namespace Orbweaver
             [property: JsonPropertyName("c")] MirrorCompaction? Compaction = null,
             // CB-521: the id (hash:length, the AvatarIdOf form) of the picture a Muse turn carries, which the
             // near side fetches with MEDIA. Omitted when null, so every other turn is byte for byte as before.
-            [property: JsonPropertyName("i")] string? Picture = null);
+            [property: JsonPropertyName("i")] string? Picture = null,
+            // CB-552: the parser made this as a picture turn (ChatTurn.IsPicture), so its text is the picture's file
+            // name, drawn as a caption, and a picture that never arrives draws no row at all, exactly as the local
+            // panel does. Sent only as true and omitted otherwise, so every other turn is byte for byte as before; a
+            // near Buddy that predates it ignores the key and draws the file name as the turn's text.
+            [property: JsonPropertyName("p")] bool? IsPicture = null);
 
         // CB-356: a CompactionNote, with short names like the rest of the frame.
         // A new key rather than a new relay kind on purpose: MirrorRelay.ToRelayed
@@ -1051,7 +1068,7 @@ namespace Orbweaver
                     continue;
                 }
 
-                Add(t.Uuid, new ChatTurn { Role = role, Text = t.Text, IsComplete = true, At = at }, t.Picture);
+                Add(t.Uuid, new ChatTurn { Role = role, Text = t.Text, IsComplete = true, At = at, IsPicture = t.IsPicture == true }, t.Picture);
             }
 
             return result;
@@ -1081,7 +1098,21 @@ namespace Orbweaver
         //
         // Goes through CliChatFormat so it is the same Map a local panel uses —
         // that is what keeps the two from drifting.
-        public static List<MirrorTurn> TurnsFrom(IEnumerable<string> lines, string cli)
+        //
+        // CB-552: pictureId, when given, names the picture a mapped turn carries (an image path in a reply, or a
+        // Read result's inline bytes) as an id MEDIA will serve, or null for none. The parse stays pure: the
+        // caller owns the disk, the scope gate and the store. Without it every frame is byte for byte as before.
+        public static List<MirrorTurn> TurnsFrom(
+            IEnumerable<string> lines, string cli, Func<ChatTurn, string?>? pictureId = null) =>
+            MirroredTurnsFrom(lines, cli, pictureId).Select(t => t.Turn).ToList();
+
+        // One turn as it goes on the wire, with whether the parser made it as a picture turn (ChatTurn.IsPicture).
+        // That marker does not cross the link; the server keeps it beside the turn because the window's sizing and
+        // the store's bound both need it, and neither may infer it from the text, which is the picture's file name.
+        internal readonly record struct SentTurn(MirrorTurn Turn, bool IsPicture);
+
+        internal static List<SentTurn> MirroredTurnsFrom(
+            IEnumerable<string> lines, string cli, Func<ChatTurn, string?>? pictureId = null)
         {
             var source = string.Equals(cli, CliGrok, StringComparison.OrdinalIgnoreCase)
                 ? SessionSource.Grok
@@ -1091,8 +1122,18 @@ namespace Orbweaver
 
             var mapped = CliChatFormat.For(source).Map(SelectInterestingRows(lines, cli));
 
-            return mapped
-                .Select(r => new MirrorTurn(
+            var turns = new List<SentTurn>(mapped.Count);
+            foreach (var r in mapped)
+            {
+                var picture = pictureId?.Invoke(r.Turn);
+
+                // CB-552: a picture turn with no id (outside the scope a click would be served from, gone, not a
+                // picture, or a server that offers none) has nothing to show on the near side but its caption, and
+                // the caption repeats a path the reply's own text already carries as a link. Dropped whole, never sent
+                // caption-only.
+                if (picture is null && r.Turn.IsPicture) continue;
+
+                turns.Add(new SentTurn(new MirrorTurn(
                     r.Turn.Role switch
                     {
                         ChatRole.User => "u",
@@ -1103,8 +1144,12 @@ namespace Orbweaver
                     r.Uuid,
                     r.Turn.At.ToUnixTimeSeconds(),
                     r.Turn.Relay is { } relay ? MirrorRelay.From(relay) : null,
-                    r.Turn.Compaction is { } note ? MirrorCompaction.From(note) : null))
-                .ToList();
+                    r.Turn.Compaction is { } note ? MirrorCompaction.From(note) : null,
+                    picture,
+                    r.Turn.IsPicture ? true : null), r.Turn.IsPicture));
+            }
+
+            return turns;
         }
 
         public static ChatRole RoleOf(string role) => role switch

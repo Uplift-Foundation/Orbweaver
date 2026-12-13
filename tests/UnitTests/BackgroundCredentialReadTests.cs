@@ -7,13 +7,11 @@ using Xunit;
 
 namespace Orbweaver.Tests;
 
-// CB-526: a timer-driven credential read must never raise a Keychain prompt.
-//
-// On a locked Mac with nobody there, a prompt nobody answers blocks the read for
-// ever, and the process's other Keychain work (relay identity, peer TLS signing)
-// queues behind it until every peer link is refused. The seam is the decision
-// whether a read may prompt: KeychainReadPolicy, and the intent that reaches it
-// through ReadWithinAsync. The native call is excluded from coverage.
+// CB-526: the intent of a credential read reaches the source through
+// ReadWithinAsync. CB-547 moved the Keychain read into a `security` child that
+// cannot prompt, so the intent no longer decides whether a dialog appears; the
+// fake below still stands in for a source that parks on a Deliberate read, which
+// is what the budget exists to cut off. KeychainReadPolicy is gone.
 public class BackgroundCredentialReadTests
 {
     // Behaves like the Keychain: a Deliberate read parks on a prompt nobody
@@ -33,7 +31,7 @@ public class BackgroundCredentialReadTests
         {
             lock (Intents) Intents.Add(intent);
             Entered.Set();
-            if (KeychainReadPolicy.MayPrompt(intent))
+            if (intent == CredentialReadIntent.Deliberate)
             {
                 _prompt.Wait();
                 return new CredentialRead(CredentialOutcome.Found, "late", null, "late");
@@ -52,13 +50,6 @@ public class BackgroundCredentialReadTests
         using var source = new PromptingSource();
 
         Assert.Equal("s", new IntentBoundSource(source, CredentialReadIntent.Background).Stamp());
-    }
-
-    [Fact]
-    public void OnlyADeliberateReadMayPrompt()
-    {
-        Assert.True(KeychainReadPolicy.MayPrompt(CredentialReadIntent.Deliberate));
-        Assert.False(KeychainReadPolicy.MayPrompt(CredentialReadIntent.Background));
     }
 
     [Fact]

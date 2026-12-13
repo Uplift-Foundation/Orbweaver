@@ -45,7 +45,7 @@ namespace Orbweaver
     internal sealed class LocalCliChatSession :
         IRemoteChatSession, IRemoteChatBacklog, IRemoteChatComposer, IRemoteChatPrompts, IRemoteChatFreeText, IRemoteChatLoginCode,
         IRemoteChatImages, IRemoteChatSlashCommands, IRemoteChatSlashRunner, IRemoteChatElsewhere, IRemoteChatReadOnly,
-        IRemoteChatPeerInbound, IRemoteChatFiles, IRemoteChatRunOptions, IDisposable
+        IRemoteChatPeerInbound, IRemoteChatFiles, IRemoteChatRunOptions, IRemoteChatPictures, IDisposable
     {
         // How much of the tail to read when the panel first opens.
         //
@@ -476,10 +476,9 @@ namespace Orbweaver
                 {
                     using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                     var length = fs.Length;
-                    var from = Math.Max(0, length - InitialBytes);
-                    var (lines, alignedFrom) = ReadWindow(fs, from, length);
-                    return (Turns: MapLines(lines), From: alignedFrom, To: length,
-                            Mode: PeerInbound.LastPermissionMode(lines));
+                    var first = FirstWindow(fs, length, MapLines);
+                    return (Turns: first.Turns, From: first.From, To: length,
+                            Mode: PeerInbound.LastPermissionMode(first.Lines));
                 }
                 catch
                 {
@@ -506,6 +505,7 @@ namespace Orbweaver
                 Trim();
                 SetState(RemoteChatState.Connected);
                 HistoryReplaced?.Invoke();
+                ResolvePictures(_history);
 
                 // A prompt may already be up when the panel opens — the session
                 // has been sitting on it since before anyone clicked.
@@ -567,6 +567,7 @@ namespace Orbweaver
                 _history.InsertRange(0, older);
                 added = older.Count;
                 HistoryPrepended?.Invoke(added);
+                ResolvePictures(older);
             });
 
             // A page that parsed to nothing but moved the offset is not the end
@@ -688,6 +689,26 @@ namespace Orbweaver
         // internal for the same reason: the alignment rule below decides whether
         // scrolling to the top of a long transcript makes progress or re-reads
         // the same megabyte forever.
+        // CB-552: the first window, grown by ChatTailWindow's shared rule from InitialBytes until it holds enough
+        // conversation (picture rows not counted), reaches the start of the file or reaches 8 MiB. A fixed 512 KB
+        // could hold nothing but the newest picture Read row, which loses that Read and the reply after it.
+        internal readonly record struct Tail(List<string> Lines, List<Mapped> Turns, long From);
+
+        internal static Tail FirstWindow(FileStream fs, long length, Func<List<string>, List<Mapped>> map, bool grow = true)
+        {
+            Tail At(long span)
+            {
+                var (lines, from) = ReadWindow(fs, Math.Max(0, length - span), length);
+                return new Tail(lines, map(lines), from);
+            }
+
+            var first = At(InitialBytes);
+            return grow
+                ? ChatTailWindow.Grow(InitialBytes, first, At, t => t.From,
+                    t => ChatTailWindow.ConversationTurns(t.Turns.Select(m => m.Turn)))
+                : first;
+        }
+
         internal static (List<string> Lines, long From) ReadWindow(FileStream fs, long from, long to)
         {
             if (to <= from) return (new List<string>(), from);
@@ -708,7 +729,13 @@ namespace Orbweaver
                 // Reporting `from` steps over the window instead: the row is
                 // unparseable from here anyway, and the page before it picks up
                 // whatever came earlier.
-                if (nl < 0) return (new List<string>(), from);
+                //
+                // CB-552: the same when the only newline is the window's last
+                // byte, which is where a page lands exactly on the end of a row
+                // longer than the page (every Codex image view writes one, the
+                // picture as base64). Stepping to `from + nl + 1` would report
+                // `to` and stall paging for good behind that row.
+                if (nl < 0 || nl == buffer.Length - 1) return (new List<string>(), from);
 
                 start = nl + 1;
             }
@@ -727,10 +754,12 @@ namespace Orbweaver
         // session: which bytes to read, whose format to read them as, and what
         // to do with the turns afterwards.
 
-        private readonly record struct Mapped(string? Uuid, ChatTurn Turn);
+        internal readonly record struct Mapped(string? Uuid, ChatTurn Turn);
 
-        private List<Mapped> MapLines(List<string> lines) =>
-            _format.Map(lines).Select(r => new Mapped(r.Uuid, r.Turn)).ToList();
+        private List<Mapped> MapLines(List<string> lines) => MapWith(_format, lines);
+
+        internal static List<Mapped> MapWith(CliChatFormat format, List<string> lines) =>
+            ChatPicturePaths.KeyPictureRows(format.Map(lines)).Select(r => new Mapped(r.Uuid, r.Turn)).ToList();
 
         // --- slash commands ---
 
@@ -1531,31 +1560,41 @@ namespace Orbweaver
         {
             // CB-307: keystrokes mean whatever the pane is showing, so ask first.
             // Before Add(mine), so a refused line never appears as a sent
-            // bubble. The decision and the note are RefuseIfNotAtPromptAsync's,
+            // bubble. The decision and the note are GateAsync's,
             // which is covered; only this one call line is not.
-            if (await RefuseIfNotAtPromptAsync() is { } refused) return refused;
-
-            var mine = new ChatTurn
+            var (refused, release) = await GateAsync();
+            try
             {
-                Role = ChatRole.User,
-                Text = displayText,
-                IsComplete = true,
-                ImageBytes = imageBytes
-            };
+                if (refused is { } r) return r;
 
-            Add(mine);
+                var mine = new ChatTurn
+                {
+                    Role = ChatRole.User,
+                    Text = displayText,
+                    IsComplete = true,
+                    ImageBytes = imageBytes
+                };
 
-            _pending = mine;
-            _pendingRaw = typedText.Trim();
-            _pendingCaption = displayText.Trim();
-            _pendingAt = DateTimeOffset.Now;
+                Add(mine);
 
-            var sent = await TerminalFocuser.SendTextAndSubmit(_status, typedText);
-            if (sent) return ChatSendOutcome.Sent;
+                _pending = mine;
+                _pendingRaw = typedText.Trim();
+                _pendingCaption = displayText.Trim();
+                _pendingAt = DateTimeOffset.Now;
 
-            _pending = null;
-            Note("Couldn't send that to the terminal.");
-            return ChatSendOutcome.Failed;
+                var sent = await TerminalFocuser.SendTextAndSubmit(_status, typedText);
+                if (sent) return ChatSendOutcome.Sent;
+
+                _pending = null;
+                Note("Couldn't send that to the terminal.");
+                return ChatSendOutcome.Failed;
+            }
+            finally
+            {
+                // CB-554: a short pane zoomed so the gate could read it goes back,
+                // whether the send worked, failed or threw.
+                if (release is not null) await release();
+            }
         }
 
         // CB-307: the typing gate, asked once per send and never per frame.
@@ -1570,13 +1609,17 @@ namespace Orbweaver
                 status,
                 s => SessionPark.RecordStatus(s.SessionPid, SessionId),
                 TerminalFocuser.CapturePane,
-                TerminalFocuser.CanReadPane(status));
+                TerminalFocuser.CanReadPane(status),
+                probe: PaneProbe.Real,
+                log: MirrorLog.Say);
 
         // Null when typing may go ahead. Otherwise the note has been written
         // under the composer, nothing is pending, and the send has Failed — so
         // the composer keeps the user's text, which is the right thing to do
         // with words that never reached anything.
-        internal async Task<ChatSendOutcome?> RefuseIfNotAtPromptAsync()
+        // The gate for one send, plus CB-554's lease: when the gate zoomed a short,
+        // detached pane to read it, the sender types and then awaits the second part.
+        internal async Task<(ChatSendOutcome? Refused, Func<Task>? Release)> GateAsync()
         {
             var verdict = await (Gate ?? RealGate)(_status);
             var shadow = (ShadowOn ?? RealShadowOn)();
@@ -1591,17 +1634,17 @@ namespace Orbweaver
                 MirrorLog.Say(
                     verdict.Allowed ? "local-typing-allowed" : "local-typing-refused",
                     RefusalLogDetail(SessionId, verdict, _status, CanReadPane(_status), shadow: true));
-                return null;
+                return (null, verdict.Release);
             }
 
-            if (verdict.Allowed) return null;
+            if (verdict.Allowed) return (null, verdict.Release);
 
             _pending = null;
             Note(NotAtPromptNote(verdict.Why));
             MirrorLog.Say(
                 "local-typing-refused",
                 RefusalLogDetail(SessionId, verdict, _status, CanReadPane(_status), shadow: false));
-            return ChatSendOutcome.Failed;
+            return (ChatSendOutcome.Failed, null);
         }
 
         // Whether the gate only logs. A seam so a test turns it on without a
@@ -1634,6 +1677,7 @@ namespace Orbweaver
                 null => "allowed",
                 TypingGate.WaitingWhy => "record-waiting",
                 TypingGate.UnreadableWhy => "unreadable",
+                { } why when TypingGate.TooShortRows(why) is not null => "too-short",
                 { } why when why.StartsWith("it is showing a dialog", StringComparison.Ordinal) => "dialog",
                 { } why when why.StartsWith(TypingGate.TeammateViewOpen, StringComparison.Ordinal) => "teammate-view",
                 _ => "other",
@@ -1661,7 +1705,10 @@ namespace Orbweaver
         private const string OverlayWhyClose = "\", which has to be closed first";
 
         internal static string NotAtPromptNote(string? why) =>
-            why is not null && why.StartsWith(TypingGate.TeammateViewOpen, StringComparison.Ordinal)
+            TypingGate.TooShortRows(why) is { } rows
+                ? "Not sent: this session's pane is " + rows.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                  + " rows tall, too small to draw its prompt. Make its tmux window bigger and send again. Your message is still in the box."
+                : why is not null && why.StartsWith(TypingGate.TeammateViewOpen, StringComparison.Ordinal)
                 && why.EndsWith(TypingGate.TeammateViewClose, StringComparison.Ordinal)
                 ? "Not sent: this terminal is showing teammate "
                   + why[TypingGate.TeammateViewOpen.Length..^TypingGate.TeammateViewClose.Length]
@@ -2582,7 +2629,68 @@ namespace Orbweaver
             _history.Add(turn);
             Trim();
             TurnAdded?.Invoke(turn);
+            ResolvePictures([turn]);
         }
+
+        // --- CB-552: pictures named by path ----------------------------------
+
+        // The shared cache by default; a test hands its own so its files and counts are its own.
+        internal ChatPictureSource Pictures { get; init; } = ChatPictureSource.Shared;
+
+        // Whether a panel is showing this conversation. Paths are resolved only then: a cached session nobody is
+        // looking at has no reason to hold a dozen decoded portraits.
+        private bool _picturesShown;
+
+        public void PicturesShown()
+        {
+            _picturesShown = true;
+            ResolvePictures(_history);
+        }
+
+        // The path pictures' bytes go; the words and the paths stay, so the next PicturesShown reads them back from
+        // the cache or the disk. Inline pictures (a Read result) are kept: they came out of the transcript, and the
+        // history is not re-read on the next bind, so letting them go would lose them for good. Returns what was freed.
+        public void PicturesHidden() => ReleasePictures();
+
+        internal long ReleasePictures()
+        {
+            _picturesShown = false;
+            long freed = 0;
+            foreach (var turn in _history)
+            {
+                if (turn.PicturePath is null || turn.ImageBytes is not { Length: > 0 } bytes) continue;
+                freed += bytes.Length;
+                turn.ImageBytes = null;
+            }
+            return freed;
+        }
+
+        // Off the UI thread: a stat, a read and an encode per picture. The bytes land on the UI thread, where the row
+        // already handles ImageBytes arriving late. A file that is gone, too large or not a picture gives nothing,
+        // and the path in the reply above it is still a link.
+        private void ResolvePictures(IEnumerable<ChatTurn> turns)
+        {
+            if (!_picturesShown) return;
+            var pending = PendingPictures(turns);
+            if (pending.Count == 0) return;
+            var source = Pictures;
+            _ = Task.Run(() => ResolveAll(pending, source)).ContinueWith(done =>
+            {
+                if (done.IsFaulted) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!_picturesShown) return;
+                    foreach (var (turn, bytes) in done.Result)
+                        if (bytes is not null && turn.ImageBytes is null) turn.ImageBytes = bytes;
+                });
+            }, TaskScheduler.Default);
+        }
+
+        internal static List<ChatTurn> PendingPictures(IEnumerable<ChatTurn> turns) =>
+            turns.Where(t => t.PicturePath is not null && t.ImageBytes is null).ToList();
+
+        internal static List<(ChatTurn Turn, byte[]? Bytes)> ResolveAll(IEnumerable<ChatTurn> pending, ChatPictureSource source) =>
+            pending.Select(t => (t, source.Resolve(t.PicturePath)?.Bytes)).ToList();
 
         private void Trim()
         {

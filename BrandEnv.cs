@@ -94,6 +94,10 @@ namespace Orbweaver
         // Explicit opt-in only; nothing sets it by default.
         internal const string RelayTestHooks = "RELAY_TEST_HOOKS";
 
+        // CB-437: a harness drives an orb's right-click menu on a machine where synthetic input cannot open
+        // one (OrbTestHooks). Explicit opt-in only; nothing sets it by default.
+        internal const string OrbTestHooks = "ORB_MENU_TEST_HOOKS";
+
         // CB-323: the hour gate's desktop activity log (RelayActivityLog), a
         // path. Unset means no log. No older spelling ever existed.
         internal const string ActivityLog = "ACTIVITY_LOG";
@@ -108,6 +112,17 @@ namespace Orbweaver
         // of a settings file holding the address, ids and two keys, so the keys
         // never sit in an environment. CI must never set it.
         internal const string PaperclipLive = "PAPERCLIP_LIVE";
+
+        // CB-552: opt-in gate on the live proof of CLI chat pictures
+        // (CliPicturesLiveProofTests): a real transcript drawn by the real
+        // session and panel on this machine. PICTURES_LIVE is the transcript and
+        // runs the test; the rest are optional. CI must never set them.
+        internal const string PicturesLive = "PICTURES_LIVE";
+        internal const string PicturesLiveCwd = "PICTURES_LIVE_CWD";
+        internal const string PicturesLiveCli = "PICTURES_LIVE_CLI";
+        internal const string PicturesLiveExpect = "PICTURES_LIVE_EXPECT";
+        internal const string PicturesLiveExpectFirst = "PICTURES_LIVE_EXPECT_FIRST";
+        internal const string PicturesLiveOut = "PICTURES_LIVE_OUT";
 
         // CB-466, the anonymous install count. INSTALL_PING=0/off/false disables it
         // whatever the setting says; INTERNAL=1 marks the install as ours; and
@@ -135,8 +150,9 @@ namespace Orbweaver
             KeepAliveDryRun, LaunchAgentsDir, KeepAliveAppCandidates, StopGraceSeconds,
             Personas, TeamBuiltinRoles, TeamLiveNames, TeamWindowsUsers,
             ProbeScopes, ProbeCaps, ProbeAllowResolve,
-            UpdateFeedUrl, UpdateCurrentVersion, NetworkTests, KeychainTests, RelayUrl, RelayTestHooks, ActivityLog,
+            UpdateFeedUrl, UpdateCurrentVersion, NetworkTests, KeychainTests, RelayUrl, RelayTestHooks, OrbTestHooks, ActivityLog,
             HookLookupTimeoutDs, PaperclipLive,
+            PicturesLive, PicturesLiveCwd, PicturesLiveCli, PicturesLiveExpect, PicturesLiveExpectFirst, PicturesLiveOut,
             InstallPing, InternalInstall, InstallPingUrl,
             TestStallSeconds, WatchdogSelftestHang, WatchdogReport,
         ];

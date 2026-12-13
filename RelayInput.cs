@@ -28,7 +28,10 @@ namespace Orbweaver
             Func<SessionStatus, bool>? CanDeliver = null,
             Func<SessionStatus, string, Task<DeliveryReceipt>>? Deliver = null,
             // One line per route taken, for the mini's mirror log.
-            Action<string>? Log = null);
+            Action<string>? Log = null,
+            // CB-554: the pane's size and zoom, for a prompt box too short to draw.
+            // Null reads a short pane as it always did.
+            PaneProbe? Probe = null);
 
         // The target is really this session (CB-316). A Codex hook running under
         // Codex's shared app-server daemon once recorded the daemon's pid and
@@ -87,10 +90,19 @@ namespace Orbweaver
             await _one.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (await JudgeAsync(status).ConfigureAwait(false) is { } refused) return refused;
-                return await _seams.Type(status, text).ConfigureAwait(false)
-                    ? Outcome.Done
-                    : Refuse(RelayReplies.TypingFailed, RefusedWhy);
+                var (refused, release) = await JudgeAsync(status).ConfigureAwait(false);
+                try
+                {
+                    if (refused is { } r) return r;
+                    return await _seams.Type(status, text).ConfigureAwait(false)
+                        ? Outcome.Done
+                        : Refuse(RelayReplies.TypingFailed, RefusedWhy);
+                }
+                finally
+                {
+                    // CB-554: a short pane zoomed to be read goes back, typed or not.
+                    if (release is not null) await release().ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -135,7 +147,10 @@ namespace Orbweaver
 
         // Null when the session is at its prompt and settled; else the
         // not_at_prompt refusal with the gate's own sentence.
-        internal async Task<Outcome?> JudgeAsync(SessionStatus status)
+        //
+        // The second part is CB-554's: when a short, detached pane was zoomed to read it,
+        // the call that types awaits it afterwards, always.
+        internal async Task<(Outcome? Refused, Func<Task>? Release)> JudgeAsync(SessionStatus status)
         {
             // Codex and Grok keep their input box on screen while a turn runs,
             // and Codex can stream for seconds with nothing on screen that says
@@ -143,20 +158,39 @@ namespace Orbweaver
             // record the turn, so the record decides first (CB-316). Claude's
             // prompt has always accepted typing mid-turn; it is unchanged.
             if (status.Source is SessionSource.Codex or SessionSource.Grok && status.State == RelayRoster.Generating)
-                return Refuse(RelayReplies.NotAtPrompt, WorkingWhy);
+                return (Refuse(RelayReplies.NotAtPrompt, WorkingWhy), null);
 
             string? first = null;
+            Func<SessionStatus, Task<string?>> read = async s => first = await _seams.Read(s).ConfigureAwait(false);
             var verdict = await TypingGate.JudgeAsync(
-                status,
-                s => s.State,
-                async s => first = await _seams.Read(s).ConfigureAwait(false),
-                paneReadable: true).ConfigureAwait(false);
-            if (!verdict.Allowed) return Refuse(RelayReplies.NotAtPrompt, verdict.Why);
+                status, s => s.State, read, paneReadable: true, _seams.Probe).ConfigureAwait(false);
+            if (!verdict.Allowed && _seams.Probe is { } probe
+                && verdict.Pane is { TooShort: true, Attached: 0, Zoomed: false }
+                && await TypingGate.JudgeZoomedAsync(
+                    status, s => s.State, read, true, probe, _seams.Delay,
+                    _seams.Log is { } rlog ? (what, detail) => rlog($"{what} {detail}") : null).ConfigureAwait(false) is { } zoomed)
+                verdict = zoomed;
 
-            await _seams.Delay(PromptPipeline.SettleCheck).ConfigureAwait(false);
-            var second = await _seams.Read(status).ConfigureAwait(false);
-            if (second is null || second != first) return Refuse(RelayReplies.NotAtPrompt, ChangingWhy);
-            return null;
+            var release = verdict.Release;
+            if (!verdict.Allowed) return (Refuse(RelayReplies.NotAtPrompt, verdict.Why), null);
+
+            try
+            {
+                await _seams.Delay(PromptPipeline.SettleCheck).ConfigureAwait(false);
+                var second = await _seams.Read(status).ConfigureAwait(false);
+                if (second is null || second != first)
+                {
+                    if (release is not null) await release().ConfigureAwait(false);
+                    return (Refuse(RelayReplies.NotAtPrompt, ChangingWhy), null);
+                }
+            }
+            catch
+            {
+                if (release is not null) await release().ConfigureAwait(false);
+                throw;
+            }
+
+            return (null, release);
         }
     }
 }

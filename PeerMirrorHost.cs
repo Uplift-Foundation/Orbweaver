@@ -66,6 +66,18 @@ namespace Orbweaver
         internal PeerLink Link => _link;
 
         private Func<string, JsonElement, Task<PeerLaunchResult>>? _trustHandler;
+
+        // CB-437: this desk's answer to `end`. Null is a desk that does not
+        // answer one at all: it stays silent, exactly as an older Buddy does,
+        // and its roster writes no `end`, so no peer offers the item for it.
+        private Func<string, JsonElement, Task<PeerEndResult>>? _endHandler;
+
+        private Func<string, JsonElement, Task<PeerEndResult>>? EndHandler
+        {
+            get { lock (_gate) return _endHandler; }
+        }
+
+        internal bool EndOffered => EndHandler is not null;
         private Action<string>? _launchDisconnected;
 
         internal PeerLaunchClient? LaunchClient
@@ -84,10 +96,12 @@ namespace Orbweaver
             PeerBrowseServer? browse = null,
             Func<string, JsonElement, Task<PeerLaunchResult>>? trustHandler = null,
             Action<string>? onDisconnected = null,
-            PeerPastSessionsServer? past = null)
+            PeerPastSessionsServer? past = null,
+            Func<string, JsonElement, Task<PeerEndResult>>? endHandler = null)
         {
             lock (_gate)
             {
+                _endHandler = endHandler;
                 _past = past;
                 _trustHandler = trustHandler;
                 _launchDisconnected = onDisconnected;
@@ -154,7 +168,7 @@ namespace Orbweaver
                 var seams = RemoteMirrorServer.AllAccountSeams(
                     accounts, SendFrameAsync, localSessions);
 
-                _server = new RemoteMirrorServer(label, seams with { PeerAllowed = MayAsk });
+                _server = new RemoteMirrorServer(label, seams with { PeerAllowed = MayAsk, EndOffered = () => EndOffered });
             }
         }
 
@@ -251,8 +265,16 @@ namespace Orbweaver
                     if (MayAsk(machine)) _ = Task.Run(() => AnswerPastSessionsAsync(machine, message));
                     return;
 
+                // CB-437: ending can wait out a daemon stop and a 10 s pid
+                // poll, so off the queue too. No handler: silence, as an older
+                // Buddy gives, which the asker reads as no_answer.
+                case PeerProtocol.End:
+                    if (MayAsk(machine) && EndHandler is { } end) _ = Task.Run(() => AnswerEndAsync(machine, message, end));
+                    return;
+
                 case PeerProtocol.LaunchInfo:
                 case PeerProtocol.LaunchResult:
+                case PeerProtocol.EndResult:
                 case PeerProtocol.ListDir:
                 case PeerProtocol.PastSessions:
                     if (MayAsk(machine)) LaunchClient?.OnReply(machine, message);
@@ -435,6 +457,33 @@ namespace Orbweaver
             catch (Exception e)
             {
                 MirrorLog.Say("peer-launch-reply-failed", $"from={machine} {e.GetType().Name}");
+            }
+        }
+
+        private async Task AnswerEndAsync(string machine, PeerProtocol.PeerMessage message,
+            Func<string, JsonElement, Task<PeerEndResult>> handler)
+        {
+            PeerEndResult result;
+            try
+            {
+                result = await handler(machine, message.Body ?? default).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                // A throwing handler must still answer: the asker is waiting
+                // up to 30 s on this id.
+                MirrorLog.Say("peer-end-failed", $"from={machine} {e.GetType().Name}");
+                result = PeerEndResult.Fail(PeerEndCodes.EndFailed, PeerEndServer.EndFailedWhy);
+            }
+
+            try
+            {
+                await _link.SendAsync(machine, PeerProtocol.Message(PeerProtocol.EndResult, message.Id,
+                    body: PeerEndWire.EncodeResult(result))).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                MirrorLog.Say("peer-end-reply-failed", $"from={machine} {e.GetType().Name}");
             }
         }
 

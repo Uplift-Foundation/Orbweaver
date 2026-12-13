@@ -9,6 +9,14 @@ namespace Orbweaver.Tests;
 // CB-361: the walk and the stamp cache behind Resume, over a real temp tree
 // laid out the way each CLI lays out its home. The real seams are used, so
 // this is the same disk access the dialog makes.
+//
+// In the Settings collection because LoadGoesThroughItsSeam sets the
+// process-wide PastSessionIndex.LoadForTests. Run in parallel with
+// PeerResumeLoopbackTests, which pins that same seam to its own two rows, it
+// replaced them for a moment with its own (empty for Claude Code), and the
+// far desk's list came back [] (CI at 30da76cce, osx-arm64). Every other
+// writer of the seam in this suite is already in that collection.
+[Collection("Settings")]
 public class PastSessionIndexTests : IDisposable
 {
     private const string A = "11111111-2222-4333-8444-555555555555";

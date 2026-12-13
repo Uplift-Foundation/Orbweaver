@@ -1,0 +1,846 @@
+{
+  "_source": "make_v26_vectors.py; recomputed independently by check_v26_vectors.py",
+  "_rules": "Signatures are by answer-vectors.json's phone identity key under orbweaver-end-v1, deterministic (RFC 6979); a verifier must verify, not byte-compare. Sealed with session-vectors.json's epoch-0 key and ck key, direction 0 = desktop to phone, 1 = phone to desktop, counters from 2700. Replies carry ref = the request envelope's id.",
+  "inputs": {
+    "desktop_id": "dsk_5f3c9a0e1b7d2468",
+    "phone_id": "ph_a1b2c3d4e5f60718",
+    "machine": "MacBook Pro",
+    "now": 1795000000,
+    "session_key_epoch0": "fd29e2fccfc9b572152a029f7daa4d30428fe4cd7e04a08aa4a2ad96e5dc2e52",
+    "ck_key": "92437d33c0840b762b12fb611f649fa9eb368478d7480db5965c5c69eea3e8cf",
+    "phone_identity_public": "04a783cd7f5c5754502ffd1353b63194b09e9668333d22755839d742190b8ac84beb552a0b3df06e14a90aa8c657420c8c27ea8d0974fc36bc5989584230fe782c",
+    "all_caps": [
+      "end_session",
+      "interrupt",
+      "list_dir",
+      "paperclip_chat",
+      "profile_gen",
+      "resume",
+      "run_options",
+      "usage_refresh"
+    ]
+  },
+  "caps": {
+    "cases": [
+      {
+        "name": "every-name-with-end-session",
+        "frame": "{\"t\":\"caps\",\"caps\":[\"end_session\",\"interrupt\",\"list_dir\",\"paperclip_chat\",\"profile_gen\",\"resume\",\"run_options\",\"usage_refresh\"]}"
+      },
+      {
+        "name": "end-session-alone",
+        "frame": "{\"t\":\"caps\",\"caps\":[\"end_session\"]}"
+      },
+      {
+        "name": "a-desk-without-the-build",
+        "frame": "{\"t\":\"caps\",\"caps\":[\"interrupt\",\"list_dir\",\"paperclip_chat\",\"profile_gen\",\"resume\",\"run_options\",\"usage_refresh\"]}"
+      },
+      {
+        "name": "nothing",
+        "frame": "{\"t\":\"caps\",\"caps\":[]}"
+      }
+    ]
+  },
+  "signed_body": {
+    "positives": [
+      {
+        "name": "a-claude-session",
+        "fields": {
+          "session_id": "0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d",
+          "nonce": "ME4Er1kQi7NhT3qfZMRHBw",
+          "expires_at": 1795000120
+        },
+        "body": "{\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"ME4Er1kQi7NhT3qfZMRHBw\",\"expires_at\":1795000120}",
+        "message": "6f72627765617665722d656e642d76317b2273657373696f6e5f6964223a2230663663346632612d396231642d346532612d386333662d356437653961316232633364222c226e6f6e6365223a224d45344572316b5169374e68543371665a4d52484277222c22657870697265735f6174223a313739353030303132307d",
+        "sig": "gx6lof25b3yKK7asPVlBSBH1VaQPlzu_ZrFNhnfWla-XD66_iL_lQWLwE-P86lkHlxCFXHd0W_EdjlkIUlv-sQ",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"ME4Er1kQi7NhT3qfZMRHBw\",\"expires_at\":1795000120,\"sig\":\"gx6lof25b3yKK7asPVlBSBH1VaQPlzu_ZrFNhnfWla-XD66_iL_lQWLwE-P86lkHlxCFXHd0W_EdjlkIUlv-sQ\"}"
+      },
+      {
+        "name": "another-session",
+        "fields": {
+          "session_id": "3f2a9c1e-5b7d-4e8f-a1c2-6d9e0b4f7a13",
+          "nonce": "mP_CCzm_8tQYcT0ohUtmPA",
+          "expires_at": 1795000120
+        },
+        "body": "{\"session_id\":\"3f2a9c1e-5b7d-4e8f-a1c2-6d9e0b4f7a13\",\"nonce\":\"mP_CCzm_8tQYcT0ohUtmPA\",\"expires_at\":1795000120}",
+        "message": "6f72627765617665722d656e642d76317b2273657373696f6e5f6964223a2233663261396331652d356237642d346538662d613163322d366439653062346637613133222c226e6f6e6365223a226d505f43437a6d5f387451596354306f6855746d5041222c22657870697265735f6174223a313739353030303132307d",
+        "sig": "zQhUVA6F_IcBz0xU8h5ntmnIo81p0HRqKnw5GOS4EyYsv4rfGop9gPVVpbNr7BusutgNVDmppy7JDK8ePCxvyA",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"3f2a9c1e-5b7d-4e8f-a1c2-6d9e0b4f7a13\",\"nonce\":\"mP_CCzm_8tQYcT0ohUtmPA\",\"expires_at\":1795000120,\"sig\":\"zQhUVA6F_IcBz0xU8h5ntmnIo81p0HRqKnw5GOS4EyYsv4rfGop9gPVVpbNr7BusutgNVDmppy7JDK8ePCxvyA\"}"
+      },
+      {
+        "name": "a-session-id-with-the-longest-shape",
+        "fields": {
+          "session_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "nonce": "zyJv-1OnyUemr8fg2rWZSg",
+          "expires_at": 1795000120
+        },
+        "body": "{\"session_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"nonce\":\"zyJv-1OnyUemr8fg2rWZSg\",\"expires_at\":1795000120}",
+        "message": "6f72627765617665722d656e642d76317b2273657373696f6e5f6964223a226161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161222c226e6f6e6365223a227a794a762d314f6e7955656d723866673272575a5367222c22657870697265735f6174223a313739353030303132307d",
+        "sig": "X91w518fJFDLI6fDQ1ngH8sYyZoylstLwbASOpNJH9Y6dwpyUinrQA9G7VFzpjj5L6lOSLMCUQkmEumdBo3Spw",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"nonce\":\"zyJv-1OnyUemr8fg2rWZSg\",\"expires_at\":1795000120,\"sig\":\"X91w518fJFDLI6fDQ1ngH8sYyZoylstLwbASOpNJH9Y6dwpyUinrQA9G7VFzpjj5L6lOSLMCUQkmEumdBo3Spw\"}"
+      }
+    ],
+    "negatives": [
+      {
+        "name": "session-id-altered",
+        "body": "{\"session_id\":\"3f2a9c1e-5b7d-4e8f-a1c2-6d9e0b4f7a13\",\"nonce\":\"ME4Er1kQi7NhT3qfZMRHBw\",\"expires_at\":1795000120}",
+        "sig": "gx6lof25b3yKK7asPVlBSBH1VaQPlzu_ZrFNhnfWla-XD66_iL_lQWLwE-P86lkHlxCFXHd0W_EdjlkIUlv-sQ",
+        "expect": "verify_fails"
+      },
+      {
+        "name": "nonce-altered",
+        "body": "{\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"qNFwKigvL9aVQwf4T49sxg\",\"expires_at\":1795000120}",
+        "sig": "gx6lof25b3yKK7asPVlBSBH1VaQPlzu_ZrFNhnfWla-XD66_iL_lQWLwE-P86lkHlxCFXHd0W_EdjlkIUlv-sQ",
+        "expect": "verify_fails"
+      },
+      {
+        "name": "expiry-extended",
+        "body": "{\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"ME4Er1kQi7NhT3qfZMRHBw\",\"expires_at\":1795000121}",
+        "sig": "gx6lof25b3yKK7asPVlBSBH1VaQPlzu_ZrFNhnfWla-XD66_iL_lQWLwE-P86lkHlxCFXHd0W_EdjlkIUlv-sQ",
+        "expect": "verify_fails"
+      },
+      {
+        "name": "a-launch-domain-signature-over-the-same-body",
+        "body": "{\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"ME4Er1kQi7NhT3qfZMRHBw\",\"expires_at\":1795000120}",
+        "sig": "TUVUrQIe2pbyvBZaEGePSyVjGM7ITvN6ysk3m-59Ls9DtCx8IpQRGpscV7wwP5WByIiUzch7NJs-GMaTvpjYpA",
+        "expect": "verify_fails"
+      },
+      {
+        "name": "keys-in-the-wrong-order",
+        "body": "{\"nonce\":\"ME4Er1kQi7NhT3qfZMRHBw\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"expires_at\":1795000120}",
+        "sig": "gx6lof25b3yKK7asPVlBSBH1VaQPlzu_ZrFNhnfWla-XD66_iL_lQWLwE-P86lkHlxCFXHd0W_EdjlkIUlv-sQ",
+        "expect": "verify_fails"
+      },
+      {
+        "name": "signed-in-the-wrong-order-is-valid-over-those-bytes",
+        "body": "{\"nonce\":\"ME4Er1kQi7NhT3qfZMRHBw\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"expires_at\":1795000120}",
+        "sig": "cKchQhnhOCjlfHVTVJCC95wBmNZ7fgaIKNilt3tm3VZnvt2X9KY5zefpzGtwvKB1S41jt4UKC1wCZQa16OW-Yw",
+        "expect": "verify_fails_against_rebuilt"
+      }
+    ]
+  },
+  "shapes": [
+    {
+      "name": "complete",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+      "valid": true
+    },
+    {
+      "name": "no-session-id",
+      "frame": "{\"t\":\"end_session\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+      "valid": false
+    },
+    {
+      "name": "session-id-not-a-string",
+      "frame": "{\"t\":\"end_session\",\"session_id\":7,\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+      "valid": false
+    },
+    {
+      "name": "session-id-empty",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+      "valid": false
+    },
+    {
+      "name": "session-id-has-a-slash",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"../etc\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+      "valid": false
+    },
+    {
+      "name": "session-id-129-long",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+      "valid": false
+    },
+    {
+      "name": "no-nonce",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+      "valid": false
+    },
+    {
+      "name": "nonce-not-a-string",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":1,\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+      "valid": false
+    },
+    {
+      "name": "no-expires-at",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+      "valid": false
+    },
+    {
+      "name": "expires-at-a-string",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":\"1795000120\",\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+      "valid": false
+    },
+    {
+      "name": "expires-at-a-float",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120.5,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+      "valid": false
+    },
+    {
+      "name": "no-sig",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120}",
+      "valid": false
+    },
+    {
+      "name": "sig-not-64-bytes",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzsc\"}",
+      "valid": false
+    },
+    {
+      "name": "sig-not-base64url",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\"}",
+      "valid": false
+    },
+    {
+      "name": "an-unknown-key-is-ignored",
+      "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\",\"extra\":\"x\"}",
+      "valid": true
+    }
+  ],
+  "desk": {
+    "model": {
+      "now": 1795000000,
+      "seen_nonces": [
+        "Tt5tSiDUbQxUSNGzdQMFnA"
+      ],
+      "sessions": {
+        "0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d": {
+          "kind": "claude"
+        },
+        "3f2a9c1e-5b7d-4e8f-a1c2-6d9e0b4f7a13": {
+          "kind": "codex"
+        },
+        "a1b2c3d4-0000-4000-8000-00000000d00d": {
+          "kind": "claude",
+          "hosting_daemon": "Ending it would end 2 background jobs that other sessions rely on."
+        },
+        "c0ffee00-0000-4000-8000-000000000bad": {
+          "kind": "claude",
+          "still_running": true
+        },
+        "pc-7e41": {
+          "kind": "paperclip"
+        },
+        "dead0000-0000-4000-8000-000000000001": {
+          "kind": "claude",
+          "gone": true
+        }
+      },
+      "sentences": {
+        "not_endable_paperclip": "That isn't a session this desk can end.",
+        "not_endable_gone": "Its process has already exited.",
+        "end_failed": "It was asked to stop and is still running."
+      }
+    },
+    "cases": [
+      {
+        "name": "a-good-end",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"tV7vSqNKhm2hUazjL2Prcg\",\"expires_at\":1795000120,\"sig\":\"L1qvxhWmhpZIDmeHnCOPcozRAvwv071pgnTzT5jAv0yNUmqznv-5R941HDhr9wr4MFzymEJUVhbaHKettxMNCw\"}",
+        "expect": "ended"
+      },
+      {
+        "name": "a-codex-session",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"3f2a9c1e-5b7d-4e8f-a1c2-6d9e0b4f7a13\",\"nonce\":\"zf2IVXvaYQIzY0_nUdxH0A\",\"expires_at\":1795000120,\"sig\":\"jdNX9pcvLMZsAidXp87gjoCmLjTyOFxg5OfqEN22jzeSiHh4wQlNNvkmpPlu8QKnNM3vJiVnMp1H_bJH1_R7Sw\"}",
+        "expect": "ended"
+      },
+      {
+        "name": "a-signature-over-another-session",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"3f2a9c1e-5b7d-4e8f-a1c2-6d9e0b4f7a13\",\"nonce\":\"eXsrBYAI2n3SEpA0o_YhvA\",\"expires_at\":1795000120,\"sig\":\"NiQZlOdvFjj-XK1olTXVta_vB9OEYRA0oXuEELIFrqgTMZuul28ZcXgUXpl7-SOEKvWA15u52e_cmf7eFsXNug\"}",
+        "expect": "bad_signature"
+      },
+      {
+        "name": "a-launch-domain-signature",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"Wcb-32D-2lOLzKrgQ5wN3w\",\"expires_at\":1795000120,\"sig\":\"zax7wIB2GHVpxYUGpXCecbbImN_ts31IL4wD7VuxL3yaXoDwpYAsP3jgpJCB1R-HbCdYrSO67o5pQmWW7Kaxyw\"}",
+        "expect": "bad_signature"
+      },
+      {
+        "name": "expired",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"Kr3IrJPDNSl_E9eosErJwA\",\"expires_at\":1795000000,\"sig\":\"pqEDuPUqyMG5MvW8mAeiLcaeDFPH3s843Wg1NVf0JC8BtsiNwx74tyDxiw1V6WTpE-NckhIZeH_QbpGGPkp9lw\"}",
+        "expect": "expired"
+      },
+      {
+        "name": "expired-long-ago",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"X_z_yw1goU9WANf13NRmlw\",\"expires_at\":1794999500,\"sig\":\"SENvygrs1_z1ojSkn6hVMHL2EGNBD6zB1l1abCIXST8tqNt6DYDOG5RIRhE3HzlQdxvcwSAQNzHkFC3iInE8Dw\"}",
+        "expect": "expired"
+      },
+      {
+        "name": "a-far-future-expiry-is-forged",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"NM1cP4qxsfcnk4D987HQCw\",\"expires_at\":1795000301,\"sig\":\"-abPyNLE9cYNIOIdWGkWD1fTvSIJmNC5vKXacWeUG8seNI3aAQstnxQ8AG1Bt0ZmQZ3PpAsqTFehCiHYer8V-w\"}",
+        "expect": "expired"
+      },
+      {
+        "name": "the-furthest-expiry-accepted",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"4AYKy8GZc4vLbDAPWaA-XA\",\"expires_at\":1795000300,\"sig\":\"h3qAsKEnc4OR0ZBfhXiBGGye4qrp_I_S2R_quRSmlWGK3r02InjlBHoIJf6o71R-tiA2_-JL-zb011U1ikCb-w\"}",
+        "expect": "ended"
+      },
+      {
+        "name": "replayed",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"Tt5tSiDUbQxUSNGzdQMFnA\",\"expires_at\":1795000120,\"sig\":\"VSpGwuXR2l7srkGJURXBG0CT4YuT7PbFNU7JJs88LhJIfWtCFECFGaKvP34iJOulo6HRJkw5ZItfWsGyEnbCSA\"}",
+        "expect": "replayed"
+      },
+      {
+        "name": "an-unknown-session",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"ffffffff-0000-4000-8000-000000000000\",\"nonce\":\"En9KaTRlznuECOuoDKdtvg\",\"expires_at\":1795000120,\"sig\":\"syyzcWgg06CLJb1Tb0yd-qYH5WtKjqVXvZhlj6l7SJsKdol5l4MLl_c93X0dWAANOUNtQsMNjUsIn6mHg7ej2Q\"}",
+        "expect": "unknown_session"
+      },
+      {
+        "name": "a-paperclip-row",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"pc-7e41\",\"nonce\":\"dw3nIGWy5UC7uEoEuIntng\",\"expires_at\":1795000120,\"sig\":\"u5dMYzIvtMW00bPK5T3O3ZVY_zt061ufKjThDLdhlkTts6wJLzk95rjZYLHFA69gdWq_8eDifZrkUVA_sdjMzw\"}",
+        "expect": "not_endable"
+      },
+      {
+        "name": "a-session-whose-process-is-gone",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"dead0000-0000-4000-8000-000000000001\",\"nonce\":\"a3Ij8zqRpFaIgGzOFHTanA\",\"expires_at\":1795000120,\"sig\":\"5pQO5SgZcIQichG1kIAdlJpJLca4v82lidcBjmSWK8h7b5K6lbQHR8yHwp9pifpzCv8EgOttqK-s3aHqh8iv5A\"}",
+        "expect": "not_endable"
+      },
+      {
+        "name": "a-husk-hosting-the-daemon",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"a1b2c3d4-0000-4000-8000-00000000d00d\",\"nonce\":\"w5da26Fro74eXoLkJRfyvw\",\"expires_at\":1795000120,\"sig\":\"m3DrrcpdXMhb7H0FncGAkTv6n1SYT5qu6luS2YwCQxRYEnvKqcq5UwinEIU4BX03Sp8d27tkpZuK3DGovxccGw\"}",
+        "expect": "hosting_daemon"
+      },
+      {
+        "name": "a-session-that-stays-running",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"c0ffee00-0000-4000-8000-000000000bad\",\"nonce\":\"NdEsqU0CWXJSY4NHssChcQ\",\"expires_at\":1795000120,\"sig\":\"EwEuDtr7X9YREmlMrUr3udDGGt_DoHNL54Qe-n6XztAccM6Qr1__zhbqzyaW17V4Q2Ms0NWrL7Er-t8OyDHX6w\"}",
+        "expect": "end_failed"
+      },
+      {
+        "name": "a-bad-signature-on-an-unknown-session",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"ffffffff-0000-4000-8000-000000000000\",\"nonce\":\"MWM0fBYry1aLH9PK7FGMlw\",\"expires_at\":1795000120,\"sig\":\"tVF192fkcVw6ncKlmLBijqZiTMA2C4qNQy40AFaKrXS9_jgbOUXZKeWOpMiwZ2notfBTYuPbg8fcYHnoNV39XQ\"}",
+        "expect": "bad_signature"
+      },
+      {
+        "name": "expired-and-replayed",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"Tt5tSiDUbQxUSNGzdQMFnA\",\"expires_at\":1795000000,\"sig\":\"ZpLb-3nEuoNFjRkd561cbLf1xPLr414CiKkWHojkNhYaHK3VKLTGA68XT7X4dh5QfcAJlhiJVArhtYe0kYNjBQ\"}",
+        "expect": "expired"
+      },
+      {
+        "name": "replayed-and-unknown",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"ffffffff-0000-4000-8000-000000000000\",\"nonce\":\"Tt5tSiDUbQxUSNGzdQMFnA\",\"expires_at\":1795000120,\"sig\":\"oar3BwT8HDBxEJ8SUsaH0uwHW125f7VnU2HAa9-YYH8xgdo5u1ogKHuP5RetRoARSHJchrgpRsx-8dnhqX8RDg\"}",
+        "expect": "replayed"
+      },
+      {
+        "name": "not-endable-before-end-failed",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"pc-7e41\",\"nonce\":\"Glm1PHKyjzLRqAScRc-iwA\",\"expires_at\":1795000120,\"sig\":\"Bn-Dy-WcL-fA6erRVBzcwOl0oR3Ngs0bpTQo_R2gtYvbYC6yi2e_Uhb5xWjGugauD6bm2XpAaWi6Bvd8Ql3K3Q\"}",
+        "expect": "not_endable"
+      },
+      {
+        "name": "bad-frame:no-session-id",
+        "frame": "{\"t\":\"end_session\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:session-id-not-a-string",
+        "frame": "{\"t\":\"end_session\",\"session_id\":7,\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:session-id-empty",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:session-id-has-a-slash",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"../etc\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:session-id-129-long",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:no-nonce",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:nonce-not-a-string",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":1,\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:no-expires-at",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:expires-at-a-string",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":\"1795000120\",\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:expires-at-a-float",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120.5,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzscOrTg\"}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:no-sig",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:sig-not-64-bytes",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"P4x-Qz9_rm38af_KRljSqxnR14g_zHzIyvI5RmHpVacBuHkLcYJkcSUlkjPD1HOkvM7fLOQZLRsJmdzzsc\"}",
+        "expect": "bad_frame"
+      },
+      {
+        "name": "bad-frame:sig-not-base64url",
+        "frame": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"CShM8vfe_C-5AbFAsp9HhA\",\"expires_at\":1795000120,\"sig\":\"!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\"}",
+        "expect": "bad_frame"
+      }
+    ]
+  },
+  "replies": [
+    {
+      "name": "ended",
+      "ref": "01JCE0END00000000000000001",
+      "ck_name": "0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d",
+      "frame": "{\"t\":\"ok\",\"ref\":\"01JCE0END00000000000000001\",\"code\":\"ended\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\"}"
+    },
+    {
+      "name": "hosting_daemon",
+      "ref": "01JCE0END00000000000000002",
+      "ck_name": "0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d",
+      "frame": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000002\",\"code\":\"hosting_daemon\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"why\":\"Ending it would end 2 background jobs that other sessions rely on.\"}"
+    },
+    {
+      "name": "not_endable",
+      "ref": "01JCE0END00000000000000003",
+      "ck_name": "pc-7e41",
+      "frame": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000003\",\"code\":\"not_endable\",\"session_id\":\"pc-7e41\",\"why\":\"That isn't a session this desk can end.\"}"
+    },
+    {
+      "name": "end_failed",
+      "ref": "01JCE0END00000000000000004",
+      "ck_name": "c0ffee00-0000-4000-8000-000000000bad",
+      "frame": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000004\",\"code\":\"end_failed\",\"session_id\":\"c0ffee00-0000-4000-8000-000000000bad\",\"why\":\"It was asked to stop and is still running.\"}"
+    },
+    {
+      "name": "unknown_session",
+      "ref": "01JCE0END00000000000000005",
+      "ck_name": "ffffffff-0000-4000-8000-000000000000",
+      "frame": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000005\",\"code\":\"unknown_session\",\"session_id\":\"ffffffff-0000-4000-8000-000000000000\"}"
+    },
+    {
+      "name": "bad_signature",
+      "ref": "01JCE0END00000000000000006",
+      "ck_name": null,
+      "frame": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000006\",\"code\":\"bad_signature\"}"
+    },
+    {
+      "name": "expired",
+      "ref": "01JCE0END00000000000000007",
+      "ck_name": null,
+      "frame": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000007\",\"code\":\"expired\"}"
+    },
+    {
+      "name": "replayed",
+      "ref": "01JCE0END00000000000000008",
+      "ck_name": null,
+      "frame": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000008\",\"code\":\"replayed\"}"
+    },
+    {
+      "name": "bad_frame",
+      "ref": "01JCE0END00000000000000009",
+      "ck_name": null,
+      "frame": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000009\",\"code\":\"bad_frame\"}"
+    }
+  ],
+  "offers": [
+    {
+      "name": "a-claude-row-on-an-online-desk-that-names-it",
+      "row": {
+        "cli": "claude",
+        "kind": "local",
+        "online": true,
+        "caps": [
+          "end_session",
+          "interrupt",
+          "list_dir",
+          "paperclip_chat",
+          "profile_gen",
+          "resume",
+          "run_options",
+          "usage_refresh"
+        ]
+      },
+      "expect_offered": true
+    },
+    {
+      "name": "a-codex-row",
+      "row": {
+        "cli": "codex",
+        "kind": "local",
+        "online": true,
+        "caps": [
+          "end_session",
+          "interrupt",
+          "list_dir",
+          "paperclip_chat",
+          "profile_gen",
+          "resume",
+          "run_options",
+          "usage_refresh"
+        ]
+      },
+      "expect_offered": true
+    },
+    {
+      "name": "a-grok-row",
+      "row": {
+        "cli": "grok",
+        "kind": "local",
+        "online": true,
+        "caps": [
+          "end_session",
+          "interrupt",
+          "list_dir",
+          "paperclip_chat",
+          "profile_gen",
+          "resume",
+          "run_options",
+          "usage_refresh"
+        ]
+      },
+      "expect_offered": true
+    },
+    {
+      "name": "a-claude-row-on-an-older-desk",
+      "row": {
+        "cli": "claude",
+        "kind": "local",
+        "online": true,
+        "caps": [
+          "interrupt",
+          "list_dir",
+          "paperclip_chat",
+          "profile_gen",
+          "resume",
+          "run_options",
+          "usage_refresh"
+        ]
+      },
+      "expect_offered": false
+    },
+    {
+      "name": "a-claude-row-on-a-desk-with-no-caps-frame",
+      "row": {
+        "cli": "claude",
+        "kind": "local",
+        "online": true,
+        "caps": null
+      },
+      "expect_offered": false
+    },
+    {
+      "name": "a-claude-row-whose-desk-is-offline",
+      "row": {
+        "cli": "claude",
+        "kind": "local",
+        "online": false,
+        "caps": [
+          "end_session",
+          "interrupt",
+          "list_dir",
+          "paperclip_chat",
+          "profile_gen",
+          "resume",
+          "run_options",
+          "usage_refresh"
+        ]
+      },
+      "expect_offered": false
+    },
+    {
+      "name": "a-paperclip-row",
+      "row": {
+        "cli": "paperclip",
+        "kind": "paperclip",
+        "online": true,
+        "caps": [
+          "end_session",
+          "interrupt",
+          "list_dir",
+          "paperclip_chat",
+          "profile_gen",
+          "resume",
+          "run_options",
+          "usage_refresh"
+        ]
+      },
+      "expect_offered": false
+    },
+    {
+      "name": "a-muse-row",
+      "row": {
+        "cli": "muse",
+        "kind": "muse",
+        "online": true,
+        "caps": [
+          "end_session",
+          "interrupt",
+          "list_dir",
+          "paperclip_chat",
+          "profile_gen",
+          "resume",
+          "run_options",
+          "usage_refresh"
+        ]
+      },
+      "expect_offered": false
+    },
+    {
+      "name": "a-claude-row-that-is-idle-is-still-offered",
+      "row": {
+        "cli": "claude",
+        "kind": "local",
+        "online": true,
+        "caps": [
+          "end_session",
+          "interrupt",
+          "list_dir",
+          "paperclip_chat",
+          "profile_gen",
+          "resume",
+          "run_options",
+          "usage_refresh"
+        ],
+        "state": "idle"
+      },
+      "expect_offered": true
+    },
+    {
+      "name": "a-claude-row-that-is-generating-is-still-offered",
+      "row": {
+        "cli": "claude",
+        "kind": "local",
+        "online": true,
+        "caps": [
+          "end_session",
+          "interrupt",
+          "list_dir",
+          "paperclip_chat",
+          "profile_gen",
+          "resume",
+          "run_options",
+          "usage_refresh"
+        ],
+        "state": "generating"
+      },
+      "expect_offered": true
+    }
+  ],
+  "copy": [
+    {
+      "code": "bad_frame",
+      "why": null,
+      "machine": "MacBook Pro",
+      "text": "The desk could not read that request."
+    },
+    {
+      "code": "bad_signature",
+      "why": null,
+      "machine": "MacBook Pro",
+      "text": "The desk could not verify this phone's signature. Nothing was ended."
+    },
+    {
+      "code": "expired",
+      "why": null,
+      "machine": "MacBook Pro",
+      "text": "That request timed out. Nothing was ended."
+    },
+    {
+      "code": "replayed",
+      "why": null,
+      "machine": "MacBook Pro",
+      "text": "That request was already sent once."
+    },
+    {
+      "code": "unknown_session",
+      "why": null,
+      "machine": "MacBook Pro",
+      "text": "That session is gone from the desk."
+    },
+    {
+      "code": "not_endable",
+      "why": "That isn't a session this desk can end.",
+      "machine": "MacBook Pro",
+      "text": "That isn't a session this desk can end."
+    },
+    {
+      "code": "hosting_daemon",
+      "why": "Ending it would end 2 background jobs that other sessions rely on.",
+      "machine": "MacBook Pro",
+      "text": "Ending it would end 2 background jobs that other sessions rely on."
+    },
+    {
+      "code": "end_failed",
+      "why": "It was asked to stop and is still running.",
+      "machine": "MacBook Pro",
+      "text": "It was asked to stop and is still running."
+    },
+    {
+      "code": "a_code_from_a_newer_desk",
+      "why": null,
+      "machine": "MacBook Pro",
+      "text": "The desk could not read that request."
+    },
+    {
+      "code": "timeout",
+      "why": null,
+      "machine": "MacBook Pro",
+      "text": "MacBook Pro didn't answer. The session may still be running."
+    }
+  ],
+  "sealed": {
+    "_rules": "class action for the request and the replies, class state for caps (ck Ck('caps')); ck empty on a phone request and on a reply naming no session; aad is from|to|class.",
+    "planted": [
+      "0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d",
+      "ME4Er1kQi7NhT3qfZMRHBw",
+      "Ending it would end 2 background jobs that other sessions rely on."
+    ],
+    "boxes": [
+      {
+        "name": "caps.with-end-session",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "state",
+        "push": "none",
+        "ck": "ZLlV0_-3SYMctwpoRcSPDA",
+        "ck_name": "caps",
+        "plaintext": "{\"t\":\"caps\",\"caps\":[\"end_session\",\"interrupt\",\"list_dir\",\"paperclip_chat\",\"profile_gen\",\"resume\",\"run_options\",\"usage_refresh\"]}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+        "nonce": "000000000000000000000a8c",
+        "ct": "AAAAAAAAAAAAAAqMf/AQDzXnEH6Yrl0pVWGROPfUEbQwu1whBo3OU0jK5/k66VpLfwUAk/DrzLkFW258me0uAJvB3b6plJ32WG3P2+lpQNlFmqcN2fxSYehz2zsXfHJKbm+5N17KXB8RfoBOpAUaShMvaO4+4TCO3U0VFhFoHN3vcaj4OFhbGL+IT2scqN0gIgbQXVNXKXv07OzJ"
+      },
+      {
+        "name": "end_session.request",
+        "from": "ph_a1b2c3d4e5f60718",
+        "to": "dsk_5f3c9a0e1b7d2468",
+        "class": "action",
+        "push": "none",
+        "ck": "",
+        "ck_name": null,
+        "plaintext": "{\"t\":\"end_session\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"nonce\":\"ME4Er1kQi7NhT3qfZMRHBw\",\"expires_at\":1795000120,\"sig\":\"gx6lof25b3yKK7asPVlBSBH1VaQPlzu_ZrFNhnfWla-XD66_iL_lQWLwE-P86lkHlxCFXHd0W_EdjlkIUlv-sQ\"}",
+        "aad": "70685f613162326333643465356636303731387c64736b5f356633633961306531623764323436387c616374696f6e",
+        "nonce": "000000010000000000000a8c",
+        "ct": "AAAAAQAAAAAAAAqM37TvgpU2EGyYRLrhFiLQDnSLfHRkZl8pcPqVqBtSv+m0R/iF0iezrQhTZNHmrHIZ/X896I4eSoldFUE5V3rP1WJpfbHxufEX1wmoK3BLU9koT81rTIK8Ile2+NpbdsnDTF2xX3RN0zQAl4kE+FBfcvrYHXuBLWh96ZB+8CtVD5/0ZwfiDfxShiCMVJE5Sw+3Fa5y0+CNuG5xiNZgQZwgmr4kBsek+Kngsahva4aA3y07WJJt7MX3IqIRWM6qXImOWdRlM262/br4Ki1QQywKH5VCCaCDTkl0JvX9QfFBGrgBTYHCM7wF1rmX7YQjtQ0="
+      },
+      {
+        "name": "reply.ended",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "action",
+        "push": "none",
+        "ck": "cyPyQwhgQodC9bwtDKNfmA",
+        "ck_name": "0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d",
+        "plaintext": "{\"t\":\"ok\",\"ref\":\"01JCE0END00000000000000001\",\"code\":\"ended\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\"}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+        "nonce": "000000000000000000000a8d",
+        "ct": "AAAAAAAAAAAAAAqNwdIiSx15Rm/78cibZ5FnieTRF1cLFkYArCXpDn3GpawBGUOcZyH9pEQ16E0OInlyqLQGCYgcYN9RN/Q1bCXhiBjJahA5DT79e0WPKoAkuXNBJgG0RvjH5GpH03lXsgI88zQJ93pZ74UxqYxcqdNFY39UPHWDDu+SNigPiPo/UaU="
+      },
+      {
+        "name": "reply.hosting_daemon",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "action",
+        "push": "none",
+        "ck": "cyPyQwhgQodC9bwtDKNfmA",
+        "ck_name": "0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d",
+        "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000002\",\"code\":\"hosting_daemon\",\"session_id\":\"0f6c4f2a-9b1d-4e2a-8c3f-5d7e9a1b2c3d\",\"why\":\"Ending it would end 2 background jobs that other sessions rely on.\"}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+        "nonce": "000000000000000000000a8e",
+        "ct": "AAAAAAAAAAAAAAqOIfRmb8KwBTmjfR/r/5hcq/AjxQSJMmLsDgI48sdwypDpbGQ0KmFTqbQJweM7ZIj9Tr0tqLDQG7fHdIpHGE0FEMYKD/Qg6VYCXf0DC1NMUu/uvrSiBihLg7ISV1L28m19d+4SdIUkMf7L0Yeol3kJDRNAvjvf9QYOuP9h8l7q/9c9lPRZZ2lwpqeNtzntucEY3D2cIvbKtNaINao08KjTSC6/hXWJtPerCVuICwH3rd0Q+CALhmhJIo1EFh2VFBtYuvlYmeAPAuX6sul191bOU6iZ0EYH"
+      },
+      {
+        "name": "reply.not_endable",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "action",
+        "push": "none",
+        "ck": "Lf08E_4oMDWfPYkQr5y4qg",
+        "ck_name": "pc-7e41",
+        "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000003\",\"code\":\"not_endable\",\"session_id\":\"pc-7e41\",\"why\":\"That isn't a session this desk can end.\"}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+        "nonce": "000000000000000000000a8f",
+        "ct": "AAAAAAAAAAAAAAqPBxDXUQpAXVJut+FJatSVCr+jha+f9voJFh1pqr9lkkF9R2EYUrvZR9vjuoPwsguVO1y25HiDfN9X415P4jpwR3QZ9CiG6M1Zb8yIMHr9zVcYIrvV2Mm1dVNtULLw9ziUZ+Rg7dJMwuXlcKd7v3KovrBbquaY3FxeJXBxRcHSazyDVQphb0xykhoCjwQLThjeTHh8GmQBNZ6+9g=="
+      },
+      {
+        "name": "reply.end_failed",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "action",
+        "push": "none",
+        "ck": "Tc0T6so3Tjitucb7RW0b3Q",
+        "ck_name": "c0ffee00-0000-4000-8000-000000000bad",
+        "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000004\",\"code\":\"end_failed\",\"session_id\":\"c0ffee00-0000-4000-8000-000000000bad\",\"why\":\"It was asked to stop and is still running.\"}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+        "nonce": "000000000000000000000a90",
+        "ct": "AAAAAAAAAAAAAAqQunkI9hBQFCMjZ2HJZyFVzsRIBijc24C737dk6V1zXSTAA9eZITj/0Kvnf2tgj/pre2OTPcl7GLpB8pyS+LMqnvJB7yEswDBAYMPPFwXd1xPaNh7ThB8ZKZeZ7tQiJf3tpXHFxVCWACrrsOUowZz9kixWxAYmKunj/EjsjRXX/lPwpHyi8OR85G56Jzjy7kIu6+D1EgxedddZ4ZzanYzikwDJSqNBjwYuKnHhVF0T0Ppq9d1mDGwBicc="
+      },
+      {
+        "name": "reply.unknown_session",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "action",
+        "push": "none",
+        "ck": "pJPEH6mMVQmL67VP2ZlzMQ",
+        "ck_name": "ffffffff-0000-4000-8000-000000000000",
+        "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000005\",\"code\":\"unknown_session\",\"session_id\":\"ffffffff-0000-4000-8000-000000000000\"}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+        "nonce": "000000000000000000000a91",
+        "ct": "AAAAAAAAAAAAAAqRKTsyzIoWFpsba0KfX5Vpxlnb9AiZS8F4NugWvL/H/nWcJA5AKgZL2hpWbI4Rih4XKIn4fXp/H6ts7edZ2y5HL8UpmYmFZxMGI59L8lYvnjPeqej9YuFFkYJvVrRtaIpONOkBSae/AfHTa3+d3djUWMTXjh8C8AzAL4BynyKJHBgHeeGu3Fp1tozs0Q=="
+      },
+      {
+        "name": "reply.bad_signature",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "action",
+        "push": "none",
+        "ck": "",
+        "ck_name": null,
+        "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000006\",\"code\":\"bad_signature\"}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+        "nonce": "000000000000000000000a92",
+        "ct": "AAAAAAAAAAAAAAqSVb6xxNnSB0ZQ+uwoeG5V+dW4EAQa3XfFye7/TLTosOGI5oCMRnT06I8LGsbz/maL/ljJUlXqC1sdMR3jCTqOfiKVVYtV/bocYAaLm4/X7HoDx+xWhw=="
+      },
+      {
+        "name": "reply.expired",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "action",
+        "push": "none",
+        "ck": "",
+        "ck_name": null,
+        "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000007\",\"code\":\"expired\"}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+        "nonce": "000000000000000000000a93",
+        "ct": "AAAAAAAAAAAAAAqTjbQKy8g3Fh4oCyyCQ3OijRt1Ptb6mSESzl8+XYa87ZSBaQ8VSGlKyBvr/MmvdRD8gO0A3LC44hYVYHcvy1pIAwkN3A+wfcSKTHCxaGEs/g=="
+      },
+      {
+        "name": "reply.replayed",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "action",
+        "push": "none",
+        "ck": "",
+        "ck_name": null,
+        "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000008\",\"code\":\"replayed\"}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+        "nonce": "000000000000000000000a94",
+        "ct": "AAAAAAAAAAAAAAqULPatZ2luovxshPFXP1zGbfmIrQxAlZJZAJz5dK/2sD5+fZxlDHpG/p3vsprTO1/osqmepSwXC+Tr28yMnZ7HI3cSieoUR/K8vWxxRL9ba7M="
+      },
+      {
+        "name": "reply.bad_frame",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "action",
+        "push": "none",
+        "ck": "",
+        "ck_name": null,
+        "plaintext": "{\"t\":\"err\",\"ref\":\"01JCE0END00000000000000009\",\"code\":\"bad_frame\"}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c616374696f6e",
+        "nonce": "000000000000000000000a95",
+        "ct": "AAAAAAAAAAAAAAqVGDERg+QEvqlxOC57/z5zHVFdZVQjLFGk2d97fuiU4p9HX9THN3OyZwc5ngsLgkFr+CQTHXxswtKG9qzJC63FaJ885oD1Q+JNzdKDSqgikwlz"
+      }
+    ]
+  }
+}

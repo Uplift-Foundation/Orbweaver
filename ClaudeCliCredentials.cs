@@ -21,11 +21,12 @@ namespace Orbweaver
     // The credential read here is the *Claude Code CLI's own*, which is option A
     // of the three CB-164 weighed. On macOS it is a login-Keychain
     // generic-password item under service "Claude Code-credentials"; elsewhere it
-    // is `~/.claude/.credentials.json`. Reading the Keychain item from a
-    // different application raises a macOS consent prompt, and that prompt is the
-    // user grant — the same supported-OS-mechanism shape as the Automation and
-    // Local Network grants this app already depends on, and subject to the same
-    // code-signature sensitivity CLAUDE.md documents.
+    // is `~/.claude/.credentials.json`. Reading the Keychain item in-process from
+    // a different application raised a macOS consent prompt, which CB-164 treated
+    // as the user grant. CB-547 reversed that: the read goes through
+    // `/usr/bin/security`, which the CLI itself uses and so is already allowed, and
+    // Orbweaver never shows or waits on a Keychain dialog. MacOSKeychain's header
+    // has the reasoning and what was measured.
     //
     // Minting our own token under Claude Code's OAuth client_id (option B) was
     // rejected: the consent screen would name Claude Code rather than Claude
@@ -179,28 +180,30 @@ namespace Orbweaver
         // Never secret bytes. A file mtime, a Keychain modification date.
         string? Stamp();
 
-        // Read the credential. On macOS this is the call that can prompt.
+        // Read the credential. On macOS this runs a `security` child with a hard
+        // timeout and cannot raise a dialog (CB-547).
         CredentialRead Read();
 
-        // Read it for a caller of the given intent (CB-526). A source with no
-        // prompt to worry about answers the same either way; the Keychain source
-        // overrides this so a Background read never raises a dialog.
+        // Read it for a caller of the given intent (CB-526). Since CB-547 no
+        // source raises a prompt, so the answer is the same either way; the
+        // overload stays so a caller still says who is asking.
         CredentialRead Read(CredentialReadIntent intent) => Read();
     }
 
-    // Who is asking for the credential, which decides whether the Keychain may
-    // put a consent prompt on screen to answer.
+    // Who is asking for the credential. Until CB-547 this decided whether the
+    // Keychain read could put a consent prompt on screen: a Background read was
+    // told to fail instead of prompting (CB-526) and a Deliberate one was not.
+    // Reading through a `security` child cannot prompt for either, so the split
+    // no longer changes what happens at the OS. It is kept because every caller
+    // already states its intent and removing it would touch each of them for no
+    // behavioural gain, and it still tells a reader which reads a person asked for.
     internal enum CredentialReadIntent
     {
         // A person did something that needs the login (sent a turn, archived a
-        // session, opened a chat). The consent prompt is the user's grant and may
-        // be shown.
+        // session, opened a chat).
         Deliberate,
 
-        // Nobody asked: a timer or poll. It must never raise a prompt. An
-        // unattended Mac with the screen locked has nobody to answer one, the
-        // call then blocks for ever and the process's other Keychain work (relay
-        // identity, peer TLS signing) queues behind it (CB-526).
+        // Nobody asked: a timer or poll.
         Background,
     }
 
@@ -567,8 +570,9 @@ namespace Orbweaver
         // before the gate is released, which is what makes a NoAnswer latch by the
         // time the next reader gets in.
         //
-        // **Intent defaults to Deliberate** so a new caller keeps the user's
-        // consent prompt; a timer or poll must say Background (CB-526).
+        // **Intent defaults to Deliberate**, so a caller that does not say is
+        // treated as a person's request (CB-526). Since CB-547 the intent no longer changes what the
+        // OS does; see CredentialReadIntent.
         internal static async Task<CredentialRead> ReadWithinAsync(
             ICloudCredentialSource source, CredentialBudget budget, CancellationToken ct,
             CredentialReadIntent intent = CredentialReadIntent.Deliberate)
@@ -908,41 +912,48 @@ namespace Orbweaver
         }
     }
 
-    // macOS: the credential is a Keychain item, and reading it prompts.
+    // macOS: the credential is a Keychain item, read through a `security` child
+    // (CB-547), which needs no consent and cannot wedge this process.
     //
     // Excluded from coverage for the same reason MacOSScreenLock is: every line
     // is a call into Security.framework about an item a CI runner does not have,
     // behind a consent dialog no runner can answer. The mapping it performs is in
     // MacOSKeychain and is equally untestable here; what *is* covered is
     // SourcesFor choosing this class, which is the decision this repository owns.
+    // (CB-547: the exit-code mapping and the child process now live in
+    // MacOSKeychain and are covered there; the cache tiers below still read an
+    // item a runner does not have.)
     [ExcludeFromCodeCoverage]
     internal sealed class KeychainCredentialSource : ICloudCredentialSource
     {
         private readonly string _service;
 
         // The last successful read and the stamp it was taken at. When the stamp
-        // has not moved, the cached result is returned without calling
-        // SecItemCopyMatching — which is the call that prompts. The CLI rewrites
-        // the keychain item on every token refresh and that rewrite resets the
-        // item's ACL, wiping any "Always Allow" grant for this app. Without a
-        // cache every poll cycle would re-prompt, which is what CB-259 fixed.
+        // has not moved, the cached result is returned without running the
+        // `security` child again. Since CB-547 the cache is no longer there to
+        // avoid a consent prompt (the child cannot raise one); it saves a process
+        // per poll and keeps the last good token across a read that fails. The
+        // history it came from: the CLI rewrites the Keychain item on every token
+        // refresh, which dropped Orbweaver from the item's access list, so every
+        // refresh made the old in-process read prompt again (CB-259).
         //
         // The cache is two-tier: in-memory (survives within a process) and on
         // disk (survives across restarts). The disk cache lives in Buddy's own
         // app-support directory, one file per keychain service, at 0600. On
-        // launch the stamp is checked (prompt-free), and if it matches the disk
-        // cache the credential is loaded from the file instead of the keychain —
-        // so a restart after the CLI refreshed its token is the only case that
-        // prompts, not every restart.
+        // launch the stamp is checked, and if it matches the disk cache the
+        // credential is loaded from the file instead of the Keychain.
         private CredentialRead? _cached;
         private string? _cachedStamp;
+
+        // Whether `security` can read the item without asking, per stamp (CB-547).
+        private readonly ItemAccessCache _access = new();
 
         internal KeychainCredentialSource(string? service = null) =>
             _service = service ?? ClaudeCliCredentials.KeychainService;
 
-        // The attributes-only query. It returns no data, so it is not the query
-        // the consent prompt guards — which is the whole point of Stamp() being a
-        // separate call from Read() rather than a field on it.
+        // The attributes-only query, also through a `security` child (CB-547). It
+        // returns no data, so it is cheap to ask every tick, which is the point of
+        // Stamp() being a separate call from Read().
         public string? Stamp() =>
             ClaudeCliCredentials.CredentialStoreDisabled
                 ? null
@@ -959,6 +970,10 @@ namespace Orbweaver
                     "the credential store is disabled for this process");
             }
 
+            // The stamp has one-second resolution since CB-547. It is only ever compared
+            // for equality, so a rewrite inside the same second as the cached read
+            // looks unchanged and is picked up when the cached token's expiry sends
+            // the read back here; nothing else depends on its precision.
             var stamp = MacOSKeychain.ModificationStamp(_service);
 
             // Tier 1: in-memory cache — stamp unchanged.
@@ -972,7 +987,7 @@ namespace Orbweaver
             // Tier 1b: in-memory cache — stamp changed but token still valid.
             // The CLI rewrites the keychain item on every token refresh, which
             // resets the item's ACL and wipes any "Always Allow" grant for this
-            // app. So a stamp change means a new prompt even if the user already
+            // app. Before CB-547 a stamp change meant a new prompt even if the user already
             // approved. But the OLD token is still valid until its expiresAt —
             // OAuth access tokens typically last an hour. Using it avoids the
             // prompt entirely; the new token is picked up on the next poll after
@@ -1005,14 +1020,15 @@ namespace Orbweaver
                     _cached = staleRead;
                     // Don't update _cachedStamp — the stamp has changed, so
                     // we'll re-check on the next poll. Once the token expires
-                    // we fall through to tier 3 and prompt once.
+                    // we fall through to tier 3 and read through the child.
                     return staleRead;
                 }
             }
 
-            // Tier 3: the real keychain read — this is the call that prompts.
+            // Tier 3: the real keychain read, through a `security` child (CB-547).
+            // It cannot raise a dialog, so the caller's intent no longer matters here.
             var (outcome, json, detail) = MacOSKeychain.ReadGenericPassword(
-                _service, KeychainReadPolicy.MayPrompt(intent));
+                _service, verdicts: _access, stamp: stamp);
             if (outcome != CredentialOutcome.Found)
             {
                 return new CredentialRead(outcome, null, null,

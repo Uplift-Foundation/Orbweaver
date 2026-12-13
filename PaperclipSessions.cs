@@ -33,7 +33,12 @@ namespace Orbweaver
         string? RunId = null,
         string? TurnId = null,
         // CB-450: the seq of a runtime request's created event, where a confirming read of its run starts.
-        long? Seq = null);
+        long? Seq = null,
+        // CB-459: the company the need was raised in, so an answer goes to that company's actions. Stamped by
+        // StepAllAsync; null on a need built before the stamp (a test's, or a remembered one), which the router
+        // looks up in the snapshot instead.
+        string? CompanyId = null,
+        string? CompanyName = null);
 
     internal sealed record PaperclipAgent(
         string Id, string Name, string Role, string Title,
@@ -50,7 +55,9 @@ namespace Orbweaver
         long BudgetCapCents = 0, long SpentCents = 0,   // the hover's "$0.26 of $50.00"
         DateTime? LastRunFinished = null,   // the newest finished run's own finishedAt, for "last run … ago"
         string? AvatarUrl = null,           // Paperclip's path to the picture (CB-445), a cache key
-        string? AvatarFile = null);         // the cached picture, once fetched; null draws initials
+        string? AvatarFile = null,          // the cached picture, once fetched; null draws initials
+        string? CompanyId = null,           // CB-459: whose agent this is, stamped by StepAllAsync
+        string? CompanyName = null);        // ...and the name the hover ends with when several are drawn
 
     // The poll loop (plan 2.5), shaped after ClaudeCloudSessions: a volatile
     // snapshot replaced whole, a pure StepAsync that takes its transport and
@@ -137,12 +144,6 @@ namespace Orbweaver
             if (changed) Changed?.Invoke();
         }
 
-        // What the loop publishes after a step. A live snapshot is published (and the
-        // roster remembered if it changed). Before the first successful read, the
-        // remembered rows stand in, parked with the link's own words, so a refused
-        // key or an unreachable host at the first poll after a launch dims the company
-        // instead of drawing nothing. Once a live snapshot exists the remembered ones
-        // are never used again.
         // The poll's own live runs, newest finished runs and blocked tasks, as the chat panel
         // needs them to choose which task's thread to show (plan 2.2, rungs 1 to 3). A snapshot
         // replaced whole by PublishStep; nothing reads it back out of the poll's state.
@@ -160,36 +161,54 @@ namespace Orbweaver
 
         private static readonly object ChatGate = new();
         private static PaperclipHttp? _chatHttp;
-        private static string _chatKey = "", _chatUrl = "", _chatCompany = "";
+        private static string _chatKey = "", _chatUrl = "";
 
-        // The client the open chat panel's feed reads with, and the company it reads in. One per
-        // config, rebuilt when the key, address or company moves; null while Paperclip is off.
-        // A client of its own rather than the actions' one: the feed reads every few seconds and
-        // the actions' client logs every success, which would be a line per read.
-        internal static (IPaperclipApi Api, string CompanyId)? LiveChatApi()
+        // The client the open chat panel's feed reads with, and the company that agent is in (CB-459: every
+        // company is drawn, so the company is the agent's own, read off the snapshot). One client per key and
+        // address, rebuilt when either moves; null while Paperclip is off or the agent is not in the snapshot.
+        // A client of its own rather than the actions' one: the feed reads every few seconds and the actions'
+        // client logs every success, which would be a line per read.
+        internal static (IPaperclipApi Api, string CompanyId)? LiveChatApi(string agentId)
         {
             var cfg = ConfigSource();
-            if (!cfg.Enabled || string.IsNullOrEmpty(cfg.CompanyId)) return null;
+            if (!cfg.Enabled) return null;
+            if (CompanyOfAgent(_snapshot, agentId) is not { } company) return null;
             lock (ChatGate)
             {
-                if (_chatHttp == null || cfg.Key != _chatKey || cfg.BaseUrl != _chatUrl || cfg.CompanyId != _chatCompany)
+                if (_chatHttp == null || cfg.Key != _chatKey || cfg.BaseUrl != _chatUrl)
                 {
                     _chatHttp?.Dispose();
                     _chatHttp = new PaperclipHttp(cfg.BaseUrl, cfg.Key, log: PaperclipHttp.DefaultLog, logSuccess: false);
-                    _chatKey = cfg.Key; _chatUrl = cfg.BaseUrl; _chatCompany = cfg.CompanyId;
+                    _chatKey = cfg.Key; _chatUrl = cfg.BaseUrl;
                 }
-                return (_chatHttp, cfg.CompanyId);
+                return (_chatHttp, company);
             }
         }
 
-        internal static void PublishStep(PollState st, PaperclipConfig cfg,
+        // The company an agent belongs to in a snapshot, or null when it is not there or was never stamped.
+        internal static string? CompanyOfAgent(IReadOnlyList<PaperclipAgent> snapshot, string agentId) =>
+            snapshot.FirstOrDefault(a => a.Id == agentId)?.CompanyId is { Length: > 0 } c ? c : null;
+
+        // The company a need was raised in: its own stamp, else the stamp on the same need in the snapshot.
+        internal static string? CompanyOfNeed(IReadOnlyList<PaperclipAgent> snapshot, PaperclipNeed need)
+        {
+            if (!string.IsNullOrEmpty(need.CompanyId)) return need.CompanyId;
+            foreach (var a in snapshot)
+                foreach (var n in a.Needs)
+                    if (n.Kind == need.Kind && n.Id == need.Id && !string.IsNullOrEmpty(n.CompanyId)) return n.CompanyId;
+            return null;
+        }
+
+        // What the loop publishes after a step. A live snapshot is published (and the roster remembered if it
+        // changed). Before the first successful read, the remembered rows stand in, parked with the link's own
+        // words, so a refused key or an unreachable host at the first poll after a launch dims every company
+        // instead of drawing nothing. Once a live snapshot exists the remembered ones are never used again.
+        internal static void PublishStep(MultiState st, PaperclipConfig cfg,
             IReadOnlyList<PaperclipAgent> remembered, IRosterStore store, DateTime now)
         {
-            // CB-443: what an open chat panel reads to pick its task, read-only and replaced whole.
-            _chatView = new ChatView(
-                st.LiveRuns ?? Array.Empty<PaperclipApi.RawLiveRun>(),
-                st.Runs ?? Array.Empty<PaperclipApi.RawRun>(),
-                st.Blocked ?? Array.Empty<PaperclipApi.RawIssue>());
+            // CB-443: what an open chat panel reads to pick its task, read-only and replaced whole. CB-459: the
+            // union of every company's, since a run, a finished run or a blocked task names its own agent.
+            _chatView = ChatViewOf(st);
             if (st.Published is { } live)
             {
                 Publish(live, st.Link, st.Status);
@@ -201,12 +220,29 @@ namespace Orbweaver
                 Publish(Array.Empty<PaperclipAgent>(), st.Link, st.Status);
         }
 
-        // Written only when the roster changed: a healthy company costs no writes.
-        private static void RememberRoster(IReadOnlyList<PaperclipAgent> live, PollState st, PaperclipConfig cfg,
+        internal static ChatView ChatViewOf(MultiState st)
+        {
+            var polls = st.PerCompany?.Values ?? Enumerable.Empty<PollState>();
+            return new ChatView(
+                polls.SelectMany(p => p.LiveRuns ?? Array.Empty<PaperclipApi.RawLiveRun>()).ToList(),
+                polls.SelectMany(p => p.Runs ?? Array.Empty<PaperclipApi.RawRun>()).ToList(),
+                polls.SelectMany(p => p.Blocked ?? Array.Empty<PaperclipApi.RawIssue>()).ToList());
+        }
+
+        // Written only when the roster changed: a healthy Paperclip costs no writes.
+        private static void RememberRoster(IReadOnlyList<PaperclipAgent> live, MultiState st, PaperclipConfig cfg,
             IRosterStore store, DateTime now)
         {
-            if (string.IsNullOrEmpty(cfg.CompanyId)) return;
-            var file = PaperclipRoster.FromLive(cfg.BaseUrl, cfg.CompanyId, st.IssuePrefix, live, now);
+            if (st.Companies is not { Count: > 0 } companies) return;
+            // A company with no live read this tick (its first read failed while another's worked) keeps what was
+            // remembered of it, or its agents would be written away and the next launch with the host down would
+            // draw nothing for it. The file is read only then: a healthy Paperclip still costs no reads.
+            var read = companies.Where(c => st.PerCompany?.GetValueOrDefault(c.Id)?.Published != null)
+                .Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            RosterFile? held = null;
+            if (read.Count < companies.Count)
+                try { held = store.Load(); } catch { }
+            var file = PaperclipRoster.FromLive(cfg.BaseUrl, companies, live, now, read, held);
             var signature = PaperclipRoster.Signature(file);
             if (signature == _lastRosterSignature) return;
             // Taken only once the save landed: a write lost to an IO error is tried again at the
@@ -218,12 +254,12 @@ namespace Orbweaver
         // is on disk so an identical live roster is not rewritten.
         internal static IReadOnlyList<PaperclipAgent> LoadRemembered(PaperclipConfig cfg, IRosterStore store)
         {
-            var rows = PaperclipRoster.Remembered(store, cfg.BaseUrl, cfg.CompanyId, out var file);
+            var rows = PaperclipRoster.Remembered(store, cfg.BaseUrl, out var file);
             _lastRosterSignature = file is null ? "" : PaperclipRoster.Signature(file);
             return rows;
         }
 
-        // Removed on Disconnect and when the company or address changes.
+        // Removed on Disconnect and when the address changes.
         internal static void ForgetRoster()
         {
             _lastRosterSignature = "";
@@ -315,18 +351,18 @@ namespace Orbweaver
 
         private static void DrainSignal() { NudgeSignal.Wait(0); }
 
-        // The actions the flyout and the menu make, bound to the live key and
-        // company. Rebuilt only when either moves, as the poll's own client is;
-        // null while Paperclip is switched off or has no company.
+        // The actions the flyout and the menu make, bound to the live key. CB-459: one router over every company,
+        // which hands each call to that company's own PaperclipActions; rebuilt only when the key or the address
+        // moves, as the poll's own client is; null while Paperclip is switched off.
         // An approve runs a tool inside the call (3.4 s measured), so an answer gets
         // far more than the poll's 5 s: a timeout there would say "can't reach"
         // after Paperclip had in fact approved.
         internal static readonly TimeSpan ActionTimeout = TimeSpan.FromSeconds(20);
 
         private static readonly object ActionsGate = new();
-        private static PaperclipActions? _actions;
+        private static PaperclipCompanyRouter? _actions;
         private static PaperclipHttp? _actionsHttp;
-        private static string _actionsKey = "", _actionsUrl = "", _actionsCompany = "";
+        private static string _actionsKey = "", _actionsUrl = "";
 
         private static volatile IPaperclipActions? _actionsOverride;
 
@@ -341,15 +377,16 @@ namespace Orbweaver
         internal static IPaperclipActions? LiveActions()
         {
             var cfg = ConfigSource();
-            if (!cfg.Enabled || string.IsNullOrEmpty(cfg.CompanyId)) return null;
+            if (!cfg.Enabled) return null;
             lock (ActionsGate)
             {
-                if (_actions == null || cfg.Key != _actionsKey || cfg.BaseUrl != _actionsUrl || cfg.CompanyId != _actionsCompany)
+                if (_actions == null || cfg.Key != _actionsKey || cfg.BaseUrl != _actionsUrl)
                 {
                     _actionsHttp?.Dispose();
-                    _actionsHttp = new PaperclipHttp(cfg.BaseUrl, cfg.Key, timeout: ActionTimeout, log: PaperclipHttp.DefaultLog, logSuccess: true);
-                    _actions = new PaperclipActions(_actionsHttp, cfg.CompanyId);
-                    _actionsKey = cfg.Key; _actionsUrl = cfg.BaseUrl; _actionsCompany = cfg.CompanyId;
+                    var http = new PaperclipHttp(cfg.BaseUrl, cfg.Key, timeout: ActionTimeout, log: PaperclipHttp.DefaultLog, logSuccess: true);
+                    _actionsHttp = http;
+                    _actions = new PaperclipCompanyRouter(company => new PaperclipActions(http, company), Snapshot);
+                    _actionsKey = cfg.Key; _actionsUrl = cfg.BaseUrl;
                 }
                 return _actions;
             }
@@ -461,9 +498,6 @@ namespace Orbweaver
 
             if (st.CompanyId != cfg.CompanyId)
                 st = PollState.Initial with { CompanyId = cfg.CompanyId, Link = PaperclipLink.Connecting };
-
-            if (string.IsNullOrEmpty(cfg.CompanyId))
-                return new StepResult(st with { Link = PaperclipLink.Connecting, Status = "Choose a company in Settings." }, SlowEvery);
 
             var fast = st.LastFast == null || now - st.LastFast >= FastEvery;
             var slow = st.LastSlow == null || now - st.LastSlow >= SlowEvery;
@@ -663,6 +697,135 @@ namespace Orbweaver
             }, FastEvery);
         }
 
+        // ---- every company (CB-459) -----------------------------------------
+
+        // How often the list of companies is read again, so one created or removed in Paperclip appears or goes
+        // without a restart. Its own cadence: the list changes rarely, and the per-company reads already run
+        // every two seconds.
+        internal static readonly TimeSpan CompaniesEvery = TimeSpan.FromSeconds(30);
+
+        // Everything the loop remembers between ticks, across every company the key can see. Each company keeps
+        // its own PollState, so cadences, backoff and the runtime-events cursors are exactly the one-company ones.
+        // List is the state of the /api/companies read itself, which backs off as a company's reads do.
+        internal sealed record MultiState(
+            IReadOnlyList<PaperclipApi.Company>? Companies = null,
+            DateTime? LastCompanies = null,
+            IReadOnlyDictionary<string, PollState>? PerCompany = null,
+            IReadOnlyList<PaperclipAgent>? Published = null,
+            PaperclipLink Link = PaperclipLink.Connecting,
+            string Status = "Connecting to Paperclip…",
+            PollState? List = null)
+        {
+            internal static readonly MultiState Initial = new();
+        }
+
+        internal sealed record MultiResult(MultiState Next, TimeSpan Wait);
+
+        // What a nudge does across companies: every company's reads come due, and none waits out its backoff.
+        // The company list keeps its own cadence; an answer does not create a company.
+        internal static MultiState Nudged(MultiState st) => st with
+        {
+            PerCompany = st.PerCompany?.ToDictionary(k => k.Key, k => Nudged(k.Value)),
+            List = st.List is { } l ? Nudged(l) : null,
+        };
+
+        // The order a link is worse in: the combined link is the worst of the companies', so one refused or
+        // unreachable company is never hidden behind a healthy one.
+        internal static int Severity(PaperclipLink link) => link switch
+        {
+            PaperclipLink.NeedsReconnect => 4,
+            PaperclipLink.Unreachable => 3,
+            PaperclipLink.Connecting => 2,
+            PaperclipLink.Connected => 1,
+            _ => 0,
+        };
+
+        // One tick across every company: the company list when it is due, then StepAsync for each company with
+        // its own state, then one combined picture. Pure in the same way StepAsync is; never throws for a
+        // transport failure.
+        internal static async Task<MultiResult> StepAllAsync(
+            IPaperclipApi api, PaperclipConfig cfg, MultiState st, DateTime now, CancellationToken ct,
+            Action<string>? log = null, PaperclipPictureCache? pictures = null)
+        {
+            if (!cfg.Enabled)
+                return new MultiResult(MultiState.Initial with { Link = PaperclipLink.Off, Status = "Paperclip is switched off." }, FastEvery);
+
+            var list = st.List ?? PollState.Initial;
+            var companies = st.Companies;
+            var lastCompanies = st.LastCompanies;
+            if ((lastCompanies == null || now - lastCompanies >= CompaniesEvery) && !(list.NextAttempt is { } next && now < next))
+            {
+                var co = await api.GetAsync("/api/companies", ct).ConfigureAwait(false);
+                if (co.IsOk)
+                {
+                    companies = PaperclipApi.ParseCompanies(co.Body);
+                    lastCompanies = now;
+                    list = PollState.Initial with { Link = PaperclipLink.Connected };
+                }
+                else if (companies != null && co.Kind != PaperclipHttpKind.Unauthorized)
+                    lastCompanies = now;   // the list we have stands; asked again at the next cadence
+                else
+                {
+                    // No list yet, or the key was refused: nothing can be polled, and the link says why.
+                    var failed = Failed(list, co.Kind, co.Detail, cfg, now);
+                    return new MultiResult(st with
+                    {
+                        List = failed.Next, Link = failed.Next.Link, Status = failed.Next.Status,
+                    }, failed.Wait);
+                }
+            }
+            else if (companies == null)
+                // Backing off before the first list (the only way to be here with none): the wait left, and nothing else.
+                return new MultiResult(st, list.NextAttempt!.Value - now);
+
+            var known = companies!;
+            var prior = st.PerCompany ?? new Dictionary<string, PollState>();
+            var per = new Dictionary<string, PollState>(StringComparer.Ordinal);
+            var published = new List<PaperclipAgent>();
+            var anyLive = false;
+            var wait = known.Count == 0 ? SlowEvery : Backoff[^1];
+            var worst = PaperclipLink.Connected;
+            string? worstText = null;
+            var degraded = new List<string>();
+            foreach (var c in known)
+            {
+                var cst = prior.TryGetValue(c.Id, out var held) ? held : PollState.Initial with { CompanyId = c.Id };
+                // The prefix is on the list just read, so the step never has to read the list again for it.
+                if (c.IssuePrefix.Length > 0 && cst.IssuePrefix != c.IssuePrefix) cst = cst with { IssuePrefix = c.IssuePrefix };
+                var r = await StepAsync(api, cfg with { CompanyId = c.Id }, cst, now, ct, log, pictures).ConfigureAwait(false);
+                per[c.Id] = r.Next;
+                if (r.Wait < wait) wait = r.Wait;
+                if (Severity(r.Next.Link) > Severity(worst)) { worst = r.Next.Link; worstText = r.Next.Status; }
+                foreach (var d in r.Next.Degraded ?? Array.Empty<string>()) if (!degraded.Contains(d)) degraded.Add(d);
+                if (r.Next.Published is { } agents)
+                {
+                    anyLive = true;
+                    published.AddRange(agents.Select(a => Stamp(a, c)));
+                }
+            }
+
+            var agentCount = published.Count;
+            // One company keeps today's wording exactly, its own step's line; several name the count.
+            var status = worst != PaperclipLink.Connected ? worstText!
+                : known.Count == 1 ? per[known[0].Id].Status
+                : known.Count == 0 ? $"Connected to {HostOf(cfg.BaseUrl)}. No companies."
+                : ConnectedText(cfg, agentCount, now, known.Count)
+                  + (degraded.Count > 0 ? " Couldn't read " + string.Join(", ", degraded) + "." : "");
+
+            return new MultiResult(new MultiState(
+                companies, lastCompanies, per,
+                // Zero companies is a live answer too: an empty picture, not the remembered one.
+                anyLive || known.Count == 0 ? published : st.Published,
+                worst, status, list), wait);
+        }
+
+        // An agent and each of its needs, marked with the company they came from.
+        internal static PaperclipAgent Stamp(PaperclipAgent a, PaperclipApi.Company c) => a with
+        {
+            CompanyId = c.Id, CompanyName = c.Name,
+            Needs = a.Needs.Count == 0 ? a.Needs : a.Needs.Select(n => n with { CompanyId = c.Id, CompanyName = c.Name }).ToList(),
+        };
+
         private static StepResult Failed(PollState st, PaperclipHttpKind kind, string? detail, PaperclipConfig cfg, DateTime now)
         {
             if (kind == PaperclipHttpKind.Unauthorized)
@@ -687,9 +850,11 @@ namespace Orbweaver
             }, wait);
         }
 
-        internal static string ConnectedText(PaperclipConfig cfg, int agents, DateTime now)
+        internal static string ConnectedText(PaperclipConfig cfg, int agents, DateTime now, int companies = 1)
         {
-            var text = $"Connected to {HostOf(cfg.BaseUrl)}. {agents} agent{(agents == 1 ? "" : "s")}.";
+            var text = $"Connected to {HostOf(cfg.BaseUrl)}. "
+                + (companies > 1 ? $"{companies} companies, " : "")
+                + $"{agents} agent{(agents == 1 ? "" : "s")}.";
             if (cfg.KeyExpires is { } exp && exp - now <= ExpiryWarning)
             {
                 var days = (int)Math.Max(0, Math.Ceiling((exp - now).TotalDays));
@@ -724,7 +889,7 @@ namespace Orbweaver
         [ExcludeFromCodeCoverage]
         private static async Task RunAsync(IReadOnlyList<PaperclipAgent> remembered, CancellationToken ct)
         {
-            var state = PollState.Initial;
+            var state = MultiState.Initial;
             string lastKey = "", lastUrl = "";
             string? lastFailure = null;
             IPaperclipApi? api = null;
@@ -740,7 +905,7 @@ namespace Orbweaver
                 TimeSpan wait;
                 try
                 {
-                    var step = await StepAsync(api, cfg, state, DateTime.UtcNow, ct, PaperclipHttp.DefaultLog).ConfigureAwait(false);
+                    var step = await StepAllAsync(api, cfg, state, DateTime.UtcNow, ct, PaperclipHttp.DefaultLog).ConfigureAwait(false);
                     state = step.Next; wait = step.Wait;
                     lastFailure = null;
                 }

@@ -22,14 +22,22 @@ namespace Orbweaver
         internal sealed record Seams(
             Func<string?> PathOf,
             Func<string, Stamp?> StampOf,
-            Func<string, IReadOnlyList<TranscriptWatch.WireLine>?> Parse);
+            Func<string, IReadOnlyList<TranscriptWatch.WireLine>?> Parse)
+        {
+            // CB-552: the parser's turns, before they become wire lines, for a host that offers pictures
+            // (RelayRemote replaces Parse with them and its RelayCliPictures lease). Null in a test's own seam.
+            internal Func<string, IReadOnlyList<ChatTurn>?>? Turns { get; init; }
+
+            // CB-552: what the watch lets go when it ends: the pins its pictures hold.
+            internal Action? Release { get; init; }
+        }
 
         private readonly Seams _seams;
         private Stamp? _stamp;
         private DateTimeOffset? _changedAt;
-        private int _held;
-        private TranscriptWatch.WireLine? _first;
-        private TranscriptWatch.WireLine? _last;
+        // Every line the last window run was built from: a picture line can appear, change or go anywhere in the
+        // thread (CB-552), so the diff compares each row, not only the first and last.
+        private IReadOnlyList<TranscriptWatch.WireLine> _held = [];
         private bool _backfilled;
 
         internal TranscriptWatcher(string phoneId, string sessionId, Seams seams)
@@ -43,7 +51,10 @@ namespace Orbweaver
         internal string SessionId { get; }
 
         // The parsed-line count the last window was built from.
-        internal int Total => _held;
+        internal int Total => _held.Count;
+
+        // The watch ended: whatever it holds for the phone is let go. Idempotent.
+        internal void Release() => _seams.Release?.Invoke();
 
         // The subscription's first answer: the total for `ok watching`, then
         // the backfill (none when there is no transcript yet, or it is empty —
@@ -77,11 +88,11 @@ namespace Orbweaver
 
             if (Current() is not { } lines) return [];
             if (!_backfilled) return Hold(lines, TranscriptWatch.Backfill(SessionId, lines));
-            var change = TranscriptWatch.Diff(_held, _first, lines, _last);
+            var (change, from) = TranscriptWatch.DiffRows(_held, lines);
             return change switch
             {
                 TranscriptWatch.Change.Tail or TranscriptWatch.Change.Restate =>
-                    Hold(lines, TranscriptWatch.Tail(SessionId, lines, TranscriptWatch.Start(change, _held)!.Value)),
+                    Hold(lines, TranscriptWatch.Tail(SessionId, lines, from)),
                 TranscriptWatch.Change.Reset => Hold(lines, TranscriptWatch.Backfill(SessionId, lines, reset: true)),
                 _ => [],
             };
@@ -100,7 +111,13 @@ namespace Orbweaver
         // change, which the contract chooses for correctness first (numbering
         // from the start of the file needs every row; TranscriptReader's
         // 256 KB tail cannot number). Shared read, because the CLI is writing.
-        internal static IReadOnlyList<TranscriptWatch.WireLine>? ParseFile(string path, SessionSource source)
+        //
+        // CB-552: with no picture host, a picture turn is left out, exactly as one the host does not offer is
+        // (frames-v25 desk.offered), so no caller ever sends an empty line with nothing to draw.
+        internal static IReadOnlyList<TranscriptWatch.WireLine>? ParseFile(string path, SessionSource source) =>
+            ReadTurns(path, source)?.Where(t => !ChatTailWindow.IsPictureTurn(t)).Select(TranscriptWatch.From).ToList();
+
+        internal static IReadOnlyList<ChatTurn>? ReadTurns(string path, SessionSource source)
         {
             if (!File.Exists(path)) return null;
             var lines = new List<string>();
@@ -113,20 +130,22 @@ namespace Orbweaver
                 SessionSource.Grok => GrokTranscript.Map(lines),
                 _ => ChatTranscript.Map(lines),
             };
-            return rows.Select(r => TranscriptWatch.From(r.Turn)).ToList();
+            return rows.Select(r => r.Turn).ToList();
         }
 
         internal static Seams For(SessionStatus status) =>
             new(() => string.IsNullOrEmpty(status.TranscriptPath) ? null : status.TranscriptPath,
                 FileStamp,
-                path => ParseFile(path, status.Source));
+                path => ParseFile(path, status.Source))
+            {
+                Turns = path => ReadTurns(path, status.Source),
+            };
 
         private IReadOnlyList<string> Hold(IReadOnlyList<TranscriptWatch.WireLine> lines, IReadOnlyList<string> windows)
         {
             if (lines.Count == 0) return [];
-            _held = lines.Count;
-            _first = lines[0];
-            _last = lines[^1];
+            // A copy: a parse seam may hand back a list it keeps changing, and what was sent must not move with it.
+            _held = [.. lines];
             _backfilled = true;
             return windows;
         }

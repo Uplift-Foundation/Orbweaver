@@ -58,41 +58,30 @@ public class PaperclipConnectorTests : IDisposable
     }
 
     [Fact]
-    public async Task Connect_OneCompany_StoresKeyAndChoices_EnablesAndRestarts()
+    public async Task Connect_OneCompany_StoresKeyAndAddress_EnablesAndRestarts()
     {
         var w = new World(_dir, "[{\"id\":\"c1\",\"name\":\"One\",\"issuePrefix\":\"A\"}]");
         await w.Connector.ConnectAsync(Base + "/", default);
         Assert.Equal(("KEY", w.Now + PaperclipConnect.KeyLifetime), (w.Creds.Get(Base)!.Key, w.Creds.Get(Base)!.Expires));
         Assert.True(OrbweaverSettings.PaperclipEnabled);
-        Assert.Equal((Base, "c1"), (OrbweaverSettings.PaperclipUrl, OrbweaverSettings.PaperclipCompanyId));
+        Assert.Equal(Base, OrbweaverSettings.PaperclipUrl);
         Assert.True(OrbweaverSettings.PaperclipHintShown);
         Assert.Equal(1, w.Restarts);
         Assert.Equal((PaperclipPhase.Idle, ""), (w.Connector.Phase, w.Connector.Message));
         Assert.Equal(new[] { "http://127.0.0.1:3100/a" }, w.Opened.ToArray());
     }
 
+    // CB-459: every company is drawn, so connecting chooses none and leaves the old setting as it was.
     [Fact]
-    public async Task Connect_SeveralCompanies_LeavesTheChoiceToSettings_ThenChooseCompanyRestarts()
-    {
-        OrbweaverSettings.PaperclipCompanyId = "";
-        var w = new World(_dir, TwoCompanies);
-        await w.Connector.ConnectAsync(Base, default);
-        Assert.Equal("", OrbweaverSettings.PaperclipCompanyId);
-        Assert.Equal(2, w.Connector.Companies.Count);
-        Assert.True(OrbweaverSettings.PaperclipEnabled);
-
-        w.Connector.ChooseCompany("c2");
-        Assert.Equal("c2", OrbweaverSettings.PaperclipCompanyId);
-        Assert.Equal(2, w.Restarts);
-    }
-
-    [Fact]
-    public async Task Connect_KeepsTheStoredCompanyWhenItIsStillListed()
+    public async Task Connect_SeveralCompanies_ListsThemAll_ChoosesNone_AndRestartsOnce()
     {
         OrbweaverSettings.PaperclipCompanyId = "c2";
         var w = new World(_dir, TwoCompanies);
         await w.Connector.ConnectAsync(Base, default);
-        Assert.Equal("c2", OrbweaverSettings.PaperclipCompanyId);
+        Assert.Equal(new[] { "c1", "c2" }, w.Connector.Companies.Select(c => c.Id).ToArray());
+        Assert.Equal("c2", OrbweaverSettings.PaperclipCompanyId);   // not read, not rewritten
+        Assert.True(OrbweaverSettings.PaperclipEnabled);
+        Assert.Equal(1, w.Restarts);
     }
 
     [Fact]
@@ -238,7 +227,7 @@ public class PaperclipConnectorTests : IDisposable
     // ---- the poll loop's view of settings ----
 
     [Fact]
-    public void ConfigSource_OffUntilEnabled_ThenCarriesUrlCompanyKeyAndExpiry()
+    public void ConfigSource_OffUntilEnabled_ThenCarriesUrlKeyAndExpiry_ButNoCompany()
     {
         var creds = new PaperclipCredentials(_dir);
         OrbweaverSettings.PaperclipEnabled = false;
@@ -250,7 +239,8 @@ public class PaperclipConnectorTests : IDisposable
         OrbweaverSettings.PaperclipSleeping = "hide";
         var exp = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
         creds.Set(Base, "KEY", exp);
-        Assert.Equal(new PaperclipSessions.PaperclipConfig(true, Base, "c1", "KEY", exp, "hide"), PaperclipConfigSource.Read(creds));
+        // CB-459: the old company setting is not read; the loop polls every company.
+        Assert.Equal(new PaperclipSessions.PaperclipConfig(true, Base, "", "KEY", exp, "hide"), PaperclipConfigSource.Read(creds));
 
         creds.Delete(Base);
         Assert.Equal(("", (DateTime?)null), (PaperclipConfigSource.Read(creds).Key, PaperclipConfigSource.Read(creds).KeyExpires));
@@ -312,7 +302,7 @@ public class PaperclipConnectorTests : IDisposable
     private FileRosterStore RememberedRoster(string url = Base, string company = "c1")
     {
         var store = new FileRosterStore(Path.Combine(_dir, "roster"));
-        store.Save(new RosterFile(url, company, "A", DateTime.UtcNow, [new("a", "A", "r", "t", null)]));
+        store.Save(new RosterFile(url, DateTime.UtcNow, [new(company, "One", "A", [new("a", "A", "r", "t", null)])]));
         PaperclipSessions.RosterStore = store;
         return store;
     }
@@ -329,19 +319,7 @@ public class PaperclipConnectorTests : IDisposable
     }
 
     [Fact]
-    public void ChoosingAnotherCompany_RemovesIt_ChoosingTheSameOneKeepsIt()
-    {
-        var w = new World(_dir, TwoCompanies);
-        var store = RememberedRoster();
-        OrbweaverSettings.PaperclipCompanyId = "c1";
-        w.Connector.ChooseCompany("c1");
-        Assert.True(File.Exists(store.Path_));
-        w.Connector.ChooseCompany("c2");
-        Assert.False(File.Exists(store.Path_));
-    }
-
-    [Fact]
-    public async Task ReconnectingToTheSameAddressAndCompany_KeepsIt_ANewAddressOrCompanyRemovesIt()
+    public async Task ReconnectingToTheSameAddress_KeepsIt_WhateverTheOldCompanySetting_ANewAddressRemovesIt()
     {
         var one = "[{\"id\":\"c1\",\"name\":\"One\",\"issuePrefix\":\"A\"}]";
 
@@ -355,10 +333,11 @@ public class PaperclipConnectorTests : IDisposable
         await same.Connector.ConnectAsync(Base, default);
         Assert.False(File.Exists(store.Path_));
 
+        // CB-459: the company setting no longer says anything about the picture.
         var store2 = RememberedRoster();
         OrbweaverSettings.PaperclipUrl = Base; OrbweaverSettings.PaperclipCompanyId = "previous-company";
         await same.Connector.ConnectAsync(Base, default);
-        Assert.False(File.Exists(store2.Path_));
+        Assert.True(File.Exists(store2.Path_));
     }
 
     // ---- a discovery miss is not a failure ----

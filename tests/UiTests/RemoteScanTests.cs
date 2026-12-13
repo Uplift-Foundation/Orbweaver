@@ -82,6 +82,39 @@ public class RemoteScanTests
         ((Dictionary<string, SessionStatus>)typeof(SessionManager)
             .GetField("_statuses", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(manager)!)[key];
 
+    // CB-437: what the End row needs from a row travels onto the orb's status —
+    // the machine that served it, the far route, and the far desk's `end`.
+    [AvaloniaFact]
+    public void ARemoteRowCarriesItsMachineRouteAndEndCapabilityOntoTheStatus()
+    {
+        using var scratch = new Scratch();
+        try
+        {
+            Publish(
+                new RemoteControlSessions.Remote("endable", "mini", "idle", DateTime.UtcNow, ".claude",
+                    Route: "sid:one", End: 1),
+                new RemoteControlSessions.Remote("older", "old-mac", "idle", DateTime.UtcNow, ".claude"));
+
+            var manager = Manager(scratch.Dir);
+            manager.ScanAndUpdate();
+
+            var endable = StatusOf(manager, "rc:.claude:sid:one");
+            Assert.Equal("mini", endable.RemoteMachine);
+            Assert.Equal("sid:one", endable.RemoteRoute);
+            Assert.Equal(1, endable.RemoteEnd);
+
+            // The control: a row with no route and no capability reads as none.
+            var older = StatusOf(manager, "rc:.claude:older");
+            Assert.Equal("old-mac", older.RemoteMachine);
+            Assert.Equal("older", older.RemoteRoute);
+            Assert.Equal(0, older.RemoteEnd);
+        }
+        finally
+        {
+            PublishNothing();
+        }
+    }
+
     // The near half of the round trip: rows a far Buddy sent with team shape
     // become a lead orb and member orbs — members drawn as members, wearing
     // their own agent names and team colours, and linked to their lead by

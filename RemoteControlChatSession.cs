@@ -763,9 +763,13 @@ namespace Orbweaver
 
         // CB-521: a far Muse turn names its picture by id; the bytes are fetched once, off the UI thread, and
         // put on the turn when they arrive. A picture that does not arrive leaves the turn's text as it is.
+        //
+        // CB-552: any far turn, not only a Muse one. A Claude Code, Codex or Grok reply that names an image, or a
+        // Read result that carries one, arrives with the same `i`, and the bytes come from the machine that owns
+        // the file: this side is never given the path as anything but link text, so it cannot read its own disk
+        // by mistake. A far Buddy too old to send `i` on a CLI row sends none, and the row is text as before.
         private void ShowPictures(IEnumerable<MirrorProtocol.MirroredRow> rows)
         {
-            if (!_isMuse) return;
             foreach (var row in rows)
                 if (row.Picture is { Length: > 0 } id) Observe(FetchPictureAsync(row.Turn, id));
         }
@@ -1229,6 +1233,11 @@ namespace Orbweaver
                     $"{remoteName}'s terminal is showing teammate "
                     + detail[TypingGate.TeammateViewOpen.Length..^TypingGate.TeammateViewClose.Length]
                     + $"'s view, not the lead. {TypingGate.TeammateViewWayBack} there, then send again. Nothing was typed.",
+
+                // CB-554: no screen to answer, so the sentence names the size and the fix.
+                MirrorProtocol.ErrNotAtPrompt when TypingGate.TooShortRows(detail) is { } rows =>
+                    $"{remoteName}'s pane is {rows.ToString(System.Globalization.CultureInfo.InvariantCulture)} rows tall, too small to draw its prompt. "
+                    + "Make its tmux window bigger and send again. Nothing was typed.",
 
                 MirrorProtocol.ErrNotAtPrompt =>
                     $"{remoteName}'s terminal isn't at its prompt"

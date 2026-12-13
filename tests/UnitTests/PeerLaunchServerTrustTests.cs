@@ -116,8 +116,8 @@ public class PeerLaunchServerTrustTests
         Assert.Equal(22, r.Trust.Token.Length);
         Assert.False(r.Trust.Hooks);
         Assert.Equal(1, w.Server.PendingCount);
-        Assert.Contains($"peer-launch mbp trust_needed pane=%1", w.Log);
-        Assert.Contains("peer-launch mbp request cli=claude account=default resume=no", w.Log);
+        Assert.Contains($"mbp trust_needed pane=%1", w.Log);
+        Assert.Contains("mbp request cli=claude account=default resume=no", w.Log);
         Assert.DoesNotContain(w.Log, l => l.Contains("proj"));
         Assert.Empty(w.Desk.Presses);
     }
@@ -178,7 +178,7 @@ public class PeerLaunchServerTrustTests
         Assert.Equal("The trust question was no longer on screen.", r.Why);
         Assert.Empty(w.Desk.Presses);
         // CB-525: the why is in the log with the code, and the folder is not.
-        Assert.Contains("peer-launch mbp launch_failed why=\"The trust question was no longer on screen.\"", w.Log);
+        Assert.Contains("mbp launch_failed why=\"The trust question was no longer on screen.\"", w.Log);
         Assert.DoesNotContain(w.Log, l => l.Contains(Folder));
     }
 
@@ -243,7 +243,7 @@ public class PeerLaunchServerTrustTests
         Assert.NotEqual(first.Trust!.Token, second.Trust!.Token);
         Assert.Equal(1, w.Server.PendingCount);
         Assert.Equal(["%1"], w.Desk.Closed);
-        Assert.Contains("peer-launch mbp trust_replaced pane=%1", w.Log);
+        Assert.Contains("mbp trust_replaced pane=%1", w.Log);
     }
 
     [Fact]
@@ -259,7 +259,7 @@ public class PeerLaunchServerTrustTests
 
         Assert.Equal(0, w.Server.PendingCount);
         Assert.Equal(["%1"], w.Desk.Closed);
-        Assert.Contains("peer-launch mbp trust_expired pane=%1", w.Log);
+        Assert.Contains("mbp trust_expired pane=%1", w.Log);
         Refused(await w.Server.HandleTrustAsync("mbp", w.Answer(asked.Trust!, nonce)), PeerLaunchCodes.TrustGone);
     }
 
@@ -290,7 +290,7 @@ public class PeerLaunchServerTrustTests
         await w.Server.OnDisconnectedAsync("mbp");
         Assert.Equal(0, w.Server.PendingCount);
         Assert.Equal(["%1"], w.Desk.Closed);
-        Assert.Contains("peer-launch mbp trust_dropped pane=%1", w.Log);
+        Assert.Contains("mbp trust_dropped pane=%1", w.Log);
     }
 
     [Fact]
