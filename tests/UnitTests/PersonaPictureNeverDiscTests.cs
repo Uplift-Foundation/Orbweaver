@@ -186,4 +186,91 @@ public class PersonaPictureNeverDiscTests
         Assert.Null(w.Store.Offer("/p/a.gif"));
         Assert.Empty(w.Workers);
     }
+
+    [Fact]
+    public void An_offered_clip_hash_is_fetchable_while_it_is_evicted_while_it_rebuilds_and_after()
+    {
+        var w = new World();
+        PersonaImageBundle? Clip(string k) => PictureBundle(Encoding.UTF8.GetBytes(k));
+        w.Store.OfferComputed("clip0", () => Clip("clip0"));
+        w.RunAll();
+        var h = HashOf("clip0");
+        for (var i = 1; i <= PersonaImageStore.Capacity; i++) { var k = "clip" + i; w.Store.OfferComputed(k, () => Clip(k)); w.RunAll(); }
+
+        Assert.Equal(h, w.Store.OfferComputed("clip0", () => Clip("clip0")));    // evicted: offered, and rebuilding
+        Assert.NotNull(w.Store.ById(h));                                         // F1: fetchable while Building
+        w.RunAll();
+        Assert.Equal(h, w.Store.OfferComputed("clip0", () => Clip("clip0")));
+        Assert.NotNull(w.Store.ById(h));                                         // and after it is Ready
+    }
+
+    [Fact]
+    public void A_clip_whose_key_changed_is_not_served_under_the_old_hash_and_an_unknown_hash_is_null()
+    {
+        var w = new World();
+        w.Store.OfferComputed("clip", () => PictureBundle("v1"u8.ToArray()));
+        w.RunAll();
+        for (var i = 0; i <= PersonaImageStore.Capacity; i++) { var k = "o" + i; w.Store.OfferComputed(k, () => PictureBundle(Encoding.UTF8.GetBytes(k))); w.RunAll(); }
+        w.Store.OfferComputed("clip", () => PictureBundle("v2"u8.ToArray()));      // the builder now makes a different clip
+
+        Assert.Null(w.Store.ById(PersonaImageBundle.HashOf("v1"u8.ToArray())));
+        Assert.Null(w.Store.ById("0000"));
+    }
+
+    [Fact]
+    public async Task Two_concurrent_fetches_of_one_evicted_hash_decode_once()
+    {
+        var builds = 0;
+        using var inside = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var w = new World();
+        w.Put("/p/a.gif", "A");
+        w.Store.Offer("/p/a.gif");
+        w.RunAll();
+        for (var i = 0; i <= PersonaImageStore.Capacity; i++) { w.Put($"/q/{i}.gif", "other " + i); w.Store.Offer($"/q/{i}.gif"); }
+        w.RunAll();
+        w.Build = b => { Interlocked.Increment(ref builds); inside.Set(); release.Wait(5000); return PictureBundle(b); };
+        var a = HashOf("A");
+
+        var first = Task.Run(() => w.Store.ById(a));
+        Assert.True(inside.Wait(5000));
+        var second = Task.Run(() => w.Store.ById(a));
+        await Task.Delay(100);                                                   // the second is waiting on the first's decode
+        release.Set();
+
+        Assert.NotNull(await first);
+        Assert.NotNull(await second);
+        Assert.Equal(1, builds);
+    }
+
+    // T1 (QA matrix D14): the roster offers on one thread while a worker inserts and evicts on another.
+    [Fact]
+    public async Task Offers_on_one_thread_while_workers_insert_and_evict_never_throw_or_answer_null_for_a_built_path()
+    {
+        var files = new System.Collections.Concurrent.ConcurrentDictionary<string, byte[]>();
+        for (var i = 0; i < 40; i++) files[$"/p/{i}.gif"] = Encoding.UTF8.GetBytes("picture " + i);
+        var store = new PersonaImageStore(
+            p => files.TryGetValue(p, out var f) ? (f.Length, DateTime.UnixEpoch) : null,
+            p => files.GetValueOrDefault(p), b => PictureBundle(b), work => Task.Run(work), _ => { });
+        for (var i = 0; i < 40; i++) store.Offer($"/p/{i}.gif");
+        var built = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (built.Count < 40 && DateTime.UtcNow < deadline)
+            for (var i = 0; i < 40; i++) if (store.Offer($"/p/{i}.gif") is { } h) built[$"/p/{i}.gif"] = h;
+        Assert.Equal(40, built.Count);
+
+        var nulls = 0;
+        var fetchers = Enumerable.Range(0, 4).Select(t => Task.Run(() =>
+        {
+            for (var round = 0; round < 50; round++)
+                for (var i = 0; i < 40; i++)
+                {
+                    var path = $"/p/{(i + t * 7) % 40}.gif";
+                    if (store.Offer(path) != built[path]) Interlocked.Increment(ref nulls);
+                    if (round % 10 == 0) store.ById(built[path]);                // inserts and evicts under the offers
+                }
+        })).ToArray();
+        await Task.WhenAll(fetchers);
+        Assert.Equal(0, nulls);
+    }
 }

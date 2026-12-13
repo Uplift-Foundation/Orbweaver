@@ -50,6 +50,10 @@ namespace Orbweaver
         private readonly string _name;
         private readonly int _capacity;
         private readonly object _gate = new();
+        // CB-553: the builder of each computed clip, so an offered hash stays fetchable while its bundle is evicted, and
+        // one rebuild per hash at a time however many fetches (or windows of one fetch) ask for it.
+        private readonly Dictionary<string, Func<PersonaImageBundle?>> _builders = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Lazy<PersonaImageBundle?>> _inflight = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Entry> _byPath = new(StringComparer.Ordinal);
         private readonly Dictionary<string, PersonaImageBundle> _byHash = new(StringComparer.Ordinal);
         private readonly LinkedList<string> _age = new();
@@ -181,6 +185,7 @@ namespace Orbweaver
             string? started;
             lock (_gate)
             {
+                _builders[key] = build;
                 if (_byPath.TryGetValue(key, out var e))
                 {
                     if (e.State == State.Building) return e.Prev;
@@ -231,17 +236,39 @@ namespace Orbweaver
         // bundle is rebuilt from the file on the spot, and only served if it still hashes to what was offered, so a
         // file that has since changed answers unknown rather than somebody else's picture. The hash is of the
         // source bytes, so it is the same after an app restart.
+        //
+        // Thread: the caller's. The relay's image request (RelayRemote.ImageAsync) is the caller and it is not the UI
+        // thread; the rebuild is a decode, so it is done once per hash however many callers ask at the same time.
+        // A computed clip (Muse) is rebuilt from its own builder, also while its new bundle is still building, so a
+        // hash the roster offered is never answered unknown while it rebuilds.
         internal PersonaImageBundle? ById(string hash)
         {
-            string? path;
+            Lazy<PersonaImageBundle?> job;
             lock (_gate)
             {
                 if (_byHash.TryGetValue(hash, out var held)) return held;
-                path = _byPath.FirstOrDefault(kv => kv.Value.State == State.Ready && kv.Value.Hash == hash).Key;
+                var key = _byPath.FirstOrDefault(kv =>
+                    (kv.Value.State == State.Ready && kv.Value.Hash == hash) ||
+                    (kv.Value.State != State.Ready && kv.Value.Prev == hash)).Key;
+                if (key is null) return null;
+                if (!_inflight.TryGetValue(hash, out job!))
+                {
+                    var computed = _builders.GetValueOrDefault(key);
+                    job = _inflight[hash] = new Lazy<PersonaImageBundle?>(() => Rebuild(key, hash, computed));
+                }
             }
-            if (path is null || _stat(path) is null) return null;
+            try { return job.Value; }
+            finally { lock (_gate) _inflight.Remove(hash); }
+        }
+
+        private PersonaImageBundle? Rebuild(string key, string hash, Func<PersonaImageBundle?>? computed)
+        {
             PersonaImageBundle? bundle = null;
-            try { if (_read(path) is { } bytes) bundle = _build(bytes); }
+            try
+            {
+                if (computed is not null) bundle = computed();
+                else if (_stat(key) is not null && _read(key) is { } bytes) bundle = _build(bytes);
+            }
             catch (Exception ex) { _log($"persona_image build threw {ex.GetType().Name}"); }
             if (bundle is null || bundle.Hash != hash) return null;
             lock (_gate) Insert(bundle);
