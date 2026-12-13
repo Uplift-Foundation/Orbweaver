@@ -1,0 +1,40 @@
+
+
+⏺ Answered Claude's questions:
+  ⎿  · Which colour? → Red
+
+⏺ You picked Red.
+
+✻ Crunched for 2s · done 1:43 PM
+
+❯ Call AskUserQuestion once with ONE multi-select question 'Which sizes?' header 'Sizes', options
+  Small, Medium, Large, Huge (short descriptions), multiSelect true. Nothing else.
+
+⏺ Answered Claude's questions:
+  ⎿  · Which sizes? → Medium, Small
+
+⏺ You picked Small and Medium.
+
+✻ Baked for 2s · done 1:44 PM
+
+❯ Call AskUserQuestion once with TWO questions: Q1 multi-select 'Send what?' header 'Send what',
+  options Report, Photos, Invoice, Notes (short descriptions), multiSelect true; Q2 single-select
+  'Mail class?' header 'Mail class', options First, Priority, Express. Nothing else.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Send what   Mail class   Submit
+
+  Send what?
+  ❯ 1. [ ] Report
+           The written report
+    2. [ ] Photos
+           Image files
+    3. [ ] Invoice
+           Billing invoice
+    4. [ ] Notes
+           Supporting notes
+    5. [ ] Type something else
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel
+────────────────────────────────────────────────────────────────────────────── CB-557 scratch form ─

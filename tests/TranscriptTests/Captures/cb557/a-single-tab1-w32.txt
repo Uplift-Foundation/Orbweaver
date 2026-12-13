@@ -1,0 +1,40 @@
+
+           Claude Code v2.1.346
+ ▐▛███▛█   Opus 5.5 with xhigh…
+▝▜██████▀  Claude Team
+ ▝▝   ▝▝   /…/tmp/cb557-scratch
+
+
+❯ Call AskUserQuestion once
+  with ONE single-select
+  question 'Which colour?'
+  header 'Colour', options Red,
+  Green, Blue (short
+  descriptions). Nothing else.
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────
+  Ask · Colour
+
+  Which colour?
+  ❯ 1. Red
+       Warm red
+    2. Green
+       Natural green
+    3. Blue
+       Cool blue
+    4. Type something else
+
+  esc to cancel
+
+────────── CB-557 scratch form ─

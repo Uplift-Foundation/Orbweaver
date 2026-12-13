@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Opus 5.5 with xhigh effort · Claude Team
+ ▝▝   ▝▝   /private/tmp/cb557-scratch · /rc
+
+
+❯ Call AskUserQuestion once with ONE single-select question
+  'Which colour?' header 'Colour', options Red, Green, Blue
+  (short descriptions). Nothing else.
+
+⏺ Answered Claude's questions:
+  ⎿  · Which colour? → Red
+
+⏺ You picked Red.
+
+✻ Crunched for 2s · done 1:43 PM
+
+❯ Call AskUserQuestion once with ONE multi-select question
+  'Which sizes?' header 'Sizes', options Small, Medium, Large,
+  Huge (short descriptions), multiSelect true. Nothing else.
+
+
+
+────────────────────────────────────────────────────────────────
+  Ask · Sizes
+
+  Which sizes?
+  ❯ 1. [ ] Small
+           Compact size
+    2. [ ] Medium
+           Standard size
+    3. [ ] Large
+           Bigger size
+    4. [ ] Huge
+           Largest size
+    5. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel
+────────────────────────────────────────── CB-557 scratch form ─

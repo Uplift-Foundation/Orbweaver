@@ -1,0 +1,40 @@
+  question 'Which sizes?'
+  header 'Sizes', options
+  Small, Medium, Large, Huge
+  (short descriptions),
+  multiSelect true. Nothing
+  else.
+
+⏺ Answered Claude's questions:
+  ⎿  · Which sizes? → Medium,
+     Small
+
+⏺ You picked Small and Medium.
+
+✻ Baked for 2s · done 1:44 PM
+
+❯ Call AskUserQuestion once
+  with TWO questions: Q1
+  multi-select 'Send what?'
+  header 'Send what', options
+  Report, Photos, Invoice,
+  Notes (short descriptions),
+  multiSelect true; Q2
+  single-select 'Mail class?'
+  header 'Mail class', options
+  First, Priority, Express.
+  Nothing else.
+
+────────────────────────────────
+  Ask  Send what ✔
+   Mail class ✔   Submit
+
+  Send what:   Invoice, Report
+  Mail class:  First
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  esc to cancel
+
+────────── CB-557 scratch form ─
