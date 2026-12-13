@@ -269,7 +269,28 @@ namespace Orbweaver
             Action<string, string>? log = null)
         {
             var gate = PaneLock(status);
-            await gate.WaitAsync().ConfigureAwait(false);
+            var timing = probe.Timing ?? PaneLockTiming.Default;
+
+            // Bounded: a lock that is never freed must cost one refusal, not every later send to
+            // the pane. Cancelling the wait on timeout means it cannot acquire the lock afterwards
+            // and leak it; if it won the race anyway, we hold the lock and carry on.
+            using (var cancel = new CancellationTokenSource())
+            {
+                var acquire = gate.WaitAsync(cancel.Token);
+                var timeout = timing.Delay(timing.WaitFor);
+                if (await Task.WhenAny(acquire, timeout).ConfigureAwait(false) != acquire)
+                {
+                    cancel.Cancel();
+                    try { await acquire.ConfigureAwait(false); }
+                    catch (OperationCanceledException)
+                    {
+                        var geometry = await ReadGeometryAsync(probe, status).ConfigureAwait(false);
+                        log?.Invoke("short-pane-zoom-busy", geometry is { } g ? $"pane={g.Width}x{g.Height}" : "pane=?");
+                        return null;
+                    }
+                }
+            }
+
             var restored = 0;
             var zoomed = false;
             var size = "pane=?";
@@ -280,20 +301,17 @@ namespace Orbweaver
                 catch (Exception) { return false; }
             }
 
-            async Task<PaneGeometry?> Look()
-            {
-                try { return await probe.Geometry(status).ConfigureAwait(false); }
-                catch (Exception) { return null; }
-            }
+            Task<PaneGeometry?> Look() => ReadGeometryAsync(probe, status);
 
             // Once only: a second toggle would zoom it again, and a second Release would free a
             // lock a later send now holds. A pane still zoomed afterwards is toggled once more, and
             // one that will not come back is logged, because nothing else would show it.
-            async Task Restore()
+            async Task Restore(bool expired = false)
             {
                 if (Interlocked.Exchange(ref restored, 1) == 1) return;
                 try
                 {
+                    if (expired) log?.Invoke("short-pane-zoom-expired", size);
                     if (!zoomed) return;
                     for (var attempt = 0; attempt < 2; attempt++)
                     {
@@ -344,13 +362,34 @@ namespace Orbweaver
             if (verdict.Allowed)
             {
                 log?.Invoke("short-pane-zoom-read", size + " read=prompt");
-                return verdict with { Release = Restore };
+
+                // The lease: if the caller never awaits Release, put the pane back anyway. Restore
+                // runs once, so a Release that arrives after this is a no-op and cannot free a lock
+                // a later send now holds.
+                _ = ExpireAsync(timing, () => Restore(expired: true));
+                return verdict with { Release = () => Restore() };
             }
 
             log?.Invoke("short-pane-zoom-undone", size);
             await Restore().ConfigureAwait(false);
             // Still unreadable after the zoom says nothing the short-pane sentence does not.
             return verdict.Why == UnreadableWhy ? null : verdict;
+        }
+
+        private static async Task<PaneGeometry?> ReadGeometryAsync(PaneProbe probe, SessionStatus status)
+        {
+            try { return await probe.Geometry(status).ConfigureAwait(false); }
+            catch (Exception) { return null; }
+        }
+
+        private static async Task ExpireAsync(PaneLockTiming timing, Func<Task> restore)
+        {
+            try
+            {
+                await timing.Delay(timing.MaxHold).ConfigureAwait(false);
+                await restore().ConfigureAwait(false);
+            }
+            catch (Exception) { /* nothing awaits the lease: a failure here has no caller to reach */ }
         }
 
         private static async Task<string?> OverlayTitleAsync(SessionStatus status, Func<SessionStatus, Task<string?>> capturePane)

@@ -10,10 +10,13 @@ namespace Orbweaver.UnitTests;
 // is half of the rule.
 public class ShortPaneTypingGateTests
 {
-    private static readonly SessionStatus Status = new() { Title = "ssky-07-qa", TmuxPane = "%3", TmuxSocket = "/tmp/s" };
+    // The per-pane zoom lock is process-wide and keyed on socket + pane, so every fake gets a pane
+    // of its own: a test that takes a zoom-read verdict and never releases it cannot block another.
+    private static SessionStatus NewStatus() => new() { Title = "ssky-07-qa", TmuxPane = "%" + Guid.NewGuid().ToString("N")[..8], TmuxSocket = "/tmp/s" };
 
     private sealed class Tmux
     {
+        public readonly SessionStatus Status = NewStatus();
         public PaneGeometry? Geometry = new(55, 3, 0, false);
         public bool ThrowGeometry;
         public bool ToggleOk = true;
@@ -41,6 +44,8 @@ public class ShortPaneTypingGateTests
 
         public bool IsZoomed => !NoEffect && Toggles % 2 == 1;
 
+        public PaneLockTiming? Timing;
+
         public PaneProbe Probe => new(
             _ =>
             {
@@ -57,7 +62,8 @@ public class ShortPaneTypingGateTests
                 if (ToggleCalls == SkipToggleNumber) return Task.FromResult(true);
                 if (ToggleOk) Toggles++;
                 return Task.FromResult(ToggleOk);
-            });
+            })
+        { Timing = Timing };
 
         public Task<string?> Capture(SessionStatus _)
         {
@@ -112,10 +118,11 @@ public class ShortPaneTypingGateTests
     [Fact]
     public void TheTmuxArgumentsAreAimedAtTheSessionsOwnServerAndPane()
     {
+        var Fixed = new SessionStatus { TmuxPane = "%3", TmuxSocket = "/tmp/s" };
         Assert.Equal(
             ["-S", "/tmp/s", "display-message", "-p", "-t", "%3", "#{pane_width} #{pane_height} #{session_attached} #{window_zoomed_flag}"],
-            PaneProbe.GeometryArgs(Status));
-        Assert.Equal(["-S", "/tmp/s", "resize-pane", "-Z", "-t", "%3"], PaneProbe.ToggleArgs(Status));
+            PaneProbe.GeometryArgs(Fixed));
+        Assert.Equal(["-S", "/tmp/s", "resize-pane", "-Z", "-t", "%3"], PaneProbe.ToggleArgs(Fixed));
     }
 
     // ---- the refusal's sentence ---------------------------------------------
@@ -206,7 +213,7 @@ public class ShortPaneTypingGateTests
     {
         var tmux = new Tmux();
 
-        var verdict = await TypingGate.JudgeAsync(Status, _ => "idle", tmux.Capture, true);
+        var verdict = await TypingGate.JudgeAsync(tmux.Status, _ => "idle", tmux.Capture, true);
 
         Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
         Assert.Equal(0, tmux.GeometryReads);
@@ -311,6 +318,8 @@ public class ShortPaneTypingGateTests
         Assert.True(verdict.Allowed);
         Assert.Equal(2, waits.Count);
         Assert.All(waits, w => Assert.Equal(TypingGate.RetryInterval, w));
+        // This verdict held the pane's lock and nothing released it: the leak that hung CI.
+        await verdict.Release!();
     }
 
     [Fact]
@@ -373,7 +382,7 @@ public class ShortPaneTypingGateTests
         var calls = 0;
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => TypingGate.JudgeWithWaitAsync(
-            Status, _ => ++calls > 2 ? throw new InvalidOperationException("record went away") : "idle",
+            tmux.Status, _ => ++calls > 2 ? throw new InvalidOperationException("record went away") : "idle",
             tmux.Capture, true, _ => Task.CompletedTask, tmux.Probe));
 
         Assert.Equal(2, tmux.Toggles);
@@ -384,7 +393,7 @@ public class ShortPaneTypingGateTests
 
     private static Task<(bool Typed, string? Refusal, string? Diagnostic)> Guarded(
         Tmux tmux, Func<SessionStatus, string, Task<bool>> type, Func<bool>? shadow = null, Action<string, string>? log = null) =>
-        TypingGate.GuardedTypeAsync(Status, "hello", type, _ => tmux.Record, tmux.Capture, null,
+        TypingGate.GuardedTypeAsync(tmux.Status, "hello", type, _ => tmux.Record, tmux.Capture, null,
             shadow, log, "ssky-07-qa", _ => Task.CompletedTask, tmux.Probe);
 
     [Fact]
@@ -466,8 +475,6 @@ public class ShortPaneTypingGateTests
 
     // ---- concurrency: one zoom per pane ------------------------------------------
 
-    private static readonly SessionStatus OtherPane = new() { Title = "ssky-08-dev", TmuxPane = "%9", TmuxSocket = "/tmp/s" };
-
     private static Task<(bool Typed, string? Refusal, string? Diagnostic)> GuardedFor(
         SessionStatus status, Tmux tmux, Func<SessionStatus, string, Task<bool>> type, Action<string, string>? log = null) =>
         TypingGate.GuardedTypeAsync(status, "hello", type, _ => tmux.Record, tmux.Capture, null,
@@ -483,9 +490,9 @@ public class ShortPaneTypingGateTests
     {
         var tmux = new Tmux();
 
-        var first = await Zoom(Status, tmux);
+        var first = await Zoom(tmux.Status, tmux);
         Assert.True(first!.Value.Allowed);
-        var second = Zoom(Status, tmux);
+        var second = Zoom(tmux.Status, tmux);
         await Task.Delay(150);
 
         Assert.Equal(1, tmux.Toggles);
@@ -505,8 +512,8 @@ public class ShortPaneTypingGateTests
     public async Task ASendQueuedBehindAZoomIsRefusedWithoutZoomingIfAClientAttachedMeanwhile()
     {
         var tmux = new Tmux();
-        var first = await Zoom(Status, tmux);
-        var second = Zoom(Status, tmux);
+        var first = await Zoom(tmux.Status, tmux);
+        var second = Zoom(tmux.Status, tmux);
         await Task.Delay(100);
 
         tmux.Geometry = new PaneGeometry(55, 3, 1, false);
@@ -524,10 +531,10 @@ public class ShortPaneTypingGateTests
         var tmux = new Tmux();
         var firstTyping = new TaskCompletionSource();
         var firstInside = new TaskCompletionSource();
-        var first = GuardedFor(Status, tmux, async (_, _) => { firstInside.SetResult(); await firstTyping.Task; return true; });
+        var first = GuardedFor(tmux.Status, tmux, async (_, _) => { firstInside.SetResult(); await firstTyping.Task; return true; });
         await firstInside.Task;
 
-        var (typed, _, _) = await GuardedFor(Status, tmux, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
+        var (typed, _, _) = await GuardedFor(tmux.Status, tmux, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.True(typed);
         Assert.Equal(1, tmux.Toggles);
@@ -544,10 +551,10 @@ public class ShortPaneTypingGateTests
         var oneTyping = new TaskCompletionSource();
         var oneInside = new TaskCompletionSource();
 
-        var first = GuardedFor(Status, one, async (_, _) => { oneInside.SetResult(); await oneTyping.Task; return true; });
+        var first = GuardedFor(one.Status, one, async (_, _) => { oneInside.SetResult(); await oneTyping.Task; return true; });
         await oneInside.Task;
 
-        var (typed, _, _) = await GuardedFor(OtherPane, two, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
+        var (typed, _, _) = await GuardedFor(two.Status, two, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.True(typed);
         Assert.Equal(2, two.Toggles);
@@ -561,9 +568,9 @@ public class ShortPaneTypingGateTests
     public async Task APaneRefusedOrThrownOnFreesItsLockForTheNextSend()
     {
         var tmux = new Tmux();
-        await Assert.ThrowsAsync<IOException>(() => GuardedFor(Status, tmux, (_, _) => throw new IOException("x")));
+        await Assert.ThrowsAsync<IOException>(() => GuardedFor(tmux.Status, tmux, (_, _) => throw new IOException("x")));
 
-        var (typed, _, _) = await GuardedFor(Status, tmux, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
+        var (typed, _, _) = await GuardedFor(tmux.Status, tmux, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.True(typed);
         Assert.Equal(4, tmux.Toggles);
@@ -579,7 +586,7 @@ public class ShortPaneTypingGateTests
         var waits = new List<TimeSpan>();
         var logged = new List<(string What, string Detail)>();
 
-        var verdict = await TypingGate.JudgeWithWaitAsync(Status, _ => "idle", tmux.Capture, true,
+        var verdict = await TypingGate.JudgeWithWaitAsync(tmux.Status, _ => "idle", tmux.Capture, true,
             t => { waits.Add(t); return Task.CompletedTask; }, tmux.Probe, (w, d) => logged.Add((w, d)));
 
         Assert.Equal(TypingGate.TooShortWhy(3), verdict.Why);
@@ -593,7 +600,7 @@ public class ShortPaneTypingGateTests
     {
         var logged = new List<(string What, string Detail)>();
 
-        await GuardedFor(Status, new Tmux { ToggleOk = false }, (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
+        await GuardedFor(NewStatus(), new Tmux { ToggleOk = false }, (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
 
         Assert.Contains(("short-pane-zoom-failed", "pane=55x3 attached=0"), logged);
     }
@@ -603,7 +610,7 @@ public class ShortPaneTypingGateTests
     {
         var logged = new List<(string What, string Detail)>();
 
-        var (typed, _, _) = await GuardedFor(Status, new Tmux(), (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
+        var (typed, _, _) = await GuardedFor(NewStatus(), new Tmux(), (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
 
         Assert.True(typed);
         Assert.Equal([("short-pane-zoom-read", "pane=55x3 attached=0 read=prompt")], logged);
@@ -614,7 +621,7 @@ public class ShortPaneTypingGateTests
     {
         var logged = new List<(string What, string Detail)>();
 
-        var (typed, refusal, _) = await GuardedFor(Status, new Tmux { Zoomed = ShortPaneFixtures.Rows3 },
+        var (typed, refusal, _) = await GuardedFor(NewStatus(), new Tmux { Zoomed = ShortPaneFixtures.Rows3 },
             (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
 
         Assert.False(typed);
@@ -630,7 +637,7 @@ public class ShortPaneTypingGateTests
         var tmux = new Tmux { ToggleOkCount = 1, ThrowOnRestore = throws };
         var logged = new List<(string What, string Detail)>();
 
-        var (typed, refusal, _) = await GuardedFor(Status, tmux, (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
+        var (typed, refusal, _) = await GuardedFor(tmux.Status, tmux, (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
 
         Assert.True(typed);
         Assert.Null(refusal);
@@ -638,7 +645,7 @@ public class ShortPaneTypingGateTests
         Assert.Equal(3, tmux.ToggleCalls);   // the zoom, then the restore and its one retry
         // The lock was still freed: the next send is not stuck behind it.
         tmux.ToggleOkCount = int.MaxValue;
-        var (next, _, _) = await GuardedFor(Status, tmux, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
+        var (next, _, _) = await GuardedFor(tmux.Status, tmux, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.True(next);
     }
 
@@ -649,7 +656,7 @@ public class ShortPaneTypingGateTests
         var tmux = new Tmux { SkipToggleNumber = 2 };
         var logged = new List<(string What, string Detail)>();
 
-        var (typed, _, _) = await GuardedFor(Status, tmux, (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
+        var (typed, _, _) = await GuardedFor(tmux.Status, tmux, (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
 
         Assert.True(typed);
         Assert.False(tmux.IsZoomed);
@@ -657,9 +664,123 @@ public class ShortPaneTypingGateTests
         Assert.DoesNotContain(logged, l => l.What == "short-pane-unzoom-failed");
     }
 
+    // ---- the lock cannot wedge a pane (CB-554 round 2) -----------------------------------
+
+    // A clock the test drives: Delay hands back a task per call that completes only when Fire is
+    // called for that duration, so nothing here sleeps.
+    private sealed class FakeClock
+    {
+        private readonly List<(TimeSpan For, TaskCompletionSource Done)> _timers = new();
+        public Task Delay(TimeSpan t)
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_timers) _timers.Add((t, tcs));
+            return tcs.Task;
+        }
+        public void Fire(TimeSpan t)
+        {
+            lock (_timers) foreach (var (f, d) in _timers) if (f == t) d.TrySetResult();
+        }
+    }
+
+    private static PaneLockTiming Fake(FakeClock c) =>
+        new(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), c.Delay);
+
+    [Fact]
+    public void TheDefaultTimingBoundsTheWaitBelowTheLease()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(10), PaneLockTiming.Default.WaitFor);
+        Assert.Equal(TimeSpan.FromSeconds(20), PaneLockTiming.Default.MaxHold);
+        Assert.True(PaneLockTiming.Default.WaitFor < PaneLockTiming.Default.MaxHold);
+    }
+
+    [Fact]
+    public async Task AHeldLockTimesOutIntoTheShortRefusalAndNeverZooms()
+    {
+        var clock = new FakeClock();
+        var tmux = new Tmux { Timing = Fake(clock) };
+        var logged = new List<(string What, string Detail)>();
+        var held = PaneLockFor(tmux.Status);
+        await held.WaitAsync();   // somebody else holds the pane, and never lets go
+
+        var send = TypingGate.JudgeWithWaitAsync(tmux.Status, _ => "idle", tmux.Capture, true,
+            _ => Task.CompletedTask, tmux.Probe, (w, d) => logged.Add((w, d)));
+        await Task.Yield();
+        Assert.False(send.IsCompleted);
+
+        clock.Fire(TimeSpan.FromSeconds(10));
+        var verdict = await send.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(verdict.Allowed);
+        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Why);
+        Assert.Equal(0, tmux.Toggles);
+        Assert.Contains(("short-pane-zoom-busy", "pane=55x3"), logged);
+        Assert.Equal(0, held.CurrentCount);   // the timed-out wait did not take, or leak, the lock
+        held.Release();
+        Assert.Equal(1, held.CurrentCount);
+    }
+
+    private static SemaphoreSlim PaneLockFor(SessionStatus s) => TypingGate.PaneLock(s);
+
+    [Fact]
+    public async Task AnAbandonedLeaseExpiresPutsThePaneBackAndFreesTheLock()
+    {
+        var clock = new FakeClock();
+        var tmux = new Tmux { Timing = Fake(clock) };
+        var logged = new List<(string What, string Detail)>();
+
+        var verdict = await TypingGate.JudgeZoomedAsync(tmux.Status, _ => tmux.Record, tmux.Capture, true, tmux.Probe,
+            _ => Task.CompletedTask, (w, d) => logged.Add((w, d)));
+        Assert.True(verdict!.Value.Allowed);
+        Assert.True(tmux.IsZoomed);
+        Assert.Equal(0, PaneLockFor(tmux.Status).CurrentCount);
+
+        clock.Fire(TimeSpan.FromSeconds(20));   // Release is never called
+        await WaitUntil(() => PaneLockFor(tmux.Status).CurrentCount == 1);
+
+        Assert.False(tmux.IsZoomed);
+        Assert.Equal(2, tmux.Toggles);
+        Assert.Contains(("short-pane-zoom-expired", "pane=55x3 attached=0"), logged);
+    }
+
+    [Fact]
+    public async Task AReleaseAfterExpiryDoesNotFreeALockALaterSendNowHolds()
+    {
+        var clock = new FakeClock();
+        var tmux = new Tmux { Timing = Fake(clock) };
+        var first = await TypingGate.JudgeWithWaitAsync(tmux.Status, _ => "idle", tmux.Capture, true, _ => Task.CompletedTask, tmux.Probe);
+        clock.Fire(TimeSpan.FromSeconds(20));
+        await WaitUntil(() => PaneLockFor(tmux.Status).CurrentCount == 1);
+
+        var second = await TypingGate.JudgeWithWaitAsync(tmux.Status, _ => "idle", tmux.Capture, true, _ => Task.CompletedTask, tmux.Probe);
+        Assert.True(second.Allowed);
+        Assert.Equal(0, PaneLockFor(tmux.Status).CurrentCount);
+        var toggles = tmux.Toggles;
+
+        await first.Release!();   // late: the first send's lease already gave the pane back
+
+        Assert.Equal(0, PaneLockFor(tmux.Status).CurrentCount);   // still held by the second send
+        Assert.Equal(toggles, tmux.Toggles);
+        Assert.True(tmux.IsZoomed);
+        await second.Release!();
+        Assert.Equal(1, PaneLockFor(tmux.Status).CurrentCount);
+    }
+
+    // A condition the fake clock's continuation will reach in microseconds; the bound only keeps a
+    // regression from hanging the suite.
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < until, "condition never became true");
+            await Task.Delay(5);
+        }
+    }
+
     // ---- the phone's path (RelayInput) --------------------------------------------
 
-    private static SessionStatus Relayed => new() { State = "idle", SessionId = "sess-1", Cwd = "/w", TmuxPane = "%3", TmuxSocket = "/tmp/s" };
+    private static SessionStatus Relayed(Tmux tmux) => new() { State = "idle", SessionId = "sess-1", Cwd = "/w", TmuxPane = tmux.Status.TmuxPane, TmuxSocket = tmux.Status.TmuxSocket };
 
     private static RelayInput Relay(
         Tmux tmux, Func<SessionStatus, string, Task<bool>> type, Func<SessionStatus, Task<string?>>? read = null, bool probe = true) =>
@@ -681,7 +802,7 @@ public class ShortPaneTypingGateTests
         {
             zoomedWhileTyping = tmux.IsZoomed;
             return Task.FromResult(true);
-        }).TypeAsync(Relayed, "hello");
+        }).TypeAsync(Relayed(tmux), "hello");
 
         Assert.True(outcome.Typed);
         Assert.True(zoomedWhileTyping);
@@ -695,7 +816,7 @@ public class ShortPaneTypingGateTests
         var tmux = new Tmux { Geometry = new PaneGeometry(55, 3, 1, false) };
         var typedCalls = 0;
 
-        var outcome = await Relay(tmux, (_, _) => { typedCalls++; return Task.FromResult(true); }).TypeAsync(Relayed, "hello");
+        var outcome = await Relay(tmux, (_, _) => { typedCalls++; return Task.FromResult(true); }).TypeAsync(Relayed(tmux), "hello");
 
         Assert.Equal(RelayReplies.NotAtPrompt, outcome.Code);
         Assert.Equal(TypingGate.TooShortWhy(3), outcome.Why);
@@ -708,7 +829,7 @@ public class ShortPaneTypingGateTests
     {
         var tmux = new Tmux();
 
-        var outcome = await Relay(tmux, (_, _) => Task.FromResult(true), probe: false).TypeAsync(Relayed, "hello");
+        var outcome = await Relay(tmux, (_, _) => Task.FromResult(true), probe: false).TypeAsync(Relayed(tmux), "hello");
 
         Assert.Equal(TypingGate.UnreadableWhy, outcome.Why);
         Assert.Equal(0, tmux.Toggles);
@@ -719,7 +840,7 @@ public class ShortPaneTypingGateTests
     {
         var tmux = new Tmux { Zoomed = ShortPaneFixtures.Rows3 };
 
-        var outcome = await Relay(tmux, (_, _) => Task.FromResult(true)).TypeAsync(Relayed, "hello");
+        var outcome = await Relay(tmux, (_, _) => Task.FromResult(true)).TypeAsync(Relayed(tmux), "hello");
 
         Assert.Equal(TypingGate.TooShortWhy(3), outcome.Why);
         Assert.Equal(2, tmux.Toggles);
@@ -731,7 +852,7 @@ public class ShortPaneTypingGateTests
     {
         var tmux = new Tmux();
 
-        var outcome = await Relay(tmux, (_, _) => Task.FromResult(false)).TypeAsync(Relayed, "hello");
+        var outcome = await Relay(tmux, (_, _) => Task.FromResult(false)).TypeAsync(Relayed(tmux), "hello");
 
         Assert.Equal(RelayReplies.TypingFailed, outcome.Code);
         Assert.False(tmux.IsZoomed);
@@ -745,9 +866,9 @@ public class ShortPaneTypingGateTests
         var reads = 0;
         var typedCalls = 0;
 
-        // Two reads judge it (short, then zoomed); the third is the settle check.
+        // Three reads judge it (short, short again under the pane lock, then zoomed); the fourth is the settle check.
         var outcome = await Relay(tmux, (_, _) => { typedCalls++; return Task.FromResult(true); },
-            s => ++reads > 2 ? Task.FromResult<string?>("something else") : tmux.Capture(s)).TypeAsync(Relayed, "hello");
+            s => ++reads > 3 ? Task.FromResult<string?>("something else") : tmux.Capture(s)).TypeAsync(Relayed(tmux), "hello");
 
         Assert.Equal(RelayInput.ChangingWhy, outcome.Why);
         Assert.Equal(0, typedCalls);
@@ -762,7 +883,7 @@ public class ShortPaneTypingGateTests
         var reads = 0;
 
         await Assert.ThrowsAsync<IOException>(() => Relay(tmux, (_, _) => Task.FromResult(true),
-            s => ++reads > 2 ? throw new IOException("capture died") : tmux.Capture(s)).TypeAsync(Relayed, "hello"));
+            s => ++reads > 3 ? throw new IOException("capture died") : tmux.Capture(s)).TypeAsync(Relayed(tmux), "hello"));
 
         Assert.False(tmux.IsZoomed);
         Assert.Equal(2, tmux.Toggles);

@@ -63,6 +63,10 @@ namespace Orbweaver
         Func<SessionStatus, Task<PaneGeometry?>> Geometry,
         Func<SessionStatus, Task<bool>> Toggle)
     {
+        // CB-554: how long a send waits for another send's zoom, and how long a zoom may be held.
+        // Null is PaneLockTiming.Default; a test hands over a fake clock.
+        internal PaneLockTiming? Timing { get; init; }
+
         internal static string[] GeometryArgs(SessionStatus status) =>
             TerminalFocuser.TmuxArgs(status, "display-message", "-p", "-t", status.TmuxPane, PaneGeometry.Format);
 
@@ -95,5 +99,17 @@ namespace Orbweaver
             }
             catch { return false; }
         });
+    }
+
+    // CB-554: the per-pane zoom lock must not be able to wedge a pane. WaitFor bounds a queued send:
+    // a normal cycle (zoom, up to RetryWindow of 2 s of redraw reads, one typed message) takes a few
+    // seconds, so 10 s covers it with room and a send that waited that long is refusing, not stuck.
+    // MaxHold is the lease on an Allowed zoomed verdict whose Release never comes: 20 s is twice the
+    // wait, so a waiter behind a live holder gives up before the lease would steal the pane from a
+    // send that is merely slow, and well past any real typing. Delay is the clock seam.
+    internal sealed record PaneLockTiming(TimeSpan WaitFor, TimeSpan MaxHold, Func<TimeSpan, Task> Delay)
+    {
+        internal static readonly PaneLockTiming Default =
+            new(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), t => Task.Delay(t));
     }
 }
