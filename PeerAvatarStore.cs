@@ -36,6 +36,11 @@ namespace Orbweaver
         private readonly Dictionary<string, Kept> _byPath = new(StringComparer.Ordinal);
         private readonly LinkedList<string> _age = new();
 
+        // CB-553: id -> path for every picture offered, outside the capacity above (a string pair per picture), so an
+        // id whose bytes were let go is still fetchable: the file is read again and served if it still hashes to
+        // that id. A changed file replaces its path's old id, which could never be answered again anyway.
+        private readonly Dictionary<string, string> _pathById = new(StringComparer.Ordinal);
+
         internal PeerAvatarStore(
             Func<string, (long Length, DateTime Written)?> stat, Func<string, byte[]?> read)
         {
@@ -65,13 +70,20 @@ namespace Orbweaver
             }
 
             var bytes = _read(path);
-            if (bytes is null) return null;
+            // CB-553: a file that exists but cannot be read this time keeps the picture already held for it,
+            // rather than blanking an avatar the peer is showing.
+            if (bytes is null) { lock (_gate) return _byPath.TryGetValue(path, out var held) ? held.Picture : null; }
 
             var picture = new Picture(bytes, MirrorProtocol.AvatarIdOf(bytes));
 
             lock (_gate)
             {
-                if (_byPath.ContainsKey(path)) _age.Remove(path);
+                if (_byPath.TryGetValue(path, out var old))
+                {
+                    _age.Remove(path);
+                    if (old.Picture.Id != picture.Id) _pathById.Remove(old.Picture.Id);
+                }
+                _pathById[picture.Id] = path;
                 _byPath[path] = new Kept(stat.Value.Length, stat.Value.Written, picture);
                 _age.AddLast(path);
 
@@ -91,14 +103,18 @@ namespace Orbweaver
         {
             if (string.IsNullOrEmpty(id)) return null;
 
+            string? path;
             lock (_gate)
             {
-                return _byPath.Values
+                var held = _byPath.Values
                     .Select(kept => kept.Picture)
                     .Where(picture => string.Equals(picture.Id, id, StringComparison.Ordinal))
                     .Select(picture => picture.Bytes)
                     .FirstOrDefault();
+                if (held is not null || !_pathById.TryGetValue(id, out path)) return held;
             }
+            // Let go by the capacity: read it again, and serve it only if it is still the picture offered under id.
+            return At(path) is { } again && again.Id == id ? again.Bytes : null;
         }
 
         // Excluded from coverage: a FileInfo, and nothing decided.

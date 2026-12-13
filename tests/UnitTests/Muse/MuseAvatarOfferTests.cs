@@ -358,9 +358,10 @@ public class MuseAvatarOfferTests
 
         store.OfferComputed("b", () => Make(200));
         workers[1]();                                                  // b fits only by letting a go
-        Assert.Null(store.ById(a!));
-        Assert.Null(store.OfferComputed("a", () => Make(100)));       // evicted: built again, not offered from nothing
+        Assert.Equal(1, store.Count);                                   // a was let go...
+        Assert.Equal(a, store.OfferComputed("a", () => Make(100)));   // CB-553: evicted, built again, and still answering its last hash
         Assert.Equal(3, workers.Count);
+        Assert.NotNull(store.ById(a!));                                 // ...and fetchable meanwhile, from its builder
 
         Assert.Null(store.OfferComputed("boom", () => throw new InvalidOperationException()));
         workers[3]();
