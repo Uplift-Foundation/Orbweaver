@@ -211,4 +211,99 @@ public class AskForm2_1_346CaptureTests : IDisposable
     [Fact]
     public void Negative_control_two_options_of_another_name_are_not_a_review() =>
         Assert.Null(ChatTranscript.ParseAskForm("  Do it?\n  ❯ 1. Yes\n    2. No\n\n  esc to cancel\n"));
+
+    // ---- QA batch 1 ----
+
+    private static string[] KeyOptions(JsonElement prompt) =>
+        prompt.GetProperty("options").EnumerateArray().Select(o => o.GetProperty("key").GetString()!).ToArray();
+
+    [Theory]
+    [InlineData("b-multi-tab1", 100, true)]
+    [InlineData("b-multi-tab1", 64, true)]
+    [InlineData("b-multi-tab1", 32, true)]
+    [InlineData("a-single-tab1", 100, false)]
+    [InlineData("a-single-tab1", 64, false)]
+    public async Task A_single_question_form_is_offered_as_a_question_with_its_option_keys(string form, int width, bool multi)
+    {
+        var (p, sent, log) = Pipeline(Cb557Captures.Screen($"{form}-w{width}"));
+
+        await p.OnScannedAsync([("s1", Waiting(form + ".jsonl"))]);
+
+        var prompt = JsonDocument.Parse(Assert.Single(sent.Prompts)).RootElement;
+        Assert.Equal("question", prompt.GetProperty("kind").GetString());
+        Assert.Equal(multi ? ["1", "2", "3", "4"] : ["1", "2", "3"], KeyOptions(prompt));   // never "Type something else"
+        Assert.Equal(multi, prompt.TryGetProperty("multi", out var m) && m.GetBoolean());
+        Assert.DoesNotContain(log, l => l.StartsWith("no-prompt"));
+    }
+
+    [Fact]
+    public async Task The_review_tab_is_never_a_bare_tool_name()
+    {
+        var (p, sent, _) = Pipeline(Cb557Captures.Screen("c-two-tab3-submit-w64"));
+
+        await p.OnScannedAsync([("s1", Waiting("c-two-tab3-submit.jsonl"))]);
+
+        var prompt = JsonDocument.Parse(Assert.Single(sent.Prompts)).RootElement;
+        Assert.Equal("question", prompt.GetProperty("kind").GetString());
+        Assert.Equal(["1"], KeyOptions(prompt));
+    }
+
+    // The commit row glued onto "Type something else" at 32 columns, where the row has no line of its own.
+    [Theory]
+    [InlineData("b-multi-tab1-w32", "Submit")]
+    [InlineData("c-two-tab1-w32", "Next")]
+    public void A_commit_row_glued_to_the_free_text_label_is_the_commit_row_and_not_its_label(string pane, string row)
+    {
+        var screen = Cb557Captures.Screen(pane);
+        var form = ChatTranscript.ParseAskForm(screen)!;
+
+        Assert.True(form.HasSubmitRow);
+        Assert.Equal("Type something else", form.Prompt.Options[^1].Label);
+        // The pane really draws it as one label, so the arm is reached by a capture.
+        Assert.EndsWith($"Type something else {row}", ChatTranscript.ParseDialog(screen)!.Options[^1].Label, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_free_text_label_that_merely_ends_in_Next_on_a_single_select_is_left_alone()
+    {
+        var screen = Cb557Captures.Screen("a-single-tab1-w100").Replace("Type something else", "Type something else Next");
+        var form = ChatTranscript.ParseAskForm(screen)!;
+
+        Assert.False(form.HasSubmitRow);
+        Assert.Equal("Type something else Next", form.Prompt.Options[^1].Label);
+    }
+
+    [Fact]
+    public void The_row_under_the_last_option_is_the_commit_row_only_when_it_is_Submit_or_Next()
+    {
+        var screen = Cb557Captures.Screen("b-multi-tab1-w100");
+
+        Assert.True(ChatTranscript.ParseAskForm(screen)!.HasSubmitRow);
+        Assert.False(ChatTranscript.ParseAskForm(screen.Replace("       Submit", "       Something"))!.HasSubmitRow);
+        Assert.False(ChatTranscript.ParseAskForm(screen.Replace("       Submit\n", ""))!.HasSubmitRow);
+    }
+
+    // IsBottomBorder: a pane too narrow for the session's name leaves the last row a pure rule, under the
+    // lowercase footer. It is the border, not an input box, so the form still reads.
+    [Theory]
+    [InlineData("c-two-tab1-w100")]
+    [InlineData("c-two-tab1-oncommit-w100")]
+    [InlineData("b-multi-tab1-w100")]
+    public void A_pure_rule_last_under_a_lowercase_footer_is_the_border(string pane)
+    {
+        var lines = Cb557Captures.Screen(pane).TrimEnd().Split('\n');
+        lines[^1] = new string('─', 100);
+
+        Assert.NotNull(ChatTranscript.ParseAskForm(string.Join("\n", lines)));
+    }
+
+    [Fact]
+    public void Negative_control_a_pure_rule_last_with_no_footer_above_it_is_not_a_border()
+    {
+        var lines = Cb557Captures.Screen("c-two-tab1-w100").TrimEnd().Split('\n').ToList();
+        lines.RemoveAt(lines.Count - 2);                    // the footer
+        lines[^1] = new string('─', 100);
+
+        Assert.Null(ChatTranscript.ParseAskForm(string.Join("\n", lines)));
+    }
 }
