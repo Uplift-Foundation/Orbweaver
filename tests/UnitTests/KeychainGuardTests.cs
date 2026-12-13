@@ -131,6 +131,39 @@ public class KeychainGuardTests : IDisposable
         }
     }
 
+    // The end-of-run judgement: a keychain whose event arrives after the last
+    // test is still reported, and a clean run is not.
+    [Fact]
+    public void The_end_of_the_run_reports_a_late_keychain_and_is_quiet_when_clean()
+    {
+        var reported = new HashSet<string>();
+        Assert.Null(KeychainGuard.FinishRun(_watch, reported, _dir, settleMs: 0));
+
+        var name = $"cb559-{Guid.NewGuid():N}.keychain";
+        File.WriteAllText(Path.Combine(_dir, name), "");
+        File.Delete(Path.Combine(_dir, name));
+
+        if (OperatingSystem.IsMacOS())
+        {
+            var saved = Environment.ExitCode;
+            try
+            {
+                string? message = null;
+                for (var i = 0; i < 50 && message is null; i++)
+                    message = KeychainGuard.FinishRun(_watch, reported, _dir, settleMs: 100);
+
+                Assert.NotNull(message);
+                Assert.Contains(name, message);
+                Assert.NotEqual(0, Environment.ExitCode);
+            }
+            finally { Environment.ExitCode = saved; }
+        }
+        else
+        {
+            Assert.Null(KeychainGuard.FinishRun(_watch, reported, _dir, settleMs: 0));
+        }
+    }
+
     [Fact]
     public void This_assembly_is_wearing_the_guard() =>
         Assert.NotNull(typeof(KeychainGuardTests).Assembly.GetCustomAttribute<NoTemporaryKeychainsAttribute>());

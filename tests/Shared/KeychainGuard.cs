@@ -75,7 +75,33 @@ internal static class KeychainGuard
     // Started with the process, so a keychain a test makes and disposes inside
     // the test (`using var cert = ...`, the normal pattern) is still seen: the
     // directory scan would find it already gone.
-    internal static readonly KeychainWatch Watch = new(Path.GetTempPath());
+    internal static readonly KeychainWatch Watch = CreateWatch();
+
+    private static KeychainWatch CreateWatch()
+    {
+        var watch = new KeychainWatch(Path.GetTempPath());
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => FinishRun(watch, Reported, Path.GetTempPath());
+        return watch;
+    }
+
+    // The end of the run: tests run in parallel, so a creation cannot always be
+    // pinned on one test, and FSEvents can deliver late, so whatever arrived
+    // after the last test finished is judged here, after a short wait. A
+    // failure is the file names on stderr and a non-zero exit for the process.
+    internal static string? FinishRun(KeychainWatch watch, ISet<string> reported, string directory, int settleMs = 400)
+    {
+        if (!OperatingSystem.IsMacOS()) return null;
+
+        Thread.Sleep(settleMs);
+        var made = TakeNew(directory, reported, watch);
+        if (made.Count == 0) return null;
+
+        var message = $"CB-559: temporary keychains were created in {directory} during this test run: " +
+                      $"{string.Join(", ", made)}. Use TestCert (BouncyCastle), not CreateSelfSigned/LoadPkcs12/CopyWithPrivateKey/SslStream with a key.";
+        Console.Error.WriteLine(message);
+        if (Environment.ExitCode == 0) Environment.ExitCode = 1;
+        return message;
+    }
 
     // The keychain files in `directory` made at or after `since` that have not
     // been reported yet. Pure over the directory, so a test can point it at a
