@@ -245,10 +245,20 @@ public class GroupBackdropScreenshots : IDisposable
             caption.MouseDown(new Point(2, 2), Avalonia.Input.MouseButton.Left);
             var box = Assert.IsType<TextBox>(caption.Content);
 
+            // The caption window is transparent and, headless, is not laid out at its
+            // edit width in a capture, so the box is photographed in a host of its own
+            // on the same dark page. The window's own width is asserted, so a narrow
+            // edit window fails here rather than passing as a blank picture.
+            Assert.True(caption.Width >= GroupCaption.EditMinWidthDip - 1e-6);
+
             caption.Content = null;
-            var page = new Border { Background = new SolidColorBrush(Color.Parse("#1E1E24")), Padding = new Thickness(12), Child = box };
-            caption.Content = page;
-            ScreenshotHelper.Capture(caption, "group-caption-rename.png");
+            var host = new Window
+            {
+                Width = 220, Height = 60, CanResize = false, SizeToContent = SizeToContent.Manual,
+                Background = new SolidColorBrush(Color.Parse("#1E1E24")),
+                Content = new Border { Padding = new Thickness(20, 16), Child = box },
+            };
+            ScreenshotHelper.Capture(host, "group-caption-rename.png");
 
             caption.Content = null;
             box.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Escape });
