@@ -400,4 +400,20 @@ public class GroupCaptionEditTests : IDisposable
         Press(Click(id), Key.Escape);
         Assert.Equal(new[] { true, false }, _demotes);
     }
+
+    [AvaloniaFact]
+    public void ALongerNameWidensTheCaptionWindowAtOnceAboutTheSameCentre()
+    {
+        var id = Setup("Ab");
+        var before = GroupBackdrops.CaptionOf(id)!.Value.Rect;
+        var box = Click(id);
+        box.Text = "A much longer group name";
+        Press(box, Key.Enter);
+
+        var w = Caption(id);
+        Assert.True(w.Width > before.Width + 20);
+        // Position is whole pixels, so allow the floor.
+        Assert.InRange(Math.Abs(before.Center.X - (w.Position.X + w.Width / 2)), 0, 1);
+        Assert.InRange(Math.Abs(before.Bottom - (w.Position.Y + w.Height)), 0, 1);
+    }
 }

@@ -1262,6 +1262,13 @@ namespace Orbweaver
                 {
                     OrbweaverSettings.RenameOrbGroup(GroupId, name);
                     SetText(name);
+
+                    // The window is the text's own size, so a longer name needs a wider
+                    // one now, about the same centre and bottom; nothing refits it until
+                    // the next backdrop Fit.
+                    var w = TextSize.Width * _scale;
+                    var h = TextSize.Height * _scale;
+                    _textRect = new Rect(_textRect.Center.X - w / 2, _textRect.Bottom - h, w, h);
                 }
 
                 Content = _text;
