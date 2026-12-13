@@ -102,7 +102,7 @@ public class KeychainGuardTests : IDisposable
     // test (`using var cert = CreateSelfSigned(...)`), gone before After runs.
     // On macOS the watcher has its name; elsewhere nothing can make one.
     [Fact]
-    public async Task A_keychain_made_and_deleted_inside_the_test_is_still_found()
+    public void A_keychain_made_and_deleted_inside_the_test_is_still_found()
     {
         var after = typeof(KeychainGuardTests).GetMethod(nameof(A_keychain_made_since_the_start_is_found_once))!;
         var name = $"cb559-{Guid.NewGuid():N}.keychain";
@@ -113,17 +113,8 @@ public class KeychainGuardTests : IDisposable
 
         if (OperatingSystem.IsMacOS())
         {
-            // FSEvents delivers a moment after the fact.
-            InvalidOperationException? failure = null;
-            for (var i = 0; i < 100 && failure is null; i++)
-            {
-                try { attribute.After(after); }
-                catch (InvalidOperationException e) { failure = e; }
-                if (failure is null) await Task.Delay(50);
-            }
-
-            Assert.NotNull(failure);
-            Assert.Contains(name, failure!.Message);
+            var failure = Assert.Throws<InvalidOperationException>(() => attribute.After(after));
+            Assert.Contains(name, failure.Message);
         }
         else
         {
@@ -131,13 +122,19 @@ public class KeychainGuardTests : IDisposable
         }
     }
 
-    // The end-of-run judgement: a keychain whose event arrives after the last
-    // test is still reported, and a clean run is not.
+    // The flush: a keychain created and deleted just before After runs is in
+    // the drain on the first call, with no retry loop, because After waits for
+    // a sentinel's own event first. The sentinel itself is never a finding, and
+    // is gone afterwards.
     [Fact]
-    public void The_end_of_the_run_reports_a_late_keychain_and_is_quiet_when_clean()
+    public void After_flushes_the_watcher_so_a_just_deleted_keychain_is_found_on_the_first_call()
     {
-        var reported = new HashSet<string>();
-        Assert.Null(KeychainGuard.FinishRun(_watch, reported, _dir, settleMs: 0));
+        var after = typeof(KeychainGuardTests).GetMethod(nameof(A_keychain_made_since_the_start_is_found_once))!;
+        var attribute = new NoTemporaryKeychainsAttribute(_dir, new HashSet<string>(), _watch);
+
+        // Clean: the sentinel alone is not a keychain.
+        attribute.After(after);
+        Assert.Empty(Directory.GetFiles(_dir, KeychainWatch.SentinelPrefix + "*"));
 
         var name = $"cb559-{Guid.NewGuid():N}.keychain";
         File.WriteAllText(Path.Combine(_dir, name), "");
@@ -145,23 +142,15 @@ public class KeychainGuardTests : IDisposable
 
         if (OperatingSystem.IsMacOS())
         {
-            var saved = Environment.ExitCode;
-            try
-            {
-                string? message = null;
-                for (var i = 0; i < 50 && message is null; i++)
-                    message = KeychainGuard.FinishRun(_watch, reported, _dir, settleMs: 100);
-
-                Assert.NotNull(message);
-                Assert.Contains(name, message);
-                Assert.NotEqual(0, Environment.ExitCode);
-            }
-            finally { Environment.ExitCode = saved; }
+            var failure = Assert.Throws<InvalidOperationException>(() => attribute.After(after));
+            Assert.Contains(name, failure.Message);
         }
         else
         {
-            Assert.Null(KeychainGuard.FinishRun(_watch, reported, _dir, settleMs: 0));
+            attribute.After(after);
         }
+
+        Assert.Empty(Directory.GetFiles(_dir, KeychainWatch.SentinelPrefix + "*"));
     }
 
     [Fact]

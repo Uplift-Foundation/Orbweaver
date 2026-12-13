@@ -75,33 +75,7 @@ internal static class KeychainGuard
     // Started with the process, so a keychain a test makes and disposes inside
     // the test (`using var cert = ...`, the normal pattern) is still seen: the
     // directory scan would find it already gone.
-    internal static readonly KeychainWatch Watch = CreateWatch();
-
-    private static KeychainWatch CreateWatch()
-    {
-        var watch = new KeychainWatch(Path.GetTempPath());
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => FinishRun(watch, Reported, Path.GetTempPath());
-        return watch;
-    }
-
-    // The end of the run: tests run in parallel, so a creation cannot always be
-    // pinned on one test, and FSEvents can deliver late, so whatever arrived
-    // after the last test finished is judged here, after a short wait. A
-    // failure is the file names on stderr and a non-zero exit for the process.
-    internal static string? FinishRun(KeychainWatch watch, ISet<string> reported, string directory, int settleMs = 400)
-    {
-        if (!OperatingSystem.IsMacOS()) return null;
-
-        Thread.Sleep(settleMs);
-        var made = TakeNew(directory, reported, watch);
-        if (made.Count == 0) return null;
-
-        var message = $"CB-559: temporary keychains were created in {directory} during this test run: " +
-                      $"{string.Join(", ", made)}. Use TestCert (BouncyCastle), not CreateSelfSigned/LoadPkcs12/CopyWithPrivateKey/SslStream with a key.";
-        Console.Error.WriteLine(message);
-        if (Environment.ExitCode == 0) Environment.ExitCode = 1;
-        return message;
-    }
+    internal static readonly KeychainWatch Watch = new(Path.GetTempPath());
 
     // The keychain files in `directory` made at or after `since` that have not
     // been reported yet. Pure over the directory, so a test can point it at a
@@ -112,6 +86,7 @@ internal static class KeychainGuard
 
         foreach (var path in Directory.EnumerateFileSystemEntries(directory, "*.keychain*"))
         {
+            if (Path.GetFileName(path).StartsWith(KeychainWatch.SentinelPrefix, StringComparison.Ordinal)) continue;
             if (File.GetCreationTimeUtc(path) < since) continue;
             if (reported.Add(path)) found.Add(Path.GetFileName(path));
         }
@@ -125,6 +100,11 @@ internal static class KeychainGuard
 
         lock (reported)
         {
+            // Everything created before this moment is in the drain: FSEvents
+            // delivers in order, so waiting for a sentinel's own event first
+            // means no earlier keychain event is still in flight.
+            watch.Flush(directory);
+
             // The scan is the backstop for anything the watcher missed; the
             // watcher's names cover what was gone by the time of the scan.
             var found = NewIn(directory, Started, reported).ToList();
@@ -137,12 +117,17 @@ internal static class KeychainGuard
 
 // Records the name of every keychain file that appears in a directory, as it
 // appears, so one deleted a moment later is still on record. A FileSystemWatcher
-// is FSEvents on macOS; events can arrive a moment after the file does, so a
-// transient keychain is charged to the test that finishes just after it, or the
-// next one, which is the same neighbourhood the scan already names.
+// is FSEvents on macOS, which delivers a moment after the fact but in order.
+// Flush uses that order: it creates a sentinel file and waits for the sentinel's
+// own event, after which every keychain created before the flush has been
+// delivered. (A process-exit check cannot do this job: under `dotnet test` the
+// testhost's exit is not reliable and its exit code is not the run's.)
 internal sealed class KeychainWatch : IDisposable
 {
+    internal const string SentinelPrefix = "cb559-sentinel-";
+
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> _names = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ManualResetEventSlim> _sentinels = new();
     private readonly FileSystemWatcher? _watcher;
 
     internal KeychainWatch(string directory)
@@ -150,9 +135,42 @@ internal sealed class KeychainWatch : IDisposable
         if (!OperatingSystem.IsMacOS()) return;
 
         _watcher = new FileSystemWatcher(directory, "*.keychain*") { InternalBufferSize = 64 * 1024 };
-        _watcher.Created += (_, e) => _names.Enqueue(e.Name ?? Path.GetFileName(e.FullPath));
-        _watcher.Renamed += (_, e) => _names.Enqueue(e.Name ?? Path.GetFileName(e.FullPath));
+        _watcher.Created += (_, e) => Seen(e.Name ?? Path.GetFileName(e.FullPath));
+        _watcher.Renamed += (_, e) => Seen(e.Name ?? Path.GetFileName(e.FullPath));
         _watcher.EnableRaisingEvents = true;
+    }
+
+    private void Seen(string name)
+    {
+        if (name.StartsWith(SentinelPrefix, StringComparison.Ordinal))
+        {
+            if (_sentinels.TryGetValue(name, out var signal)) signal.Set();
+            return;
+        }
+
+        _names.Enqueue(name);
+    }
+
+    // Returns once every keychain created before the call has been recorded, or
+    // after the bound if the watcher never answers (then the scan is what is left).
+    internal bool Flush(string directory, int boundMs = 2000)
+    {
+        if (_watcher is null) return true;
+
+        var name = $"{SentinelPrefix}{Guid.NewGuid():N}.keychain";
+        using var signal = new ManualResetEventSlim();
+        _sentinels[name] = signal;
+
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, name), "");
+            return signal.Wait(boundMs);
+        }
+        finally
+        {
+            _sentinels.TryRemove(name, out _);
+            try { File.Delete(Path.Combine(directory, name)); } catch (IOException) { }
+        }
     }
 
     internal IReadOnlyList<string> Drain()
