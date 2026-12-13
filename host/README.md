@@ -539,8 +539,8 @@ process it started on the PC may keep running. The cap is 600 s.
 | `lock_wait_s` | `600` | how long an install waits for the lock before refusing |
 | `max_output_bytes` | `1048576` | output kept per stream of a `machine_run` |
 | `lock_path` | `/tmp/ow-install.lock` | the install lock every team on the mini takes |
-| `log_path` | `~/.config/orbweaver-bugfix/machines.log` | the audit log |
-| `state_dir` | `~/.config/orbweaver-bugfix/machines` | the hold and what to restore |
+| `log_path` | `~/.local/state/orbweaver-bugfix/machines.log` | the audit log |
+| `state_dir` | `~/.local/state/orbweaver-bugfix/machines` | the hold and what to restore |
 | `repo` | `Uplift-Foundation/Orbweaver` | where PRs are read |
 | `machines` | windows (ssh `windows`), mini, macbook (ssh `mbp`) | only listed machines are available |
 
@@ -633,8 +633,8 @@ nothing ran on any target. A coverage run that exits 0 without `merged 4` is `ok
 running, what is queued, and `target_busy_with` (below). Answers older than seven days are removed.
 
 **How the code gets there.** The runner keeps a bare mirror of the canonical repository in its
-state folder and fetches its branches (`refs/heads` only, so a fork's pull-request commit is
-not one). A `sha` that is not reachable from a branch there is refused before the target is
+state folder and fetches the base branch and `bugfix/*` (`refs/heads` only, so a fork's pull-request commit is
+not one, and not the repository's other ~1,000 branches or its screenshots branch). A `sha` that is not reachable from one of those is refused before the target is
 touched, so the agent commits and pushes to its own branch first. The mirror then pushes the
 commit to a bare repository on the target over ssh, with develop's tip as `origin/develop`.
 The target never talks to GitHub and holds no credential. On the target one worktree is
@@ -678,8 +678,10 @@ does not collect idle servers.
 | `queue_cap` | `10` | requests waiting before the next is refused |
 | `unreachable_wait_s` | `900` | how long a request waits with no target answering |
 | `repo_url` | the canonical repository over HTTPS | what the mirror fetches |
-| `log_path` | `~/.config/orbweaver-bugfix/remote.log` | every request, refusal, start (with its argv) and finish |
-| `state_dir` | `~/.config/orbweaver-bugfix/remote` | the queue, the running job and the mirror |
+| `base_branch` | `develop` | always mirrored; what a target's `origin/develop` is |
+| `branch_prefixes` | `["bugfix/"]` | the mirror also holds branches starting with these, and only commits on those or the base branch are accepted. A mirror made earlier loses its other branches on its next fetch |
+| `log_path` | `~/.local/state/orbweaver-bugfix/remote.log` | every request, refusal, start (with its argv) and finish |
+| `state_dir` | `~/.local/state/orbweaver-bugfix/remote` | the queue, the running job and the mirror |
 
 **Setting up a target** (done on the Air on 2026-11-27, no sudo, no Homebrew): install the
 .NET SDK at user level with the official script,

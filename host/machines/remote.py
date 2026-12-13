@@ -66,10 +66,17 @@ if __package__ in (None, ""):
 from host.machines.base import SSH_KEEPALIVE, MachineError, default_sh  # noqa: E402
 from host.machines.runner import ID_RE, SHA_RE, iso, read_spool, save_state  # noqa: E402
 
-DEFAULT_DIR = os.path.expanduser("~/.config/orbweaver-bugfix")
+# Disposable state lives outside ~/.config, where the org's credentials are:
+# a disk-cleanup agent once deleted this runner's 2.7 GB mirror as stale and
+# took the GitHub App key sitting beside it (CB-555).
+CONFIG_DIR = os.path.expanduser("~/.config/orbweaver-bugfix")
+DEFAULT_DIR = os.path.expanduser("~/.local/state/orbweaver-bugfix")
 DEFAULTS = {
     "repo_url": "https://github.com/Uplift-Foundation/Orbweaver.git",
     "base_branch": "develop",
+    # The mirror holds the base branch and branches starting with these, not
+    # the repository's ~1,000 branches and its multi-GB screenshots branch.
+    "branch_prefixes": ["bugfix/"],
     "log_path": os.path.join(DEFAULT_DIR, "remote.log"),
     "state_dir": os.path.join(DEFAULT_DIR, "remote"),
     # In order of preference. A second entry is a fallback used only while the
@@ -623,23 +630,55 @@ class Mirror:
     """This runner's own bare copy of the canonical repository, on the mini.
     It answers "is this commit on a branch there" and carries commits to a
     target, so the target never talks to GitHub and holds no credential.
-    Only refs/heads is fetched: a pull request's refs/pull/N/head is a fork's
-    code, and is not a branch of this repository."""
+    Only the base branch and the branches under `branch_prefixes` are
+    fetched: a pull request's refs/pull/N/head is a fork's code, and is not a
+    branch of this repository, and a commit that is only on some other branch
+    (a feature branch, the screenshots branch) is not one this org may run."""
 
     def __init__(self, cfg, sh=default_sh):
         self.dir = os.path.join(cfg["state_dir"], "mirror.git")
         self.url, self.base, self.sh = cfg["repo_url"], cfg["base_branch"], sh
+        self.prefixes = list(cfg.get("branch_prefixes", DEFAULTS["branch_prefixes"]))
 
-    def git(self, *args, timeout=300):
-        return self.sh(["git", "--git-dir", self.dir, *args], timeout=timeout)
+    def patterns(self):
+        """The refs this mirror holds, as for-each-ref patterns."""
+        return [f"refs/heads/{self.base}", *(f"refs/heads/{p}*" for p in self.prefixes)]
+
+    def kept(self, ref):
+        name = ref[len("refs/heads/"):]
+        return name == self.base or any(name.startswith(p) for p in self.prefixes)
+
+    def shrink(self):
+        """Once, for a mirror made when it fetched every branch: delete the
+        refs outside the set and gc what only they held. Nothing runs when no
+        such ref exists, so every later fetch skips it."""
+        r = self.git("for-each-ref", "--format=%(refname)", "refs/heads", timeout=120)
+        if r.returncode != 0:
+            return
+        stray = [x for x in r.stdout.split() if not self.kept(x)]
+        if not stray:
+            return
+        if self.git("update-ref", "--stdin", timeout=300, input="".join(f"delete {x}\n" for x in stray)).returncode != 0:
+            return
+        self.git("reflog", "expire", "--expire=all", "--all", timeout=300)
+        self.git("gc", "-q", "--prune=now", timeout=1800)
+
+    def git(self, *args, timeout=300, input=None):
+        if input is None:
+            return self.sh(["git", "--git-dir", self.dir, *args], timeout=timeout)
+        return self.sh(["git", "--git-dir", self.dir, *args], timeout=timeout, input=input)
 
     def fetch(self):
         try:
             if not os.path.isdir(self.dir):
                 if self.sh(["git", "init", "-q", "--bare", self.dir], timeout=60).returncode != 0:
                     return False
-            return self.git("fetch", "-q", "--prune", "--no-tags", self.url,
-                            "+refs/heads/*:refs/heads/*").returncode == 0
+            refspecs = [f"+refs/heads/{self.base}:refs/heads/{self.base}",
+                        *(f"+refs/heads/{p}*:refs/heads/{p}*" for p in self.prefixes)]
+            if self.git("fetch", "-q", "--prune", "--no-tags", self.url, *refspecs).returncode != 0:
+                return False
+            self.shrink()
+            return True
         except (subprocess.TimeoutExpired, OSError):
             return False
 
@@ -650,7 +689,7 @@ class Mirror:
         try:
             if self.git("cat-file", "-e", sha + "^{commit}", timeout=60).returncode != 0:
                 return False
-            r = self.git("for-each-ref", "--count=1", "--contains", sha, "refs/heads", timeout=120)
+            r = self.git("for-each-ref", "--count=1", "--contains", sha, *self.patterns(), timeout=120)
         except (subprocess.TimeoutExpired, OSError):
             return None
         return r.returncode == 0 and bool(r.stdout.strip())
@@ -1163,7 +1202,7 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("command", choices=["run-once"])
-    p.add_argument("--config", default=os.path.join(DEFAULT_DIR, "remote.json"))
+    p.add_argument("--config", default=os.path.join(CONFIG_DIR, "remote.json"))
     return run_once(p.parse_args(argv).config)
 
 
