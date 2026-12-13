@@ -55,7 +55,7 @@ public partial class RelayLinkTests
         var (link, _, phone, _, _) = Paired(new RelayActivity.Tracker(Boot));
         link.OnScan([Row("s1", "waiting")]);
         link.Disconnected();
-        var sent = new List<string>(link.OnFrame(Welcome()));
+        var sent = new List<string>(link.OnFrame(Welcome(phone.Id)));
         sent.AddRange(link.OnFrame(Presence(phone.Id, online: true)));
         Assert.True(IsActivity(sent[0]));
         Assert.Equal(1, Activity(sent[0]).GetProperty("amber").GetInt32());

@@ -272,7 +272,7 @@ namespace Orbweaver
             switch (t)
             {
                 case "ok" when Str(f, "ref") == "hello":
-                    return OnWelcome();
+                    return OnWelcome(f);
                 case "err" when Str(f, "ref") == "hello":
                     Welcomed = false;
                     if (Str(f, "code") == "unauthorized") Unauthorized();
@@ -318,7 +318,9 @@ namespace Orbweaver
                     // (the relay answers a socket's frames in order).
                     _retryable.Clear();
                     _retryAttempts.Remove("link");
-                    return [];
+                    // CB-530: the relay stores no snapshot from a desk with no linked phone, so the
+                    // first link is when it can hold one; Welcome sends regardless of debounce.
+                    return ActivityFrames(RelayActivity.Reason.Welcome);
                 case "ok" when Str(f, "code") is "pushed" or "push_throttled" or "push_no_token" && Str(f, "ref") is { } pushed:
                     PushReplied(pushed, Str(f, "code")!, f.TryGetProperty("apns_ms", out var ms) && ms.ValueKind == JsonValueKind.Number && ms.TryGetInt32(out var n) ? n : null);
                     return [];
@@ -347,7 +349,7 @@ namespace Orbweaver
             }
         }
 
-        private IReadOnlyList<string> OnWelcome()
+        private IReadOnlyList<string> OnWelcome(JsonElement f)
         {
             Welcomed = true;
             // CB-428: a new connection may be to a relay that has since been upgraded, and the first scan
@@ -356,6 +358,7 @@ namespace Orbweaver
             _rebaseline = true;
             _brokeIds.Clear();
             _brokeOrder.Clear();
+            DropUnlinkedPhones(f);
             var phones = _identity.Phones;
             var keep = new HashSet<string>(StringComparer.Ordinal);
             foreach (var phone in phones) keep.Add(phone.PhoneId);
@@ -374,6 +377,24 @@ namespace Orbweaver
             var frames = ActivityFrames(RelayActivity.Reason.Welcome);
             frames.AddRange(_identity.PendingUnlinks.Select(SendUnlink));
             return frames;
+        }
+
+        // CB-530: the welcome lists every peer the relay still has linked to this desk. A stored phone
+        // missing from it was unlinked while this desk was offline (the phone's Settings action, or a
+        // phone-side unpair) and its `unlinked` frame is long gone, so it is dropped here as if that
+        // frame had arrived. A frame without a `links` array (an older relay) drops nobody. A pairing
+        // still owing its link is never dropped: Allow sends accept and link only once welcomed, and
+        // Disconnected clears the owed link, so at a welcome that guard is a belt against a repeated
+        // welcome on one connection rather than a case seen today.
+        private void DropUnlinkedPhones(JsonElement f)
+        {
+            if (!f.TryGetProperty("links", out var links) || links.ValueKind != JsonValueKind.Array) return;
+            if (_retryable.ContainsKey("link")) return;
+            var linked = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var l in links.EnumerateArray())
+                if (l.ValueKind == JsonValueKind.String && l.GetString() is { } id) linked.Add(id);
+            foreach (var phone in _identity.Phones.ToList())
+                if (!linked.Contains(phone.PhoneId)) DropPhone(phone.PhoneId, byPhone: true);
         }
 
         private IReadOnlyList<string> OnPresence(JsonElement f)

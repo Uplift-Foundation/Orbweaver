@@ -75,6 +75,7 @@ public class RelayFileTests : IAsyncLifetime
         _identity.Keys();
         _phone = new Phone("ph_00000000000000f1", GenerateKeyPair(), GenerateKeyPair());
         _identity.AddPhone(_phone.Id, "Test iPhone", _phone.IdKey.Public, _phone.KaKey.Public);
+        _stub.LinkPhone(_phone.Id);
         var options = new RelayClient.Options(_stub.Base, "mac", "9.9.9", "Test Mac")
         {
             PingInterval = TimeSpan.FromMinutes(5), Silence = TimeSpan.FromMinutes(5),

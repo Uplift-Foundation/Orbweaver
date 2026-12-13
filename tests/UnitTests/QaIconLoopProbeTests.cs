@@ -38,7 +38,7 @@ public class QaIconLoopProbeTests(ITestOutputHelper output)
         Assert.Equal(n, builds);
     }
 
-    [Theory] [InlineData(9)] [InlineData(16)]
+    [Theory] [InlineData(PersonaImageStore.Capacity + 1)] [InlineData(PersonaImageStore.Capacity * 2)]
     public void NegativeControl_TheOldConfigurationDoesNotSettle(int n)
     {
         var (builds, rounds, settled, _, _) = Drive(n, fixedStore: false);

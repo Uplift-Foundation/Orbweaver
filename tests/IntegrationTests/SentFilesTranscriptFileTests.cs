@@ -6,7 +6,7 @@ namespace Orbweaver.Tests;
 
 // CB-545: a SendUserFile call read off a real file on disk by the phone's watcher, which re-parses the whole
 // transcript on every change. The file is the two scrubbed real rows, and what the watcher yields must be, byte for
-// byte, the lines frames-v27-vectors.json commits to for them.
+// byte, the lines frames-v28-vectors.json commits to for them.
 public class SentFilesTranscriptFileTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "cb545-" + Guid.NewGuid().ToString("N"));
@@ -31,7 +31,7 @@ public class SentFilesTranscriptFileTests : IDisposable
 
         var lines = TranscriptWatcher.ParseFile(path, SessionSource.ClaudeCode)!;
 
-        var vectors = JsonDocument.Parse(File.ReadAllText(Repo("UnitTests/Fixtures/relay/frames-v27-vectors.json"))).RootElement;
+        var vectors = JsonDocument.Parse(File.ReadAllText(Repo("UnitTests/Fixtures/relay/frames-v28-vectors.json"))).RootElement;
         var cases = vectors.GetProperty("cases").EnumerateArray().ToDictionary(c => c.GetProperty("name").GetString()!);
 
         Assert.Equal(2, lines.Count);

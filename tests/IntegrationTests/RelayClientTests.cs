@@ -80,10 +80,11 @@ public class RelayClientTests : IAsyncLifetime
     // of the crypto to open what the desktop sends it.
     private sealed record Phone(string Id, KeyPair IdKey, KeyPair KaKey);
 
-    private static Phone PairInto(RelayIdentity identity)
+    private Phone PairInto(RelayIdentity identity)
     {
         var phone = new Phone("ph_00000000000000c1", GenerateKeyPair(), GenerateKeyPair());
         identity.AddPhone(phone.Id, "Test iPhone", phone.IdKey.Public, phone.KaKey.Public);
+        _stub.LinkPhone(phone.Id);
         return phone;
     }
 
@@ -560,6 +561,7 @@ public class RelayClientTests : IAsyncLifetime
         var a = PairInto(identity);
         var b = new Phone("ph_00000000000000c2", GenerateKeyPair(), GenerateKeyPair());
         identity.AddPhone(b.Id, "Second iPhone", b.IdKey.Public, b.KaKey.Public);
+        _stub.LinkPhone(b.Id);
         var seams = new PromptPipeline.Seams(
             _ => Task.FromResult<string?>(screen),
             (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true),
@@ -1017,6 +1019,7 @@ public class RelayClientTests : IAsyncLifetime
         var phone = PairInto(identity);
         var other = new Phone("ph_00000000000000c2", GenerateKeyPair(), GenerateKeyPair());
         identity.AddPhone(other.Id, "Other iPhone", other.IdKey.Public, other.KaKey.Public);
+        _stub.LinkPhone(other.Id);
         var screen = "────────────────────────────────────────\n Bash command\n   dotnet test\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
         var client = Client(identity, prompts: new PromptPipeline.Seams(
             _ => Task.FromResult<string?>(screen), (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true),

@@ -1,331 +1,572 @@
 {
   "version": 27,
-  "_source": "RelayV27VectorTests.Cases (CB-545); recomputed independently by check_v27_vectors.py",
-  "_rule": "A SendUserFile call is one window line, role assistant, text = trim(caption) + a blank line + one '- ' bullet per file; a file that resolves is [name](dest) and one that does not is the string as given. No new frame, key or cap.",
-  "cases": [
+  "inputs": {
+    "desktops": [
+      "dsk_5f3c9a0e1b7d2468",
+      "dsk_7a1e0c3b9d2f4568"
+    ],
+    "phones": [
+      "ph_a1b2c3d4e5f60718",
+      "ph_b7c6d5e4f3a29180"
+    ],
+    "last_seen": 1794000000,
+    "presence_rule": "last_seen is the relay's clock: a replay compares presence frames by shape (t, device_id, online, an integer last_seen), every other frame byte for byte"
+  },
+  "http": [
     {
-      "name": "real-icon",
-      "origin": "captured",
-      "input": {
-        "files": [
-          "/private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/orbweaver-icon.png"
-        ],
-        "caption": "Orbweaver icon for the Instagram profile photo (save to Photos, then Edit profile → Change photo)",
-        "status": "normal",
-        "display": "render"
-      },
-      "cwd": "/Users/dev/Source/Orbweaver",
-      "text": "Orbweaver icon for the Instagram profile photo (save to Photos, then Edit profile → Change photo)\n\n- [orbweaver-icon.png](file:///private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/orbweaver-icon.png)",
-      "line": "{\"role\":\"assistant\",\"text\":\"Orbweaver icon for the Instagram profile photo (save to Photos, then Edit profile → Change photo)\\u000a\\u000a- [orbweaver-icon.png](file:///private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/orbweaver-icon.png)\",\"at\":1795584768}",
-      "links": [
-        {
-          "label": "orbweaver-icon.png",
-          "path": "/private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/orbweaver-icon.png",
-          "windows": false
-        }
-      ]
+      "name": "phone-live-token",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": "phone",
+      "status": 200,
+      "body": "{\"ok\":true}"
     },
     {
-      "name": "real-hero-clip",
-      "origin": "captured",
-      "input": {
-        "files": [
-          "/private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/clips-real/hero-30s-rough.mp4"
-        ],
-        "caption": "First real recording (rough, no captions): Orbweaver 1.0.13 with 3 real Claude Code sessions on the Windows box. v2 coming with bigger orbs and zooms.",
-        "status": "normal"
-      },
-      "cwd": "/Users/dev/Source/Orbweaver",
-      "text": "First real recording (rough, no captions): Orbweaver 1.0.13 with 3 real Claude Code sessions on the Windows box. v2 coming with bigger orbs and zooms.\n\n- [hero-30s-rough.mp4](file:///private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/clips-real/hero-30s-rough.mp4)",
-      "line": "{\"role\":\"assistant\",\"text\":\"First real recording (rough, no captions): Orbweaver 1.0.13 with 3 real Claude Code sessions on the Windows box. v2 coming with bigger orbs and zooms.\\u000a\\u000a- [hero-30s-rough.mp4](file:///private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/clips-real/hero-30s-rough.mp4)\",\"at\":1795589341}",
-      "links": [
-        {
-          "label": "hero-30s-rough.mp4",
-          "path": "/private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/clips-real/hero-30s-rough.mp4",
-          "windows": false
-        }
-      ]
+      "name": "repeat-after-success",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": "deleted",
+      "status": 401,
+      "body": "{\"error\":\"unauthorized\"}"
     },
     {
-      "name": "real-relative-proof",
-      "origin": "captured",
-      "input": {
-        "files": [
-          "./proof.pdf"
-        ],
-        "caption": "CB-545 relative proof",
-        "status": "normal"
-      },
-      "cwd": "/Users/dev/Source/cb545-proof",
-      "text": "CB-545 relative proof\n\n- [proof.pdf](file:///Users/dev/Source/cb545-proof/proof.pdf)",
-      "line": "{\"role\":\"assistant\",\"text\":\"CB-545 relative proof\\u000a\\u000a- [proof.pdf](file:///Users/dev/Source/cb545-proof/proof.pdf)\",\"at\":1797139907}",
-      "links": [
-        {
-          "label": "proof.pdf",
-          "path": "/Users/dev/Source/cb545-proof/proof.pdf",
-          "windows": false
-        }
-      ]
+      "name": "no-header",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": null,
+      "status": 401,
+      "body": "{\"error\":\"unauthorized\"}"
     },
     {
-      "name": "real-outside-control",
-      "origin": "captured",
-      "input": {
-        "files": [
-          "/private/tmp/cb545-outside.pdf"
-        ],
-        "caption": "CB-545 outside-root control",
-        "status": "normal"
-      },
-      "cwd": "/Users/dev/Source/cb545-proof",
-      "text": "CB-545 outside-root control\n\n- [cb545-outside.pdf](file:///private/tmp/cb545-outside.pdf)",
-      "line": "{\"role\":\"assistant\",\"text\":\"CB-545 outside-root control\\u000a\\u000a- [cb545-outside.pdf](file:///private/tmp/cb545-outside.pdf)\",\"at\":1797139909}",
-      "links": [
-        {
-          "label": "cb545-outside.pdf",
-          "path": "/private/tmp/cb545-outside.pdf",
-          "windows": false
-        }
-      ]
+      "name": "empty-token",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": "",
+      "status": 401,
+      "body": "{\"error\":\"unauthorized\"}"
     },
     {
-      "name": "caption-and-two-files",
-      "origin": "hand-built",
-      "input": {
-        "files": [
-          "/Users/dev/Docs/plan.pdf",
-          "/Users/dev/Docs/notes.md"
-        ],
-        "caption": "The plan and the notes",
-        "status": "proactive",
-        "display": "attach"
-      },
-      "cwd": "/Users/dev/Source/Orbweaver",
-      "text": "The plan and the notes\n\n- [plan.pdf](file:///Users/dev/Docs/plan.pdf)\n- [notes.md](file:///Users/dev/Docs/notes.md)",
-      "line": "{\"role\":\"assistant\",\"text\":\"The plan and the notes\\u000a\\u000a- [plan.pdf](file:///Users/dev/Docs/plan.pdf)\\u000a- [notes.md](file:///Users/dev/Docs/notes.md)\",\"at\":1795584768}",
-      "links": [
-        {
-          "label": "plan.pdf",
-          "path": "/Users/dev/Docs/plan.pdf",
-          "windows": false
-        },
-        {
-          "label": "notes.md",
-          "path": "/Users/dev/Docs/notes.md",
-          "windows": false
-        }
-      ]
+      "name": "unknown-token",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": "unknown",
+      "status": 401,
+      "body": "{\"error\":\"unauthorized\"}"
     },
     {
-      "name": "no-caption",
-      "origin": "hand-built",
-      "input": {
-        "files": [
-          "/Users/dev/Docs/plan.pdf"
-        ],
-        "status": "normal"
-      },
-      "cwd": "/Users/dev/Source/Orbweaver",
-      "text": "- [plan.pdf](file:///Users/dev/Docs/plan.pdf)",
-      "line": "{\"role\":\"assistant\",\"text\":\"- [plan.pdf](file:///Users/dev/Docs/plan.pdf)\",\"at\":1795584768}",
-      "links": [
-        {
-          "label": "plan.pdf",
-          "path": "/Users/dev/Docs/plan.pdf",
-          "windows": false
-        }
-      ]
-    },
+      "name": "desktop-token",
+      "method": "DELETE",
+      "path": "/v1/device",
+      "bearer": "desktop",
+      "status": 403,
+      "body": "{\"error\":\"forbidden\",\"message\":\"only a phone removes itself\"}"
+    }
+  ],
+  "lifecycle": [
     {
-      "name": "relative-dot-slash",
-      "origin": "hand-built",
-      "input": {
-        "files": [
-          "./out/report.pdf"
+      "name": "phone-unlinks-last-link-desk-online",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ]
         ],
-        "caption": "Built"
-      },
-      "cwd": "/Users/dev/Source/Orbweaver",
-      "text": "Built\n\n- [report.pdf](file:///Users/dev/Source/Orbweaver/out/report.pdf)",
-      "line": "{\"role\":\"assistant\",\"text\":\"Built\\u000a\\u000a- [report.pdf](file:///Users/dev/Source/Orbweaver/out/report.pdf)\",\"at\":1795584768}",
-      "links": [
-        {
-          "label": "report.pdf",
-          "path": "/Users/dev/Source/Orbweaver/out/report.pdf",
-          "windows": false
-        }
-      ]
-    },
-    {
-      "name": "relative-out-of-cwd",
-      "origin": "hand-built",
-      "input": {
-        "files": [
-          "../Other/x.md",
-          "a/../b.txt"
+        "online": [
+          "dsk_5f3c9a0e1b7d2468",
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
         ]
       },
-      "cwd": "/Users/dev/Source/Orbweaver",
-      "text": "- [x.md](file:///Users/dev/Source/Other/x.md)\n- [b.txt](file:///Users/dev/Source/Orbweaver/b.txt)",
-      "line": "{\"role\":\"assistant\",\"text\":\"- [x.md](file:///Users/dev/Source/Other/x.md)\\u000a- [b.txt](file:///Users/dev/Source/Orbweaver/b.txt)\",\"at\":1795584768}",
-      "links": [
-        {
-          "label": "x.md",
-          "path": "/Users/dev/Source/Other/x.md",
-          "windows": false
-        },
-        {
-          "label": "b.txt",
-          "path": "/Users/dev/Source/Orbweaver/b.txt",
-          "windows": false
-        }
-      ]
-    },
-    {
-      "name": "awkward-names",
-      "origin": "hand-built",
-      "input": {
-        "files": [
-          "/Users/dev/a b.pdf",
-          "/Users/dev/100%.pdf",
-          "/Users/dev/a (1).pdf",
-          "/Users/dev/café.pdf"
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"dsk_5f3c9a0e1b7d2468\"}"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "links": []
+      },
+      "to": {
+        "ph_a1b2c3d4e5f60718": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
+        ],
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"presence\",\"device_id\":\"ph_a1b2c3d4e5f60718\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
         ]
       },
-      "cwd": "/Users/dev/Source/Orbweaver",
-      "text": "- [a b.pdf](file:///Users/dev/a%20b.pdf)\n- [100%.pdf](file:///Users/dev/100%25.pdf)\n- [a (1).pdf](file:///Users/dev/a%20%281%29.pdf)\n- [café.pdf](file:///Users/dev/caf%C3%A9.pdf)",
-      "line": "{\"role\":\"assistant\",\"text\":\"- [a b.pdf](file:///Users/dev/a%20b.pdf)\\u000a- [100%.pdf](file:///Users/dev/100%25.pdf)\\u000a- [a (1).pdf](file:///Users/dev/a%20%281%29.pdf)\\u000a- [café.pdf](file:///Users/dev/caf%C3%A9.pdf)\",\"at\":1795584768}",
-      "links": [
-        {
-          "label": "a b.pdf",
-          "path": "/Users/dev/a b.pdf",
-          "windows": false
-        },
-        {
-          "label": "100%.pdf",
-          "path": "/Users/dev/100%.pdf",
-          "windows": false
-        },
-        {
-          "label": "a (1).pdf",
-          "path": "/Users/dev/a (1).pdf",
-          "windows": false
-        },
-        {
-          "label": "café.pdf",
-          "path": "/Users/dev/café.pdf",
-          "windows": false
-        }
-      ]
+      "queued": {},
+      "close": {
+        "ph_a1b2c3d4e5f60718": 4004
+      }
     },
     {
-      "name": "windows-drive-and-cwd",
-      "origin": "hand-built",
-      "input": {
-        "files": [
-          "out\\r.pdf",
-          "C:\\Users\\dev\\a b.pdf",
-          "D:/data/c.txt"
+      "name": "phone-unlinks-last-link-desk-offline",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ]
         ],
-        "caption": "On Windows"
-      },
-      "cwd": "C:\\Users\\dev\\proj",
-      "text": "On Windows\n\n- [r.pdf](file:///C:/Users/dev/proj/out/r.pdf)\n- [a b.pdf](file:///C:/Users/dev/a%20b.pdf)\n- [c.txt](file:///D:/data/c.txt)",
-      "line": "{\"role\":\"assistant\",\"text\":\"On Windows\\u000a\\u000a- [r.pdf](file:///C:/Users/dev/proj/out/r.pdf)\\u000a- [a b.pdf](file:///C:/Users/dev/a%20b.pdf)\\u000a- [c.txt](file:///D:/data/c.txt)\",\"at\":1795584768}",
-      "links": [
-        {
-          "label": "r.pdf",
-          "path": "C:\\Users\\dev\\proj\\out\\r.pdf",
-          "windows": true
-        },
-        {
-          "label": "a b.pdf",
-          "path": "C:\\Users\\dev\\a b.pdf",
-          "windows": true
-        },
-        {
-          "label": "c.txt",
-          "path": "D:\\data\\c.txt",
-          "windows": true
-        }
-      ]
-    },
-    {
-      "name": "plain-text-home-and-unc",
-      "origin": "hand-built",
-      "input": {
-        "files": [
-          "~/x.pdf",
-          "\\\\srv\\share\\y.pdf"
+        "online": [
+          "ph_a1b2c3d4e5f60718"
         ],
-        "caption": "Not links"
-      },
-      "cwd": "/Users/dev/Source/Orbweaver",
-      "text": "Not links\n\n- ~/x.pdf\n- \\\\srv\\share\\y.pdf",
-      "line": "{\"role\":\"assistant\",\"text\":\"Not links\\u000a\\u000a- ~/x.pdf\\u000a- \\\\\\\\srv\\\\share\\\\y.pdf\",\"at\":1795584768}",
-      "links": []
-    },
-    {
-      "name": "plain-text-no-cwd",
-      "origin": "hand-built",
-      "input": {
-        "files": [
-          "rel.pdf"
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
         ]
       },
-      "cwd": null,
-      "text": "- rel.pdf",
-      "line": "{\"role\":\"assistant\",\"text\":\"- rel.pdf\",\"at\":1795584768}",
-      "links": []
-    },
-    {
-      "name": "plain-text-bracket-name",
-      "origin": "hand-built",
-      "input": {
-        "files": [
-          "/Users/dev/a]b.pdf"
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"dsk_5f3c9a0e1b7d2468\"}"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "links": []
+      },
+      "to": {
+        "ph_a1b2c3d4e5f60718": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
         ]
       },
-      "cwd": "/Users/dev/Source/Orbweaver",
-      "text": "- /Users/dev/a]b.pdf",
-      "line": "{\"role\":\"assistant\",\"text\":\"- /Users/dev/a]b.pdf\",\"at\":1795584768}",
-      "links": []
+      "queued": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
+        ]
+      },
+      "close": {
+        "ph_a1b2c3d4e5f60718": 4004
+      }
     },
     {
-      "name": "mixed",
-      "origin": "hand-built",
-      "input": {
-        "files": [
-          "/Users/dev/a.pdf",
-          "~/b.pdf",
-          "rel/c.pdf"
+      "name": "desktop-unlinks-last-link-phone-online",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ]
         ],
-        "caption": "Three"
+        "online": [
+          "dsk_5f3c9a0e1b7d2468",
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
+        ]
       },
-      "cwd": "/Users/dev/Source/Orbweaver",
-      "text": "Three\n\n- [a.pdf](file:///Users/dev/a.pdf)\n- ~/b.pdf\n- [c.pdf](file:///Users/dev/Source/Orbweaver/rel/c.pdf)",
-      "line": "{\"role\":\"assistant\",\"text\":\"Three\\u000a\\u000a- [a.pdf](file:///Users/dev/a.pdf)\\u000a- ~/b.pdf\\u000a- [c.pdf](file:///Users/dev/Source/Orbweaver/rel/c.pdf)\",\"at\":1795584768}",
-      "links": [
-        {
-          "label": "a.pdf",
-          "path": "/Users/dev/a.pdf",
-          "windows": false
-        },
-        {
-          "label": "c.pdf",
-          "path": "/Users/dev/Source/Orbweaver/rel/c.pdf",
-          "windows": false
-        }
+      "event": {
+        "by": "dsk_5f3c9a0e1b7d2468",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"ph_a1b2c3d4e5f60718\"}"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "links": []
+      },
+      "to": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
+        ],
+        "ph_a1b2c3d4e5f60718": [
+          "{\"t\":\"presence\",\"device_id\":\"dsk_5f3c9a0e1b7d2468\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"dsk_5f3c9a0e1b7d2468\",\"message\":\"dsk_5f3c9a0e1b7d2468\"}"
+        ]
+      },
+      "queued": {},
+      "close": {
+        "ph_a1b2c3d4e5f60718": 4004
+      }
+    },
+    {
+      "name": "desktop-unlinks-last-link-phone-offline",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
+        ]
+      },
+      "event": {
+        "by": "dsk_5f3c9a0e1b7d2468",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"ph_a1b2c3d4e5f60718\"}"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "links": []
+      },
+      "to": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
+        ]
+      },
+      "queued": {},
+      "close": {}
+    },
+    {
+      "name": "phone-unlinks-one-of-two",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ],
+          [
+            "dsk_7a1e0c3b9d2f4568",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468",
+          "dsk_7a1e0c3b9d2f4568",
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468",
+          "dsk_7a1e0c3b9d2f4568"
+        ]
+      },
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"dsk_5f3c9a0e1b7d2468\"}"
+      },
+      "after": {
+        "devices_deleted": [],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "links": [
+          [
+            "dsk_7a1e0c3b9d2f4568",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ]
+      },
+      "to": {
+        "ph_a1b2c3d4e5f60718": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
+        ],
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"presence\",\"device_id\":\"ph_a1b2c3d4e5f60718\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
+        ]
+      },
+      "queued": {},
+      "close": {}
+    },
+    {
+      "name": "desktop-unlinks-one-of-its-two-phones",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ],
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_b7c6d5e4f3a29180"
+          ],
+          [
+            "dsk_7a1e0c3b9d2f4568",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468",
+          "ph_a1b2c3d4e5f60718",
+          "ph_b7c6d5e4f3a29180"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
+        ]
+      },
+      "event": {
+        "by": "dsk_5f3c9a0e1b7d2468",
+        "kind": "unlink",
+        "frame": "{\"t\":\"unlink\",\"peer_id\":\"ph_a1b2c3d4e5f60718\"}"
+      },
+      "after": {
+        "devices_deleted": [],
+        "snapshots_deleted": [],
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_b7c6d5e4f3a29180"
+          ],
+          [
+            "dsk_7a1e0c3b9d2f4568",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ]
+      },
+      "to": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"ok\",\"ref\":\"unlink\",\"code\":\"unlinked\"}"
+        ],
+        "ph_a1b2c3d4e5f60718": [
+          "{\"t\":\"presence\",\"device_id\":\"dsk_5f3c9a0e1b7d2468\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"dsk_5f3c9a0e1b7d2468\",\"message\":\"dsk_5f3c9a0e1b7d2468\"}"
+        ]
+      },
+      "queued": {},
+      "close": {}
+    },
+    {
+      "name": "delete-two-desks-one-online-one-offline",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ],
+          [
+            "dsk_7a1e0c3b9d2f4568",
+            "ph_a1b2c3d4e5f60718"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468",
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468",
+          "dsk_7a1e0c3b9d2f4568"
+        ]
+      },
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "delete"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [
+          "dsk_5f3c9a0e1b7d2468",
+          "dsk_7a1e0c3b9d2f4568"
+        ],
+        "links": []
+      },
+      "to": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"presence\",\"device_id\":\"ph_a1b2c3d4e5f60718\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
+        ]
+      },
+      "queued": {
+        "dsk_7a1e0c3b9d2f4568": [
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
+        ]
+      },
+      "close": {
+        "ph_a1b2c3d4e5f60718": 4004
+      }
+    },
+    {
+      "name": "delete-desk-keeps-another-phone",
+      "before": {
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_a1b2c3d4e5f60718"
+          ],
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_b7c6d5e4f3a29180"
+          ]
+        ],
+        "online": [
+          "dsk_5f3c9a0e1b7d2468"
+        ],
+        "snapshots": [
+          "dsk_5f3c9a0e1b7d2468"
+        ]
+      },
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "delete"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [],
+        "links": [
+          [
+            "dsk_5f3c9a0e1b7d2468",
+            "ph_b7c6d5e4f3a29180"
+          ]
+        ]
+      },
+      "to": {
+        "dsk_5f3c9a0e1b7d2468": [
+          "{\"t\":\"presence\",\"device_id\":\"ph_a1b2c3d4e5f60718\",\"online\":false,\"last_seen\":1794000000}",
+          "{\"t\":\"err\",\"code\":\"unlinked\",\"peer_id\":\"ph_a1b2c3d4e5f60718\",\"message\":\"ph_a1b2c3d4e5f60718\"}"
+        ]
+      },
+      "queued": {},
+      "close": {}
+    },
+    {
+      "name": "delete-no-links",
+      "before": {
+        "links": [],
+        "online": [],
+        "snapshots": []
+      },
+      "event": {
+        "by": "ph_a1b2c3d4e5f60718",
+        "kind": "delete"
+      },
+      "after": {
+        "devices_deleted": [
+          "ph_a1b2c3d4e5f60718"
+        ],
+        "snapshots_deleted": [],
+        "links": []
+      },
+      "to": {},
+      "queued": {},
+      "close": {}
+    }
+  ],
+  "activity_store": [
+    {
+      "name": "no-phone-linked",
+      "linked_phones": 0,
+      "reply": "activity",
+      "stored": false
+    },
+    {
+      "name": "one-phone-linked",
+      "linked_phones": 1,
+      "reply": "activity",
+      "stored": true
+    },
+    {
+      "name": "two-phones-linked",
+      "linked_phones": 2,
+      "reply": "activity",
+      "stored": true
+    }
+  ],
+  "unauthorized": [
+    {
+      "name": "no-pairings",
+      "pairings": 0,
+      "in_flight": false,
+      "reregistered_id": null,
+      "action": "clear_credentials",
+      "registers": false,
+      "http": []
+    },
+    {
+      "name": "pairing-in-flight-only",
+      "pairings": 0,
+      "in_flight": true,
+      "reregistered_id": "same",
+      "action": "reconnect",
+      "registers": true,
+      "http": []
+    },
+    {
+      "name": "pairings-same-id",
+      "pairings": 2,
+      "in_flight": false,
+      "reregistered_id": "same",
+      "action": "reconnect",
+      "registers": true,
+      "http": []
+    },
+    {
+      "name": "pairings-new-id",
+      "pairings": 2,
+      "in_flight": false,
+      "reregistered_id": "different",
+      "action": "forget_all_then_delete_then_clear",
+      "registers": true,
+      "http": [
+        "DELETE /v1/device"
       ]
     },
     {
-      "name": "empty-input",
-      "origin": "hand-built",
-      "input": {},
-      "cwd": "/Users/dev/Source/Orbweaver",
-      "text": null,
-      "line": "{\"role\":\"system\",\"text\":\"· SendUserFile\",\"at\":1795584768}",
-      "links": []
+      "name": "pairings-second-refusal",
+      "pairings": 2,
+      "in_flight": false,
+      "reregistered_id": "none",
+      "action": "stop",
+      "registers": true,
+      "http": []
+    }
+  ],
+  "settings_action": [
+    {
+      "name": "ok",
+      "status": 200,
+      "action": "wipe",
+      "screen": "pair",
+      "notice": null
+    },
+    {
+      "name": "already-gone",
+      "status": 401,
+      "action": "wipe",
+      "screen": "pair",
+      "notice": null
+    },
+    {
+      "name": "old-relay",
+      "status": 404,
+      "action": "none",
+      "screen": null,
+      "notice": "This relay can't remove phones yet, so nothing was removed."
+    },
+    {
+      "name": "server-error",
+      "status": 500,
+      "action": "none",
+      "screen": null,
+      "notice": "Couldn't reach the relay, so nothing was removed. Try again."
+    },
+    {
+      "name": "network-error",
+      "status": null,
+      "action": "none",
+      "screen": null,
+      "notice": "Couldn't reach the relay, so nothing was removed. Try again."
     }
   ]
 }

@@ -81,6 +81,13 @@ internal sealed class RelayStub : IAsyncDisposable
     public int RefuseUnlinks;
     public TimeSpan RegisterDelay { get; set; }   // makes concurrent registrations overlap
     private readonly Dictionary<string, string> _tokenByIdPub = new();   // this many unlinks are answered err rate_limited ref unlink, unprocessed
+    // CB-530: the peers the stub holds linked to the desktop, as the relay does. A `link` frame adds one, an
+    // `unlink` removes one, and every welcome lists them: the desktop drops a stored phone its welcome does not
+    // list. A test that seeds a paired phone straight into the desktop's identity names it here.
+    private readonly HashSet<string> _linked = new(StringComparer.Ordinal);
+    public void LinkPhone(string phoneId) { lock (_linked) _linked.Add(phoneId); }
+    private string[] Linked() { lock (_linked) return [.. _linked]; }
+
     public readonly Channel<string> Received = Channel.CreateUnbounded<string>();
     public readonly ConcurrentQueue<string> Requests = new();
 
@@ -241,6 +248,10 @@ internal sealed class RelayStub : IAsyncDisposable
                 await SendOn(me, JsonSerializer.Serialize(new { t = "err", @ref = "unlink", code = "rate_limited" }), "err unlink");
                 continue;
             }
+            if (tName == "link" && JsonDocument.Parse(text).RootElement.TryGetProperty("phone_id", out var linkedPhone) && linkedPhone.GetString() is { } lp)
+                LinkPhone(lp);
+            if (tName == "unlink" && JsonDocument.Parse(text).RootElement.TryGetProperty("peer_id", out var unlinkedPeer) && unlinkedPeer.GetString() is { } up)
+                lock (_linked) _linked.Remove(up);
             if (tName == "unlink" && AckUnlinks)
                 await SendOn(me, JsonSerializer.Serialize(new { t = "ok", @ref = "unlink", code = "unlinked" }), "ok unlink");
             if (tName == "link")
@@ -255,7 +266,7 @@ internal sealed class RelayStub : IAsyncDisposable
                     // Before the welcome goes out, so a test that sees the
                     // desktop connected can already address it.
                     Volatile.Write(ref _current, me);
-                    await SendOn(me, JsonSerializer.Serialize(new { t = "ok", @ref = "hello", code = "welcome", links = Array.Empty<string>() }), "welcome");
+                    await SendOn(me, JsonSerializer.Serialize(new { t = "ok", @ref = "hello", code = "welcome", links = Linked() }), "welcome");
                 }
                 else
                 {
