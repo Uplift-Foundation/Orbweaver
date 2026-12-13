@@ -912,7 +912,7 @@ class MirrorTests(unittest.TestCase):
         self.assertFalse(any("gc" in a or "update-ref" in a for a, _ in clean.calls))
 
     def test_bad_prefixes_are_refused_not_widened(self):
-        for bad in ("bugfix/", [""], [], ["bugfix/", ""], [1], None):
+        for bad in ("bugfix/", "", [""], [], ["bugfix/", ""], ["bugfix"], [1], None):
             with self.assertRaises(SystemExit, msg=repr(bad)):
                 remote.Mirror(cfg(state_dir=tempfile.mkdtemp(), branch_prefixes=bad), Sh())
         d = tempfile.mkdtemp()
@@ -932,7 +932,7 @@ class MirrorTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, out if "for-each-ref" in argv else "", "")
         m = self.mirror(hung_gc)
         self.assertTrue(m.fetch())
-        marker = os.path.join(m.dir, "shrink-pending")
+        marker = os.path.join(os.path.dirname(m.dir), "mirror-needs-gc")
         self.assertTrue(os.path.exists(marker))
         sh = Sh({"for-each-ref": (0, "refs/heads/develop\n")})   # refs already gone
         m.sh = sh

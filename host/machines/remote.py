@@ -624,11 +624,12 @@ class Remote:
 def branch_prefixes(cfg):
     """The configured prefixes, or the default when the key is absent. A bare
     string would be split into characters and a "" entry is `refs/heads/*`;
-    either silently widens the mirror to nearly every branch, so both are
-    refused."""
+    either silently widens the mirror to nearly every branch, and a prefix
+    without a trailing "/" (`bugfix`) would also match `bugfixes-old`, so
+    all are refused."""
     p = cfg.get("branch_prefixes", DEFAULTS["branch_prefixes"])
-    if not isinstance(p, list) or not p or not all(isinstance(x, str) and x for x in p):
-        raise SystemExit("branch_prefixes must be a non-empty list of non-empty strings, e.g. [\"bugfix/\"]")
+    if not isinstance(p, list) or not p or not all(isinstance(x, str) and x.endswith("/") for x in p):
+        raise SystemExit("branch_prefixes must be a non-empty list of strings each ending in \"/\", e.g. [\"bugfix/\"]")
     return list(p)
 
 
@@ -649,6 +650,7 @@ class Mirror:
     def __init__(self, cfg, sh=default_sh):
         self.dir = os.path.join(cfg["state_dir"], "mirror.git")
         self.url, self.base, self.sh = cfg["repo_url"], cfg["base_branch"], sh
+        self.marker = os.path.join(cfg["state_dir"], "mirror-needs-gc")
         self.prefixes = branch_prefixes(cfg)
 
     def patterns(self):
@@ -666,14 +668,14 @@ class Mirror:
         gc that timed out or a runner that died mid-gc is retried on the next
         fetch instead of leaving the objects for good. With no stray ref and
         no marker nothing runs, so every later fetch skips it."""
-        marker = os.path.join(self.dir, "shrink-pending")
+        marker = self.marker
         r = self.git("for-each-ref", "--format=%(refname)", "refs/heads", timeout=120)
         if r.returncode != 0:
             return
         stray = [x for x in r.stdout.split() if not self.kept(x)]
         if not stray and not os.path.exists(marker):
             return
-        os.makedirs(self.dir, exist_ok=True)
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
         with open(marker, "w"):
             pass
         if stray and self.git("update-ref", "--stdin", timeout=300,
