@@ -1311,15 +1311,25 @@ namespace Orbweaver
                 Hide();
             }
 
+            // Settings, New Chat and the update notice each make the app a regular one
+            // while they are open, so ending an edit demotes it only if this edit was
+            // the one that promoted it.
+            private static bool s_promoted;
+
             [ExcludeFromCodeCoverage]
             private static void ActivateNative(Window window, bool begin)
             {
                 if (begin)
                 {
+                    s_promoted = !MacOSActivation.IsRegular();
                     MacOSActivation.SetRegular();
                     window.Activate();
                 }
-                else MacOSActivation.SetAccessory();
+                else if (s_promoted)
+                {
+                    s_promoted = false;
+                    MacOSActivation.SetAccessory();
+                }
             }
 
             [ExcludeFromCodeCoverage]

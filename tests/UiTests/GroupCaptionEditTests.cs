@@ -340,4 +340,18 @@ public class GroupCaptionEditTests : IDisposable
         Assert.Equal("Second", NameOf(id));
         Assert.Equal(new[] { true, false, true, false }, _activations);
     }
+
+    [AvaloniaFact]
+    public void EscapeThenTheBlurItCausesWritesNothingAndEndsOnce()
+    {
+        var id = Setup("Evidence");
+        var box = Click(id);
+        box.Text = "Changed";
+
+        Press(box, Key.Escape);
+        Blur(box);
+
+        Assert.Equal("Evidence", NameOf(id));
+        Assert.Equal(new[] { true, false }, _activations);
+    }
 }

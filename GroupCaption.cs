@@ -2,6 +2,9 @@ using Avalonia;
 
 namespace Orbweaver
 {
+    // How an inline rename ended (CB-536).
+    public enum CaptionEditEnd { Enter, Blur, Escape }
+
     // CB-282's group name caption: where it sits, and how big the backdrop window
     // has to be to hold it. Pure, in the units of whatever outline it is handed
     // (physical pixels in the app), so the placement is tested for every shape
@@ -20,9 +23,6 @@ namespace Orbweaver
     // Placement takes bounds, not a polygon, so an animated outline can ask on
     // every frame with the bounds of whatever polygon it is drawing and the
     // caption rides it.
-    // How an inline rename ended (CB-536).
-    public enum CaptionEditEnd { Enter, Blur, Escape }
-
     internal static class GroupCaption
     {
         // The rename box's least width, in DIP, so a short name can be typed longer.
