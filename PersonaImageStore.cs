@@ -40,7 +40,7 @@ namespace Orbweaver
         private enum State { Building, Ready, Failed }
 
         // Prev: while a changed file rebuilds, the hash it answered before (CB-553).
-        private sealed record Entry(long Length, DateTime Written, State State, string? Hash, string? Prev = null);
+        private sealed record Entry(long Length, DateTime Written, State State, string? Hash, string? Prev = null, bool Retried = false);
 
         private readonly Func<string, (long Length, DateTime Written)?> _stat;
         private readonly Func<string, byte[]?> _read;
@@ -135,8 +135,12 @@ namespace Orbweaver
                     {
                         case State.Building:
                             return HeldPrev(e);
-                        case State.Failed:
+                        // D10: a failure with a hash already answered (a write lock, a file mid-rewrite) is tried once
+                        // more, answering that hash meanwhile; only a second failure, or a file that is gone, is null.
+                        case State.Failed when e.Prev is null:
                             return null;
+                        case State.Failed:
+                            break;
                         // CB-553: a path whose file is unchanged always answers its hash, held or evicted.
                         // An evicted bundle is rebuilt when somebody fetches it (ById), not on every offer,
                         // so a roster of more pictures than the store holds neither blinks nor rebuilds.
@@ -145,7 +149,7 @@ namespace Orbweaver
                     }
                 }
                 var prev = HeldPrev(e);
-                _byPath[path] = new Entry(stat.Length, stat.Written, State.Building, null, prev);
+                _byPath[path] = new Entry(stat.Length, stat.Written, State.Building, null, prev, Retried: e?.State == State.Failed && e.Prev is not null);
                 started = prev;
             }
             _startWorker(() => BuildFor(path, stat));
@@ -154,7 +158,7 @@ namespace Orbweaver
 
         // Under _gate: the hash this path last answered, held or not (a fetch rebuilds an evicted bundle).
         private static string? HeldPrev(Entry? e) =>
-            e?.State switch { State.Ready => e.Hash, State.Building => e.Prev, _ => null };
+            e?.State switch { State.Ready => e.Hash, State.Building or State.Failed => e.Prev, _ => null };
 
         // Under _gate: the bundle becomes offerable, and the oldest go past the capacity or the byte budget.
         private void Insert(PersonaImageBundle bundle)
@@ -174,14 +178,19 @@ namespace Orbweaver
         // built, or when it has been let go (it is then built again). Built off the caller's thread, as Offer is.
         internal string? OfferComputed(string key, Func<PersonaImageBundle?> build)
         {
+            string? started;
             lock (_gate)
             {
                 if (_byPath.TryGetValue(key, out var e))
                 {
-                    if (e.State is State.Building or State.Failed) return null;
+                    if (e.State == State.Building) return e.Prev;
+                    if (e.State == State.Failed) return null;
                     if (e.State == State.Ready && _byHash.ContainsKey(e.Hash!)) return e.Hash;
                 }
-                _byPath[key] = new Entry(0, default, State.Building, null);
+                // CB-553: an evicted clip keeps answering its last hash while it is built again.
+                var last = _byPath.TryGetValue(key, out var old) && old.State == State.Ready ? old.Hash : null;
+                _byPath[key] = new Entry(0, default, State.Building, null, last);
+                started = last;
             }
             _startWorker(() =>
             {
@@ -192,17 +201,17 @@ namespace Orbweaver
                 {
                     if (bundle is null)
                     {
-                        _byPath[key] = _byPath[key] with { State = State.Failed };
+                        _byPath[key] = _byPath[key] with { State = State.Failed, Prev = null };
                         _log("persona_image not offered: no frames fit");
                         return;
                     }
-                    _byPath[key] = _byPath[key] with { State = State.Ready, Hash = bundle.Hash };
+                    _byPath[key] = _byPath[key] with { State = State.Ready, Hash = bundle.Hash, Prev = null };
                     Insert(bundle);
                 }
                 _log(ReadyLine(bundle, key));
                 Built?.Invoke();
             });
-            return null;
+            return started;
         }
 
         // CB-553: which store built it and for which key (a short digest, never the path itself), and how full the
@@ -262,11 +271,11 @@ namespace Orbweaver
                 if (e.Length != stat.Length || e.Written != stat.Written) return;
                 if (bundle is null)
                 {
-                    _byPath[path] = e with { State = State.Failed, Prev = null };
+                    _byPath[path] = e with { State = State.Failed, Prev = e.Retried ? null : e.Prev };
                     _log("persona_image not offered: unreadable, over the cap, or no frames fit");
                     return;
                 }
-                _byPath[path] = e with { State = State.Ready, Hash = bundle.Hash, Prev = null };
+                _byPath[path] = e with { State = State.Ready, Hash = bundle.Hash, Prev = null, Retried = false };
                 Insert(bundle);
             }
             _log(ReadyLine(bundle, path));

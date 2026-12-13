@@ -613,8 +613,29 @@ public class PersonaImageStoreTests
         Assert.Equal(a, w.Store.Offer("/p/a.gif"));                                       // still building, still A
         w.Build = _ => null;
         w.RunAll();                                                                        // the stale B build is discarded, C fails
-        Assert.Null(w.Store.Offer("/p/a.gif"));                                           // failed: nothing to offer
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));                                       // D10: one retry, still A meanwhile
+        Assert.Single(w.Workers);
+        w.RunAll();                                                                        // the retry fails too
+        Assert.Null(w.Store.Offer("/p/a.gif"));                                           // failed twice: nothing to offer
         Assert.Empty(w.Workers);
+    }
+
+    [Fact]
+    public void A_transient_read_failure_keeps_the_memoed_hash_and_a_retry_that_reads_restores_the_new_one()
+    {
+        var w = new World();
+        w.Put("/p/a.gif", "A");
+        w.Store.Offer("/p/a.gif");
+        w.RunAll();
+        var a = PersonaImageBundle.HashOf("A"u8.ToArray());
+        w.Put("/p/a.gif", "BB", at: 5);
+        w.Files.Remove("/p/a.gif");                                                        // stats, but locked for the read
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));
+        w.RunAll();                                                                        // the read failed
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));                                        // never null: the memo holds
+        w.Put("/p/a.gif", "BB", at: 5);                                                    // the lock is released
+        w.RunAll();
+        Assert.Equal(PersonaImageBundle.HashOf("BB"u8.ToArray()), w.Store.Offer("/p/a.gif"));
     }
 
     [Fact]

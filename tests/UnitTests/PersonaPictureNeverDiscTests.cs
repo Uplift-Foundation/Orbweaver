@@ -152,4 +152,38 @@ public class PersonaPictureNeverDiscTests
         Assert.Null(w.Store.Offer("/p/a.gif"));
         Assert.Empty(w.Workers);
     }
+
+    [Fact]
+    public void An_evicted_computed_clip_answers_its_last_hash_while_it_is_built_again_and_a_failed_rebuild_ends_it()
+    {
+        var w = new World();
+        string? Offer(string key, bool fail = false) =>
+            w.Store.OfferComputed(key, () => fail ? null : PictureBundle(Encoding.UTF8.GetBytes(key)));
+        Assert.Null(Offer("clip0"));
+        w.RunAll();
+        var h = HashOf("clip0");
+        for (var i = 1; i <= PersonaImageStore.Capacity; i++) { Offer("clip" + i); w.RunAll(); }
+
+        Assert.Equal(h, Offer("clip0", fail: true));                             // evicted: the last hash, and a rebuild starts
+        Assert.Equal(h, Offer("clip0", fail: true));                             // still building: still the last hash
+        w.RunAll();                                                              // the rebuild fails
+        Assert.Null(Offer("clip0", fail: true));
+    }
+
+    [Fact]
+    public void A_picture_whose_file_is_still_unreadable_on_the_retry_goes_to_null()
+    {
+        var w = new World();
+        w.Put("/p/a.gif", "A");
+        w.Store.Offer("/p/a.gif");
+        w.RunAll();
+        w.Put("/p/a.gif", "BB", at: 5);
+        w.Build = _ => null;                                                     // undecodable for good
+        Assert.Equal(HashOf("A"), w.Store.Offer("/p/a.gif"));
+        w.RunAll();
+        Assert.Equal(HashOf("A"), w.Store.Offer("/p/a.gif"));                    // the one retry
+        w.RunAll();
+        Assert.Null(w.Store.Offer("/p/a.gif"));
+        Assert.Empty(w.Workers);
+    }
 }
