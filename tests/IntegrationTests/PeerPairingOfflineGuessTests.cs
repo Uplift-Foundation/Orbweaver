@@ -1,7 +1,9 @@
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.IntegrationTests;
@@ -24,23 +26,14 @@ namespace Orbweaver.IntegrationTests;
 [Collection("Settings")]
 public class PeerPairingOfflineGuessTests
 {
-    private static X509Certificate2 NewCert(string name)
-    {
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-        return X509CertificateLoader.LoadPkcs12(
-            made.Export(X509ContentType.Pkcs12), password: null, X509KeyStorageFlags.Exportable);
-    }
+    private static readonly Lazy<TestCert> ServerCert = new(() => TestCert.Make("accepting"));
+    private static readonly Lazy<TestCert> InterceptorCert = new(() => TestCert.Make("interceptor"));
 
-    private static readonly Lazy<X509Certificate2> ServerCert = new(() => NewCert("accepting"));
-    private static readonly Lazy<X509Certificate2> InterceptorCert = new(() => NewCert("interceptor"));
-
-    private static PeerLink Link(X509Certificate2 cert, List<PeerProtocol.PeerMessage>? got = null) =>
+    private static PeerLink Link(TestCert cert, List<PeerProtocol.PeerMessage>? got = null) =>
         new(new PeerLink.Seams(
             Deliver: (_, message) => { if (got is not null) lock (got) got.Add(message); return Task.CompletedTask; },
             KnownPeer: _ => null,
-            Own: () => TestOwn.Of(cert)));
+            Own: () => cert.Own));
 
     // Everything the interceptor holds after dialling: both nonces, both pins and
     // the accepting side's proof. All of it was sent to it, none of it needed
@@ -51,15 +44,11 @@ public class PeerPairingOfflineGuessTests
     {
         using var tcp = new TcpClient();
         await tcp.ConnectAsync("127.0.0.1", port).WaitAsync(TimeSpan.FromSeconds(10));
-        using var tls = new SslStream(tcp.GetStream());
-        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-        {
-            TargetHost = "accepting",
-            ClientCertificates = new X509Certificate2Collection(InterceptorCert.Value),
-            RemoteCertificateValidationCallback = (_, cert, _, _) => cert is not null
-        }).WaitAsync(TimeSpan.FromSeconds(10));
+        var end = await OldBuildTls.DialAsync(
+            tcp, InterceptorCert.Value, "accepting", SslProtocols.None, cert => cert is not null, TimeSpan.FromSeconds(10));
+        using var tls = end.Stream;
 
-        var serverPin = PeerIdentity.PinOf(X509CertificateLoader.LoadCertificate(tls.RemoteCertificate!.GetRawCertData()));
+        var serverPin = PeerIdentity.PinOfDer(end.RemoteDer!);
         var clientNonce = PeerIdentity.NewNonce();
 
         await PeerProtocol.WriteAsync(tls, PeerProtocol.Message(
@@ -71,7 +60,7 @@ public class PeerPairingOfflineGuessTests
         Assert.False(string.IsNullOrEmpty(answer.Proof), "the accepting side sent no proof");
 
         return new Transcript(
-            clientNonce, answer.Nonce!, serverPin, PeerIdentity.PinOf(InterceptorCert.Value), answer.Proof!);
+            clientNonce, answer.Nonce!, serverPin, InterceptorCert.Value.Pin, answer.Proof!);
     }
 
     // The offline search: every six-digit code, tried against the transcript

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
 using Xunit;
 
@@ -13,9 +14,18 @@ namespace Orbweaver.IntegrationTests;
 //  * the pin is the pin of the certificate the far side sees. If the parse
 //    and the handshake ever disagreed, every paired machine would refuse this
 //    one as an interception;
-//  * a file this build writes is still a PKCS#12 that X509CertificateLoader
-//    reads, so a downgrade to an older build (SslStream) keeps the same
-//    identity and its pairings.
+//  * a file this build writes is still a PKCS#12 that .NET reads, so a
+//    downgrade to an older build (SslStream) keeps the same identity and its
+//    pairings.
+//
+// "Reads" is Pkcs12Info on macOS (CB-559) and X509CertificateLoader.LoadPkcs12
+// elsewhere. LoadPkcs12 on macOS imports the key into a temporary keychain
+// and asks securityd to manage it, which is what crashed securityd when the
+// whole suite ran there. Pkcs12Info is .NET's own PKCS#12 decoder with no
+// import: it opens the bags, decrypts the key and returns the certificate,
+// so the blob is still proved readable by .NET, just not imported into a key
+// store. What a Mac run cannot show is the import itself, which is what an
+// older build's SslStream does with it; the Windows leg still does it.
 //
 // "Settings" because PeerIdentity reads and writes under ORBWEAVER_SETTINGS_DIR,
 // beside PeerMirrorEndToEndTests which seeds pins in the same file.
@@ -39,8 +49,7 @@ public class PeerIdentityLoadRoundTripTests
         // the same file, the pin is unchanged, and the .NET reader agrees.
         PeerIdentity.ForgetForTests();
         Assert.Equal(own.Pin, PeerIdentity.OwnIdentity().Pin);
-        Assert.Equal(own.Pin, PeerIdentity.PinOf(
-            X509CertificateLoader.LoadPkcs12(StoredPkcs12(), null, X509KeyStorageFlags.Exportable)));
+        Assert.Equal(own.Pin, PeerIdentity.PinOf(ReadWithDotNet(StoredPkcs12()).Certificate));
     }
 
     // T6: a BouncyCastle-made identity, read both ways.
@@ -50,29 +59,74 @@ public class PeerIdentityLoadRoundTripTests
         var blob = PeerIdentity.NewPkcs12("CN=round-trip");
 
         var own = PeerIdentity.OwnFrom(blob);
-        using var older = X509CertificateLoader.LoadPkcs12(blob, null, X509KeyStorageFlags.Exportable);
+        var (older, rsa) = ReadWithDotNet(blob);
+        using var _ = older;
+        using var __ = rsa;
 
-        Assert.True(older.HasPrivateKey, "an older build hands this certificate to SslStream with its key");
         Assert.Equal(own.Pin, PeerIdentity.PinOf(older));
         Assert.Equal(older.RawData, own.CertificateDer);
 
+        // Where importing a key is not a keychain operation, the real import
+        // an older build does, with its key attached.
+        if (!OperatingSystem.IsMacOS())
+        {
+            using var imported = X509CertificateLoader.LoadPkcs12(blob, null, X509KeyStorageFlags.Exportable);
+            Assert.True(imported.HasPrivateKey, "an older build hands this certificate to SslStream with its key");
+            Assert.Equal(own.Pin, PeerIdentity.PinOf(imported));
+        }
+
         // What the old CertificateRequest path made: RSA 2048, SHA-256 with
         // RSA, self-signed, ten years.
-        using var rsa = older.GetRSAPublicKey()!;
-        Assert.Equal(2048, rsa.KeySize);
+        using var pub = older.GetRSAPublicKey()!;
+        Assert.Equal(2048, pub.KeySize);
         Assert.Equal("1.2.840.113549.1.1.11", older.SignatureAlgorithm.Value);
         Assert.Equal(older.Subject, older.Issuer);
         Assert.Equal("CN=round-trip", older.Subject);
         Assert.InRange((older.NotAfter - older.NotBefore).TotalDays, 3650, 3655);
 
         // One key both ways: a signature from the managed key is byte-equal to
-        // the .NET one (PKCS#1 v1.5 is deterministic) and verifies with the
-        // certificate's public key.
+        // the one .NET makes from the key it decoded (PKCS#1 v1.5 is
+        // deterministic) and verifies with the certificate's public key.
         var message = RandomNumberGenerator.GetBytes(200);
         var managed = PeerIdentity.Sign(own, message);
 
-        Assert.Equal(PeerIdentity.Sign(older, message).Sig, managed.Sig);
-        Assert.True(rsa.VerifyData(message, managed.Sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        Assert.Equal(PeerIdentity.Sign(rsa, older.RawData, message).Sig, managed.Sig);
+        Assert.True(pub.VerifyData(message, managed.Sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+    }
+
+    // .NET's own PKCS#12 decoder: the certificate and the RSA key of the one
+    // key entry, with nothing handed to an OS key store. An empty password, as
+    // PeerIdentity writes it.
+    private static (X509Certificate2 Certificate, RSA Key) ReadWithDotNet(byte[] pkcs12)
+    {
+        var info = Pkcs12Info.Decode(pkcs12, out _);
+        X509Certificate2? certificate = null;
+        RSA? key = null;
+
+        foreach (var safe in info.AuthenticatedSafe)
+        {
+            if (safe.ConfidentialityMode == Pkcs12ConfidentialityMode.Password)
+                safe.Decrypt(ReadOnlySpan<char>.Empty);
+            else if (safe.ConfidentialityMode != Pkcs12ConfidentialityMode.None)
+                throw new CryptographicException("unexpected PKCS#12 confidentiality mode");
+
+            foreach (var bag in safe.GetBags())
+            {
+                switch (bag)
+                {
+                    case Pkcs12CertBag cert:
+                        certificate ??= cert.GetCertificate();
+                        break;
+                    case Pkcs12ShroudedKeyBag shrouded:
+                        key = RSA.Create();
+                        key.ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char>.Empty, shrouded.EncryptedPkcs8PrivateKey.Span, out _);
+                        break;
+                }
+            }
+        }
+
+        return (certificate ?? throw new CryptographicException("no certificate in the PKCS#12"),
+                key ?? throw new CryptographicException("no key in the PKCS#12"));
     }
 
     // Two calls, two identities: nothing is cached or reused between them.

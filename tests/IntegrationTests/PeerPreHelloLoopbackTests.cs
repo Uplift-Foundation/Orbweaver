@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.IntegrationTests;
@@ -17,19 +18,11 @@ namespace Orbweaver.IntegrationTests;
 // client's first frame reached Deliver under an "(inbound …)" name.
 public class PeerPreHelloLoopbackTests
 {
-    private static X509Certificate2 NewCert(string cn)
-    {
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest($"CN={cn}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-        return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
-    }
-
     [Fact]
     public async Task AnUnpinnedClientThatSkipsHelloGetsNothingDelivered()
     {
-        var serverCert = NewCert("server");
-        var stranger = NewCert("stranger");
+        var serverCert = TestCert.Make("server");
+        var stranger = TestCert.Make("stranger");
 
         var delivered = new List<(string Machine, string Type)>();
 
@@ -40,20 +33,15 @@ public class PeerPreHelloLoopbackTests
                 return Task.CompletedTask;
             },
             KnownPeer: _ => null,                       // nobody is paired
-            Own: () => TestOwn.Of(serverCert)));
+            Own: () => serverCert.Own));
 
         server.Listen(0);
 
         using var tcp = new TcpClient();
         await tcp.ConnectAsync(IPAddress.Loopback, server.BoundPort);
-        await using var tls = new SslStream(tcp.GetStream());
-        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-        {
-            TargetHost = "server",
-            ClientCertificates = new X509Certificate2Collection(stranger),
-            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-            RemoteCertificateValidationCallback = (_, _, _, _) => true
-        });
+        var end = await OldBuildTls.DialAsync(
+            tcp, stranger, "server", SslProtocols.Tls12 | SslProtocols.Tls13, _ => true, TimeSpan.FromSeconds(20));
+        await using var tls = end.Stream;
 
         // A mirror request with no greeting in front of it, then a greeting the
         // server must refuse. The refusal is the end signal: the server answers

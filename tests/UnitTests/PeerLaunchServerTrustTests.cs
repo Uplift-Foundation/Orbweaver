@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.Tests;
@@ -12,16 +13,11 @@ namespace Orbweaver.Tests;
 public class PeerLaunchServerTrustTests
 {
     private const string Folder = TrustScreens.Folder;
-    private static readonly X509Certificate2 Sender = Cert("mbp");
-    private static readonly X509Certificate2 Other = Cert("other");
+    private static readonly TestCert Sender = Cert("mbp");
+    private static readonly TestCert Other = Cert("other");
     private static readonly string OwnPin = new('b', 64);
 
-    private static X509Certificate2 Cert(string name)
-    {
-        using var key = RSA.Create(2048);
-        return new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
-            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-    }
+    private static TestCert Cert(string name) => TestCert.Make(name);
 
     private static readonly string OnNo = TrustScreens.OnNo;
     private static readonly string OnYes = TrustScreens.OnYes;
@@ -38,8 +34,8 @@ public class PeerLaunchServerTrustTests
         public readonly TaskCompletionSource Expired = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly Dictionary<string, PeerIdentity.Peer> Paired = new(StringComparer.OrdinalIgnoreCase)
         {
-            ["mbp"] = new(PeerIdentity.PinOf(Sender), "mbp"),
-            ["other"] = new(PeerIdentity.PinOf(Other), "other"),
+            ["mbp"] = new(Sender.Pin, "mbp"),
+            ["other"] = new(Other.Pin, "other"),
         };
         public TaskCompletionSource Expiry = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly PeerLaunchServer Server;
@@ -68,10 +64,10 @@ public class PeerLaunchServerTrustTests
 
         public string NextNonce() => RelayCrypto.Base64Url(SHA256.HashData(BitConverter.GetBytes(++_nonce)).AsSpan(0, 16).ToArray());
 
-        public JsonElement Launch(bool canTrust = true, string? nonce = null, X509Certificate2? by = null)
+        public JsonElement Launch(bool canTrust = true, string? nonce = null, TestCert? by = null)
         {
             var f = new LaunchFields(Folder, "claude", "", "", "", "", nonce ?? NextNonce(), Desk.Now.ToUnixTimeSeconds() + 120, "default");
-            var signed = PeerIdentity.Sign(by ?? Sender, LaunchGate.PeerMessage(OwnPin, LaunchGate.Body(f)));
+            var signed = PeerIdentity.Sign((by ?? Sender).Own, LaunchGate.PeerMessage(OwnPin, LaunchGate.Body(f)));
             return PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(
                 f.Cwd, f.Cli, f.Persona, f.Model, f.Account, f.ParentSessionId, f.FirstMessage, f.Nonce, f.ExpiresAt,
                 RelayCrypto.Base64Url(signed.Sig), Convert.ToBase64String(signed.CertificateDer), canTrust));
@@ -83,13 +79,13 @@ public class PeerLaunchServerTrustTests
             return (await Server.HandleAsync(machine, Launch(nonce: nonce)), nonce);
         }
 
-        public JsonElement Answer(PeerLaunchTrust trust, string launchNonce, string answer = "trust", X509Certificate2? by = null,
+        public JsonElement Answer(PeerLaunchTrust trust, string launchNonce, string answer = "trust", TestCert? by = null,
             string? sentAnswer = null, long? expires = null, string? nonce = null, string? cert = null, string? token = null)
         {
             nonce ??= NextNonce();
             var exp = expires ?? Desk.Now.ToUnixTimeSeconds() + 120;
             var fields = new PeerTrustAnswer.Fields(trust.Token, answer, Folder, "claude", "default", launchNonce, nonce, exp);
-            var signed = PeerIdentity.Sign(by ?? Sender, PeerTrustAnswer.Message(OwnPin, PeerTrustAnswer.Body(fields)));
+            var signed = PeerIdentity.Sign((by ?? Sender).Own, PeerTrustAnswer.Message(OwnPin, PeerTrustAnswer.Body(fields)));
             return PeerLaunchWire.EncodeTrust(new PeerLaunchWire.TrustRequest(
                 token ?? trust.Token, sentAnswer ?? answer, nonce, exp,
                 RelayCrypto.Base64Url(signed.Sig), cert ?? Convert.ToBase64String(signed.CertificateDer)));
@@ -313,7 +309,7 @@ public class PeerLaunchServerTrustTests
     {
         var w = new World { Screen = TrustScreens.HooksOnNo };
         var f = new LaunchFields(TrustScreens.HooksFolder, "claude", "", "", "", "", w.NextNonce(), w.Desk.Now.ToUnixTimeSeconds() + 120, "default");
-        var signed = PeerIdentity.Sign(Sender, LaunchGate.PeerMessage(OwnPin, LaunchGate.Body(f)));
+        var signed = PeerIdentity.Sign(Sender.Own, LaunchGate.PeerMessage(OwnPin, LaunchGate.Body(f)));
         var body = PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(f.Cwd, f.Cli, "", "", f.Account, "", "", f.Nonce, f.ExpiresAt,
             RelayCrypto.Base64Url(signed.Sig), Convert.ToBase64String(signed.CertificateDer), true));
 
@@ -337,7 +333,7 @@ public class PeerLaunchServerTrustTests
         Refused(await w.Server.HandleTrustAsync("mbp", w.Answer(asked.Trust!, nonce)), RelayReplies.BadSignature);
         Assert.Equal(1, w.Server.PendingCount);
 
-        w.Paired["mbp"] = new(PeerIdentity.PinOf(Sender), "mbp");
+        w.Paired["mbp"] = new(Sender.Pin, "mbp");
         var tooFar = w.Desk.Now.ToUnixTimeSeconds() + LaunchGate.TtlSlackSeconds + 1;
         Refused(await w.Server.HandleTrustAsync("mbp", w.Answer(asked.Trust!, nonce, expires: tooFar)), RelayReplies.Expired);
         var atTheEdge = w.Desk.Now.ToUnixTimeSeconds() + LaunchGate.TtlSlackSeconds;

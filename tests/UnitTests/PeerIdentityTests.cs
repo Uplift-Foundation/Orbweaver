@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.UnitTests;
@@ -71,10 +72,10 @@ public class PeerIdentityTests
         var one = First.Value;
         var two = Second.Value;
 
-        var pinOne = PeerIdentity.PinOf(one);
+        var pinOne = PeerIdentity.PinOf(one.Public);
 
-        Assert.Equal(pinOne, PeerIdentity.PinOf(one));
-        Assert.NotEqual(pinOne, PeerIdentity.PinOf(two));
+        Assert.Equal(pinOne, PeerIdentity.PinOf(one.Public));
+        Assert.NotEqual(pinOne, PeerIdentity.PinOf(two.Public));
     }
 
     // Lowercase hex of a SHA-256, which is 64 characters — the same shape and
@@ -83,7 +84,7 @@ public class PeerIdentityTests
     [Fact]
     public void ThePinIsLowercaseHexOfASha256()
     {
-        var pin = PeerIdentity.PinOf(First.Value);
+        var pin = First.Value.Pin;
 
         Assert.Equal(64, pin.Length);
         Assert.Equal(pin.ToLowerInvariant(), pin);
@@ -95,9 +96,9 @@ public class PeerIdentityTests
     [Fact]
     public void ThePinIsTheSha256OfTheCertificateBytes()
     {
-        var expected = Convert.ToHexStringLower(SHA256.HashData(First.Value.RawData));
+        var expected = Convert.ToHexStringLower(SHA256.HashData(First.Value.Der));
 
-        Assert.Equal(expected, PeerIdentity.PinOf(First.Value));
+        Assert.Equal(expected, First.Value.Pin);
     }
 
     // --- the pairing code --------------------------------------------------------
@@ -178,17 +179,8 @@ public class PeerIdentityTests
     // from them. Nothing here mutates a certificate, so sharing is safe, and
     // two is all that is needed: the only property that wants a second one is
     // that different certificates pin differently.
-    private static readonly Lazy<X509Certificate2> First = new(() => SelfSigned("first"));
-    private static readonly Lazy<X509Certificate2> Second = new(() => SelfSigned("second"));
+    private static readonly Lazy<TestCert> First = new(() => SelfSigned("first"));
+    private static readonly Lazy<TestCert> Second = new(() => SelfSigned("second"));
 
-    private static X509Certificate2 SelfSigned(string name)
-    {
-        using var key = RSA.Create(2048);
-
-        var request = new CertificateRequest(
-            $"CN={name}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-
-        return request.CreateSelfSigned(
-            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-    }
+    private static TestCert SelfSigned(string name) => TestCert.Make(name);
 }

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.UnitTests;
@@ -11,16 +12,11 @@ namespace Orbweaver.UnitTests;
 public class PeerLaunchClientEndTests
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
-    private static readonly X509Certificate2 Cert = MakeCert();
+    private static readonly TestCert Cert = MakeCert();
     private static readonly string Receiver = new('a', 64);
     private static readonly string Nonce = RelayCrypto.Base64Url(new byte[16]);
 
-    private static X509Certificate2 MakeCert()
-    {
-        using var key = RSA.Create(2048);
-        return new CertificateRequest("CN=mbp", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
-            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-    }
+    private static TestCert MakeCert() => TestCert.Make("mbp");
 
     private sealed class Rig
     {
@@ -159,7 +155,7 @@ public class PeerLaunchClientEndTests
 
     // ---- the real signer ---------------------------------------------------------------
 
-    private static Task<PeerIdentity.Signature> Sign(byte[] m) => Task.FromResult(PeerIdentity.Sign(Cert, m));
+    private static Task<PeerIdentity.Signature> Sign(byte[] m) => Task.FromResult(PeerIdentity.Sign(Cert.Own, m));
 
     [Fact]
     public async Task The_far_desks_gate_accepts_what_the_signer_signed_and_nothing_else()
@@ -169,7 +165,7 @@ public class PeerLaunchClientEndTests
 
         var (sig, cert) = (await signer("mini", f))!.Value;
         var der = Convert.FromBase64String(cert);
-        var pin = PeerIdentity.PinOf(Cert);
+        var pin = Cert.Pin;
 
         Assert.True(PeerEndGate.Verify(pin, Receiver, der, f, sig));
         Assert.False(PeerEndGate.Verify(pin, new string('b', 64), der, f, sig));         // another desk
@@ -180,7 +176,7 @@ public class PeerLaunchClientEndTests
         Assert.False(PeerEndGate.Verify(pin, Receiver, der, f, ""));
 
         // Domain separation: the same bytes signed as a trust answer or a launch never verify as an end.
-        var asTrust = PeerIdentity.Sign(Cert, [.. System.Text.Encoding.UTF8.GetBytes(PeerTrustAnswer.Domain),
+        var asTrust = PeerIdentity.Sign(Cert.Own, [.. System.Text.Encoding.UTF8.GetBytes(PeerTrustAnswer.Domain),
             .. System.Text.Encoding.UTF8.GetBytes(Receiver), .. System.Text.Encoding.UTF8.GetBytes(PeerEndContract.Body(f))]);
         Assert.False(PeerEndGate.Verify(pin, Receiver, der, f, RelayCrypto.Base64Url(asTrust.Sig)));
     }
