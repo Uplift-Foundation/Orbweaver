@@ -16,10 +16,13 @@ namespace Orbweaver
     // checks, and eight was the CB-553 bug: a roster with more than eight
     // pictures offered them round-robin, each Offer found its bundle evicted by
     // the one before, and the log showed 1,592 rebuilds in seven minutes while
-    // the phone saw image_hash come and go and drew a disc. Forgetting a bundle
-    // costs one rebuild the next time its path is offered, and a phone that
-    // asks for a forgotten hash is told unknown_image, which is what the
-    // contract says the phone should expect.
+    // the phone saw image_hash come and go and drew a disc.
+    //
+    // CB-553 addendum: forgetting a bundle never forgets the answer. A path
+    // whose file is unchanged always offers its hash, held or not, and a fetch
+    // of a hash whose bundle was let go rebuilds it from the file (ById), so a
+    // picture that is readable is never absent from a roster. unknown_image is
+    // for a hash whose file is gone or has changed since.
     //
     // A picture whose file changed keeps answering its previous hash until the
     // new bundle is ready (CB-553), provided that bundle is still held, so the
@@ -46,7 +49,6 @@ namespace Orbweaver
         private readonly Action<string> _log;
         private readonly string _name;
         private readonly int _capacity;
-        private readonly bool _rebuildEvicted;
         private readonly object _gate = new();
         private readonly Dictionary<string, Entry> _byPath = new(StringComparer.Ordinal);
         private readonly Dictionary<string, PersonaImageBundle> _byHash = new(StringComparer.Ordinal);
@@ -55,11 +57,10 @@ namespace Orbweaver
         internal PersonaImageStore(
             Func<string, (long Length, DateTime Written)?> stat, Func<string, byte[]?> read,
             Func<byte[], PersonaImageBundle?> build, Action<Action> startWorker, Action<string> log,
-            int capacity = Capacity, bool rebuildEvicted = true, string name = "persona")
+            int capacity = Capacity, string name = "persona")
         {
             _name = name;
             _capacity = capacity;
-            _rebuildEvicted = rebuildEvicted;
             _stat = stat;
             _read = read;
             _build = build;
@@ -90,7 +91,7 @@ namespace Orbweaver
         internal static PersonaImageStore ForAccounts(
             Func<string, (long Length, DateTime Written)?> stat, Func<string, byte[]?> read,
             Func<byte[], PersonaImageBundle?> build, Action<Action> startWorker, Action<string> log) =>
-            new(stat, read, build, startWorker, log, AccountCapacity, rebuildEvicted: false, name: "accounts");
+            new(stat, read, build, startWorker, log, AccountCapacity, name: "accounts");
 
         internal static PersonaImageStore Accounts { get; } = ForAccounts(
             PeerAvatarStore.StatFile, PersonaFiles.ReadAvatarFile, b => PersonaImageBundle.Build(b),
@@ -136,10 +137,11 @@ namespace Orbweaver
                             return HeldPrev(e);
                         case State.Failed:
                             return null;
-                        case State.Ready when _byHash.ContainsKey(e.Hash!):
+                        // CB-553: a path whose file is unchanged always answers its hash, held or evicted.
+                        // An evicted bundle is rebuilt when somebody fetches it (ById), not on every offer,
+                        // so a roster of more pictures than the store holds neither blinks nor rebuilds.
+                        case State.Ready:
                             return e.Hash;
-                        case State.Ready when !_rebuildEvicted:
-                            return null;
                     }
                 }
                 var prev = HeldPrev(e);
@@ -150,14 +152,9 @@ namespace Orbweaver
             return started;
         }
 
-        // Under _gate: the hash this path last answered, while it is still held, and only for a store that
-        // rebuilds (the account store's contract is that a changed icon is simply not offered meanwhile).
-        private string? HeldPrev(Entry? e)
-        {
-            if (!_rebuildEvicted || e is null) return null;
-            var h = e.State switch { State.Ready => e.Hash, State.Building => e.Prev, _ => null };
-            return h is not null && _byHash.ContainsKey(h) ? h : null;
-        }
+        // Under _gate: the hash this path last answered, held or not (a fetch rebuilds an evicted bundle).
+        private static string? HeldPrev(Entry? e) =>
+            e?.State switch { State.Ready => e.Hash, State.Building => e.Prev, _ => null };
 
         // Under _gate: the bundle becomes offerable, and the oldest go past the capacity or the byte budget.
         private void Insert(PersonaImageBundle bundle)
@@ -220,9 +217,26 @@ namespace Orbweaver
 
         // The bundle offered under a hash, or null for one this desktop never
         // offered or has since forgotten.
+        //
+        // CB-553: a hash this store offered for a picture file stays fetchable after its bundle was evicted. The
+        // bundle is rebuilt from the file on the spot, and only served if it still hashes to what was offered, so a
+        // file that has since changed answers unknown rather than somebody else's picture. The hash is of the
+        // source bytes, so it is the same after an app restart.
         internal PersonaImageBundle? ById(string hash)
         {
-            lock (_gate) return _byHash.GetValueOrDefault(hash);
+            string? path;
+            lock (_gate)
+            {
+                if (_byHash.TryGetValue(hash, out var held)) return held;
+                path = _byPath.FirstOrDefault(kv => kv.Value.State == State.Ready && kv.Value.Hash == hash).Key;
+            }
+            if (path is null || _stat(path) is null) return null;
+            PersonaImageBundle? bundle = null;
+            try { if (_read(path) is { } bytes) bundle = _build(bytes); }
+            catch (Exception ex) { _log($"persona_image build threw {ex.GetType().Name}"); }
+            if (bundle is null || bundle.Hash != hash) return null;
+            lock (_gate) Insert(bundle);
+            return bundle;
         }
 
         private void BuildFor(string path, (long Length, DateTime Written) stat)

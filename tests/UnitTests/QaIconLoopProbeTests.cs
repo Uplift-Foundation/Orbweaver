@@ -38,11 +38,12 @@ public class QaIconLoopProbeTests(ITestOutputHelper output)
         Assert.Equal(n, builds);
     }
 
+    // CB-553: the persona store's own rule no longer rebuilds an evicted bundle on an offer, so it settles as well.
     [Theory] [InlineData(PersonaImageStore.Capacity + 1)] [InlineData(PersonaImageStore.Capacity * 2)]
-    public void NegativeControl_TheOldConfigurationDoesNotSettle(int n)
+    public void ThePersonaStoreSettlesToo(int n)
     {
-        var (builds, rounds, settled, _, _) = Drive(n, fixedStore: false);
-        output.WriteLine($"OLD n={n} builds={builds} rounds={rounds} settled={settled}");
-        Assert.False(settled);
+        var (builds, _, settled, _, _) = Drive(n, fixedStore: false);
+        Assert.True(settled);
+        Assert.Equal(n, builds);
     }
 }

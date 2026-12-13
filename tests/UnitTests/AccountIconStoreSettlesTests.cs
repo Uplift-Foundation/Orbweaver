@@ -92,9 +92,9 @@ public class AccountIconStoreSettlesTests
         w.OfferAll();
 
         Assert.True(w.RunUntilSettled());
-        Assert.Equal(n, w.Builds);                    // each built once; the evicted one is NOT rebuilt
+        Assert.Equal(n, w.Builds);                    // each built once; the evicted one is NOT rebuilt by an offer
         Assert.Equal(PersonaImageStore.AccountCapacity, w.Store.Count);
-        Assert.Equal(PersonaImageStore.AccountCapacity, w.Offered());
+        Assert.Equal(n, w.Offered());                 // CB-553: and it is still offered (its hash is memoed; a fetch rebuilds it)
         Assert.Empty(w.Workers);
 
         // Offering again, as the next poll does, changes nothing.
@@ -110,25 +110,26 @@ public class AccountIconStoreSettlesTests
         w.AddIcons(PersonaImageStore.AccountCapacity + 1);
         w.OfferAll();
         Assert.True(w.RunUntilSettled());
-        var evicted = w.Paths.First(p => w.Store.Offer(p) is null);
+        var evicted = w.Paths[0];                                                       // the oldest went out
 
         w.Files[evicted] = Encoding.UTF8.GetBytes("a different picture entirely");   // length differs: a changed file
         w.Store.Offer(evicted);
         Assert.Single(w.Workers);
     }
 
-    // The control that makes the above mean something: the persona store's own rule (rebuild an evicted
-    // bundle on the next offer) driven the same way does not settle — which is what both reviews saw.
+    // CB-553: the persona store follows the same rule now, so it settles at one build per picture however many
+    // there are, which is what the pre-CB-553 rule (rebuild an evicted bundle on the next offer) could not do.
     [Theory]
     [InlineData(PersonaImageStore.Capacity + 1)]
     [InlineData(PersonaImageStore.Capacity * 2)]
-    public void The_persona_stores_rule_would_loop_here_which_is_why_accounts_do_not_use_it(int n)
+    public void The_persona_store_settles_too_and_offers_every_picture(int n)
     {
         var w = new World(forAccounts: false);
         w.AddIcons(n);
         w.OfferAll();
 
-        Assert.False(w.RunUntilSettled(budget: 300));
-        Assert.True(w.Builds > n * 5);
+        Assert.True(w.RunUntilSettled(budget: 300));
+        Assert.Equal(n, w.Builds);
+        Assert.Equal(n, w.Offered());
     }
 }

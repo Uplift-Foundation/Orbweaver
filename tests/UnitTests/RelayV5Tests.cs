@@ -618,7 +618,7 @@ public class PersonaImageStoreTests
     }
 
     [Fact]
-    public void A_building_entry_whose_previous_hash_is_evicted_answers_null()
+    public void A_building_entry_whose_previous_hash_is_evicted_still_answers_it_and_a_fetch_for_it_is_not_served_as_the_changed_file()
     {
         var w = new World();
         w.Put("/p/a.gif", "A");
@@ -634,7 +634,9 @@ public class PersonaImageStoreTests
             w.Store.Offer($"/q/{i}.gif");
         }
         w.RunAll();                                                                        // A is pushed out; B still building
-        Assert.Null(w.Store.Offer("/p/a.gif"));
+        var a = PersonaImageBundle.HashOf("A"u8.ToArray());
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));                                        // CB-553: still A, never none
+        Assert.Null(w.Store.ById(a));                                                      // the file now holds B: A is not served as B
         held.ForEach(h => h());
     }
 
@@ -685,7 +687,7 @@ public class PersonaImageStoreTests
     }
 
     [Fact]
-    public void The_account_store_still_answers_null_while_a_changed_icon_rebuilds()
+    public void The_account_store_answers_the_previous_hash_while_a_changed_icon_rebuilds()
     {
         var w = new World();
         var store = PersonaImageStore.ForAccounts(
@@ -693,9 +695,10 @@ public class PersonaImageStoreTests
         w.Put("/i/a.png", "A");
         store.Offer("/i/a.png");
         w.RunAll();
-        Assert.NotNull(store.Offer("/i/a.png"));
+        var a = store.Offer("/i/a.png");
+        Assert.NotNull(a);
         w.Put("/i/a.png", "B", at: 5);
-        Assert.Null(store.Offer("/i/a.png"));
+        Assert.Equal(a, store.Offer("/i/a.png"));
     }
 
     [Fact]
@@ -752,7 +755,7 @@ public class PersonaImageStoreTests
     }
 
     [Fact]
-    public void The_store_keeps_its_capacity_in_bundles_oldest_out_and_rebuilds_a_forgotten_one()
+    public void The_store_keeps_its_capacity_in_bundles_oldest_out_and_a_forgotten_one_is_still_offered_and_fetchable()
     {
         var w = new World();
         for (var i = 0; i < PersonaImageStore.Capacity + 1; i++)
@@ -762,9 +765,10 @@ public class PersonaImageStoreTests
         }
         w.RunAll();
         Assert.Equal(PersonaImageStore.Capacity, w.Store.Count);
-        Assert.Null(w.Store.ById(PersonaImageBundle.HashOf("picture 0"u8.ToArray())));
-        Assert.Null(w.Store.Offer("/p/0.gif"));                                          // forgotten: built again
-        Assert.Single(w.Workers);
+        var zero = PersonaImageBundle.HashOf("picture 0"u8.ToArray());
+        Assert.Equal(zero, w.Store.Offer("/p/0.gif"));                                   // CB-553: forgotten, still offered...
+        Assert.Empty(w.Workers);                                                         // ...with no rebuild on the offer
+        Assert.NotNull(w.Store.ById(zero));                                              // ...and a fetch rebuilds it
         Assert.NotNull(w.Store.Offer($"/p/{PersonaImageStore.Capacity}.gif"));
     }
 
