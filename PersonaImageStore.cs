@@ -11,13 +11,22 @@ namespace Orbweaver
     // bundle — a request never waits on a decode, and an image never reaches the
     // wire as anything but bounded windows (CB-322).
     //
-    // Bounded (frames-v5 desktop_rules.offer: eight bundles or 32 MB, oldest
-    // out). Forgetting a bundle costs one rebuild the next time its path is
-    // offered, and a phone that asks for a forgotten hash is told unknown_image,
-    // which is what the contract says the phone should expect.
+    // Bounded: 32 bundles or 32 MB, oldest out. frames-v5 desktop_rules.offer
+    // recommends eight, but that is a recommendation, not a limit the phone
+    // checks, and eight was the CB-553 bug: a roster with more than eight
+    // pictures offered them round-robin, each Offer found its bundle evicted by
+    // the one before, and the log showed 1,592 rebuilds in seven minutes while
+    // the phone saw image_hash come and go and drew a disc. Forgetting a bundle
+    // costs one rebuild the next time its path is offered, and a phone that
+    // asks for a forgotten hash is told unknown_image, which is what the
+    // contract says the phone should expect.
+    //
+    // A picture whose file changed keeps answering its previous hash until the
+    // new bundle is ready (CB-553), provided that bundle is still held, so the
+    // roster swaps one picture for the next instead of passing through none.
     internal sealed class PersonaImageStore
     {
-        internal const int Capacity = 8;
+        internal const int Capacity = 32;
         internal const long MaxBytes = 32L * 1024 * 1024;
 
         // CB-340: the account icons' bound. Their inputs are normalised 256 px
@@ -27,7 +36,8 @@ namespace Orbweaver
 
         private enum State { Building, Ready, Failed }
 
-        private sealed record Entry(long Length, DateTime Written, State State, string? Hash);
+        // Prev: while a changed file rebuilds, the hash it answered before (CB-553).
+        private sealed record Entry(long Length, DateTime Written, State State, string? Hash, string? Prev = null);
 
         private readonly Func<string, (long Length, DateTime Written)?> _stat;
         private readonly Func<string, byte[]?> _read;
@@ -113,6 +123,7 @@ namespace Orbweaver
         internal string? Offer(string? path)
         {
             if (string.IsNullOrEmpty(path) || _stat(path) is not { } stat) return null;
+            string? started;
             lock (_gate)
             {
                 if (_byPath.TryGetValue(path, out var e) && e.Length == stat.Length && e.Written == stat.Written)
@@ -120,6 +131,7 @@ namespace Orbweaver
                     switch (e.State)
                     {
                         case State.Building:
+                            return HeldPrev(e);
                         case State.Failed:
                             return null;
                         case State.Ready when _byHash.ContainsKey(e.Hash!):
@@ -128,10 +140,21 @@ namespace Orbweaver
                             return null;
                     }
                 }
-                _byPath[path] = new Entry(stat.Length, stat.Written, State.Building, null);
+                var prev = HeldPrev(e);
+                _byPath[path] = new Entry(stat.Length, stat.Written, State.Building, null, prev);
+                started = prev;
             }
             _startWorker(() => BuildFor(path, stat));
-            return null;
+            return started;
+        }
+
+        // Under _gate: the hash this path last answered, while it is still held, and only for a store that
+        // rebuilds (the account store's contract is that a changed icon is simply not offered meanwhile).
+        private string? HeldPrev(Entry? e)
+        {
+            if (!_rebuildEvicted || e is null) return null;
+            var h = e.State switch { State.Ready => e.Hash, State.Building => e.Prev, _ => null };
+            return h is not null && _byHash.ContainsKey(h) ? h : null;
         }
 
         // Under _gate: the bundle becomes offerable, and the oldest go past the capacity or the byte budget.
@@ -213,11 +236,11 @@ namespace Orbweaver
                 if (e.Length != stat.Length || e.Written != stat.Written) return;
                 if (bundle is null)
                 {
-                    _byPath[path] = e with { State = State.Failed };
+                    _byPath[path] = e with { State = State.Failed, Prev = null };
                     _log("persona_image not offered: unreadable, over the cap, or no frames fit");
                     return;
                 }
-                _byPath[path] = e with { State = State.Ready, Hash = bundle.Hash };
+                _byPath[path] = e with { State = State.Ready, Hash = bundle.Hash, Prev = null };
                 Insert(bundle);
             }
             _log($"persona_image {PersonaFrames.Short(bundle.Hash)} ready frames {bundle.Frames.Count} {bundle.W}x{bundle.H} {bundle.Bytes}B");
