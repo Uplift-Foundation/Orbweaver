@@ -21,6 +21,7 @@
          knows what a window is, which is the property that makes them testable
          at all. -->
     <Compile Include="../../ChatTranscript.cs" />
+    <Compile Include="../../ChatSentFiles.cs" />
     <Compile Include="../../ChatPicturePaths.cs" />
     <Compile Include="../../ImagePathRules.cs" />
     <Compile Include="../../OverlayScreen.cs" />
