@@ -19,8 +19,8 @@ namespace Orbweaver.Tests
             "/private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/";
 
         // A SendUserFile row in the real row's shape, with the input and cwd the case needs.
-        internal static string Row(string inputJson, string? cwd = "/Users/dev/Source/Orbweaver") =>
-            "{\"type\":\"assistant\",\"uuid\":\"11111111-1111-4111-8111-1111111111aa\",\"timestamp\":\"2026-11-25T05:32:48.435Z\""
+        internal static string Row(string inputJson, string? cwd = "/Users/dev/Source/Orbweaver", string timestamp = "2026-11-25T05:32:48.435Z") =>
+            "{\"type\":\"assistant\",\"uuid\":\"11111111-1111-4111-8111-1111111111aa\",\"timestamp\":\"" + timestamp + "\""
             + (cwd is null ? "" : ",\"cwd\":" + System.Text.Json.JsonSerializer.Serialize(cwd))
             + ",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_x\",\"name\":\"SendUserFile\",\"input\":"
             + inputJson + "}]}}";
