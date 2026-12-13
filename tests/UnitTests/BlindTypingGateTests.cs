@@ -349,6 +349,20 @@ public class BlindTypingGateTests
         Assert.False(await BlindSendReceipt.AwaitAsync(status, "x", 0, seams));
     }
 
+    // CB-554 QA batch: a fresh session has no .jsonl until its first message, so a known path
+    // with no file is offset 0 (the row appearing confirms it), never "nothing to watch".
+    [Fact]
+    public void AKnownTranscriptPathWithNoFileYetIsWatchedFromTheStart()
+    {
+        var claude = new SessionStatus { Source = SessionSource.ClaudeCode, TranscriptPath = "/x/t.jsonl" };
+
+        Assert.Equal(0, BlindSendReceipt.LengthOf(claude, _ => null));
+        Assert.Equal(42, BlindSendReceipt.LengthOf(claude, _ => 42));
+        Assert.Null(BlindSendReceipt.LengthOf(claude, _ => throw new UnauthorizedAccessException()));
+        Assert.Null(BlindSendReceipt.LengthOf(new SessionStatus { Source = SessionSource.ClaudeCode, TranscriptPath = "" }, _ => 42));
+        Assert.Null(BlindSendReceipt.LengthOf(new SessionStatus { Source = SessionSource.Codex, TranscriptPath = "/x/t.jsonl" }, _ => 42));
+    }
+
     [Fact]
     public void TheReceiptWindowIsThreeTimesTheMeasuredArrival()
     {

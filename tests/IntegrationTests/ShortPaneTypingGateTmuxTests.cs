@@ -169,6 +169,14 @@ public class ShortPaneTypingGateTmuxTests : IDisposable
         using var _ = Scope();
         var status = ShortPane(tmux, tiled: false, rows: 3, width: 100, shortScreen: ShortScreenFixtures.Screens[screen]);
         AttachAClient(tmux, status);
+        // Attaching resizes the window, and the stand-in clears and redraws on SIGWINCH: wait for
+        // the redrawn screen, or the gate reads the blank moment in between.
+        var last = ShortScreenFixtures.Screens[screen].Split('\n').Last(l => l.Trim().Length > 0).Trim();
+        var until = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < until && !Run(tmux, "capture-pane", "-p", "-t", status.TmuxPane).Out.Contains(last, StringComparison.Ordinal))
+            Thread.Sleep(50);
+        await Task.Delay(300);
+        Assert.Contains(last, Run(tmux, "capture-pane", "-p", "-t", status.TmuxPane).Out);
         var typedCalls = 0;
 
         var (typed, refusal, _) = await Send(status, (_, _) => { typedCalls++; return Task.FromResult(true); }, record: null);
@@ -287,6 +295,33 @@ public class ShortPaneTypingGateTmuxTests : IDisposable
         Assert.True(typed, refusal);
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), clock.Elapsed.ToString());
         Assert.False((await Geometry(status)).Zoomed);
+    }
+
+    // CB-554 QA batch: a fresh session's transcript does not exist until its first message. A
+    // first blind send that creates it is confirmed; one that never arrives is reported, not
+    // counted as taken because there was no file to watch.
+    [Fact]
+    public async Task A_first_blind_send_to_a_fresh_session_with_no_transcript_file_yet_is_still_checked()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+        using var _ = Scope();
+        var status = ShortPane(tmux);
+        status.Source = SessionSource.ClaudeCode;
+        status.TranscriptPath = Path.Combine(_tmp, "fresh.jsonl");
+        Assert.False(File.Exists(status.TranscriptPath));
+
+        var (lost, lostWhy, _) = await Send(status, Typed);
+        Assert.False(lost);
+        Assert.Equal(TypingGate.UnconfirmedWhy, lostWhy);
+
+        BlindSendReceipt.Clear(status);
+        var (arrived, why, _) = await Send(status, (_, text) =>
+        {
+            File.WriteAllText(status.TranscriptPath,
+                System.Text.Json.JsonSerializer.Serialize(new { type = "user", origin = new { kind = "human" }, message = new { content = text } }) + "\n");
+            return Task.FromResult(true);
+        });
+        Assert.True(arrived, why);
     }
 
     // The receipt against a real transcript file: a blind send whose message is written to the

@@ -52,15 +52,22 @@ namespace Orbweaver
         }
 
         [ExcludeFromCodeCoverage]
-        private static long? RealLength(SessionStatus status)
+        private static long? RealLength(SessionStatus status) => LengthOf(status, path =>
         {
-            try
-            {
-                if (status.Source != SessionSource.ClaudeCode || string.IsNullOrEmpty(status.TranscriptPath)) return null;
-                var info = new FileInfo(status.TranscriptPath);
-                return info.Exists ? info.Length : null;
-            }
-            catch { return null; }
+            var info = new FileInfo(path);
+            return info.Exists ? info.Length : null;
+        });
+
+        // Where a Claude Code session's transcript stands, or null when there is none to watch
+        // (another CLI, or no path). A path whose file does not exist yet is length 0, not
+        // "nothing to watch": Claude Code creates the .jsonl with the session's first message
+        // (seen by QA on 2.1.346), so a fresh session's first blind send is confirmed by the file
+        // appearing with its row, and one that never arrives is still reported (CB-554 QA batch).
+        internal static long? LengthOf(SessionStatus status, Func<string, long?> fileLength)
+        {
+            if (status.Source != SessionSource.ClaudeCode || string.IsNullOrEmpty(status.TranscriptPath)) return null;
+            try { return fileLength(status.TranscriptPath) ?? 0; }
+            catch (Exception) { return null; }
         }
 
         // Bounded: a blind send is one short message, so the rows after it are a few
