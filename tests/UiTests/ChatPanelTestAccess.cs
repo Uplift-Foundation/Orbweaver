@@ -78,7 +78,10 @@ internal static class ChatPanelTestAccess
     // four of its carve-outs live. Calling ChatPanel's handler directly
     // instead would skip the IsActive re-check that handler opens with, which
     // is one of the things worth covering.
-    public static void Deactivate(ChatPanel panel)
+    public static void Deactivate(ChatPanel panel) => Deactivate((Avalonia.Controls.Window)panel);
+
+    // The same platform callback for any shown window (CB-536's caption window).
+    public static void Deactivate(Avalonia.Controls.Window panel)
     {
         var impl = ImplProperty.GetValue(panel)
             ?? throw new InvalidOperationException("panel has no PlatformImpl — is it shown?");

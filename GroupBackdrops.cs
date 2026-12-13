@@ -197,7 +197,11 @@ namespace Orbweaver
         // and the keyboard focus a click-through window never had). `true` as the
         // edit begins, `false` as it ends. Headless tests replace it, since the
         // activation calls talk to the window server.
-        internal static Action<Window, bool>? CaptionActivationForTests;
+        // The second bool is, as an edit ends, whether this edit promoted the app and
+        // so should hand the policy back; AppIsRegularForTests answers "was the app
+        // already regular" at the start.
+        internal static Action<Window, bool, bool>? CaptionActivationForTests;
+        internal static Func<bool>? AppIsRegularForTests;
 
         internal static BackdropState? StateOf(string groupId) =>
             Active.TryGetValue(groupId, out var w) ? w.State : null;
@@ -1165,6 +1169,7 @@ namespace Orbweaver
             private readonly SolidColorBrush _brush = new(Colors.White);
             private TextBox? _box;
             private bool _editing;
+            private bool _promoted;
             private string _original = "";
             private Rect _textRect;   // where the text alone sits, screen units
             private double _scale = 1;
@@ -1194,6 +1199,10 @@ namespace Orbweaver
                 Content = _text;
 
                 PointerPressed += OnCaptionPressed;
+                // Clicking into another app: Avalonia does not reliably raise LostFocus
+                // on the box when its window deactivates. The _editing guard keeps the
+                // two to one commit.
+                Deactivated += (_, _) => EndEdit(CaptionEditEnd.Blur);
                 Opened += (_, _) => OnOpenedNative();
             }
 
@@ -1227,7 +1236,10 @@ namespace Orbweaver
                 _box.LostFocus += (_, _) => EndEdit(CaptionEditEnd.Blur);
                 Content = _box;
                 ApplyPlace();
-                (GroupBackdrops.CaptionActivationForTests ?? ActivateNative)(this, true);
+                // Settings, New Chat and the update notice make the app regular while
+                // open, so ending an edit demotes it only if this edit promoted it.
+                _promoted = !(GroupBackdrops.AppIsRegularForTests ?? MacOSActivation.IsRegular)();
+                (GroupBackdrops.CaptionActivationForTests ?? ActivateNative)(this, true, _promoted);
                 _box.Focus();
                 _box.SelectAll();
             }
@@ -1255,7 +1267,9 @@ namespace Orbweaver
                 Content = _text;
                 _box = null;
                 ApplyPlace();
-                (GroupBackdrops.CaptionActivationForTests ?? ActivateNative)(this, false);
+                var demote = _promoted;
+                _promoted = false;
+                (GroupBackdrops.CaptionActivationForTests ?? ActivateNative)(this, false, demote);
             }
 
             internal void SetText(string text)
@@ -1311,25 +1325,15 @@ namespace Orbweaver
                 Hide();
             }
 
-            // Settings, New Chat and the update notice each make the app a regular one
-            // while they are open, so ending an edit demotes it only if this edit was
-            // the one that promoted it.
-            private static bool s_promoted;
-
             [ExcludeFromCodeCoverage]
-            private static void ActivateNative(Window window, bool begin)
+            private static void ActivateNative(Window window, bool begin, bool demote)
             {
                 if (begin)
                 {
-                    s_promoted = !MacOSActivation.IsRegular();
                     MacOSActivation.SetRegular();
                     window.Activate();
                 }
-                else if (s_promoted)
-                {
-                    s_promoted = false;
-                    MacOSActivation.SetAccessory();
-                }
+                else if (demote) MacOSActivation.SetAccessory();
             }
 
             [ExcludeFromCodeCoverage]

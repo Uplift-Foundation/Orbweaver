@@ -17,13 +17,15 @@ public class GroupCaptionEditTests : IDisposable
     private readonly List<OrbWindow> _orbs = new();
     private readonly List<string> _groups = new();
     private readonly List<bool> _activations = new();
+    private readonly List<bool> _demotes = new();
     private readonly Func<OrbWindow, (Point Centre, double Scale)?> _measure = GroupBackdrops.Measure;
     private readonly bool _names = OrbweaverSettings.GroupNamesVisible;
 
     public GroupCaptionEditTests()
     {
         GroupBackdrops.Measure = o => (new Point(o.Position.X + o.CentreDip, o.Position.Y + o.CentreDip), 1.0);
-        GroupBackdrops.CaptionActivationForTests = (_, begin) => _activations.Add(begin);
+        GroupBackdrops.CaptionActivationForTests = (_, begin, demote) => { _activations.Add(begin); if (!begin) _demotes.Add(demote); };
+        GroupBackdrops.AppIsRegularForTests = () => false;
         Reset();
     }
 
@@ -45,6 +47,7 @@ public class GroupCaptionEditTests : IDisposable
         OrbweaverSettings.GroupNamesVisible = _names;
         GroupBackdrops.Measure = _measure;
         GroupBackdrops.CaptionActivationForTests = null;
+        GroupBackdrops.AppIsRegularForTests = null;
     }
 
     private string Setup(string? name)
@@ -353,5 +356,48 @@ public class GroupCaptionEditTests : IDisposable
 
         Assert.Equal("Evidence", NameOf(id));
         Assert.Equal(new[] { true, false }, _activations);
+    }
+
+    [AvaloniaFact]
+    public void DeactivatingTheWindowCommitsTheTypedNameOnce()
+    {
+        var id = Setup("Evidence");
+        var box = Click(id);
+        box.Text = "Clicked away";
+
+        Orbweaver.Tests.ChatPanelTestAccess.Deactivate(Caption(id));
+        Blur(box);
+
+        Assert.Equal("Clicked away", NameOf(id));
+        Assert.IsType<TextBlock>(Caption(id).Content);
+        Assert.Equal(new[] { true, false }, _activations);
+    }
+
+    [AvaloniaFact]
+    public void DeactivatingWithTheTextUnchangedWritesNothingButClosesTheBox()
+    {
+        var id = Setup("Evidence");
+        Click(id);
+
+        Orbweaver.Tests.ChatPanelTestAccess.Deactivate(Caption(id));
+
+        Assert.Equal("Evidence", NameOf(id));
+        Assert.IsType<TextBlock>(Caption(id).Content);
+        Assert.Equal(new[] { true, false }, _activations);
+    }
+
+    [AvaloniaFact]
+    public void TheActivationPolicyIsHandedBackOnlyIfThisEditPromotedIt()
+    {
+        var id = Setup("Evidence");
+
+        // The app was a background one: this edit promoted it, so it demotes it.
+        Press(Click(id), Key.Escape);
+        Assert.Equal(new[] { true }, _demotes);
+
+        // Settings (or similar) already made it regular: leave it so.
+        GroupBackdrops.AppIsRegularForTests = () => true;
+        Press(Click(id), Key.Escape);
+        Assert.Equal(new[] { true, false }, _demotes);
     }
 }

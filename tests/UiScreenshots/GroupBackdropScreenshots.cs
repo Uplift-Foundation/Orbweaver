@@ -233,7 +233,7 @@ public class GroupBackdropScreenshots : IDisposable
     public void ACaptionBeingRenamed()
     {
         var g = OrbweaverSettings.CreateOrbGroup("circle");
-        GroupBackdrops.CaptionActivationForTests = (_, _) => { };
+        GroupBackdrops.CaptionActivationForTests = (_, _, _) => { };
         try
         {
             OrbweaverSettings.RenameOrbGroup(g.Id, "Evidence");

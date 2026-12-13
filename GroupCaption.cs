@@ -2,9 +2,6 @@ using Avalonia;
 
 namespace Orbweaver
 {
-    // How an inline rename ended (CB-536).
-    public enum CaptionEditEnd { Enter, Blur, Escape }
-
     // CB-282's group name caption: where it sits, and how big the backdrop window
     // has to be to hold it. Pure, in the units of whatever outline it is handed
     // (physical pixels in the app), so the placement is tested for every shape
@@ -56,4 +53,7 @@ namespace Orbweaver
         internal static Rect Place(Rect outlineBounds, Size text, double gap) =>
             new(outlineBounds.Center.X - text.Width / 2, outlineBounds.Top - gap - text.Height, text.Width, text.Height);
     }
+
+    // How an inline rename ended (CB-536).
+    public enum CaptionEditEnd { Enter, Blur, Escape }
 }
