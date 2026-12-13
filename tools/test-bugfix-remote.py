@@ -911,6 +911,39 @@ class MirrorTests(unittest.TestCase):
         self.assertTrue(self.mirror(clean).fetch())
         self.assertFalse(any("gc" in a or "update-ref" in a for a, _ in clean.calls))
 
+    def test_bad_prefixes_are_refused_not_widened(self):
+        for bad in ("bugfix/", [""], [], ["bugfix/", ""], [1], None):
+            with self.assertRaises(SystemExit, msg=repr(bad)):
+                remote.Mirror(cfg(state_dir=tempfile.mkdtemp(), branch_prefixes=bad), Sh())
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "remote.json")
+        with open(path, "w") as f:
+            json.dump({"company_dir": "~/x", "branch_prefixes": ""}, f)
+        with self.assertRaises(SystemExit):
+            remote.load_config(path)
+
+    def test_a_gc_that_timed_out_is_retried_by_the_next_fetch(self):
+        out = "refs/heads/develop\nrefs/heads/feature/x\n"
+
+        def hung_gc(argv, timeout=None, input=None):
+            if "gc" in argv:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return subprocess.CompletedProcess(argv, 0, out if "for-each-ref" in argv else "", "")
+        m = self.mirror(hung_gc)
+        self.assertTrue(m.fetch())
+        marker = os.path.join(m.dir, "shrink-pending")
+        self.assertTrue(os.path.exists(marker))
+        sh = Sh({"for-each-ref": (0, "refs/heads/develop\n")})   # refs already gone
+        m.sh = sh
+        self.assertTrue(m.fetch())
+        self.assertTrue(any("gc" in a for a, _ in sh.calls))
+        self.assertFalse(os.path.exists(marker))
+        self.assertFalse(any("update-ref" in a for a, _ in sh.calls))
+        m.sh = Sh({"for-each-ref": (0, "refs/heads/develop\n")})   # and then it stays quiet
+        self.assertTrue(m.fetch())
+        self.assertFalse(any("gc" in a for a, _ in m.sh.calls))
+
     def test_shrink_stops_quietly_when_listing_or_deleting_fails(self):
         sh = Sh({"for-each-ref": (1, "")})
         self.assertTrue(self.mirror(sh).fetch())

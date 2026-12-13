@@ -540,7 +540,7 @@ process it started on the PC may keep running. The cap is 600 s.
 | `max_output_bytes` | `1048576` | output kept per stream of a `machine_run` |
 | `lock_path` | `/tmp/ow-install.lock` | the install lock every team on the mini takes |
 | `log_path` | `~/.local/state/orbweaver-bugfix/machines.log` | the audit log |
-| `state_dir` | `~/.local/state/orbweaver-bugfix/machines` | the hold and what to restore |
+| `state_dir` | `~/.local/state/orbweaver-bugfix/machines` | the hold and what to restore. Before CB-555 this was `~/.config/orbweaver-bugfix/machines`: deploy when no install hold is active, because a hold recorded there is not read from the new place |
 | `repo` | `Uplift-Foundation/Orbweaver` | where PRs are read |
 | `machines` | windows (ssh `windows`), mini, macbook (ssh `mbp`) | only listed machines are available |
 
@@ -679,7 +679,7 @@ does not collect idle servers.
 | `unreachable_wait_s` | `900` | how long a request waits with no target answering |
 | `repo_url` | the canonical repository over HTTPS | what the mirror fetches |
 | `base_branch` | `develop` | always mirrored; what a target's `origin/develop` is |
-| `branch_prefixes` | `["bugfix/"]` | the mirror also holds branches starting with these, and only commits on those or the base branch are accepted. A mirror made earlier loses its other branches on its next fetch |
+| `branch_prefixes` | `["bugfix/"]` | the mirror also holds branches starting with these, and only commits on those or the base branch are accepted. A mirror made earlier loses its other branches on its next fetch. Must be a non-empty list of non-empty strings; anything else stops the runner at startup |
 | `log_path` | `~/.local/state/orbweaver-bugfix/remote.log` | every request, refusal, start (with its argv) and finish |
 | `state_dir` | `~/.local/state/orbweaver-bugfix/remote` | the queue, the running job and the mirror |
 

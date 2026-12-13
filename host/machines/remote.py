@@ -621,6 +621,17 @@ class Remote:
 
 # ---------------------------------------------------------------- real seams
 
+def branch_prefixes(cfg):
+    """The configured prefixes, or the default when the key is absent. A bare
+    string would be split into characters and a "" entry is `refs/heads/*`;
+    either silently widens the mirror to nearly every branch, so both are
+    refused."""
+    p = cfg.get("branch_prefixes", DEFAULTS["branch_prefixes"])
+    if not isinstance(p, list) or not p or not all(isinstance(x, str) and x for x in p):
+        raise SystemExit("branch_prefixes must be a non-empty list of non-empty strings, e.g. [\"bugfix/\"]")
+    return list(p)
+
+
 class LocalTarget(MachineError):
     """The target turned out to be this machine. Raised from a start that
     stopped before it touched anything."""
@@ -638,7 +649,7 @@ class Mirror:
     def __init__(self, cfg, sh=default_sh):
         self.dir = os.path.join(cfg["state_dir"], "mirror.git")
         self.url, self.base, self.sh = cfg["repo_url"], cfg["base_branch"], sh
-        self.prefixes = list(cfg.get("branch_prefixes", DEFAULTS["branch_prefixes"]))
+        self.prefixes = branch_prefixes(cfg)
 
     def patterns(self):
         """The refs this mirror holds, as for-each-ref patterns."""
@@ -650,18 +661,30 @@ class Mirror:
 
     def shrink(self):
         """Once, for a mirror made when it fetched every branch: delete the
-        refs outside the set and gc what only they held. Nothing runs when no
-        such ref exists, so every later fetch skips it."""
+        refs outside the set and gc what only they held. A marker file is
+        written before the first ref goes and removed after gc succeeds, so a
+        gc that timed out or a runner that died mid-gc is retried on the next
+        fetch instead of leaving the objects for good. With no stray ref and
+        no marker nothing runs, so every later fetch skips it."""
+        marker = os.path.join(self.dir, "shrink-pending")
         r = self.git("for-each-ref", "--format=%(refname)", "refs/heads", timeout=120)
         if r.returncode != 0:
             return
         stray = [x for x in r.stdout.split() if not self.kept(x)]
-        if not stray:
+        if not stray and not os.path.exists(marker):
             return
-        if self.git("update-ref", "--stdin", timeout=300, input="".join(f"delete {x}\n" for x in stray)).returncode != 0:
+        os.makedirs(self.dir, exist_ok=True)
+        with open(marker, "w"):
+            pass
+        if stray and self.git("update-ref", "--stdin", timeout=300,
+                              input="".join(f"delete {x}\n" for x in stray)).returncode != 0:
             return
-        self.git("reflog", "expire", "--expire=all", "--all", timeout=300)
-        self.git("gc", "-q", "--prune=now", timeout=1800)
+        try:
+            self.git("reflog", "expire", "--expire=all", "--all", timeout=300)
+            if self.git("gc", "-q", "--prune=now", timeout=1800).returncode == 0:
+                os.remove(marker)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
 
     def git(self, *args, timeout=300, input=None):
         if input is None:
@@ -1110,6 +1133,7 @@ def load_config(path):
     for k in ("log_path", "state_dir", "company_dir"):
         if k in merged:
             merged[k] = os.path.expanduser(merged[k])
+    branch_prefixes(merged)
     if "company_dir" not in merged:
         raise SystemExit("remote.json needs company_dir (the folder holding bugfix-spool)")
     return merged
