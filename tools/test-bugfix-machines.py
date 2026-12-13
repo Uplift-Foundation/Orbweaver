@@ -1292,6 +1292,12 @@ class RunOnceTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_state_defaults_are_outside_config_but_the_config_file_is_not(self):
+        home = os.path.expanduser("~/.local/state/orbweaver-bugfix")
+        self.assertEqual(runner.DEFAULTS["state_dir"], os.path.join(home, "machines"))
+        self.assertEqual(runner.DEFAULTS["log_path"], os.path.join(home, "machines.log"))
+        self.assertEqual(runner.CONFIG_DIR, os.path.expanduser("~/.config/orbweaver-bugfix"))
+
     def test_defaults_fill_in_and_company_dir_is_required(self):
         with tempfile.TemporaryDirectory() as t:
             p = os.path.join(t, "m.json")

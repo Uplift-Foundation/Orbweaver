@@ -882,10 +882,82 @@ class MirrorTests(unittest.TestCase):
         sh = Sh({"for-each-ref": (0, "x commit refs/heads/bugfix/pc-a\n")})
         self.assertTrue(self.mirror(sh).on_branch(SHA))
         fetch = [a for a, _ in sh.calls if "fetch" in a][0]
-        self.assertEqual(fetch[-2:], [remote.DEFAULTS["repo_url"], "+refs/heads/*:refs/heads/*"])
+        i = fetch.index(remote.DEFAULTS["repo_url"])
+        self.assertEqual(fetch[i + 1:], ["+refs/heads/develop:refs/heads/develop",
+                                         "+refs/heads/bugfix/*:refs/heads/bugfix/*"])
         self.assertNotIn("pull", " ".join(" ".join(a) for a, _ in sh.calls))
-        contains = [a for a, _ in sh.calls if "for-each-ref" in a][0]
-        self.assertEqual(contains[-3:], ["--contains", SHA, "refs/heads"])
+        contains = [a for a, _ in sh.calls if "--contains" in a][0]
+        self.assertEqual(contains[-4:], ["--contains", SHA, "refs/heads/develop", "refs/heads/bugfix/*"])
+
+    def test_a_configured_prefix_list_drives_the_refspecs(self):
+        sh = Sh()
+        m = remote.Mirror(cfg(state_dir=tempfile.mkdtemp(), branch_prefixes=["bugfix/", "hotfix/"]), sh)
+        self.addCleanup(shutil.rmtree, m.dir, True)
+        self.assertTrue(m.fetch())
+        fetch = [a for a, _ in sh.calls if "fetch" in a][0]
+        self.assertEqual(fetch[-3:], ["+refs/heads/develop:refs/heads/develop",
+                                      "+refs/heads/bugfix/*:refs/heads/bugfix/*",
+                                      "+refs/heads/hotfix/*:refs/heads/hotfix/*"])
+
+    def test_shrink_deletes_stray_refs_then_gcs_and_a_clean_mirror_runs_neither(self):
+        out = "refs/heads/develop\nrefs/heads/bugfix/pc-a\nrefs/heads/feature/x\nrefs/heads/screenshots\n"
+        sh = Sh({"for-each-ref": (0, out)})
+        m = self.mirror(sh)
+        self.assertTrue(m.fetch())
+        upd = [(a, i) for a, i in sh.calls if "update-ref" in a][0]
+        self.assertEqual(upd[1], "delete refs/heads/feature/x\ndelete refs/heads/screenshots\n")
+        self.assertTrue(any("gc" in a and "--prune=now" in a for a, _ in sh.calls))
+        clean = Sh({"for-each-ref": (0, "refs/heads/develop\nrefs/heads/bugfix/a\n")})
+        self.assertTrue(self.mirror(clean).fetch())
+        self.assertFalse(any("gc" in a or "update-ref" in a for a, _ in clean.calls))
+
+    def test_bad_prefixes_are_refused_not_widened(self):
+        for bad in ("bugfix/", "", [""], [], ["bugfix/", ""], ["bugfix"], [1], None):
+            with self.assertRaises(SystemExit, msg=repr(bad)):
+                remote.Mirror(cfg(state_dir=tempfile.mkdtemp(), branch_prefixes=bad), Sh())
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "remote.json")
+        with open(path, "w") as f:
+            json.dump({"company_dir": "~/x", "branch_prefixes": ""}, f)
+        with self.assertRaises(SystemExit):
+            remote.load_config(path)
+
+    def test_a_gc_that_timed_out_is_retried_by_the_next_fetch(self):
+        out = "refs/heads/develop\nrefs/heads/feature/x\n"
+
+        def hung_gc(argv, timeout=None, input=None):
+            if "gc" in argv:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return subprocess.CompletedProcess(argv, 0, out if "for-each-ref" in argv else "", "")
+        m = self.mirror(hung_gc)
+        self.assertTrue(m.fetch())
+        marker = os.path.join(os.path.dirname(m.dir), "mirror-needs-gc")
+        self.assertTrue(os.path.exists(marker))
+        sh = Sh({"for-each-ref": (0, "refs/heads/develop\n")})   # refs already gone
+        m.sh = sh
+        self.assertTrue(m.fetch())
+        self.assertTrue(any("gc" in a for a, _ in sh.calls))
+        self.assertFalse(os.path.exists(marker))
+        self.assertFalse(any("update-ref" in a for a, _ in sh.calls))
+        m.sh = Sh({"for-each-ref": (0, "refs/heads/develop\n")})   # and then it stays quiet
+        self.assertTrue(m.fetch())
+        self.assertFalse(any("gc" in a for a, _ in m.sh.calls))
+
+    def test_shrink_stops_quietly_when_listing_or_deleting_fails(self):
+        sh = Sh({"for-each-ref": (1, "")})
+        self.assertTrue(self.mirror(sh).fetch())
+        self.assertFalse(any("update-ref" in a for a, _ in sh.calls))
+        sh = Sh({"for-each-ref": (0, "refs/heads/feature/x\n"), "update-ref": (1, "")})
+        self.assertTrue(self.mirror(sh).fetch())
+        self.assertFalse(any("gc" in a for a, _ in sh.calls))
+
+    def test_state_defaults_are_outside_config_but_the_config_file_is_not(self):
+        home = os.path.expanduser("~/.local/state/orbweaver-bugfix")
+        self.assertEqual(remote.DEFAULTS["state_dir"], os.path.join(home, "remote"))
+        self.assertEqual(remote.DEFAULTS["log_path"], os.path.join(home, "remote.log"))
+        self.assertEqual(remote.DEFAULTS["branch_prefixes"], ["bugfix/"])
+        self.assertEqual(remote.CONFIG_DIR, os.path.expanduser("~/.config/orbweaver-bugfix"))
 
     def test_unknown_commit_or_on_no_branch_is_false_and_a_failed_fetch_is_none(self):
         self.assertFalse(self.mirror(Sh({"cat-file": (1, "")})).on_branch(SHA))
@@ -928,7 +1000,8 @@ class MirrorRealGitTests(unittest.TestCase):
         self.git("-C", self.work, "push", "-q", self.origin, "HEAD:refs/heads/develop")
 
         def sh(argv, timeout=None, input=None):
-            return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=self.env)
+            return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=self.env,
+                                  input=input)
         self.mirror = remote.Mirror(cfg(state_dir=os.path.join(self.d, "state"), repo_url=self.origin), sh)
 
     def git(self, *args):
@@ -951,12 +1024,40 @@ class MirrorRealGitTests(unittest.TestCase):
         self.assertTrue(self.mirror.on_branch(new))       # the same object, no restart, straight after the push
         self.assertEqual(self.mirror.base_sha(), self.develop)
 
-    def test_any_branch_counts_and_an_ancestor_of_a_tip_counts(self):
+    def test_an_org_branch_counts_and_an_ancestor_of_its_tip_counts(self):
         first = self.commit("one")
         second = self.commit("two")
-        self.git("-C", self.work, "push", "-q", self.origin, "HEAD:refs/heads/feature/anything")
+        self.git("-C", self.work, "push", "-q", self.origin, "HEAD:refs/heads/bugfix/pc-x")
         self.assertTrue(self.mirror.on_branch(first))
         self.assertTrue(self.mirror.on_branch(second))
+
+    def test_a_sha_only_on_another_branch_is_refused_and_never_fetched(self):
+        only = self.commit("feature work")
+        self.git("-C", self.work, "push", "-q", self.origin, "HEAD:refs/heads/feature/y")
+        self.git("-C", self.work, "reset", "-q", "--hard", self.develop)   # a separate line of work
+        org = self.commit("org work")
+        self.git("-C", self.work, "push", "-q", self.origin, "HEAD:refs/heads/bugfix/pc-x")
+        self.assertTrue(self.mirror.on_branch(org))
+        self.assertFalse(self.mirror.on_branch(only))   # control above: the fetch worked
+        self.assertNotIn("refs/heads/feature/y", self.mirror.git("for-each-ref", "--format=%(refname)").stdout)
+
+    def test_an_old_full_mirror_shrinks_once_and_the_second_fetch_runs_no_gc(self):
+        self.git("-C", self.work, "push", "-q", self.origin, "HEAD:refs/heads/feature/y")
+        stray = self.commit("only here")
+        self.git("-C", self.work, "push", "-q", self.origin, "HEAD:refs/heads/feature/z")
+        # An old mirror: everything fetched, the way the first version did.
+        self.git("init", "-q", "--bare", self.mirror.dir)
+        self.git("--git-dir", self.mirror.dir, "fetch", "-q", self.origin, "+refs/heads/*:refs/heads/*")
+        refs = lambda: self.mirror.git("for-each-ref", "--format=%(refname)", "refs/heads").stdout.split()
+        self.assertIn("refs/heads/feature/z", refs())
+        self.assertTrue(self.mirror.fetch())
+        self.assertEqual(refs(), ["refs/heads/develop"])
+        self.assertNotEqual(self.mirror.git("cat-file", "-e", stray).returncode, 0)  # pruned, not just unlinked
+        calls = []
+        real = self.mirror.sh
+        self.mirror.sh = lambda argv, **kw: (calls.append(argv), real(argv, **kw))[1]
+        self.assertTrue(self.mirror.fetch())
+        self.assertFalse(any("gc" in a or "update-ref" in a for a in calls))
 
     def test_a_pull_request_ref_or_a_tag_is_not_a_branch(self):
         fork = self.commit("from a fork")
