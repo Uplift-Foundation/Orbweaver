@@ -307,6 +307,61 @@ namespace Orbweaver
             return text.Length <= MaxShapeWidth ? text : text[..MaxShapeWidth] + "…";
         }
 
+        // CB-554 reopened: whether the few rows a short pane shows hold any sign of a dialog,
+        // for a pane too short to draw its prompt box. Returns the mark's name for the log
+        // ("rule", "option", "more", "hint") or null for none. Positive evidence of a dialog
+        // only; null proves nothing, and the gate pairs it with Claude Code's own record.
+        //
+        // Measured 2026-12-13 on Claude Code 2.1.346 at 100 columns, every height from 1 to 7
+        // (tests/UnitTests/ShortScreenFixtures.cs holds every capture):
+        //
+        //   screen                                   1 row   2 rows  3-7 rows
+        //   idle prompt, fresh or after a turn       none    none    none
+        //   Bash permission prompt                   option  hint    option
+        //   /model                                   option  none    rule
+        //   /permissions /config /status /mobile     none    none    rule
+        //
+        // The marks: a run of `▔` (the top edge every slash dialog draws), a selected numbered
+        // option (`❯ 1. Yes`), a scroll hint (`↑ 9 more lines`), and a key-hint row: `esc to` or
+        // `enter to` on a row that also has Claude Code's ` · ` separator. The separator is
+        // required because a reply can say the words: "Press enter to continue or esc to close."
+        // on an idle 7-row pane is the measured control, and it reads as none.
+        internal static string? ShortDialogEvidence(string[] lines)
+        {
+            foreach (var raw in lines)
+            {
+                var line = raw.Trim();
+                if (line.Length >= 5 && line.Take(5).All(c => c == '▔')) return "rule";
+                if (IsSelectedOption(line)) return "option";
+                if (IsMoreLines(line)) return "more";
+                if (line.Contains(" · ", StringComparison.Ordinal)
+                    && (line.Contains("esc to ", StringComparison.OrdinalIgnoreCase)
+                        || line.Contains("enter to ", StringComparison.OrdinalIgnoreCase))) return "hint";
+            }
+
+            return null;
+        }
+
+        // `❯ 1. Yes`, `❯ 2.  Opus 5.5`: the dialog's cursor on a numbered option.
+        private static bool IsSelectedOption(string line)
+        {
+            if (!line.StartsWith('❯')) return false;
+            var rest = line[1..].TrimStart();
+            var digits = 0;
+            while (digits < rest.Length && char.IsAsciiDigit(rest[digits])) digits++;
+            return digits > 0 && rest.Length > digits + 1 && rest[digits] == '.' && rest[digits + 1] == ' ';
+        }
+
+        // `↑ 9 more lines`, `↓ 1 more line`: a dialog scrolled to fit.
+        private static bool IsMoreLines(string line)
+        {
+            if (line.Length < 3 || line[0] is not ('↑' or '↓') || line[1] != ' ') return false;
+            var rest = line[2..];
+            var digits = 0;
+            while (digits < rest.Length && char.IsAsciiDigit(rest[digits])) digits++;
+            return digits > 0 && rest[digits..].StartsWith(" more line", StringComparison.Ordinal);
+        }
+
         // A box top's title: what is left once the rule characters and spaces at
         // both ends are gone. Empty for a pure rule.
         internal static string TitleOf(string edge) => edge.Trim('─', '━', '═', ' ');

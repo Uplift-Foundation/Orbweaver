@@ -314,11 +314,11 @@ public class RelayUsageV12Tests
         var iconHashes = Enumerable.Range(0, PersonaImageStore.Capacity + 3).Select(i => icons.Offer($"/i/{i}.png", $"icon{i}")).ToList();
         icons.RunAll();
 
-        // More icons than the store holds: the oldest are forgotten, from the icon store only.
+        // More icons than the store holds: the oldest bundles are let go, from the icon store only.
         Assert.Equal(PersonaImageStore.Capacity, icons.Images.Count);
         Assert.NotNull(PersonaImageStore.Find(personaHash, personas.Images, icons.Images));
         Assert.NotNull(PersonaImageStore.Find(iconHashes[^1], personas.Images, icons.Images));
-        Assert.Null(PersonaImageStore.Find(iconHashes[0], personas.Images, icons.Images));
+        Assert.NotNull(PersonaImageStore.Find(iconHashes[0], personas.Images, icons.Images));   // CB-553: let go, rebuilt on the fetch
         Assert.Null(PersonaImageStore.Find(new string('0', 64), personas.Images, icons.Images));
         Assert.Equal(1, personas.Images.Count);
     }

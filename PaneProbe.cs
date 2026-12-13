@@ -5,8 +5,8 @@ using System.Threading.Tasks;
 
 namespace Orbweaver
 {
-    // CB-554: how big a session's tmux pane is, and the one thing the typing gate
-    // may do about a pane too small to read.
+    // CB-554: how big a session's tmux pane is, and the one corner where the typing
+    // gate still zooms a pane to read it.
     //
     // Claude Code draws its input box from the bottom of the pane up, and below a
     // certain height it simply does not draw it: `capture-pane` then returns a
@@ -20,10 +20,13 @@ namespace Orbweaver
     //
     // On the mini (width 26, same version, measured by QA): 3 rows nothing drawn, 4-5 one rule and
     // no `❯`, 6-7 the `❯` with one rule, 8 and up the full box; width 55 agrees. So the smallest
-    // pane that reads is 8 rows, and MinPromptRows is 8. A footer
-    // or a status line takes rows off the same pane, so a taller box can still be
-    // short in practice; the refusal names the real height so a person sees why.
-    internal readonly record struct PaneGeometry(int Width, int Height, int Attached, bool Zoomed)
+    // pane that reads is 8 rows, and MinPromptRows is 8.
+    //
+    // CB-554 reopened: a short pane is no longer refused for its size. Claude Code takes a typed
+    // message at any height (measured at 1, 2 and 3 rows, attached and not), so what a short pane
+    // needs is a dialog check that does not read the prompt box: TypingGate.JudgeBlind. Panes is
+    // the window's pane count, because zooming only changes anything in a window with more than one.
+    internal readonly record struct PaneGeometry(int Width, int Height, int Attached, bool Zoomed, int Panes = 1)
     {
         internal const int MinPromptRows = 8;
 
@@ -35,21 +38,22 @@ namespace Orbweaver
         internal string Describe() =>
             string.Create(CultureInfo.InvariantCulture, $"pane={Width}x{Height} attached={Attached}");
 
-        // `display-message -p` output for GeometryFormat: "<w> <h> <attached> <zoomed>".
+        // `display-message -p` output for Format: "<w> <h> <attached> <zoomed> <window panes>".
         // Null for anything else (a tmux that printed nothing, an error banner), so a
         // pane that cannot be measured is never called short.
         internal static PaneGeometry? Parse(string? output)
         {
             var parts = (output ?? "").Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length != 4) return null;
+            if (parts.Length != 5) return null;
             if (!int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var w)
                 || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var h)
                 || !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out var a)
-                || parts[3] is not ("0" or "1")) return null;
-            return new PaneGeometry(w, h, a, parts[3] == "1");
+                || parts[3] is not ("0" or "1")
+                || !int.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out var panes)) return null;
+            return new PaneGeometry(w, h, a, parts[3] == "1", panes);
         }
 
-        internal const string Format = "#{pane_width} #{pane_height} #{session_attached} #{window_zoomed_flag}";
+        internal const string Format = "#{pane_width} #{pane_height} #{session_attached} #{window_zoomed_flag} #{window_panes}";
     }
 
     // The two things the gate asks of tmux beyond the capture. Both are seams, so
@@ -58,7 +62,8 @@ namespace Orbweaver
     // did before CB-554 (unreadable stays unreadable, nothing is zoomed).
     //
     // Toggle is `resize-pane -Z`, which flips: the gate calls it once to zoom and
-    // once to restore, and only ever after seeing Zoomed == false and Attached == 0.
+    // once to restore, and only for a pane of 1-2 rows with no session record in a
+    // window of more than one pane (TypingGate.JudgeBlind's Zoom), attached or not.
     internal sealed record PaneProbe(
         Func<SessionStatus, Task<PaneGeometry?>> Geometry,
         Func<SessionStatus, Task<bool>> Toggle)
@@ -67,13 +72,17 @@ namespace Orbweaver
         // Null is PaneLockTiming.Default; a test hands over a fake clock.
         internal PaneLockTiming? Timing { get; init; }
 
+        // CB-554 reopened: the transcript a blind send is confirmed against, and the latch's
+        // clock. Null means no receipt: a blind send counts as taken, and nothing latches.
+        internal BlindSendReceipt.Seams? Receipt { get; init; }
+
         internal static string[] GeometryArgs(SessionStatus status) =>
             TerminalFocuser.TmuxArgs(status, "display-message", "-p", "-t", status.TmuxPane, PaneGeometry.Format);
 
         internal static string[] ToggleArgs(SessionStatus status) =>
             TerminalFocuser.TmuxArgs(status, "resize-pane", "-Z", "-t", status.TmuxPane);
 
-        internal static readonly PaneProbe Real = new(RealGeometry, RealToggle);
+        internal static readonly PaneProbe Real = new(RealGeometry, RealToggle) { Receipt = BlindSendReceipt.Seams.Real };
 
         [ExcludeFromCodeCoverage]
         private static Task<PaneGeometry?> RealGeometry(SessionStatus status) => Task.Run<PaneGeometry?>(() =>

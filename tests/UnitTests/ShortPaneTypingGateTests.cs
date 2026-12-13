@@ -8,6 +8,10 @@ namespace Orbweaver.UnitTests;
 // its prompt box. The screens are real captures (ShortPaneFixtures); tmux is a fake
 // probe that counts how often the pane was zoomed and put back, because "always put back"
 // is half of the rule.
+//
+// CB-554 reopened: the fake's default is the one corner the zoom still owns (no session
+// record, 2 rows, a window of 2 panes), so these tests keep driving the zoom and its lock.
+// BlindTypingGateTests has every other short pane, which is typed into without a zoom.
 public class ShortPaneTypingGateTests
 {
     // The per-pane zoom lock is process-wide and keyed on socket + pane, so every fake gets a pane
@@ -17,7 +21,7 @@ public class ShortPaneTypingGateTests
     private sealed class Tmux
     {
         public readonly SessionStatus Status = NewStatus();
-        public PaneGeometry? Geometry = new(55, 3, 0, false);
+        public PaneGeometry? Geometry = new(55, 2, 0, false, 2);
         public bool ThrowGeometry;
         public bool ToggleOk = true;
         public bool ThrowToggle;
@@ -40,7 +44,7 @@ public class ShortPaneTypingGateTests
         public int RedrawAfter;
         public int Captures;
         public int ZoomedReads;
-        public string? Record = "idle";
+        public string? Record;
 
         public bool IsZoomed => !NoEffect && Toggles % 2 == 1;
 
@@ -82,20 +86,21 @@ public class ShortPaneTypingGateTests
     // ---- geometry ---------------------------------------------------------
 
     [Theory]
-    [InlineData("55 3 0 0", 55, 3, 0, false)]
-    [InlineData("80 24 1 0\n", 80, 24, 1, false)]
-    [InlineData("  80 12 0 1  ", 80, 12, 0, true)]
-    public void GeometryParsesTmuxsAnswer(string output, int w, int h, int attached, bool zoomed) =>
-        Assert.Equal(new PaneGeometry(w, h, attached, zoomed), PaneGeometry.Parse(output));
+    [InlineData("55 3 0 0 1", 55, 3, 0, false, 1)]
+    [InlineData("80 24 1 0 8\n", 80, 24, 1, false, 8)]
+    [InlineData("  80 12 0 1 2  ", 80, 12, 0, true, 2)]
+    public void GeometryParsesTmuxsAnswer(string output, int w, int h, int attached, bool zoomed, int panes) =>
+        Assert.Equal(new PaneGeometry(w, h, attached, zoomed, panes), PaneGeometry.Parse(output));
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    [InlineData("55 3 0")]
-    [InlineData("55 3 0 0 9")]
-    [InlineData("55 x 0 0")]
-    [InlineData("-5 3 0 0")]
-    [InlineData("55 3 0 2")]
+    [InlineData("55 3 0 0")]
+    [InlineData("55 3 0 0 1 9")]
+    [InlineData("55 x 0 0 1")]
+    [InlineData("-5 3 0 0 1")]
+    [InlineData("55 3 0 2 1")]
+    [InlineData("55 3 0 0 x")]
     [InlineData("can't find pane: %3")]
     public void GeometryIsNullForAnythingElseSoAPaneThatCannotBeMeasuredIsNeverCalledShort(string? output) =>
         Assert.Null(PaneGeometry.Parse(output));
@@ -120,66 +125,25 @@ public class ShortPaneTypingGateTests
     {
         var Fixed = new SessionStatus { TmuxPane = "%3", TmuxSocket = "/tmp/s" };
         Assert.Equal(
-            ["-S", "/tmp/s", "display-message", "-p", "-t", "%3", "#{pane_width} #{pane_height} #{session_attached} #{window_zoomed_flag}"],
+            ["-S", "/tmp/s", "display-message", "-p", "-t", "%3", "#{pane_width} #{pane_height} #{session_attached} #{window_zoomed_flag} #{window_panes}"],
             PaneProbe.GeometryArgs(Fixed));
         Assert.Equal(["-S", "/tmp/s", "resize-pane", "-Z", "-t", "%3"], PaneProbe.ToggleArgs(Fixed));
-    }
-
-    // ---- the refusal's sentence ---------------------------------------------
-
-    [Fact]
-    public void TheReasonRoundTripsItsRowCount()
-    {
-        Assert.Equal("its pane is 3 rows tall, too small to draw its prompt", TypingGate.TooShortWhy(3));
-        Assert.Equal(3, TypingGate.TooShortRows(TypingGate.TooShortWhy(3)));
-        Assert.Equal(7, TypingGate.TooShortRows(TypingGate.TooShortWhy(7)));
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("its screen could not be read as a prompt")]
-    [InlineData("its pane is x rows tall, too small to draw its prompt")]
-    [InlineData("its pane is -3 rows tall, too small to draw its prompt")]
-    [InlineData("its pane is 3 rows tall")]
-    public void AnyOtherReasonHasNoRowCount(string? why) => Assert.Null(TypingGate.TooShortRows(why));
-
-    [Fact]
-    public void TheLocalNoteNamesTheSizeAndTheWayOut() =>
-        Assert.Equal(
-            "Not sent: this session's pane is 3 rows tall, too small to draw its prompt. "
-            + "Make its tmux window bigger and send again. Your message is still in the box.",
-            LocalCliChatSession.NotAtPromptNote(TypingGate.TooShortWhy(3)));
-
-    [Fact]
-    public void TheRemoteNoteNamesTheSizeAndTheWayOutAndDoesNotSendYouToAScreenThatIsNotThere() =>
-        Assert.Equal(
-            "ssky-07-qa's pane is 3 rows tall, too small to draw its prompt. Make its tmux window bigger and send again. Nothing was typed.",
-            RemoteControlChatSession.TypingRefusal(MirrorProtocol.ErrNotAtPrompt, "ssky-07-qa", TypingGate.TooShortWhy(3)));
-
-    [Fact]
-    public void TheLogLineSaysTooShortAndCarriesThePaneSize()
-    {
-        var verdict = new TypingVerdict(false, TypingGate.TooShortWhy(3)) { Diagnostic = "lines=2 check=no-prompt-mark pane=55x3 attached=0" };
-
-        var line = LocalCliChatSession.RefusalLogDetail("ssky-07-qa", verdict);
-
-        Assert.StartsWith("session=ssky-07-qa kind=too-short ", line);
-        Assert.Contains("pane=55x3 attached=0", line);
     }
 
     // ---- the verdict ----------------------------------------------------------
 
     [Fact]
-    public async Task AShortPaneThatReadsAsNothingIsRefusedWithItsSizeAndNeverTouched()
+    public async Task AShortPaneWithNoRecordInAMultiPaneWindowIsMarkedForTheZoomAndNotYetTouched()
     {
         var tmux = new Tmux();
 
         var verdict = await tmux.Judge();
 
         Assert.False(verdict.Allowed);
-        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Why);
-        Assert.Equal(new PaneGeometry(55, 3, 0, false), verdict.Pane);
-        Assert.Equal("lines=2 check=no-prompt-mark pane=55x3 attached=0", verdict.Diagnostic);
+        Assert.True(verdict.NeedsZoom);
+        Assert.True(verdict.Blind);
+        Assert.Equal(new PaneGeometry(55, 2, 0, false, 2), verdict.Pane);
+        Assert.Equal("lines=2 check=no-prompt-mark pane=55x2 attached=0 panes=2 record=absent hook=idle marks=none -> zoom", verdict.Diagnostic);
         Assert.Equal(0, tmux.Toggles);
     }
 
@@ -234,14 +198,16 @@ public class ShortPaneTypingGateTests
     // ---- the wait --------------------------------------------------------------
 
     [Fact]
-    public async Task AnAttachedShortPaneIsRefusedWithItsSizeNotZoomedAndNotWaitedOn()
+    public async Task AnAttachedShortPaneWithARecordIsAllowedBlindNotZoomedAndNotWaitedOn()
     {
-        var tmux = new Tmux { Geometry = new PaneGeometry(55, 3, 1, false) };
+        var tmux = new Tmux { Geometry = new PaneGeometry(55, 3, 1, false), Record = "idle" };
         var waits = new List<TimeSpan>();
 
         var verdict = await tmux.JudgeWait(waits);
 
-        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Why);
+        Assert.True(verdict.Allowed);
+        Assert.True(verdict.Blind);
+        Assert.Null(verdict.Release);
         Assert.Equal(0, tmux.Toggles);
         Assert.Empty(waits);
         Assert.Equal(1, tmux.Captures);
@@ -323,7 +289,7 @@ public class ShortPaneTypingGateTests
     }
 
     [Fact]
-    public async Task APaneThatStaysUnreadableAfterTheZoomIsPutBackAndRefusedWithItsSize()
+    public async Task APaneThatStaysUnreadableAfterTheZoomIsPutBackAndRefusedAsUnreadableNotForItsSize()
     {
         var tmux = new Tmux { Zoomed = ShortPaneFixtures.Rows3 };
         var waits = new List<TimeSpan>();
@@ -331,7 +297,7 @@ public class ShortPaneTypingGateTests
         var verdict = await tmux.JudgeWait(waits);
 
         Assert.False(verdict.Allowed);
-        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Why);
+        Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
         Assert.Null(verdict.Release);
         Assert.Equal(2, tmux.Toggles);
         Assert.False(tmux.IsZoomed);
@@ -339,14 +305,14 @@ public class ShortPaneTypingGateTests
     }
 
     [Fact]
-    public async Task AZoomedWindowThatIsStillShortIsPutBackAndRefusedWithItsSize()
+    public async Task AZoomedWindowThatIsStillShortIsPutBackAndRefusedAsUnreadableNotForItsSize()
     {
-        // One pane in a three-row window: zooming changes nothing.
+        // A short window: zooming changes nothing, and what it shows is not a prompt.
         var tmux = new Tmux { StillShortWhenZoomed = true, Zoomed = ShortPaneFixtures.Rows3 };
 
         var verdict = await tmux.JudgeWait();
 
-        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Why);
+        Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
         Assert.Equal(2, tmux.Toggles);
     }
 
@@ -365,13 +331,15 @@ public class ShortPaneTypingGateTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AZoomThatFailsLeavesTheShortPaneRefusal(bool throws)
+    public async Task AZoomThatFailsGoesAheadBlind(bool throws)
     {
         var tmux = new Tmux { ToggleOk = false, ThrowToggle = throws };
 
         var verdict = await tmux.JudgeWait();
 
-        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Why);
+        Assert.True(verdict.Allowed);
+        Assert.True(verdict.Blind);
+        Assert.EndsWith("-> zoom zoom=unavailable", verdict.Diagnostic);
         Assert.Equal(0, tmux.Toggles);
     }
 
@@ -382,7 +350,7 @@ public class ShortPaneTypingGateTests
         var calls = 0;
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => TypingGate.JudgeWithWaitAsync(
-            tmux.Status, _ => ++calls > 2 ? throw new InvalidOperationException("record went away") : "idle",
+            tmux.Status, _ => ++calls > 2 ? throw new InvalidOperationException("record went away") : null,
             tmux.Capture, true, _ => Task.CompletedTask, tmux.Probe));
 
         Assert.Equal(2, tmux.Toggles);
@@ -427,24 +395,23 @@ public class ShortPaneTypingGateTests
     }
 
     [Fact]
-    public async Task AnAttachedShortPaneTypesNothingAndSaysWhy()
+    public async Task AnAttachedShortPaneWithARecordIsTypedIntoWithoutAZoom()
     {
-        var tmux = new Tmux { Geometry = new PaneGeometry(55, 3, 2, false) };
+        var tmux = new Tmux { Geometry = new PaneGeometry(55, 3, 2, false), Record = "idle" };
         var typedCalls = 0;
 
-        var (typed, refusal, diagnostic) = await Guarded(tmux, (_, _) => { typedCalls++; return Task.FromResult(true); });
+        var (typed, refusal, _) = await Guarded(tmux, (_, _) => { typedCalls++; return Task.FromResult(true); });
 
-        Assert.False(typed);
-        Assert.Equal(TypingGate.TooShortWhy(3), refusal);
-        Assert.Contains("pane=55x3 attached=2", diagnostic);
-        Assert.Equal(0, typedCalls);
+        Assert.True(typed);
+        Assert.Null(refusal);
+        Assert.Equal(1, typedCalls);
         Assert.Equal(0, tmux.Toggles);
     }
 
     [Fact]
-    public async Task ShadowModeLogsTheShortRefusalAndTypesAnywayWithoutZoomingAnAttachedPane()
+    public async Task ShadowModeLogsAShortPanesDialogRefusalAndTypesAnyway()
     {
-        var tmux = new Tmux { Geometry = new PaneGeometry(55, 3, 1, false) };
+        var tmux = new Tmux { Geometry = new PaneGeometry(55, 3, 1, false), Record = "idle", Short = ShortScreenFixtures.Screens["dlg-permission-h3"] };
         var logged = new List<(string What, string Detail)>();
 
         var (typed, refusal, _) = await Guarded(tmux, (_, _) => Task.FromResult(true), () => true,
@@ -452,10 +419,10 @@ public class ShortPaneTypingGateTests
 
         Assert.True(typed);
         Assert.Null(refusal);
-        var (what1, detail1) = Assert.Single(logged);
-        Assert.Equal("remote-typing-refused", what1);
-        Assert.Contains("kind=too-short", detail1);
-        Assert.Contains("pane=55x3 attached=1", detail1);
+        Assert.Equal(["blind-arm", "remote-typing-refused"], logged.Select(l => l.What));
+        Assert.Contains("kind=dialog", logged[1].Detail);
+        Assert.Contains("blind=1", logged[1].Detail);
+        Assert.Contains("pane=55x3 attached=1 panes=1 record=idle hook=idle marks=option -> refused", logged[1].Detail);
         Assert.Equal(0, tmux.Toggles);
     }
 
@@ -469,7 +436,7 @@ public class ShortPaneTypingGateTests
             (what, _) => logged.Add(what));
 
         Assert.True(typed);
-        Assert.Equal(["short-pane-zoom-read", "remote-typing-allowed"], logged);
+        Assert.Equal(["blind-arm", "short-pane-zoom-read", "remote-typing-allowed"], logged);
         Assert.False(tmux.IsZoomed);
     }
 
@@ -509,19 +476,20 @@ public class ShortPaneTypingGateTests
     }
 
     [Fact]
-    public async Task ASendQueuedBehindAZoomIsRefusedWithoutZoomingIfAClientAttachedMeanwhile()
+    public async Task ASendQueuedBehindAZoomIsNotZoomedAgainIfThePaneNoLongerNeedsIt()
     {
         var tmux = new Tmux();
         var first = await Zoom(tmux.Status, tmux);
         var second = Zoom(tmux.Status, tmux);
         await Task.Delay(100);
 
-        tmux.Geometry = new PaneGeometry(55, 3, 1, false);
+        // Claude Code wrote its record meanwhile: the pane is judged blind, not zoomed.
+        tmux.Record = "idle";
         await first!.Value.Release!();
         var verdict = await second.WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.False(verdict!.Value.Allowed);
-        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Value.Why);
+        Assert.True(verdict!.Value.Allowed);
+        Assert.True(verdict.Value.Blind);
         Assert.Equal(2, tmux.Toggles);
     }
 
@@ -586,13 +554,15 @@ public class ShortPaneTypingGateTests
         var waits = new List<TimeSpan>();
         var logged = new List<(string What, string Detail)>();
 
-        var verdict = await TypingGate.JudgeWithWaitAsync(tmux.Status, _ => "idle", tmux.Capture, true,
+        var verdict = await TypingGate.JudgeWithWaitAsync(tmux.Status, _ => tmux.Record, tmux.Capture, true,
             t => { waits.Add(t); return Task.CompletedTask; }, tmux.Probe, (w, d) => logged.Add((w, d)));
 
-        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Why);
+        Assert.True(verdict.Allowed);
+        Assert.True(verdict.Blind);
         Assert.Empty(waits);
         Assert.Equal(1, tmux.Toggles);
-        Assert.Equal([("short-pane-zoom-failed", "pane=55x3 attached=0")], logged);
+        Assert.Equal(["blind-arm", "short-pane-zoom-failed"], logged.Select(l => l.What));
+        Assert.Equal("pane=55x2 attached=0", logged[1].Detail);
     }
 
     [Fact]
@@ -602,7 +572,7 @@ public class ShortPaneTypingGateTests
 
         await GuardedFor(NewStatus(), new Tmux { ToggleOk = false }, (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
 
-        Assert.Contains(("short-pane-zoom-failed", "pane=55x3 attached=0"), logged);
+        Assert.Contains(("short-pane-zoom-failed", "pane=55x2 attached=0"), logged);
     }
 
     [Fact]
@@ -613,7 +583,8 @@ public class ShortPaneTypingGateTests
         var (typed, _, _) = await GuardedFor(NewStatus(), new Tmux(), (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
 
         Assert.True(typed);
-        Assert.Equal([("short-pane-zoom-read", "pane=55x3 attached=0 read=prompt")], logged);
+        Assert.Contains(("short-pane-zoom-read", "pane=55x2 attached=0 read=prompt"), logged);
+        Assert.DoesNotContain(logged, l => l.What == "blind-send");
     }
 
     [Fact]
@@ -625,8 +596,8 @@ public class ShortPaneTypingGateTests
             (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
 
         Assert.False(typed);
-        Assert.Equal(TypingGate.TooShortWhy(3), refusal);
-        Assert.Equal([("short-pane-zoom-undone", "pane=55x3 attached=0")], logged);
+        Assert.Equal(TypingGate.UnreadableWhy, refusal);
+        Assert.Contains(("short-pane-zoom-undone", "pane=55x2 attached=0"), logged);
     }
 
     [Theory]
@@ -641,7 +612,7 @@ public class ShortPaneTypingGateTests
 
         Assert.True(typed);
         Assert.Null(refusal);
-        Assert.Contains(("short-pane-unzoom-failed", "pane=55x3 attached=0"), logged);
+        Assert.Contains(("short-pane-unzoom-failed", "pane=55x2 attached=0"), logged);
         Assert.Equal(3, tmux.ToggleCalls);   // the zoom, then the restore and its one retry
         // The lock was still freed: the next send is not stuck behind it.
         tmux.ToggleOkCount = int.MaxValue;
@@ -695,7 +666,7 @@ public class ShortPaneTypingGateTests
     }
 
     [Fact]
-    public async Task AHeldLockTimesOutIntoTheShortRefusalAndNeverZooms()
+    public async Task AHeldLockTimesOutIntoABlindSendAndNeverZooms()
     {
         var clock = new FakeClock();
         var tmux = new Tmux { Timing = Fake(clock) };
@@ -703,7 +674,7 @@ public class ShortPaneTypingGateTests
         var held = PaneLockFor(tmux.Status);
         await held.WaitAsync();   // somebody else holds the pane, and never lets go
 
-        var send = TypingGate.JudgeWithWaitAsync(tmux.Status, _ => "idle", tmux.Capture, true,
+        var send = TypingGate.JudgeWithWaitAsync(tmux.Status, _ => tmux.Record, tmux.Capture, true,
             _ => Task.CompletedTask, tmux.Probe, (w, d) => logged.Add((w, d)));
         await Task.Yield();
         Assert.False(send.IsCompleted);
@@ -711,10 +682,10 @@ public class ShortPaneTypingGateTests
         clock.Fire(TimeSpan.FromSeconds(10));
         var verdict = await send.WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.False(verdict.Allowed);
-        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Why);
+        Assert.True(verdict.Allowed);
+        Assert.True(verdict.Blind);
         Assert.Equal(0, tmux.Toggles);
-        Assert.Contains(("short-pane-zoom-busy", "pane=55x3"), logged);
+        Assert.Contains(("short-pane-zoom-busy", "pane=55x2"), logged);
         Assert.Equal(0, held.CurrentCount);   // the timed-out wait did not take, or leak, the lock
         held.Release();
         Assert.Equal(1, held.CurrentCount);
@@ -740,7 +711,7 @@ public class ShortPaneTypingGateTests
 
         Assert.False(tmux.IsZoomed);
         Assert.Equal(2, tmux.Toggles);
-        Assert.Contains(("short-pane-zoom-expired", "pane=55x3 attached=0"), logged);
+        Assert.Contains(("short-pane-zoom-expired", "pane=55x2 attached=0"), logged);
     }
 
     [Fact]
@@ -748,11 +719,11 @@ public class ShortPaneTypingGateTests
     {
         var clock = new FakeClock();
         var tmux = new Tmux { Timing = Fake(clock) };
-        var first = await TypingGate.JudgeWithWaitAsync(tmux.Status, _ => "idle", tmux.Capture, true, _ => Task.CompletedTask, tmux.Probe);
+        var first = await TypingGate.JudgeWithWaitAsync(tmux.Status, _ => tmux.Record, tmux.Capture, true, _ => Task.CompletedTask, tmux.Probe);
         clock.Fire(TimeSpan.FromSeconds(20));
         await WaitUntil(() => PaneLockFor(tmux.Status).CurrentCount == 1);
 
-        var second = await TypingGate.JudgeWithWaitAsync(tmux.Status, _ => "idle", tmux.Capture, true, _ => Task.CompletedTask, tmux.Probe);
+        var second = await TypingGate.JudgeWithWaitAsync(tmux.Status, _ => tmux.Record, tmux.Capture, true, _ => Task.CompletedTask, tmux.Probe);
         Assert.True(second.Allowed);
         Assert.Equal(0, PaneLockFor(tmux.Status).CurrentCount);
         var toggles = tmux.Toggles;
@@ -790,7 +761,8 @@ public class ShortPaneTypingGateTests
             type,
             _ => Task.CompletedTask,
             PaneHolds: _ => true,
-            Probe: probe ? tmux.Probe : null));
+            Probe: probe ? tmux.Probe : null,
+            Record: (_, _) => tmux.Record));
 
     [Fact]
     public async Task APhoneSendToADetachedShortPaneIsTypedWhileZoomedAndThePaneComesBack()
@@ -811,16 +783,15 @@ public class ShortPaneTypingGateTests
     }
 
     [Fact]
-    public async Task APhoneSendToAnAttachedShortPaneIsRefusedWithTheSizeAndNotZoomed()
+    public async Task APhoneSendToAnAttachedShortPaneWithARecordIsTypedWithoutAZoom()
     {
-        var tmux = new Tmux { Geometry = new PaneGeometry(55, 3, 1, false) };
+        var tmux = new Tmux { Geometry = new PaneGeometry(55, 3, 1, false), Record = "idle" };
         var typedCalls = 0;
 
         var outcome = await Relay(tmux, (_, _) => { typedCalls++; return Task.FromResult(true); }).TypeAsync(Relayed(tmux), "hello");
 
-        Assert.Equal(RelayReplies.NotAtPrompt, outcome.Code);
-        Assert.Equal(TypingGate.TooShortWhy(3), outcome.Why);
-        Assert.Equal(0, typedCalls);
+        Assert.True(outcome.Typed);
+        Assert.Equal(1, typedCalls);
         Assert.Equal(0, tmux.Toggles);
     }
 
@@ -842,7 +813,7 @@ public class ShortPaneTypingGateTests
 
         var outcome = await Relay(tmux, (_, _) => Task.FromResult(true)).TypeAsync(Relayed(tmux), "hello");
 
-        Assert.Equal(TypingGate.TooShortWhy(3), outcome.Why);
+        Assert.Equal(TypingGate.UnreadableWhy, outcome.Why);
         Assert.Equal(2, tmux.Toggles);
         Assert.False(tmux.IsZoomed);
     }
