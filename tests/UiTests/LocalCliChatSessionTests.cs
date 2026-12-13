@@ -1592,6 +1592,44 @@ public class LocalCliChatSessionTests : IDisposable
         Assert.Contains("Nothing was typed", note, StringComparison.Ordinal);
     }
 
+    // CB-554: a pane too short to draw a prompt has no screen to answer, so the note
+    // names the size and the way out instead of sending the user to it.
+    [AvaloniaFact]
+    public async Task AShortPaneIsRefusedWithItsSizeAndTheWayOut()
+    {
+        var session = Gated(_ => Task.FromResult(new TypingVerdict(false, TypingGate.TooShortWhy(3))));
+
+        var outcome = await session.RefuseIfNotAtPromptAsync();
+
+        Assert.Equal(ChatSendOutcome.Failed, outcome);
+        Assert.Equal(
+            "Not sent: this session's pane is 3 rows tall, too small to draw its prompt. "
+            + "Make its tmux window bigger and send again. Your message is still in the box.",
+            Assert.Single(session.History).Text);
+    }
+
+    // CB-554: a verdict that zoomed a pane to read it hands the pane's release to whoever
+    // types; it is not called by the gate, and it is called when nothing will type.
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AZoomedPanesReleaseIsHandedToTheSenderAndIsCalledOnceBySendersThatDoNotType(bool shadow)
+    {
+        var released = 0;
+        var verdict = TypingVerdict.Allow with { Release = () => { released++; return Task.CompletedTask; } };
+        var session = Gated(_ => Task.FromResult(verdict), shadow);
+
+        var (refused, release) = await session.GateAsync();
+
+        Assert.Null(refused);
+        Assert.Equal(0, released);
+        await release!();
+        Assert.Equal(1, released);
+
+        Assert.Null(await session.RefuseIfNotAtPromptAsync());
+        Assert.Equal(2, released);
+    }
+
     // CB-527: Warren's refusal said "isn't at its prompt" for a pane that was a
     // teammate's view. The note under the composer now names the teammate and the
     // measured way back, and keeps the user's text.
@@ -3027,5 +3065,17 @@ public class LocalCliChatSessionTests : IDisposable
 
             Assert.Null(session.Prompt);
         });
+    }
+}
+
+// CB-554: the send path calls GateAsync and keeps the pane zoomed across the typing; these
+// tests judge the gate alone, so they put it back at once.
+internal static class GateTestExtensions
+{
+    internal static async Task<ChatSendOutcome?> RefuseIfNotAtPromptAsync(this LocalCliChatSession session)
+    {
+        var (refused, release) = await session.GateAsync();
+        if (release is not null) await release();
+        return refused;
     }
 }

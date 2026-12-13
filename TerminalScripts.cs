@@ -472,6 +472,15 @@ namespace Orbweaver
 
         internal const string DetachedFormat = "#{socket_path}|#{pane_id}";
 
+        // CB-554: the size the desk's detached session is created at. Without -x/-y a
+        // detached tmux server makes its window 80x24, and a session that is later
+        // tiled into (or split) ends up with panes too short for Claude Code to draw
+        // its prompt box (it needs PaneGeometry.MinPromptRows), which the typing
+        // gate then cannot read. A client that attaches resizes the window to its own
+        // terminal, so this only sets the floor for a session nobody is attached to.
+        internal const string DetachedColumns = "200";
+        internal const string DetachedRows = "50";
+
         // CB-514: the server is created with no user config (`-f /dev/null`, which only a
         // creating call reads). A user's ~/.tmux.conf can carry a session-restore plugin
         // (tmux-resurrect / continuum with restore on): measured on the MacBook, a new server
@@ -491,7 +500,7 @@ namespace Orbweaver
         internal static string[] TmuxDetachedArgs(bool sessionExists, string cwd, string command) =>
             ["-L", DesktopSocketName, .. sessionExists
                 ? TmuxNewWindowArgs(null, DetachedSession, cwd, command, DetachedFormat)
-                : ["-f", "/dev/null", "new-session", "-d", "-s", DetachedSession, "-c", cwd, "-P", "-F", DetachedFormat, AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command)), ";", "set-option", "-g", "mouse", "on"]];
+                : ["-f", "/dev/null", "new-session", "-d", "-s", DetachedSession, "-x", DetachedColumns, "-y", DetachedRows, "-c", cwd, "-P", "-F", DetachedFormat, AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command)), ";", "set-option", "-g", "mouse", "on"]];
 
         // CB-521: where a macOS New Chat (and resume) goes, now with three answers.
         //

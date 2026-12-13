@@ -67,6 +67,9 @@ public partial class RemoteMirrorChatSessionTests : IDisposable
     // the gate unwired, which is every test written before it.
     private string? _farScreen;
 
+    // CB-554: the far pane's size and zoom, for a prompt box too short to draw. Null leaves it unwired.
+    private PaneProbe? _farProbe;
+
     // CB-307 item 3: the keys the far side pressed to answer a form, and the
     // state its session reports (the roster's `waiting` is what makes a panel
     // ask for a form at all). Null state leaves the status as it always was.
@@ -1040,6 +1043,55 @@ public partial class RemoteMirrorChatSessionTests : IDisposable
         Assert.Equal(ChatRole.System, last.Role);
         Assert.StartsWith($"{Name}'s terminal isn't at its prompt — ", last.Text);
         Assert.EndsWith("answer that screen in the terminal and send again.", last.Text);
+    }
+
+    // CB-554: the far pane is 3 rows tall and someone is attached, so there is no screen to
+    // answer and nothing may be changed. The note says how tall it is and what to do about
+    // it, in place of "answer that screen in the terminal".
+    [AvaloniaFact]
+    public async Task ASendToAnAttachedShortFarPaneIsRefusedWithItsSizeAndTheWayOut()
+    {
+        _farScreen = ShortPaneFixtures.Rows3;
+        _farProbe = new PaneProbe(
+            _ => Task.FromResult<PaneGeometry?>(new PaneGeometry(55, 3, 1, false)),
+            _ => throw new InvalidOperationException("an attached pane must never be zoomed"));
+        Wire("a", "b");
+        Capture();
+
+        var session = await OpenAsync();
+        var outcome = await session.SendAsync("please carry on");
+
+        Assert.Equal(ChatSendOutcome.Failed, outcome);
+        Assert.Empty(_typed);
+        Assert.Equal(
+            $"{Name}'s pane is 3 rows tall, too small to draw its prompt. Make its tmux window bigger and send again. Nothing was typed.",
+            session.History[^1].Text);
+        Assert.Contains(_serverLog, l => l.Contains("why=" + TypingGate.TooShortWhy(3), StringComparison.Ordinal));
+    }
+
+    // CB-554: the same pane with nobody attached is zoomed, read as the prompt it is, typed
+    // into and put back. The panel just sees a send that worked.
+    [AvaloniaFact]
+    public async Task ASendToADetachedShortFarPaneGoesThroughAndThePaneIsPutBack()
+    {
+        _farScreen = ShortPaneFixtures.Rows3;
+        var toggles = 0;
+        _farProbe = new PaneProbe(
+            _ => Task.FromResult<PaneGeometry?>(new PaneGeometry(55, toggles % 2 == 1 ? 12 : 3, 0, toggles % 2 == 1)),
+            _ =>
+            {
+                toggles++;
+                _farScreen = toggles % 2 == 1 ? PaneFixtures.MacPromptAfterEsc : ShortPaneFixtures.Rows3;
+                return Task.FromResult(true);
+            });
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        var outcome = await session.SendAsync("please carry on");
+
+        Assert.Equal(ChatSendOutcome.Sent, outcome);
+        Assert.Equal("please carry on", Assert.Single(_typed).Text);
+        Assert.Equal(2, toggles);
     }
 
     // The far pane is simply a session at its input box after an Esc, which the overlay reader
@@ -2775,6 +2827,7 @@ public partial class RemoteMirrorChatSessionTests : IDisposable
             GateDelay: _ => Task.CompletedTask,
             CapturePane: _farScreen is null ? null : _ => Task.FromResult<string?>(_farScreen),
             CanReadPane: _farScreen is null ? null : _ => true,
+            Probe: _farProbe,
             PressKey: _farScreen is null ? null : (_, key) => { _pressed.Add(key); return Task.FromResult(true); },
             // CB-404: null unless a test drives the far side's run controls.
             RunControls: _farRun));
