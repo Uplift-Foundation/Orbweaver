@@ -18,6 +18,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="Readers/*.cs" />
     <Compile Include="../../ChatTranscript.cs" />
+    <Compile Include="../../ChatSentFiles.cs" />
     <Compile Include="../../ChatPicturePaths.cs" />
     <Compile Include="../../ImagePathRules.cs" />
     <Compile Include="../../OverlayScreen.cs" />

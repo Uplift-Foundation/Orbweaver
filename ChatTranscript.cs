@@ -451,6 +451,25 @@ namespace Orbweaver
                         break;
 
                     case "tool_use":
+                        // CB-545: a SendUserFile call is the agent handing over files, so it is a turn in the
+                        // agent's own voice (caption, then a link per file) and not a grey tool line. A call
+                        // with neither a caption nor a file stays the tool line it always was.
+                        if (Str(block, "name") == "SendUserFile" && block.TryGetProperty("input", out var sent))
+                        {
+                            var call = ChatSentFiles.Read(sent);
+                            if (ChatSentFiles.Compose(call.Caption, call.Files, Str(root, "cwd")) is { } composed)
+                            {
+                                into.Add(new Row(uuid, new ChatTurn
+                                {
+                                    Role = ChatRole.Assistant,
+                                    Text = composed,
+                                    IsComplete = true,
+                                    At = at
+                                }));
+                                break;
+                            }
+                        }
+
                         // CB-552: the Read's path, so the picture its result carries is captioned with its name.
                         if (Str(block, "name") == "Read" && block.TryGetProperty("input", out var input))
                             ChatPicturePaths.RememberCall(Str(block, "id"), Str(input, "file_path"));

@@ -60,6 +60,7 @@ namespace Orbweaver.Tests
             Cb403Captures.Run(Check);
             Cb527Captures.Run(Check);
             Cb552Captures.Run(Check);
+            Cb545Captures.Run(Check);
             Cb412Checks.Run(Check);
 
             // --- the transcript ---
