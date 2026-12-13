@@ -40,7 +40,7 @@ namespace Orbweaver
         private enum State { Building, Ready, Failed }
 
         // Prev: while a changed file rebuilds, the hash it answered before (CB-553).
-        private sealed record Entry(long Length, DateTime Written, State State, string? Hash, string? Prev = null, bool Retried = false);
+        private sealed record Entry(long Length, DateTime Written, State State, string? Hash, string? Prev = null, bool Retried = false, string? Known = null);
 
         private readonly Func<string, (long Length, DateTime Written)?> _stat;
         private readonly Func<string, byte[]?> _read;
@@ -162,7 +162,7 @@ namespace Orbweaver
 
         // Under _gate: the hash this path last answered, held or not (a fetch rebuilds an evicted bundle).
         private static string? HeldPrev(Entry? e) =>
-            e?.State switch { State.Ready => e.Hash, State.Building or State.Failed => e.Prev, _ => null };
+            e?.State switch { State.Ready => e.Hash, State.Building => e.Known ?? e.Prev, State.Failed => e.Prev, _ => null };
 
         // Under _gate: the bundle becomes offerable, and the oldest go past the capacity or the byte budget.
         private void Insert(PersonaImageBundle bundle)
@@ -249,7 +249,7 @@ namespace Orbweaver
                 if (_byHash.TryGetValue(hash, out var held)) return held;
                 var key = _byPath.FirstOrDefault(kv =>
                     (kv.Value.State == State.Ready && kv.Value.Hash == hash) ||
-                    (kv.Value.State != State.Ready && kv.Value.Prev == hash)).Key;
+                    (kv.Value.State != State.Ready && (kv.Value.Prev == hash || kv.Value.Known == hash))).Key;
                 if (key is null) return null;
                 if (!_inflight.TryGetValue(hash, out job!))
                 {
@@ -280,7 +280,21 @@ namespace Orbweaver
             PersonaImageBundle? bundle = null;
             try
             {
-                if (_read(path) is { } bytes) bundle = _build(bytes);
+                if (_read(path) is { } bytes)
+                {
+                    // CB-553 cold start: the hash is of the source bytes, so it is known the moment the file is
+                    // read, seconds before the decode finishes. Offering it now means a phone that already holds
+                    // this picture never sees the roster without it while a first build is in flight. Done here on
+                    // the worker, so an Offer on the roster's thread never reads or hashes a file.
+                    var known = PersonaImageBundle.HashOf(bytes);
+                    lock (_gate)
+                    {
+                        if (_byPath.TryGetValue(path, out var cur) && cur.Length == stat.Length && cur.Written == stat.Written
+                            && cur.State == State.Building)
+                            _byPath[path] = cur with { Known = known };
+                    }
+                    bundle = _build(bytes);
+                }
             }
             // A Skia failure on a picture it accepted the header of: the same
             // answer as an unreadable one — the disc — rather than a dead worker
@@ -298,11 +312,11 @@ namespace Orbweaver
                 if (e.Length != stat.Length || e.Written != stat.Written) return;
                 if (bundle is null)
                 {
-                    _byPath[path] = e with { State = State.Failed, Prev = e.Retried ? null : e.Prev };
+                    _byPath[path] = e with { State = State.Failed, Prev = e.Retried ? null : e.Prev, Known = null };
                     _log("persona_image not offered: unreadable, over the cap, or no frames fit");
                     return;
                 }
-                _byPath[path] = e with { State = State.Ready, Hash = bundle.Hash, Prev = null, Retried = false };
+                _byPath[path] = e with { State = State.Ready, Hash = bundle.Hash, Prev = null, Retried = false, Known = null };
                 Insert(bundle);
             }
             _log(ReadyLine(bundle, path));

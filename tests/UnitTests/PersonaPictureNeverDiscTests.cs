@@ -273,4 +273,46 @@ public class PersonaPictureNeverDiscTests
         await Task.WhenAll(fetchers);
         Assert.Equal(0, nulls);
     }
+
+    // Cold start: the first build of a picture is in flight, and a phone that already holds it must still see its hash.
+    [Fact]
+    public void While_a_first_build_decodes_the_hash_of_the_bytes_just_read_is_already_offered_and_matches_the_built_one()
+    {
+        var w = new World();
+        w.Put("/p/a.gif", "A");
+        string? during = "unset";
+        w.Build = b => { during = w.Store.Offer("/p/a.gif"); return PictureBundle(b); };
+
+        Assert.Null(w.Store.Offer("/p/a.gif"));                                  // the roster's thread reads and hashes nothing
+        w.RunAll();
+
+        Assert.Equal(HashOf("A"), during);                                       // known once the worker has read the file
+        Assert.Equal(during, w.Store.Offer("/p/a.gif"));                         // and identical to the built bundle's
+    }
+
+    [Fact]
+    public void A_first_build_that_fails_to_decode_withdraws_the_early_hash()
+    {
+        var w = new World();
+        w.Put("/p/a.gif", "A");
+        string? during = null;
+        w.Build = _ => { during = w.Store.Offer("/p/a.gif"); return null; };
+        w.Store.Offer("/p/a.gif");
+        w.RunAll();
+
+        Assert.Equal(HashOf("A"), during);
+        Assert.Null(w.Store.Offer("/p/a.gif"));                                  // undecodable: the disc is right
+    }
+
+    [Fact]
+    public void An_early_hash_is_not_recorded_against_a_file_that_changed_during_the_read()
+    {
+        var w = new World();
+        w.Put("/p/a.gif", "A");
+        w.Store.Offer("/p/a.gif");
+        w.Put("/p/a.gif", "BB", at: 5);                                          // changed before the worker ran
+        w.Store.Offer("/p/a.gif");
+        w.RunAll();
+        Assert.Equal(HashOf("BB"), w.Store.Offer("/p/a.gif"));
+    }
 }
