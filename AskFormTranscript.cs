@@ -377,6 +377,15 @@ namespace Orbweaver
         // does not begin "Enter to select". The hints that may come before it, spaces ignored like the rest.
         private static readonly string[] FooterLeadIns = [NoSpace("↑/↓ to navigate ·"), NoSpace("←/→ to switch ·")];
 
+        // CB-557: Claude Code 2.1.346 no longer ends every form footer "Enter to select". A multi-select tab
+        // draws "space to toggle · esc to cancel", the row under it "enter to confirm · esc to cancel", and
+        // every word is lowercase ("enter to select · esc to cancel" on a single-select tab). The action a
+        // footer names after its lead-ins: "Enter to select" always, and these two only when "esc to cancel"
+        // follows, so a stray "space to toggle" elsewhere on the screen is not a form. "enter to confirm" only
+        // after a navigation hint: the trust-folder prompt's whole footer is "Enter to confirm · Esc to cancel".
+        private static readonly string SpaceToggle = NoSpace("space to toggle"), EnterConfirm = NoSpace("enter to confirm");
+        private static readonly string EscCancel = NoSpace("· esc to cancel");
+
         // A list's own footer reads the same up to here: the MCP overlay's "↑/↓ to navigate · Enter to select ·
         // Esc to go back" is not a form. A form's footer, led by hints or not, never ends "Esc to go back".
         private static readonly string OverlayEnding = NoSpace("Esc to go back");
@@ -388,11 +397,14 @@ namespace Orbweaver
             bool more;
             do
             {
-                if (noSpace.StartsWith(wanted, StringComparison.Ordinal))
-                    return !(led && noSpace.Contains(OverlayEnding, StringComparison.Ordinal));
+                if (noSpace.StartsWith(wanted, StringComparison.OrdinalIgnoreCase)
+                    || ((noSpace.StartsWith(SpaceToggle, StringComparison.OrdinalIgnoreCase)
+                            || (led && noSpace.StartsWith(EnterConfirm, StringComparison.OrdinalIgnoreCase)))
+                        && noSpace.Contains(EscCancel, StringComparison.OrdinalIgnoreCase)))
+                    return !(led && noSpace.Contains(OverlayEnding, StringComparison.OrdinalIgnoreCase));
                 more = false;
                 foreach (var lead in FooterLeadIns)
-                    if (noSpace.StartsWith(lead, StringComparison.Ordinal)) { noSpace = noSpace[lead.Length..]; more = true; led = true; break; }
+                    if (noSpace.StartsWith(lead, StringComparison.OrdinalIgnoreCase)) { noSpace = noSpace[lead.Length..]; more = true; led = true; break; }
             } while (more);
             return false;
         }

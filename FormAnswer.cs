@@ -57,9 +57,20 @@ namespace Orbweaver
             if (prompt.Fingerprint != fingerprint) return MirrorProtocol.ErrPromptChanged;
 
             if (action == MirrorProtocol.ActionCommit)
-                return prompt.MultiSelect && prompt.HasSubmitRow
-                    ? await PressAsync(press, status, "Right").ConfigureAwait(false)
-                    : MirrorProtocol.ErrBadKey;
+            {
+                if (!prompt.MultiSelect || !prompt.HasSubmitRow) return MirrorProtocol.ErrBadKey;
+                if (await PressAsync(press, status, "Right").ConfigureAwait(false) is { } failed) return failed;
+                // CB-557: on 2.1.346 a form with one question has no tab to move on to, so Right only moves the
+                // cursor onto the Submit row (measured, Captures/cb557 b-multi-tab1-oncommit); Enter there submits.
+                // A form with several questions still moves on with Right. Enter is pressed only when the screen
+                // read back is the same form with the cursor on that row, and refused otherwise.
+                if (prompt.Tabs is { Count: > 1 }) return null;
+                var (now, nowScreen) = await ReadWithScreenAsync(capture, status).ConfigureAwait(false);
+                if (now is null || now.Fingerprint != prompt.Fingerprint) return null;
+                return CursorOnCommitRow(nowScreen)
+                    ? await PressAsync(press, status, "Enter").ConfigureAwait(false)
+                    : MirrorProtocol.ErrTypeFailed;
+            }
 
             if (action is not null) return MirrorProtocol.ErrBadKey;
 
@@ -70,6 +81,12 @@ namespace Orbweaver
 
             return await PressAsync(press, status, key!).ConfigureAwait(false);
         }
+
+        // Whether the cursor is on a multi-select form's commit row: "❯    Submit" or "❯    Next".
+        internal static bool CursorOnCommitRow(string? screen) =>
+            screen is not null && ChatTranscript.ScreenLines(screen)
+                .Select(l => l.Trim().Trim('│', '┃', '|', '║').Trim())
+                .Any(l => l.StartsWith('❯') && l.TrimStart('❯', ' ') is ChatTranscript.SubmitRowLabel or ChatTranscript.NextRowLabel);
 
         // Text the free-text row can take: something to say, on one line. An
         // empty or blank answer would be Enter on an empty field, which
