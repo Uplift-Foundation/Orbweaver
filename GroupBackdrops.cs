@@ -189,6 +189,16 @@ namespace Orbweaver
         internal static CaptionState? CaptionOf(string groupId) =>
             Active.TryGetValue(groupId, out var w) ? w.Caption : null;
 
+        // The caption's own window, shown or not, for a test to click and type into.
+        internal static Window? CaptionWindowFor(string groupId) =>
+            Active.TryGetValue(groupId, out var w) ? w.CaptionWindowAny : null;
+
+        // CB-536: the native half of an inline rename (a regular activation policy
+        // and the keyboard focus a click-through window never had). `true` as the
+        // edit begins, `false` as it ends. Headless tests replace it, since the
+        // activation calls talk to the window server.
+        internal static Action<Window, bool>? CaptionActivationForTests;
+
         internal static BackdropState? StateOf(string groupId) =>
             Active.TryGetValue(groupId, out var w) ? w.State : null;
 
@@ -1009,6 +1019,7 @@ namespace Orbweaver
                 }
 
                 _captionWindow ??= new CaptionWindow();
+                _captionWindow.GroupId = _groupId;
                 _captionWindow.SetText(text);
                 _captionWindow.SetColour(_captionColour);
                 var size = _captionWindow.TextSize;
@@ -1017,6 +1028,8 @@ namespace Orbweaver
                 _captionWindow.Place(_captionRect, scale);
                 _captionWindow.EnsureShown();
             }
+
+            internal Window? CaptionWindowAny => _captionWindow;
 
             internal Window? CaptionWindowIfShown => _captionWindow is { IsShown: true } w ? w : null;
 
@@ -1135,18 +1148,31 @@ namespace Orbweaver
         }
 
         // CB-282's caption, in a window of its own beside its backdrop: transparent,
-        // click-through from its first Show, at the backdrop's level so it sits
-        // behind the orbs. Separate because the backdrop's native region is the
-        // silhouette, and on Windows a region clips drawing as well as hits — a
-        // caption above the outline, in the backdrop's own window, was never drawn.
-        // Pooled with its backdrop (one per backdrop window, hidden not closed).
+        // at the backdrop's level so it sits behind the orbs. Separate because the
+        // backdrop's native region is the silhouette, and on Windows a region clips
+        // drawing as well as hits — a caption above the outline, in the backdrop's
+        // own window, was never drawn. Pooled with its backdrop (one per backdrop
+        // window, hidden not closed).
+        //
+        // CB-536: a click on the text turns it into a box that renames the group.
+        // The window is the text's own rect, so a click beside it never lands here.
+        // Enter or a lost focus saves, Escape cancels, a blank or unchanged name
+        // writes nothing (GroupCaption.ResolveEdit), and either way the text comes
+        // back. Refreshes that land mid-edit leave the box and its text alone.
         private sealed class CaptionWindow : Window
         {
             private readonly TextBlock _text;
             private readonly SolidColorBrush _brush = new(Colors.White);
+            private TextBox? _box;
+            private bool _editing;
+            private string _original = "";
+            private Rect _textRect;   // where the text alone sits, screen units
+            private double _scale = 1;
 
             internal bool IsShown { get; private set; }
-            internal bool ClickThrough => true;
+            internal bool ClickThrough => false;
+            internal bool Editing => _editing;
+            internal string GroupId { get; set; } = "";
             internal Size TextSize { get; private set; }
 
             public CaptionWindow()
@@ -1156,18 +1182,86 @@ namespace Orbweaver
                 TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
                 Topmost = false; // see BackdropWindow: Avalonia rewrites the level on assignment
                 ShowInTaskbar = false;
-                ShowActivated = false;
+                ShowActivated = false; // showing it takes no focus; only a click does
                 CanResize = false;
                 SizeToContent = SizeToContent.Manual;
 
-                _text = new TextBlock { FontSize = GroupCaption.FontSizeDip, Foreground = _brush, IsHitTestVisible = false };
+                _text = new TextBlock
+                {
+                    FontSize = GroupCaption.FontSizeDip, Foreground = _brush, Background = Brushes.Transparent,
+                    Cursor = new Cursor(StandardCursorType.Ibeam),
+                };
                 Content = _text;
 
+                PointerPressed += OnCaptionPressed;
                 Opened += (_, _) => OnOpenedNative();
+            }
+
+            private void OnCaptionPressed(object? sender, PointerPressedEventArgs e)
+            {
+                // The press is the caption's: it never reaches BackdropPressed, which
+                // is the backdrop window's own event and starts a group drag.
+                e.Handled = true;
+                if (_editing || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+                BeginEdit();
+            }
+
+            private void BeginEdit()
+            {
+                _editing = true;
+                _original = _text.Text ?? "";
+                _box = new TextBox
+                {
+                    Text = _original,
+                    FontSize = GroupCaption.FontSizeDip,
+                    Foreground = _brush,
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = _brush,
+                    Padding = new Thickness(4, 0),
+                    MinHeight = 0,
+                    VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                    TextAlignment = TextAlignment.Center,
+                };
+                _box.KeyDown += OnBoxKeyDown;
+                _box.LostFocus += (_, _) => EndEdit(CaptionEditEnd.Blur);
+                Content = _box;
+                ApplyPlace();
+                (GroupBackdrops.CaptionActivationForTests ?? ActivateNative)(this, true);
+                _box.Focus();
+                _box.SelectAll();
+            }
+
+            private void OnBoxKeyDown(object? sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Enter) { e.Handled = true; EndEdit(CaptionEditEnd.Enter); }
+                else if (e.Key == Key.Escape) { e.Handled = true; EndEdit(CaptionEditEnd.Escape); }
+            }
+
+            // The one place an edit ends. Enter's commit moves focus off the box, which
+            // raises the blur that would commit again; the flag makes that a no-op.
+            private void EndEdit(CaptionEditEnd end)
+            {
+                if (!_editing) return;
+                _editing = false;
+                var typed = _box?.Text;
+                var name = GroupCaption.ResolveEdit(_original, typed, end);
+                if (name is not null)
+                {
+                    OrbweaverSettings.RenameOrbGroup(GroupId, name);
+                    SetText(name);
+                }
+
+                Content = _text;
+                _box = null;
+                ApplyPlace();
+                (GroupBackdrops.CaptionActivationForTests ?? ActivateNative)(this, false);
             }
 
             internal void SetText(string text)
             {
+                // A refresh mid-edit must not overwrite what is being typed.
+                if (_editing) return;
                 _text.Text = text;
                 _text.Measure(Size.Infinity);
                 TextSize = _text.DesiredSize;
@@ -1178,12 +1272,28 @@ namespace Orbweaver
                 if (_brush.Color != colour) _brush.Color = colour;
             }
 
-            // `rect` is in screen units; the window is its size in DIP.
+            // `rect` is in screen units; the window is its size in DIP. While editing
+            // the window is wider than the text, about the same centre and bottom.
             internal void Place(Rect rect, double scale)
             {
-                Width = rect.Width / scale;
-                Height = rect.Height / scale;
-                Position = new PixelPoint((int)Math.Floor(rect.X), (int)Math.Floor(rect.Y));
+                _textRect = rect;
+                _scale = scale;
+                ApplyPlace();
+            }
+
+            private void ApplyPlace()
+            {
+                var r = _textRect;
+                if (_editing)
+                {
+                    var w = Math.Max(r.Width, GroupCaption.EditMinWidthDip * _scale);
+                    var h = Math.Max(r.Height, (GroupCaption.FontSizeDip + 10) * _scale);
+                    r = new Rect(r.Center.X - w / 2, r.Bottom - h, w, h);
+                }
+
+                Width = r.Width / _scale;
+                Height = r.Height / _scale;
+                Position = new PixelPoint((int)Math.Floor(r.X), (int)Math.Floor(r.Y));
             }
 
             internal void EnsureShown()
@@ -1196,8 +1306,20 @@ namespace Orbweaver
             internal void Park()
             {
                 if (!IsShown) return;
+                if (_editing) EndEdit(CaptionEditEnd.Escape);
                 IsShown = false;
                 Hide();
+            }
+
+            [ExcludeFromCodeCoverage]
+            private static void ActivateNative(Window window, bool begin)
+            {
+                if (begin)
+                {
+                    MacOSActivation.SetRegular();
+                    window.Activate();
+                }
+                else MacOSActivation.SetAccessory();
             }
 
             [ExcludeFromCodeCoverage]
@@ -1205,7 +1327,6 @@ namespace Orbweaver
             {
                 this.ShowOnAllSpaces();
                 BackdropNative.SetLevelBelowOrbs(this);
-                BackdropNative.MakeClickThrough(this);
             }
         }
     }

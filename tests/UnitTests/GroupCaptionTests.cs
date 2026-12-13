@@ -85,4 +85,19 @@ public class GroupCaptionTests
         }
         finally { System.Globalization.CultureInfo.CurrentCulture = before; }
     }
+
+    // CB-536: what an inline rename writes. Null means "leave the name alone".
+    [Theory]
+    [InlineData("Old", "New", CaptionEditEnd.Enter, "New")]
+    [InlineData("Old", "New", CaptionEditEnd.Blur, "New")]
+    [InlineData("Old", "  Padded  ", CaptionEditEnd.Enter, "Padded")]
+    [InlineData("Old", "New", CaptionEditEnd.Escape, null)]
+    [InlineData("Old", "", CaptionEditEnd.Enter, null)]
+    [InlineData("Old", "   ", CaptionEditEnd.Blur, null)]
+    [InlineData("Old", null, CaptionEditEnd.Enter, null)]
+    [InlineData("Old", "Old", CaptionEditEnd.Enter, null)]
+    [InlineData("Old", " Old ", CaptionEditEnd.Blur, null)]
+    [InlineData(" Old ", "Old", CaptionEditEnd.Enter, null)]
+    public void ResolveEditWritesOnlyARealChange(string original, string? typed, CaptionEditEnd end, string? expected) =>
+        Assert.Equal(expected, GroupCaption.ResolveEdit(original, typed, end));
 }

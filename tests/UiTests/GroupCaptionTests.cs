@@ -117,8 +117,8 @@ public class GroupCaptionUiTests : IDisposable
         Assert.True(caption.Rect.Bottom <= outline.Min(p => p.Y) + 1e-6);
         Assert.Equal(after.Position.X + after.Width / 2, caption.Rect.Center.X, 1);
 
-        // And it is click-through from its first Show.
-        Assert.True(caption.ClickThrough);
+        // And it takes clicks (CB-536): a click on the text renames the group.
+        Assert.False(caption.ClickThrough);
     }
 
     [AvaloniaFact]
@@ -212,7 +212,7 @@ public class GroupCaptionUiTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void TheCaptionNeverCatchesThePointer()
+    public void TheCaptionTakesClicksButTheBackdropStillPassesThemThrough()
     {
         var group = NewGroup("Click through");
         GroupBackdrops.SetNamesVisible(true);
@@ -220,8 +220,8 @@ public class GroupCaptionUiTests : IDisposable
         var state = GroupBackdrops.StateOf(group.Id)!.Value;
         var caption = GroupBackdrops.CaptionOf(group.Id)!.Value;
 
-        // A click-through window of its own, whose only content is not hit-testable.
-        Assert.True(caption.ClickThrough);
+        // A window of its own, the text's size, that takes clicks (CB-536).
+        Assert.False(caption.ClickThrough);
 
         // The cursor on the caption's centre is outside the backdrop's silhouette,
         // so the shared poll leaves the backdrop passing clicks through too.
