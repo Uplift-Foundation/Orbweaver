@@ -66,6 +66,7 @@ public class RelayLoginTests : IAsyncLifetime
         identity.Keys();
         var phone = new Phone("ph_00000000000000c1", GenerateKeyPair(), GenerateKeyPair());
         identity.AddPhone(phone.Id, "Test iPhone", phone.IdKey.Public, phone.KaKey.Public);
+        _stub.LinkPhone(phone.Id);
         var typed = new List<string>();
         var keys = new List<string>();
         var current = screen;
