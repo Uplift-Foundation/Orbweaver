@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Orbweaver.Tests;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.IntegrationTests;
@@ -111,13 +112,10 @@ public class PeerLaunchTrustLoopbackTests : IDisposable
     public async Task Another_identity_cannot_answer_and_a_dropped_link_closes_the_question()
     {
 
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=stranger", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-        using var stranger = X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
+        var stranger = TestCert.Make("stranger");
 
         var (client, _, sender) = await Pair(PeerLaunchClient.TrustSignerFor(
-            m => PeerIdentity.PeerFor(m)?.Pin, message => Task.FromResult(PeerIdentity.Sign(stranger, message))));
+            m => PeerIdentity.PeerFor(m)?.Pin, message => Task.FromResult(PeerIdentity.Sign(stranger.Own, message))));
 
         var asked = await client.LaunchAsync("receiver", Spec, CancellationToken.None);
         Assert.Equal(PeerLaunchCodes.TrustNeeded, asked.Code);

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.Tests;
@@ -70,12 +71,10 @@ public class ResumeGateTests
     [Fact]
     public void The_peer_signer_holds_the_same_cross_replay_rule()
     {
-        using var key = RSA.Create(2048);
-        using var cert = new CertificateRequest("CN=a", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
-            .CreateSelfSigned(Now.AddDays(-1), Now.AddYears(1));
+        var cert = TestCert.Make("a");
         var own = new string('b', 64);
-        var signer = new LaunchGate.PeerSigner(PeerIdentity.PinOf(cert), own, cert.RawData);
-        string Sig(LaunchFields f) => RelayCrypto.Base64Url(PeerIdentity.Sign(cert, LaunchGate.PeerMessage(own, LaunchGate.Body(f))).Sig);
+        var signer = new LaunchGate.PeerSigner(cert.Pin, own, cert.Der);
+        string Sig(LaunchFields f) => RelayCrypto.Base64Url(PeerIdentity.Sign(cert.Own, LaunchGate.PeerMessage(own, LaunchGate.Body(f))).Sig);
 
         Assert.True(LaunchGate.Verify(signer, F(resume: Id), Sig(F(resume: Id))));
         Assert.False(LaunchGate.Verify(signer, F(), Sig(F(resume: Id))));

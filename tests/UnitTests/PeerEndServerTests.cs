@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.Tests;
@@ -10,17 +11,12 @@ namespace Orbweaver.Tests;
 // signalled.
 public class PeerEndServerTests
 {
-    private static readonly X509Certificate2 Sender = Cert("mbp");
-    private static readonly X509Certificate2 Other = Cert("other");
+    private static readonly TestCert Sender = Cert("mbp");
+    private static readonly TestCert Other = Cert("other");
     private static readonly string OwnPin = new('b', 64);
     private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
 
-    private static X509Certificate2 Cert(string name)
-    {
-        using var key = RSA.Create(2048);
-        return new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
-            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-    }
+    private static TestCert Cert(string name) => TestCert.Make(name);
 
     private sealed class World
     {
@@ -32,8 +28,8 @@ public class PeerEndServerTests
 
         public readonly Dictionary<string, PeerIdentity.Peer> Paired = new(StringComparer.OrdinalIgnoreCase)
         {
-            ["mbp"] = new(PeerIdentity.PinOf(Sender), "mbp"),
-            ["other"] = new(PeerIdentity.PinOf(Other), "other"),
+            ["mbp"] = new(Sender.Pin, "mbp"),
+            ["other"] = new(Other.Pin, "other"),
         };
 
         public World()
@@ -52,12 +48,12 @@ public class PeerEndServerTests
 
         public string NextNonce() => RelayCrypto.Base64Url(SHA256.HashData(BitConverter.GetBytes(++_nonce)).AsSpan(0, 16).ToArray());
 
-        public JsonElement End(string route = "sid:s-1", X509Certificate2? by = null, int v = 1, int signedV = 1,
+        public JsonElement End(string route = "sid:s-1", TestCert? by = null, int v = 1, int signedV = 1,
             long? expires = null, string? nonce = null, string? sentRoute = null, string? cert = null,
             string receiverPin = "", byte[]? message = null)
         {
             var f = new PeerEndContract.Fields(signedV, route, nonce ?? NextNonce(), expires ?? Now.ToUnixTimeSeconds() + 120);
-            var signed = PeerIdentity.Sign(by ?? Sender, message ?? PeerEndContract.Message(receiverPin.Length > 0 ? receiverPin : OwnPin, f));
+            var signed = PeerIdentity.Sign((by ?? Sender).Own, message ?? PeerEndContract.Message(receiverPin.Length > 0 ? receiverPin : OwnPin, f));
             return PeerEndWire.EncodeRequest(new PeerEndWire.EndRequest(
                 v, sentRoute ?? route, f.Nonce, f.ExpiresAt,
                 RelayCrypto.Base64Url(signed.Sig), cert ?? Convert.ToBase64String(signed.CertificateDer)));
@@ -267,9 +263,9 @@ public class PeerEndServerTests
     public void The_gate_refuses_a_certificate_it_cannot_load_and_an_empty_own_pin()
     {
         var f = new PeerEndContract.Fields(1, "sid:s", RelayCrypto.Base64Url(new byte[16]), 5);
-        var signed = PeerIdentity.Sign(Sender, PeerEndContract.Message(OwnPin, f));
+        var signed = PeerIdentity.Sign(Sender.Own, PeerEndContract.Message(OwnPin, f));
         var sig = RelayCrypto.Base64Url(signed.Sig);
-        var pin = PeerIdentity.PinOf(Sender);
+        var pin = Sender.Pin;
 
         Assert.True(PeerEndGate.Verify(pin, OwnPin, signed.CertificateDer, f, sig));
         Assert.False(PeerEndGate.Verify(pin, "", signed.CertificateDer, f, sig));

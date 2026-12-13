@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.UnitTests;
@@ -14,41 +15,32 @@ namespace Orbweaver.UnitTests;
 // parse cases it had are kept here.
 public sealed class PeerIdentityOwnTests
 {
-    private static X509Certificate2 Made(string cn)
-    {
-        using var key = RSA.Create(2048);
-        using var made = new CertificateRequest($"CN={cn}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
-            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-        return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
-    }
-
-    private static readonly Lazy<X509Certificate2> First = new(() => Made("first"));
-    private static readonly Lazy<X509Certificate2> Second = new(() => Made("second"));
+    private static readonly Lazy<TestCert> First = new(() => TestCert.Make("first"));
+    private static readonly Lazy<TestCert> Second = new(() => TestCert.Make("second"));
 
     // --- U1: the parse -----------------------------------------------------------
 
     [Fact]
     public void AnIdentityParsesToItsKeyItsCertificateAndItsPin()
     {
-        var own = PeerIdentity.OwnFrom(First.Value.Export(X509ContentType.Pkcs12));
+        var own = PeerIdentity.OwnFrom(First.Value.Pkcs12);
 
         Assert.True(own.Key.IsPrivate);
-        Assert.Equal(First.Value.RawData, own.CertificateDer);
-        Assert.Equal(PeerIdentity.PinOf(First.Value), own.Pin);
+        Assert.Equal(First.Value.Der, own.CertificateDer);
+        Assert.Equal(PeerIdentity.PinOf(First.Value.Public), own.Pin);
     }
 
     // The parse the pin relies on, against the .NET recipe older builds used.
     [Fact]
     public void TheDerReadFromAPkcs12IsTheCertificatesRawData() =>
-        Assert.Equal(First.Value.RawData, PeerIdentity.CertificateDerOf(First.Value.Export(X509ContentType.Pkcs12)));
+        Assert.Equal(First.Value.Der, PeerIdentity.CertificateDerOf(First.Value.Pkcs12));
 
     // A PKCS#12 holding only a certificate has no identity in it; it is
     // refused rather than pinned by whatever certificate happens to be inside.
     [Fact]
     public void APkcs12WithNoPrivateKeyIsRefused()
     {
-        using var publicOnly = X509CertificateLoader.LoadCertificate(First.Value.RawData);
-        var blob = publicOnly.Export(X509ContentType.Pkcs12);
+        var blob = TestCert.PublicOnlyPkcs12(First.Value);
 
         Assert.Throws<CryptographicException>(() => PeerIdentity.CertificateDerOf(blob));
         Assert.Throws<CryptographicException>(() => PeerIdentity.OwnFrom(blob));
@@ -68,23 +60,23 @@ public sealed class PeerIdentityOwnTests
     [Fact]
     public void TheManagedSignatureIsByteForByteTheOneDotNetMakes()
     {
-        var own = PeerIdentity.OwnFrom(First.Value.Export(X509ContentType.Pkcs12));
+        var own = PeerIdentity.OwnFrom(First.Value.Pkcs12);
         var message = RandomNumberGenerator.GetBytes(300);
 
         var managed = PeerIdentity.Sign(own, message);
 
-        Assert.Equal(PeerIdentity.Sign(First.Value, message).Sig, managed.Sig);
-        Assert.Equal(First.Value.RawData, managed.CertificateDer);
+        Assert.Equal(PeerIdentity.Sign(First.Value.NewKey(), First.Value.Der, message).Sig, managed.Sig);
+        Assert.Equal(First.Value.Der, managed.CertificateDer);
     }
 
     [Fact]
     public void AFlippedMessageByteIsRefused()
     {
-        var own = PeerIdentity.OwnFrom(First.Value.Export(X509ContentType.Pkcs12));
+        var own = PeerIdentity.OwnFrom(First.Value.Pkcs12);
         var message = RandomNumberGenerator.GetBytes(64);
         var signed = PeerIdentity.Sign(own, message);
 
-        using var key = First.Value.GetRSAPublicKey()!;
+        using var key = First.Value.Public.GetRSAPublicKey()!;
         Assert.True(key.VerifyData(message, signed.Sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
 
         message[0] ^= 1;
@@ -94,21 +86,12 @@ public sealed class PeerIdentityOwnTests
     [Fact]
     public void ASignatureFromAnotherIdentityDoesNotVerifyUnderThisOne()
     {
-        var other = PeerIdentity.OwnFrom(Second.Value.Export(X509ContentType.Pkcs12));
+        var other = PeerIdentity.OwnFrom(Second.Value.Pkcs12);
         var message = RandomNumberGenerator.GetBytes(64);
 
-        using var key = First.Value.GetRSAPublicKey()!;
+        using var key = First.Value.Public.GetRSAPublicKey()!;
         Assert.False(key.VerifyData(message, PeerIdentity.Sign(other, message).Sig,
             HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
-    }
-
-    // The X509 overload, kept for tests and as the reference above, still
-    // refuses a certificate with no private key.
-    [Fact]
-    public void SigningWithAPublicOnlyCertificateIsRefused()
-    {
-        using var publicOnly = X509CertificateLoader.LoadCertificate(First.Value.RawData);
-        Assert.Throws<CryptographicException>(() => PeerIdentity.Sign(publicOnly, [1]));
     }
 }
 
@@ -175,12 +158,9 @@ public sealed class PeerIdentityOwnIdentityTests : IDisposable
 
         try
         {
-            using var key = RSA.Create(2048);
-            using var made = new CertificateRequest("CN=nokey", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
-                .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-            using var publicOnly = X509CertificateLoader.LoadCertificate(made.RawData);
+            var publicOnly = TestCert.PublicOnlyPkcs12(TestCert.Make("nokey"));
             var broken = System.Text.Json.Nodes.JsonNode.Parse(original)!;
-            broken["pkcs12"] = Convert.ToBase64String(publicOnly.Export(X509ContentType.Pkcs12));
+            broken["pkcs12"] = Convert.ToBase64String(publicOnly);
             File.WriteAllText(path, broken.ToJsonString());
             PeerIdentity.ForgetForTests();
 

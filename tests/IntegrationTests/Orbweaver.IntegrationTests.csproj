@@ -19,12 +19,15 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
   <ItemGroup>
     <!-- CB-314: race-free loopback listeners, shared rather than copied (tests/Shared/LoopbackHttp.cs). -->
     <Compile Include="..\Shared\LoopbackHttp.cs" Link="LoopbackHttp.cs" />
+    <Compile Include="..\Shared\TestCerts.cs" Link="TestCerts.cs" />
+    <Compile Include="..\Shared\KeychainGuard.cs" Link="KeychainGuard.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\Orbweaver.csproj" />
