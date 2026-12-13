@@ -6,7 +6,7 @@ namespace Orbweaver.Tests;
 // idle at its prompt, in a detached tmux pane of the stated height (80 columns),
 // captured 2026-12-12. Heights 3-5 draw no prompt box at all, 6-7 draw its top
 // rule and the `❯` line but not its bottom rule, and 8 and up draw all of it:
-// that is where PaneGeometry.MinReadableRows comes from.
+// that is where PaneGeometry.MinPromptRows comes from.
 internal static class ShortPaneFixtures
 {
     private static string Lf(string s) => s.Replace("\r\n", "\n");

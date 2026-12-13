@@ -3067,3 +3067,15 @@ public class LocalCliChatSessionTests : IDisposable
         });
     }
 }
+
+// CB-554: the send path calls GateAsync and keeps the pane zoomed across the typing; these
+// tests judge the gate alone, so they put it back at once.
+internal static class GateTestExtensions
+{
+    internal static async Task<ChatSendOutcome?> RefuseIfNotAtPromptAsync(this LocalCliChatSession session)
+    {
+        var (refused, release) = await session.GateAsync();
+        if (release is not null) await release();
+        return refused;
+    }
+}

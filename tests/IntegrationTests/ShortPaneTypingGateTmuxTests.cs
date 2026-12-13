@@ -62,7 +62,7 @@ public class ShortPaneTypingGateTmuxTests : IDisposable
     });
 
     // The stand-in, a pane in a tiled window of eight; returns the first pane as a session status.
-    private SessionStatus ShortPane(string tmux, bool tiled = true)
+    private SessionStatus ShortPane(string tmux, bool tiled = true, int rows = 12)
     {
         File.WriteAllText(Path.Combine(_tmp, "tall.txt"), ShortPaneFixtures.Rows9 + "\n");
         File.WriteAllText(Path.Combine(_tmp, "short.txt"), ShortPaneFixtures.Rows3 + "\n");
@@ -76,7 +76,7 @@ public class ShortPaneTypingGateTmuxTests : IDisposable
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var command = $"{script} {_tmp}/tall.txt {_tmp}/short.txt";
 
-        Assert.Equal(0, Run(tmux, "-f", "/dev/null", "new-session", "-d", "-s", "s", "-x", "80", "-y", "12", command).Code);
+        Assert.Equal(0, Run(tmux, "-f", "/dev/null", "new-session", "-d", "-s", "s", "-x", "80", "-y", rows.ToString(), command).Code);
         for (var i = 0; i < (tiled ? 7 : 0); i++)
         {
             Assert.Equal(0, Run(tmux, "split-window", "-t", "s", command).Code);
@@ -168,6 +168,73 @@ public class ShortPaneTypingGateTmuxTests : IDisposable
         Assert.True(after.TooShort);
     }
 
+    // QA F1: two sends at once to one short pane. Each types while the pane is zoomed, they never
+    // overlap, and the pane ends unzoomed (a double toggle would leave it zoomed for good).
+    [Fact]
+    public async Task Two_concurrent_sends_to_one_short_pane_zoom_it_one_at_a_time_and_leave_it_unzoomed()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+        using var _ = Scope();
+        var status = ShortPane(tmux);
+        var inside = 0;
+        var maxInside = 0;
+        var zoomedWhileTyping = new List<bool>();
+
+        async Task<bool> Type(SessionStatus s, string text)
+        {
+            maxInside = Math.Max(maxInside, Interlocked.Increment(ref inside));
+            zoomedWhileTyping.Add((await Geometry(s)).Zoomed);
+            await Task.Delay(300);
+            Interlocked.Decrement(ref inside);
+            return true;
+        }
+
+        var results = await Task.WhenAll(Send(status, Type), Send(status, Type));
+
+        Assert.All(results, r => Assert.True(r.Typed, r.Refusal));
+        Assert.Equal(2, zoomedWhileTyping.Count);
+        Assert.All(zoomedWhileTyping, z => Assert.True(z));
+        Assert.Equal(1, maxInside);
+        Assert.False((await Geometry(status)).Zoomed);
+    }
+
+    // QA F2: a pane someone zoomed before the send is read as it is, typed into, and left zoomed.
+    [Fact]
+    public async Task A_pane_zoomed_beforehand_is_typed_into_without_a_toggle_and_stays_zoomed()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+        using var _ = Scope();
+        var status = ShortPane(tmux);
+        Assert.Equal(0, Run(tmux, TerminalFocuser.TmuxArgs(status, "resize-pane", "-Z", "-t", status.TmuxPane)).Code);
+        await Task.Delay(500);
+
+        PaneGeometry? whileTyping = null;
+        var (typed, refusal, _) = await Send(status, async (s, _) => { whileTyping = await Geometry(s); return true; });
+
+        Assert.True(typed, refusal);
+        Assert.True(whileTyping!.Value.Zoomed);
+        Assert.True((await Geometry(status)).Zoomed);
+    }
+
+    // QA F3: a one-pane window takes `resize-pane -Z` and does not zoom. Refused with its size,
+    // nothing to undo, and no two-second wait on a pane that cannot change.
+    [Fact]
+    public async Task A_one_pane_short_window_is_refused_with_its_size_at_once()
+    {
+        if (OperatingSystem.IsWindows() || Tmux() is not { } tmux) return;
+        using var _ = Scope();
+        var status = ShortPane(tmux, tiled: false, rows: 3);
+        Assert.True((await Geometry(status)).TooShort);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var (typed, refusal, _) = await Send(status, (_, _) => Task.FromResult(true));
+
+        Assert.False(typed);
+        Assert.Equal(TypingGate.TooShortWhy(3), refusal);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), clock.Elapsed.ToString());
+        Assert.False((await Geometry(status)).Zoomed);
+    }
+
     // The control: the same stand-in alone in its window (80x12) reads as a prompt with no zoom
     // at all, so the short-pane result above is the pane's height and not the fake's behaviour.
     [Fact]
@@ -205,7 +272,7 @@ public class ShortPaneTypingGateTmuxTests : IDisposable
         var heights = Run(tmux, "-L", desk, "list-panes", "-t", TerminalScripts.DetachedSession, "-F", "#{pane_height}").Out
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray();
         Assert.Equal(8, heights.Length);
-        Assert.All(heights, h => Assert.True(h >= PaneGeometry.MinReadableRows, $"pane is {h} rows"));
+        Assert.All(heights, h => Assert.True(h >= PaneGeometry.MinPromptRows, $"pane is {h} rows"));
         Run(tmux, "-L", desk, "kill-server");
     }
 }

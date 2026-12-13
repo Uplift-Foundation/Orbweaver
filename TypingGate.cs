@@ -160,7 +160,8 @@ namespace Orbweaver
                         capturePane,
                         readable,
                         delay,
-                        probe).ConfigureAwait(false);
+                        probe,
+                        log).ConfigureAwait(false);
                     release = verdict.Release;
 
                     if (shadow?.Invoke() == true)
@@ -198,7 +199,8 @@ namespace Orbweaver
             Func<SessionStatus, Task<string?>>? capturePane,
             bool paneReadable,
             Func<TimeSpan, Task>? delay = null,
-            PaneProbe? probe = null)
+            PaneProbe? probe = null,
+            Action<string, string>? log = null)
         {
             var wait = delay ?? (t => Task.Delay(t));
             var verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe).ConfigureAwait(false);
@@ -210,7 +212,7 @@ namespace Orbweaver
             if (verdict.Pane is { TooShort: true } pane && probe is not null)
             {
                 if (pane is { Attached: 0, Zoomed: false }
-                    && await JudgeZoomedAsync(status, recordStatus, capturePane, paneReadable, probe, wait).ConfigureAwait(false) is { } zoomed)
+                    && await JudgeZoomedAsync(status, recordStatus, capturePane, paneReadable, probe, wait, log).ConfigureAwait(false) is { } zoomed)
                     return zoomed;
                 return verdict;
             }
@@ -248,31 +250,88 @@ namespace Orbweaver
         // happen, or changed nothing). An Allowed verdict comes back still zoomed, with
         // Release to undo it after the caller has typed; every other outcome has
         // already undone it. Callers only get here for Attached == 0 and Zoomed == false.
+        // One zoom per pane at a time (CB-554): two sends to the same short pane must not both
+        // see it unzoomed and both flip it. The lock is keyed on socket + pane id, so a send to
+        // another pane never waits on it, and it is held from the zoom until the typing caller
+        // has awaited Release.
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> PaneLocks = new();
+
+        internal static SemaphoreSlim PaneLock(SessionStatus status) =>
+            PaneLocks.GetOrAdd((status.TmuxSocket ?? "") + "|" + status.TmuxPane, _ => new SemaphoreSlim(1, 1));
+
         internal static async Task<TypingVerdict?> JudgeZoomedAsync(
             SessionStatus status,
             Func<SessionStatus, string?> recordStatus,
             Func<SessionStatus, Task<string?>>? capturePane,
             bool paneReadable,
             PaneProbe probe,
-            Func<TimeSpan, Task> wait)
+            Func<TimeSpan, Task> wait,
+            Action<string, string>? log = null)
         {
-            bool toggled;
-            try { toggled = await probe.Toggle(status).ConfigureAwait(false); }
-            catch (Exception) { toggled = false; }
-            if (!toggled) return null;
-
+            var gate = PaneLock(status);
+            await gate.WaitAsync().ConfigureAwait(false);
             var restored = 0;
+            var zoomed = false;
+            var size = "pane=?";
+
+            async Task<bool> TryToggle()
+            {
+                try { return await probe.Toggle(status).ConfigureAwait(false); }
+                catch (Exception) { return false; }
+            }
+
+            async Task<PaneGeometry?> Look()
+            {
+                try { return await probe.Geometry(status).ConfigureAwait(false); }
+                catch (Exception) { return null; }
+            }
+
+            // Once only: a second toggle would zoom it again, and a second Release would free a
+            // lock a later send now holds. A pane still zoomed afterwards is toggled once more, and
+            // one that will not come back is logged, because nothing else would show it.
             async Task Restore()
             {
-                // Once only: a second toggle would zoom it again.
                 if (Interlocked.Exchange(ref restored, 1) == 1) return;
-                try { await probe.Toggle(status).ConfigureAwait(false); }
-                catch (Exception) { }
+                try
+                {
+                    if (!zoomed) return;
+                    for (var attempt = 0; attempt < 2; attempt++)
+                    {
+                        var ok = await TryToggle().ConfigureAwait(false);
+                        if (ok && await Look().ConfigureAwait(false) is not { Zoomed: true }) return;
+                    }
+
+                    log?.Invoke("short-pane-unzoom-failed", size);
+                }
+                finally { gate.Release(); }
             }
 
             TypingVerdict verdict;
             try
             {
+                // Whoever held the lock before us may have left the pane tall, zoomed or attached.
+                // Judge again under the lock and zoom only if it is still short and detached.
+                verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe).ConfigureAwait(false);
+                if (verdict.Pane is not { TooShort: true, Attached: 0 } before)
+                {
+                    await Restore().ConfigureAwait(false);
+                    return verdict;
+                }
+
+                size = before.Describe();
+                zoomed = await TryToggle().ConfigureAwait(false);
+
+                // Toggle is only "tmux exited 0": a one-pane window accepts -Z and stays unzoomed.
+                // Say so at once instead of waiting out the redraw window on a pane that cannot change.
+                if (zoomed && await Look().ConfigureAwait(false) is { Zoomed: false })
+                    zoomed = false;
+                if (!zoomed)
+                {
+                    log?.Invoke("short-pane-zoom-failed", size);
+                    await Restore().ConfigureAwait(false);
+                    return null;
+                }
+
                 verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe).ConfigureAwait(false);
                 verdict = await RetryAsync(verdict, status, recordStatus, capturePane, paneReadable, probe, wait).ConfigureAwait(false);
             }
@@ -282,8 +341,13 @@ namespace Orbweaver
                 throw;
             }
 
-            if (verdict.Allowed) return verdict with { Release = Restore };
+            if (verdict.Allowed)
+            {
+                log?.Invoke("short-pane-zoom-read", size + " read=prompt");
+                return verdict with { Release = Restore };
+            }
 
+            log?.Invoke("short-pane-zoom-undone", size);
             await Restore().ConfigureAwait(false);
             // Still unreadable after the zoom says nothing the short-pane sentence does not.
             return verdict.Why == UnreadableWhy ? null : verdict;

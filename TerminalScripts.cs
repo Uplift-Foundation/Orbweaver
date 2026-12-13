@@ -475,7 +475,7 @@ namespace Orbweaver
         // CB-554: the size the desk's detached session is created at. Without -x/-y a
         // detached tmux server makes its window 80x24, and a session that is later
         // tiled into (or split) ends up with panes too short for Claude Code to draw
-        // its prompt box (it needs PaneGeometry.MinReadableRows), which the typing
+        // its prompt box (it needs PaneGeometry.MinPromptRows), which the typing
         // gate then cannot read. A client that attaches resizes the window to its own
         // terminal, so this only sets the floor for a session nobody is attached to.
         internal const string DetachedColumns = "200";

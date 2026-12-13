@@ -167,7 +167,8 @@ namespace Orbweaver
             if (!verdict.Allowed && _seams.Probe is { } probe
                 && verdict.Pane is { TooShort: true, Attached: 0, Zoomed: false }
                 && await TypingGate.JudgeZoomedAsync(
-                    status, s => s.State, read, true, probe, _seams.Delay).ConfigureAwait(false) is { } zoomed)
+                    status, s => s.State, read, true, probe, _seams.Delay,
+                    _seams.Log is { } rlog ? (what, detail) => rlog($"{what} {detail}") : null).ConfigureAwait(false) is { } zoomed)
                 verdict = zoomed;
 
             var release = verdict.Release;

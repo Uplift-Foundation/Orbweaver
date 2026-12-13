@@ -18,14 +18,18 @@ namespace Orbweaver
     //   rows  6-7   `❯ Try ...` drawn, bottom rule not  -> Unknown (no-box-bottom)
     //   rows  8-12  both rules and the `❯` line         -> Prompt
     //
-    // so the smallest pane that reads is 8 rows, and MinReadableRows is 8. A footer
+    // On the mini (width 26, same version, measured by QA): 3 rows nothing drawn, 4-5 one rule and
+    // no `❯`, 6-7 the `❯` with one rule, 8 and up the full box; width 55 agrees. So the smallest
+    // pane that reads is 8 rows, and MinPromptRows is 8. A footer
     // or a status line takes rows off the same pane, so a taller box can still be
     // short in practice; the refusal names the real height so a person sees why.
     internal readonly record struct PaneGeometry(int Width, int Height, int Attached, bool Zoomed)
     {
-        internal const int MinReadableRows = 8;
+        internal const int MinPromptRows = 8;
 
-        internal bool TooShort => Height < MinReadableRows;
+        // A pane that is zoomed already is as tall as its window, so it is not "short" whatever
+        // its height says: whatever it shows is read as it is and refused through the normal arms.
+        internal bool TooShort => !Zoomed && Height < MinPromptRows;
 
         // What every refusal log line carries: `pane=55x3 attached=0`.
         internal string Describe() =>

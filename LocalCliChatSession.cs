@@ -1560,7 +1560,7 @@ namespace Orbweaver
         {
             // CB-307: keystrokes mean whatever the pane is showing, so ask first.
             // Before Add(mine), so a refused line never appears as a sent
-            // bubble. The decision and the note are RefuseIfNotAtPromptAsync's,
+            // bubble. The decision and the note are GateAsync's,
             // which is covered; only this one call line is not.
             var (refused, release) = await GateAsync();
             try
@@ -1610,20 +1610,14 @@ namespace Orbweaver
                 s => SessionPark.RecordStatus(s.SessionPid, SessionId),
                 TerminalFocuser.CapturePane,
                 TerminalFocuser.CanReadPane(status),
-                probe: PaneProbe.Real);
+                probe: PaneProbe.Real,
+                log: MirrorLog.Say);
 
         // Null when typing may go ahead. Otherwise the note has been written
         // under the composer, nothing is pending, and the send has Failed — so
         // the composer keeps the user's text, which is the right thing to do
         // with words that never reached anything.
-        internal async Task<ChatSendOutcome?> RefuseIfNotAtPromptAsync()
-        {
-            var (refused, release) = await GateAsync();
-            if (release is not null) await release();
-            return refused;
-        }
-
-        // RefuseIfNotAtPromptAsync, plus CB-554's lease: when the gate zoomed a short,
+        // The gate for one send, plus CB-554's lease: when the gate zoomed a short,
         // detached pane to read it, the sender types and then awaits the second part.
         internal async Task<(ChatSendOutcome? Refused, Func<Task>? Release)> GateAsync()
         {

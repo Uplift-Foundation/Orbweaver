@@ -19,6 +19,13 @@ public class ShortPaneTypingGateTests
         public bool ToggleOk = true;
         public bool ThrowToggle;
         public bool StillShortWhenZoomed;
+        // CB-554 QA batch: a toggle tmux accepts but that changes nothing (a one-pane window),
+        // toggles that stop working after N calls, one that says yes and does nothing.
+        public bool NoEffect;
+        public int ToggleOkCount = int.MaxValue;
+        public bool ThrowOnRestore;
+        public int SkipToggleNumber = -1;
+        public int ToggleCalls;
         public int Toggles;
         public int GeometryReads;
 
@@ -32,7 +39,7 @@ public class ShortPaneTypingGateTests
         public int ZoomedReads;
         public string? Record = "idle";
 
-        public bool IsZoomed => Toggles % 2 == 1;
+        public bool IsZoomed => !NoEffect && Toggles % 2 == 1;
 
         public PaneProbe Probe => new(
             _ =>
@@ -43,7 +50,11 @@ public class ShortPaneTypingGateTests
             },
             _ =>
             {
+                ToggleCalls++;
                 if (ThrowToggle) throw new InvalidOperationException("tmux went away");
+                if (ToggleCalls > ToggleOkCount)
+                    return ThrowOnRestore ? throw new InvalidOperationException("tmux went away") : Task.FromResult(false);
+                if (ToggleCalls == SkipToggleNumber) return Task.FromResult(true);
                 if (ToggleOk) Toggles++;
                 return Task.FromResult(ToggleOk);
             });
@@ -90,7 +101,7 @@ public class ShortPaneTypingGateTests
     [InlineData(24, false)]
     public void TheMeasuredMinimumIsEightRows(int rows, bool tooShort)
     {
-        Assert.Equal(8, PaneGeometry.MinReadableRows);
+        Assert.Equal(8, PaneGeometry.MinPromptRows);
         Assert.Equal(tooShort, new PaneGeometry(80, rows, 0, false).TooShort);
     }
 
@@ -230,15 +241,34 @@ public class ShortPaneTypingGateTests
     }
 
     [Fact]
-    public async Task AnAlreadyZoomedShortPaneIsRefusedAndLeftAlone()
+    public async Task AnAlreadyZoomedPaneIsReadAsItIsAndRefusedThroughTheNormalArmNotTooShort()
     {
-        var tmux = new Tmux { Geometry = new PaneGeometry(55, 3, 0, true) };
+        // Zoomed before the send (by a person, or an earlier one): it is as tall as its window, so
+        // it is not "short", and what it shows is refused as unreadable. Nothing is toggled.
+        var tmux = new Tmux { Geometry = new PaneGeometry(55, 3, 0, true), Zoomed = ShortPaneFixtures.Rows3, Short = ShortPaneFixtures.Rows3 };
 
         var verdict = await tmux.JudgeWait();
 
-        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Why);
+        Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
         Assert.Equal(0, tmux.Toggles);
     }
+
+    [Fact]
+    public async Task AnAlreadyZoomedPaneShowingAPromptIsTypedIntoAndLeftZoomed()
+    {
+        var tmux = new Tmux { Geometry = new PaneGeometry(55, 12, 0, true), Short = ShortPaneFixtures.Rows9 };
+        var typedCalls = 0;
+
+        var (typed, refusal, _) = await Guarded(tmux, (_, _) => { typedCalls++; return Task.FromResult(true); });
+
+        Assert.True(typed, refusal);
+        Assert.Equal(1, typedCalls);
+        Assert.Equal(0, tmux.Toggles);
+    }
+
+    [Fact]
+    public void AZoomedPaneIsNeverShort() =>
+        Assert.False(new PaneGeometry(80, 3, 0, true).TooShort);
 
     [Fact]
     public async Task ADetachedShortPaneIsReadZoomedAndAllowedAndComesBackWithItsRelease()
@@ -343,7 +373,7 @@ public class ShortPaneTypingGateTests
         var calls = 0;
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => TypingGate.JudgeWithWaitAsync(
-            Status, _ => ++calls > 1 ? throw new InvalidOperationException("record went away") : "idle",
+            Status, _ => ++calls > 2 ? throw new InvalidOperationException("record went away") : "idle",
             tmux.Capture, true, _ => Task.CompletedTask, tmux.Probe));
 
         Assert.Equal(2, tmux.Toggles);
@@ -430,8 +460,201 @@ public class ShortPaneTypingGateTests
             (what, _) => logged.Add(what));
 
         Assert.True(typed);
-        Assert.Equal(["remote-typing-allowed"], logged);
+        Assert.Equal(["short-pane-zoom-read", "remote-typing-allowed"], logged);
         Assert.False(tmux.IsZoomed);
+    }
+
+    // ---- concurrency: one zoom per pane ------------------------------------------
+
+    private static readonly SessionStatus OtherPane = new() { Title = "ssky-08-dev", TmuxPane = "%9", TmuxSocket = "/tmp/s" };
+
+    private static Task<(bool Typed, string? Refusal, string? Diagnostic)> GuardedFor(
+        SessionStatus status, Tmux tmux, Func<SessionStatus, string, Task<bool>> type, Action<string, string>? log = null) =>
+        TypingGate.GuardedTypeAsync(status, "hello", type, _ => tmux.Record, tmux.Capture, null,
+            null, log, "x", _ => Task.CompletedTask, tmux.Probe);
+
+    private static Task<TypingVerdict?> Zoom(SessionStatus status, Tmux tmux) =>
+        TypingGate.JudgeZoomedAsync(status, _ => tmux.Record, tmux.Capture, true, tmux.Probe, _ => Task.CompletedTask);
+
+    // Both sends read the pane before either zoomed it, so both reach the zoom: the lock is what
+    // keeps the second from flipping it back while the first is still typing.
+    [Fact]
+    public async Task TwoSendsThatBothSawTheShortPaneUnzoomedZoomItOneAtATime()
+    {
+        var tmux = new Tmux();
+
+        var first = await Zoom(Status, tmux);
+        Assert.True(first!.Value.Allowed);
+        var second = Zoom(Status, tmux);
+        await Task.Delay(150);
+
+        Assert.Equal(1, tmux.Toggles);
+        Assert.False(second.IsCompleted);
+
+        await first.Value.Release!();
+        var secondVerdict = await second.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(secondVerdict!.Value.Allowed);
+        Assert.True(tmux.IsZoomed);
+        await secondVerdict.Value.Release!();
+        Assert.Equal(4, tmux.Toggles);
+        Assert.False(tmux.IsZoomed);
+    }
+
+    [Fact]
+    public async Task ASendQueuedBehindAZoomIsRefusedWithoutZoomingIfAClientAttachedMeanwhile()
+    {
+        var tmux = new Tmux();
+        var first = await Zoom(Status, tmux);
+        var second = Zoom(Status, tmux);
+        await Task.Delay(100);
+
+        tmux.Geometry = new PaneGeometry(55, 3, 1, false);
+        await first!.Value.Release!();
+        var verdict = await second.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(verdict!.Value.Allowed);
+        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Value.Why);
+        Assert.Equal(2, tmux.Toggles);
+    }
+
+    [Fact]
+    public async Task ASendThatArrivesWhileAnotherHoldsTheZoomReadsItAsItIsAndLeavesItZoomed()
+    {
+        var tmux = new Tmux();
+        var firstTyping = new TaskCompletionSource();
+        var firstInside = new TaskCompletionSource();
+        var first = GuardedFor(Status, tmux, async (_, _) => { firstInside.SetResult(); await firstTyping.Task; return true; });
+        await firstInside.Task;
+
+        var (typed, _, _) = await GuardedFor(Status, tmux, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(typed);
+        Assert.Equal(1, tmux.Toggles);
+        firstTyping.SetResult();
+        await first;
+        Assert.Equal(2, tmux.Toggles);
+    }
+
+    [Fact]
+    public async Task SendsToDifferentPanesNeverWaitOnEachOther()
+    {
+        var one = new Tmux();
+        var two = new Tmux();
+        var oneTyping = new TaskCompletionSource();
+        var oneInside = new TaskCompletionSource();
+
+        var first = GuardedFor(Status, one, async (_, _) => { oneInside.SetResult(); await oneTyping.Task; return true; });
+        await oneInside.Task;
+
+        var (typed, _, _) = await GuardedFor(OtherPane, two, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(typed);
+        Assert.Equal(2, two.Toggles);
+        Assert.Equal(1, one.Toggles);
+        oneTyping.SetResult();
+        await first;
+        Assert.Equal(2, one.Toggles);
+    }
+
+    [Fact]
+    public async Task APaneRefusedOrThrownOnFreesItsLockForTheNextSend()
+    {
+        var tmux = new Tmux();
+        await Assert.ThrowsAsync<IOException>(() => GuardedFor(Status, tmux, (_, _) => throw new IOException("x")));
+
+        var (typed, _, _) = await GuardedFor(Status, tmux, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(typed);
+        Assert.Equal(4, tmux.Toggles);
+    }
+
+    // ---- the QA batch: the toggle is checked, a failed unzoom is logged ------------
+
+    [Fact]
+    public async Task AZoomTmuxAcceptsButThatChangesNothingIsGivenUpAtOnceAndNotUndone()
+    {
+        // A one-pane window: `resize-pane -Z` exits 0 and the flag stays 0.
+        var tmux = new Tmux { NoEffect = true };
+        var waits = new List<TimeSpan>();
+        var logged = new List<(string What, string Detail)>();
+
+        var verdict = await TypingGate.JudgeWithWaitAsync(Status, _ => "idle", tmux.Capture, true,
+            t => { waits.Add(t); return Task.CompletedTask; }, tmux.Probe, (w, d) => logged.Add((w, d)));
+
+        Assert.Equal(TypingGate.TooShortWhy(3), verdict.Why);
+        Assert.Empty(waits);
+        Assert.Equal(1, tmux.Toggles);
+        Assert.Equal([("short-pane-zoom-failed", "pane=55x3 attached=0")], logged);
+    }
+
+    [Fact]
+    public async Task AFailedZoomIsLoggedToo()
+    {
+        var logged = new List<(string What, string Detail)>();
+
+        await GuardedFor(Status, new Tmux { ToggleOk = false }, (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
+
+        Assert.Contains(("short-pane-zoom-failed", "pane=55x3 attached=0"), logged);
+    }
+
+    [Fact]
+    public async Task ASuccessfulZoomReadIsLoggedWithThePaneItReadFrom()
+    {
+        var logged = new List<(string What, string Detail)>();
+
+        var (typed, _, _) = await GuardedFor(Status, new Tmux(), (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
+
+        Assert.True(typed);
+        Assert.Equal([("short-pane-zoom-read", "pane=55x3 attached=0 read=prompt")], logged);
+    }
+
+    [Fact]
+    public async Task AZoomThatReadsNothingIsLoggedAsUndone()
+    {
+        var logged = new List<(string What, string Detail)>();
+
+        var (typed, refusal, _) = await GuardedFor(Status, new Tmux { Zoomed = ShortPaneFixtures.Rows3 },
+            (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
+
+        Assert.False(typed);
+        Assert.Equal(TypingGate.TooShortWhy(3), refusal);
+        Assert.Equal([("short-pane-zoom-undone", "pane=55x3 attached=0")], logged);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APaneThatWillNotUnzoomIsLoggedAndTheSendsResultIsUnaffected(bool throws)
+    {
+        var tmux = new Tmux { ToggleOkCount = 1, ThrowOnRestore = throws };
+        var logged = new List<(string What, string Detail)>();
+
+        var (typed, refusal, _) = await GuardedFor(Status, tmux, (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
+
+        Assert.True(typed);
+        Assert.Null(refusal);
+        Assert.Contains(("short-pane-unzoom-failed", "pane=55x3 attached=0"), logged);
+        Assert.Equal(3, tmux.ToggleCalls);   // the zoom, then the restore and its one retry
+        // The lock was still freed: the next send is not stuck behind it.
+        tmux.ToggleOkCount = int.MaxValue;
+        var (next, _, _) = await GuardedFor(Status, tmux, (_, _) => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(next);
+    }
+
+    [Fact]
+    public async Task AnUnzoomThatTmuxAcceptsButDidNotTakeIsRetriedOnce()
+    {
+        // The restore's first toggle says yes and the pane is still zoomed; the second takes.
+        var tmux = new Tmux { SkipToggleNumber = 2 };
+        var logged = new List<(string What, string Detail)>();
+
+        var (typed, _, _) = await GuardedFor(Status, tmux, (_, _) => Task.FromResult(true), (w, d) => logged.Add((w, d)));
+
+        Assert.True(typed);
+        Assert.False(tmux.IsZoomed);
+        Assert.Equal(3, tmux.ToggleCalls);
+        Assert.DoesNotContain(logged, l => l.What == "short-pane-unzoom-failed");
     }
 
     // ---- the phone's path (RelayInput) --------------------------------------------
