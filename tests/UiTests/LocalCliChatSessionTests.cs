@@ -1592,20 +1592,73 @@ public class LocalCliChatSessionTests : IDisposable
         Assert.Contains("Nothing was typed", note, StringComparison.Ordinal);
     }
 
-    // CB-554: a pane too short to draw a prompt has no screen to answer, so the note
-    // names the size and the way out instead of sending the user to it.
+    // CB-554 reopened: a short pane is no longer refused for its size. The one refusal that
+    // is new is the latch after a blind send that never arrived, and its note asks nobody to
+    // resize anything.
     [AvaloniaFact]
-    public async Task AShortPaneIsRefusedWithItsSizeAndTheWayOut()
+    public async Task ALatchedPaneIsRefusedWithANoteThatSaysWhatHappened()
     {
-        var session = Gated(_ => Task.FromResult(new TypingVerdict(false, TypingGate.TooShortWhy(3))));
+        var session = Gated(_ => Task.FromResult(new TypingVerdict(false, TypingGate.LatchedWhy) { Blind = true }));
 
         var outcome = await session.RefuseIfNotAtPromptAsync();
 
         Assert.Equal(ChatSendOutcome.Failed, outcome);
         Assert.Equal(
-            "Not sent: this session's pane is 3 rows tall, too small to draw its prompt. "
-            + "Make its tmux window bigger and send again. Your message is still in the box.",
+            "Not sent: the last message sent to this session did not arrive, so nothing more is typed there until its terminal changes. Your message is still in the box.",
             Assert.Single(session.History).Text);
+    }
+
+    // CB-554 reopened: a blind Allow hands its receipt to the sender, which awaits it with the
+    // typed text once it has typed.
+    [AvaloniaFact]
+    public async Task ABlindVerdictsReceiptIsHandedToTheSender()
+    {
+        string? asked = null;
+        var verdict = TypingVerdict.Allow with { Blind = true, Receipt = t => { asked = t; return Task.FromResult(true); } };
+        var session = Gated(_ => Task.FromResult(verdict));
+
+        var (refused, _, receipt) = await session.GateAsync();
+
+        Assert.Null(refused);
+        Assert.Equal(ChatSendOutcome.Sent, await session.AfterTypedAsync(receipt, "hello"));
+        Assert.Equal("hello", asked);
+        Assert.Empty(session.History);
+    }
+
+    [AvaloniaFact]
+    public async Task ASendWithNoReceiptIsSimplySent()
+    {
+        var session = Gated(_ => Task.FromResult(TypingVerdict.Allow));
+
+        Assert.Equal(ChatSendOutcome.Sent, await session.AfterTypedAsync(null, "hello"));
+        Assert.Empty(session.History);
+    }
+
+    // The message stays in the history as what was sent; the note under it says it did not
+    // arrive, and that nothing more will be typed there until the terminal changes.
+    [AvaloniaFact]
+    public async Task ABlindSendThatNeverArrivesSaysSoUnderTheMessage()
+    {
+        var session = Gated(_ => Task.FromResult(TypingVerdict.Allow));
+
+        var outcome = await session.AfterTypedAsync(_ => Task.FromResult(false), "hello");
+
+        Assert.Equal(ChatSendOutcome.Sent, outcome);
+        var note = Assert.Single(session.History);
+        Assert.Equal(ChatRole.System, note.Role);
+        Assert.Equal(LocalCliChatSession.BlindUnconfirmedNote, note.Text);
+    }
+
+    // The shadow switch still hands the receipt over: shadow only changes whether a refusal blocks.
+    [AvaloniaFact]
+    public async Task ShadowModeHandsTheReceiptOverToo()
+    {
+        Func<string, Task<bool>> receipt = _ => Task.FromResult(true);
+        var session = Gated(_ => Task.FromResult(TypingVerdict.Allow with { Blind = true, Receipt = receipt }), shadow: true);
+
+        var (_, _, handed) = await session.GateAsync();
+
+        Assert.Same(receipt, handed);
     }
 
     // CB-554: a verdict that zoomed a pane to read it hands the pane's release to whoever
@@ -1619,7 +1672,7 @@ public class LocalCliChatSessionTests : IDisposable
         var verdict = TypingVerdict.Allow with { Release = () => { released++; return Task.CompletedTask; } };
         var session = Gated(_ => Task.FromResult(verdict), shadow);
 
-        var (refused, release) = await session.GateAsync();
+        var (refused, release, _) = await session.GateAsync();
 
         Assert.Null(refused);
         Assert.Equal(0, released);
@@ -3074,7 +3127,7 @@ internal static class GateTestExtensions
 {
     internal static async Task<ChatSendOutcome?> RefuseIfNotAtPromptAsync(this LocalCliChatSession session)
     {
-        var (refused, release) = await session.GateAsync();
+        var (refused, release, _) = await session.GateAsync();
         if (release is not null) await release();
         return refused;
     }
