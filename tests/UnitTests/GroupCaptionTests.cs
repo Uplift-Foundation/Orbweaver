@@ -100,4 +100,17 @@ public class GroupCaptionTests
     [InlineData(" Old ", "Old", CaptionEditEnd.Enter, null)]
     public void ResolveEditWritesOnlyARealChange(string original, string? typed, CaptionEditEnd end, string? expected) =>
         Assert.Equal(expected, GroupCaption.ResolveEdit(original, typed, end));
+
+    // A nameless group's caption reads "Group N", and that displayed text is the
+    // `original`, so committing it untouched stores nothing.
+    [Fact]
+    public void TheFallbackTextCommittedUnchangedIsNotStoredAsAName() =>
+        Assert.Null(GroupCaption.ResolveEdit(GroupCaption.TextFor(null, 2), "Group 2", CaptionEditEnd.Enter));
+
+    [Fact]
+    public void EveryEndIsCoveredAndOnlyEscapeCancelsAChange()
+    {
+        foreach (var end in Enum.GetValues<CaptionEditEnd>())
+            Assert.Equal(end == CaptionEditEnd.Escape ? null : "New", GroupCaption.ResolveEdit("Old", "New", end));
+    }
 }

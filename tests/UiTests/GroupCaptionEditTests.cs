@@ -47,11 +47,11 @@ public class GroupCaptionEditTests : IDisposable
         GroupBackdrops.CaptionActivationForTests = null;
     }
 
-    private string Setup(string name)
+    private string Setup(string? name)
     {
         var group = OrbweaverSettings.CreateOrbGroup("circle");
         _groups.Add(group.Id);
-        OrbweaverSettings.RenameOrbGroup(group.Id, name);
+        if (name is not null) OrbweaverSettings.RenameOrbGroup(group.Id, name);
         var orbs = new List<OrbWindow>();
         for (var i = 0; i < 2; i++)
         {
@@ -253,5 +253,91 @@ public class GroupCaptionEditTests : IDisposable
 
         Assert.IsType<TextBlock>(Caption(id).Content);
         Assert.Empty(_activations);
+    }
+
+    [AvaloniaFact]
+    public void ADefaultGroupNameCommittedUnchangedLeavesTheTableAsItWas()
+    {
+        // A table group is born with a default "Group N" name, which is what the
+        // caption shows; committing it untouched must leave the table as it was.
+        var id = Setup(null);
+        var before = NameOf(id);
+        Assert.StartsWith("Group ", Shown(id));
+        var box = Click(id);
+        Assert.StartsWith("Group ", box.Text);
+
+        Press(box, Key.Enter);
+
+        Assert.Equal(before, NameOf(id));
+
+        // A real name typed over the fallback does save.
+        box = Click(id);
+        box.Text = "Real";
+        Press(box, Key.Enter);
+        Assert.Equal("Real", NameOf(id));
+    }
+
+    [AvaloniaFact]
+    public void ThePressesOnTheCaptionNeverRaiseBackdropPressedWhileEditingEither()
+    {
+        var id = Setup("Evidence");
+        var raised = 0;
+        void Count(string g, PointerPressedEventArgs e, Window w) => raised++;
+        GroupBackdrops.BackdropPressed += Count;
+        try
+        {
+            Click(id);
+            Caption(id).MouseDown(new Point(4, 4), MouseButton.Left);
+        }
+        finally { GroupBackdrops.BackdropPressed -= Count; }
+
+        Assert.Equal(0, raised);
+    }
+
+    [AvaloniaFact]
+    public void ShowingTheCaptionTakesNoFocusAndTheWindowIsTheTextsOwnSize()
+    {
+        var id = Setup("Evidence");
+        var window = Caption(id);
+        var rect = GroupBackdrops.CaptionOf(id)!.Value.Rect;
+
+        Assert.False(window.ShowActivated);
+        Assert.Empty(_activations);
+        Assert.Equal(rect.Width, window.Width, 1);
+        Assert.Equal(rect.Height, window.Height, 1);
+        // A point just outside the text is outside the window.
+        Assert.False(new Rect(window.Position.X, window.Position.Y, window.Width, window.Height)
+            .Contains(new Point(rect.X - 2, rect.Center.Y)));
+    }
+
+    [AvaloniaFact]
+    public void ARenameFromElsewhereMidEditDoesNotOverwriteTheTypedText()
+    {
+        var id = Setup("Evidence");
+        var box = Click(id);
+        box.Text = "Typing";
+
+        OrbweaverSettings.RenameOrbGroup(id, "Elsewhere");
+        GroupBackdrops.Refresh();
+
+        Assert.Same(box, Caption(id).Content);
+        Assert.Equal("Typing", box.Text);
+    }
+
+    [AvaloniaFact]
+    public void ACaptionCanBeEditedAgainAfterACommit()
+    {
+        var id = Setup("Evidence");
+        var box = Click(id);
+        box.Text = "First";
+        Press(box, Key.Enter);
+
+        box = Click(id);
+        Assert.Equal("First", box.Text);
+        box.Text = "Second";
+        Press(box, Key.Enter);
+
+        Assert.Equal("Second", NameOf(id));
+        Assert.Equal(new[] { true, false, true, false }, _activations);
     }
 }
