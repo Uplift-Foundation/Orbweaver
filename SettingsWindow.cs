@@ -5574,6 +5574,24 @@ namespace Orbweaver
 
         public static void SetAccessory() => Apply(Accessory);
 
+        [DllImport(Objc, EntryPoint = "objc_msgSend")]
+        private static extern long msgSend_long(IntPtr receiver, IntPtr selector);
+
+        // CB-536: whether the app is already a regular (Dock) app, so a caller that
+        // only borrows the policy can hand it back as it found it. False off macOS
+        // and on any failure, where demoting afterwards is what every caller did.
+        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
+        public static bool IsRegular()
+        {
+            if (!OperatingSystem.IsMacOS()) return false;
+            try
+            {
+                var app = SharedApplication();
+                return app != IntPtr.Zero && msgSend_long(app, sel_registerName("activationPolicy")) == Regular;
+            }
+            catch { return false; }
+        }
+
         private static void Apply(long policy)
         {
             if (!OperatingSystem.IsMacOS()) return;
