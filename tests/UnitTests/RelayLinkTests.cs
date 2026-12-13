@@ -988,7 +988,7 @@ public partial class RelayLinkTests : IDisposable
     {
         var (link, _, phone, _, _) = Paired();
         link.Disconnected();
-        link.OnFrame(Welcome());   // welcomed, phone offline: action frames are queued by the relay, so it still gets one
+        link.OnFrame(Welcome(phone.Id));   // welcomed, phone offline: action frames are queued by the relay, so it still gets one
         var frames = link.SendPrompt(Rid, "sess-1", "{\"t\":\"prompt\"}", "{\"v\":1}");
         var env = J(Assert.Single(frames));
         Assert.Equal((Rid, "action", "amber"), (env.GetProperty("id").GetString(), env.GetProperty("class").GetString(), env.GetProperty("push").GetString()));
@@ -1698,7 +1698,7 @@ public partial class RelayLinkTests : IDisposable
         // Before welcome nothing goes, and the frame is still remembered.
         link.Disconnected();
         Assert.Empty(link.SendPersonas(a));
-        link.OnFrame(Welcome());
+        link.OnFrame(Welcome(phone.Id));
         Assert.Equal(a, phone.OpenFromDesktop(link.OnFrame(Presence(phone.Id, true)).Last()).GetRawText());
     }
 
