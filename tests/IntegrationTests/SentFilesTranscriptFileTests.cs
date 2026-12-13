@@ -21,23 +21,26 @@ public class SentFilesTranscriptFileTests : IDisposable
     private static string Repo(string relative, [CallerFilePath] string here = "") =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", relative));
 
-    [Fact]
-    public void TheWatcherYieldsTheVectorsLineForEachRealRow()
+    [Theory]
+    [InlineData("claude-senduserfile.jsonl", "real-icon", "real-hero-clip")]
+    [InlineData("claude-senduserfile-relative.jsonl", "real-relative-proof", "real-outside-control")]
+    public void TheWatcherYieldsTheVectorsLineForEachRealRow(string capture, string first, string second)
     {
         var path = Path.Combine(_dir, "sent.jsonl");
-        File.Copy(Repo("TranscriptTests/Captures/cb545/claude-senduserfile.jsonl"), path);
+        File.Copy(Repo("TranscriptTests/Captures/cb545/" + capture), path);
 
         var lines = TranscriptWatcher.ParseFile(path, SessionSource.ClaudeCode)!;
 
         var vectors = JsonDocument.Parse(File.ReadAllText(Repo("UnitTests/Fixtures/relay/frames-v27-vectors.json"))).RootElement;
-        var real = vectors.GetProperty("cases").EnumerateArray().Where(c => c.GetProperty("origin").GetString() == "captured").ToList();
+        var cases = vectors.GetProperty("cases").EnumerateArray().ToDictionary(c => c.GetProperty("name").GetString()!);
 
         Assert.Equal(2, lines.Count);
-        Assert.Equal(2, real.Count);
+        var expected = new[] { first, second };
         for (var i = 0; i < 2; i++)
         {
+            Assert.Equal("captured", cases[expected[i]].GetProperty("origin").GetString());
             Assert.Equal("assistant", lines[i].Role);
-            Assert.Equal(real[i].GetProperty("line").GetString(), TranscriptWatch.LineJson(lines[i]));
+            Assert.Equal(cases[expected[i]].GetProperty("line").GetString(), TranscriptWatch.LineJson(lines[i]));
         }
     }
 }

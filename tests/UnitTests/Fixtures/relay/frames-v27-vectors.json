@@ -47,6 +47,48 @@
       ]
     },
     {
+      "name": "real-relative-proof",
+      "origin": "captured",
+      "input": {
+        "files": [
+          "./proof.pdf"
+        ],
+        "caption": "CB-545 relative proof",
+        "status": "normal"
+      },
+      "cwd": "/Users/dev/Source/cb545-proof",
+      "text": "CB-545 relative proof\n\n- [proof.pdf](file:///Users/dev/Source/cb545-proof/proof.pdf)",
+      "line": "{\"role\":\"assistant\",\"text\":\"CB-545 relative proof\\u000a\\u000a- [proof.pdf](file:///Users/dev/Source/cb545-proof/proof.pdf)\",\"at\":1797139907}",
+      "links": [
+        {
+          "label": "proof.pdf",
+          "path": "/Users/dev/Source/cb545-proof/proof.pdf",
+          "windows": false
+        }
+      ]
+    },
+    {
+      "name": "real-outside-control",
+      "origin": "captured",
+      "input": {
+        "files": [
+          "/private/tmp/cb545-outside.pdf"
+        ],
+        "caption": "CB-545 outside-root control",
+        "status": "normal"
+      },
+      "cwd": "/Users/dev/Source/cb545-proof",
+      "text": "CB-545 outside-root control\n\n- [cb545-outside.pdf](file:///private/tmp/cb545-outside.pdf)",
+      "line": "{\"role\":\"assistant\",\"text\":\"CB-545 outside-root control\\u000a\\u000a- [cb545-outside.pdf](file:///private/tmp/cb545-outside.pdf)\",\"at\":1797139909}",
+      "links": [
+        {
+          "label": "cb545-outside.pdf",
+          "path": "/private/tmp/cb545-outside.pdf",
+          "windows": false
+        }
+      ]
+    },
+    {
       "name": "caption-and-two-files",
       "origin": "hand-built",
       "input": {

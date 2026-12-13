@@ -11,8 +11,8 @@ namespace Orbweaver.Tests;
 /// and links are written out by hand below, independently of ChatSentFiles; the test runs the tool input through the
 /// shipped ChatTranscript.Map and compares, then renders the committed frames-v27-vectors.json from the same table and
 /// asserts byte equality. Orbweaver-Mobile's check_v27_vectors.py recomputes the text a third way, from the contract's
-/// words. Regenerate with ORBWEAVER_WRITE_V27_VECTORS=&lt;path&gt;. The three real inputs are scrubbed live captures; every
-/// relative-path, Windows and refusal case is hand-built, since none of those has been captured from a real session.
+/// words. Regenerate with ORBWEAVER_WRITE_V27_VECTORS=&lt;path&gt;. The four real inputs are scrubbed live captures (one is a real relative path); every
+/// Windows, `../` and refusal case is hand-built, since none of those has been captured from a real session.
 /// </summary>
 public class RelayV27VectorTests
 {
@@ -46,6 +46,24 @@ public class RelayV27VectorTests
             new Link("hero-30s-rough.mp4", Scratch + "clips-real/hero-30s-rough.mp4", false))
         {
             Timestamp = "2026-11-25T06:49:01.825Z"
+        },
+
+        new("real-relative-proof", "captured",
+            """{"files":["./proof.pdf"],"caption":"CB-545 relative proof","status":"normal"}""",
+            "/Users/dev/Source/cb545-proof",
+            "CB-545 relative proof\n\n- [proof.pdf](file:///Users/dev/Source/cb545-proof/proof.pdf)",
+            new Link("proof.pdf", "/Users/dev/Source/cb545-proof/proof.pdf", false))
+        {
+            Timestamp = "2026-12-13T05:31:47.787Z"
+        },
+
+        new("real-outside-control", "captured",
+            """{"files":["/private/tmp/cb545-outside.pdf"],"caption":"CB-545 outside-root control","status":"normal"}""",
+            "/Users/dev/Source/cb545-proof",
+            "CB-545 outside-root control\n\n- [cb545-outside.pdf](file:///private/tmp/cb545-outside.pdf)",
+            new Link("cb545-outside.pdf", "/private/tmp/cb545-outside.pdf", false))
+        {
+            Timestamp = "2026-12-13T05:31:49.719Z"
         },
 
         new("caption-and-two-files", "hand-built",
@@ -161,8 +179,9 @@ public class RelayV27VectorTests
         return Encoding.UTF8.GetString(buffer.ToArray()).Replace("\r\n", "\n") + "\n";
     }
 
+    // A Windows checkout may turn the file's LF into CRLF (CI's does); the vectors are JSON, so line endings carry no meaning.
     private static string Committed =>
-        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "relay", "frames-v27-vectors.json"));
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "relay", "frames-v27-vectors.json")).Replace("\r\n", "\n");
 
     [Fact]
     public void Every_case_composes_the_text_the_vector_says_and_ships_it_as_one_assistant_line()

@@ -5,7 +5,7 @@ namespace Orbweaver.Tests
 {
     // CB-545: what ChatTranscript.Map makes of a SendUserFile call. The two real rows are in Captures/cb545 (see the
     // README beside them for what was scrubbed); the relative-path, malformed and Windows cases are hand-built from
-    // that row's shape and say so in their names.
+    // that row's shape and say so in their names. The relative-path rows in claude-senduserfile-relative.jsonl are real.
     internal static class Cb545Captures
     {
         private static readonly string Dir = Path.Combine(
@@ -41,6 +41,13 @@ namespace Orbweaver.Tests
             check("cb545 real row 2: a name with a hyphen and digits stays whole",
                 real[1].Text.EndsWith("- [hero-30s-rough.mp4](file://" + Scratch + "clips-real/hero-30s-rough.mp4)", StringComparison.Ordinal),
                 real[1].Text);
+
+            var realRel = ChatTranscript.Map(Lines("claude-senduserfile-relative.jsonl")).Select(r => r.Turn).ToList();
+            check("cb545 real relative row: ./proof.pdf resolves against the row's cwd",
+                realRel.Count == 2 && realRel.All(t => t is { Role: ChatRole.Assistant })
+                && realRel[0].Text == "CB-545 relative proof\n\n- [proof.pdf](file:///Users/dev/Source/cb545-proof/proof.pdf)"
+                && realRel[1].Text == "CB-545 outside-root control\n\n- [cb545-outside.pdf](file:///private/tmp/cb545-outside.pdf)",
+                string.Join(" | ", realRel.Select(t => t.Text)));
 
             var rel = Turns(Row("{\"files\":[\"./out/a b.pdf\",\"../x.md\"],\"caption\":\"hand-built relative\"}"));
             check("cb545 hand-built relative paths resolve against the row's cwd, encoded",
