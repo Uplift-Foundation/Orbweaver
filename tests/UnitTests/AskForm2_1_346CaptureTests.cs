@@ -306,4 +306,17 @@ public class AskForm2_1_346CaptureTests : IDisposable
 
         Assert.Null(ChatTranscript.ParseAskForm(string.Join("\n", lines)));
     }
+
+    // A row between the tab bar and the options that is not an answer (wrapped text) is not a review row.
+    [Fact]
+    public void A_row_above_the_review_options_that_is_not_an_answer_is_skipped()
+    {
+        var lines = Cb557Captures.Screen("c-two-tab3-submit-w100").Split('\n').ToList();
+        var bar = lines.FindIndex(l => l.TrimStart().StartsWith("Ask  Send what"));
+        lines.Insert(bar + 1, "  Review before you send");
+        var form = ChatTranscript.ParseAskForm(string.Join("\n", lines))!;
+
+        Assert.True(form.IsReview);
+        Assert.Equal(2, form.Review!.Count);
+    }
 }

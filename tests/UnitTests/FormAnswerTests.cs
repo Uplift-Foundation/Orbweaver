@@ -335,6 +335,37 @@ public class FormAnswerTests
     }
 
     [Fact]
+    public async Task CommitStopsWithTheErrorWhenRightCannotBePressed()
+    {
+        var pane = new Pane(OneQuestionTicked);
+
+        Assert.Equal(MirrorProtocol.ErrTypeFailed, await FormAnswer.AnswerAsync(Status, pane.Capture,
+            (_, k) => { pane.Pressed.Add(k); return Task.FromResult(false); }, pane.Type, pane.Fp, null, MirrorProtocol.ActionCommit, null));
+        Assert.Equal(new[] { "Right" }, pane.Pressed);
+    }
+
+    // Right was pressed and the form is no longer on screen at all (it closed, so it was submitted or
+    // dismissed): that is reported as done, and no Enter goes to whatever is there now.
+    [Fact]
+    public async Task CommitPressesNoEnterWhenTheFormIsNoLongerOnScreen()
+    {
+        var pane = new Pane(OneQuestionTicked) { AfterPress = k => k == "Right" ? "" : null };
+
+        Assert.Null(await pane.Answer(null, MirrorProtocol.ActionCommit));
+        Assert.Equal(new[] { "Right" }, pane.Pressed);
+    }
+
+    // ...and the other arm: another form is there (the fingerprint differs), also no Enter.
+    [Fact]
+    public async Task CommitPressesNoEnterWhenAnotherFormIsOnScreenAfterRight()
+    {
+        var pane = new Pane(OneQuestionTicked) { AfterPress = k => k == "Right" ? Cb557Captures.Screen("a-single-tab1-w100") : null };
+
+        Assert.Null(await pane.Answer(null, MirrorProtocol.ActionCommit));
+        Assert.Equal(new[] { "Right" }, pane.Pressed);
+    }
+
+    [Fact]
     public async Task CommitOnATwoQuestionFormIsRightAlone()
     {
         var pane = new Pane(Cb557Captures.Screen("c-two-tab1-w100"));
