@@ -457,8 +457,9 @@ internal static class AnswerPhone
                 lock (roster)
                 {
                     roster.Clear();
-                    foreach (var row in msg.GetProperty("sessions").EnumerateArray()) roster[row.GetProperty("session_id").GetString()!] = row.Clone();
-                    Console.WriteLine($"{Now()} {cls} roster seq={msg.GetProperty("seq").GetInt64()} rows={roster.Count} muse={roster.Values.Count(IsMuse)}");
+                    foreach (var row in msg.GetProperty("sessions").EnumerateArray())
+                        if (PhoneStateFrame.SessionId(row) is { } sid) roster[sid] = row.Clone();
+                    Console.WriteLine($"{Now()} {cls} roster seq={PhoneStateFrame.Seq(msg)?.ToString() ?? "none"} rows={roster.Count} muse={roster.Values.Count(IsMuse)}");
                     foreach (var row in roster.Values) PrintRow(row);
                 }
                 break;

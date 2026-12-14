@@ -86,6 +86,7 @@
          relay-probe holds a real desk's windows to are run here against windows the desk's own code built. -->
     <Compile Include="..\..\tools\relay-probe\PhoneFileTransfer.cs" Link="PhoneFileTransfer.cs" />
     <Compile Include="..\..\tools\relay-probe\PhoneEndFrame.cs" Link="PhoneEndFrame.cs" />
+    <Compile Include="..\..\tools\relay-probe\PhoneStateFrame.cs" Link="PhoneStateFrame.cs" />
     <Compile Include="..\..\tools\orb-probe\OrbProbeClient.cs" Link="OrbProbeClient.cs" />
     <Compile Include="..\GlyphTests\GlyphSuite.cs" />
     <Compile Include="..\TranscriptTests\TranscriptSuite.cs" />
