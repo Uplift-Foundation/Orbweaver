@@ -340,16 +340,18 @@ public class AskForm2_1_346CaptureTests : IDisposable
         Assert.True(preview.IndexOf("Send what") < preview.IndexOf("Mail class"));
     }
 
-    // Negative control: a review that has its heading keeps its title and rows.
+    // Negative control: a review that has its heading is untouched by the CB-558 fix. The screen is the
+    // unedited Claude Code 2.1.319 capture in TranscriptTests/AskFormFixtures.SubmitTab, not a hand-written one;
+    // there the heading is followed by "Ready to submit your answers?", which leads the title, then the rows.
     [Fact]
     public void A_review_with_its_heading_keeps_its_preview()
     {
-        const string screen = "  Ask  Send what \u2714   Mail class \u2714   Submit\n\n  Review your answers\n\n"
-            + "  \u25cf Send what?\n    \u2192 Invoice, Report\n  \u25cf Mail class?\n    \u2192 First\n\n"
-            + "  \u276f 1. Submit answers\n    2. Cancel\n\n  \u2190/\u2192 to switch \u00b7 enter to select \u00b7 esc to cancel\n";
-        var form = ChatTranscript.ParseAskForm(screen)!;
+        var form = ChatTranscript.ParseAskForm(AskFormFixtures.SubmitTab)!;
+        var title = AskFormView.TitleOf(form);
 
         Assert.True(form.IsReview);
-        Assert.StartsWith("Review your answers\n\u25cf Send what? \u2192 Invoice, Report\n\u25cf Mail class? \u2192 First", AskFormView.TitleOf(form));
+        Assert.StartsWith("Ready to submit your answers?", title);
+        Assert.Contains("\u25cf Pick a color \u2192 my own answer", title);
+        Assert.Contains("\u25cf Pick toppings \u2192 Cheese, Ham, Olives", title);
     }
 }
