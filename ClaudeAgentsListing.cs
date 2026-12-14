@@ -231,15 +231,13 @@ namespace Orbweaver
         private static IEnumerable<string> Dirs(string dir)
         {
             try { return Directory.Exists(dir) ? Directory.GetDirectories(dir) : []; }
-            catch (IOException) { return []; }
-            catch (UnauthorizedAccessException) { return []; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
         }
 
         private static IEnumerable<string> Files(string dir, string pattern)
         {
             try { return Directory.Exists(dir) ? Directory.GetFiles(dir, pattern) : []; }
-            catch (IOException) { return []; }
-            catch (UnauthorizedAccessException) { return []; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
         }
 
         private static string Fields(string path, params string[] names)

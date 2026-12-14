@@ -322,4 +322,33 @@ public sealed class ClaudeAgentsListingTests : IDisposable
         Job("aa", """{"state":"done","sessionId":"s","name":"n"}""");
         Assert.NotEqual(broken, Print());                           // and moves once it is whole
     }
+    [Fact]
+    public void A_directory_the_process_may_not_list_reads_as_empty_and_moves_when_it_opens()
+    {
+        // Windows has no mode bits to take away; the arm is covered on the
+        // macOS and Linux legs and the Windows leg returns here.
+        if (OperatingSystem.IsWindows()) return;
+
+        Job("aa", """{"state":"running","sessionId":"s","name":"n"}""");
+        Session(10, """{"sessionId":"x","name":"y","status":"idle"}""");
+        var open = Print();
+
+        var jobs = Path.Combine(_dir, "jobs");
+        var sessions = Path.Combine(_dir, "sessions");
+        File.SetUnixFileMode(jobs, UnixFileMode.None);
+        File.SetUnixFileMode(sessions, UnixFileMode.None);
+        try
+        {
+            var shut = Print();
+            Assert.NotEqual(open, shut);
+            Assert.Equal(shut, Print());
+        }
+        finally
+        {
+            File.SetUnixFileMode(jobs, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            File.SetUnixFileMode(sessions, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        Assert.Equal(open, Print());
+    }
 }
