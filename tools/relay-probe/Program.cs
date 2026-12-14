@@ -470,23 +470,30 @@ static async Task<int> PhoneOnly(Uri baseUrl, string qrText, int wantDeltas)
     var deltas = 0;
     long expect = 0;
     var gapDone = false;
+    try
+    {
     while (true)
     {
         var env = await Receive(e => IsEnv(e, "state"), 120);
         if (env is null) { Console.WriteLine($"{Now()} FAIL  no state frame within 120 s"); failures++; break; }
         var m = OpenState(env.Value);
         if (m is not { } msg) { Console.WriteLine($"{Now()} FAIL  a state frame did not open"); failures++; break; }
-        var t = msg.GetProperty("t").GetString();
-        var seq = msg.GetProperty("seq").GetInt64();
+        var t = PhoneStateFrame.Kind(msg);
+        if (!PhoneStateFrame.IsSequenced(msg))
+        {
+            Console.WriteLine($"{Now()} (state frame \"{t}\" carries no seq; not part of the roster/delta order, skipped)");
+            continue;
+        }
+        var seq = PhoneStateFrame.Seq(msg)!.Value;
         if (t == "roster")
         {
             Console.WriteLine($"{Now()} roster seq {seq}, {msg.GetProperty("sessions").GetArrayLength()} sessions: " +
-                string.Join(", ", msg.GetProperty("sessions").EnumerateArray().Select(x => $"{x.GetProperty("title").GetString()}={x.GetProperty("state").GetString()} since {x.GetProperty("since").GetInt64()}")));
+                string.Join(", ", msg.GetProperty("sessions").EnumerateArray().Select(PhoneStateFrame.Row)));
             if (gapDone) { Console.WriteLine($"{Now()} PASS  resync brought a fresh roster from seq 1"); break; }
             expect = seq + 1;
             continue;
         }
-        Console.WriteLine($"{Now()} delta seq {seq} {msg.GetProperty("session_id").GetString()} " +
+        Console.WriteLine($"{Now()} delta seq {seq} {(PhoneStateFrame.SessionId(msg) ?? "?")} " +
             (msg.TryGetProperty("state", out var st) ? $"state={st.GetString()} " : "") + (msg.TryGetProperty("removed", out _) ? "removed" : ""));
         if (seq != expect) { Console.WriteLine($"{Now()} FAIL  expected seq {expect}"); failures++; }
         expect = seq + 1;
@@ -504,6 +511,8 @@ static async Task<int> PhoneOnly(Uri baseUrl, string qrText, int wantDeltas)
             if (!gapDone) { failures++; break; }
         }
     }
+    }
+    catch (Exception e) { Console.WriteLine($"{Now()} FAIL  probe error before unlink: {e.GetType().Name}: {e.Message}"); failures++; }
 
     await Send(new { t = "unlink", peer_id = desktopId });
     var unl = await Receive(e => e.TryGetProperty("t", out var t) && t.GetString() == "ok" && e.TryGetProperty("ref", out var r) && r.GetString() == "unlink", 10);
