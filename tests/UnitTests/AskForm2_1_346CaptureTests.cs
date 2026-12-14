@@ -319,4 +319,39 @@ public class AskForm2_1_346CaptureTests : IDisposable
         Assert.True(form.IsReview);
         Assert.Equal(2, form.Review!.Count);
     }
+
+    // CB-558: the headingless review's preview carries the answers, not a raw screen row.
+    [Theory]
+    [InlineData(100)]
+    [InlineData(64)]
+    [InlineData(32)]
+    public async Task The_review_preview_holds_the_answers_and_no_raw_row(int width)
+    {
+        var (p, sent, _) = Pipeline(Cb557Captures.Screen($"c-two-tab3-submit-w{width}"));
+
+        await p.OnScannedAsync([("s1", Waiting("c-two-tab3-submit.jsonl"))]);
+
+        var prompt = JsonDocument.Parse(Assert.Single(sent.Prompts)).RootElement;
+        var preview = prompt.GetProperty("preview").GetString()!;
+        Assert.Contains("\u25cf Send what \u2192 Invoice, Report", preview);
+        Assert.Contains("\u25cf Mail class \u2192 First", preview);
+        Assert.DoesNotContain("Mail class:", preview);
+        Assert.DoesNotContain("Send what:", preview);
+        Assert.True(preview.IndexOf("Send what") < preview.IndexOf("Mail class"));
+    }
+
+    // Negative control: a review that has its heading is untouched by the CB-558 fix. The screen is the
+    // unedited Claude Code 2.1.319 capture in TranscriptTests/AskFormFixtures.SubmitTab, not a hand-written one;
+    // there the heading is followed by "Ready to submit your answers?", which leads the title, then the rows.
+    [Fact]
+    public void A_review_with_its_heading_keeps_its_preview()
+    {
+        var form = ChatTranscript.ParseAskForm(AskFormFixtures.SubmitTab)!;
+        var title = AskFormView.TitleOf(form);
+
+        Assert.True(form.IsReview);
+        Assert.StartsWith("Ready to submit your answers?", title);
+        Assert.Contains("\u25cf Pick a color \u2192 my own answer", title);
+        Assert.Contains("\u25cf Pick toppings \u2192 Cheese, Ham, Olives", title);
+    }
 }

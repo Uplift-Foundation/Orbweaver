@@ -1027,6 +1027,7 @@ namespace Orbweaver
             // The Submit tab's own screen: "Review your answers", the answers as
             // "● question" / "→ answer" pairs, then Submit answers / Cancel.
             var isReview = false;
+            var headingless = false;
             var review = new List<AskReviewItem>();
             for (var i = Math.Max(0, first - HeadWithin); i < first; i++)
             {
@@ -1041,6 +1042,7 @@ namespace Orbweaver
             if (!isReview && options.Count == 2 && options[0].Label == SubmitAnswersLabel && options[1].Label == CancelLabel)
             {
                 isReview = true;
+                headingless = true;
                 for (var i = Math.Max(0, first - HeadWithin); i < first; i++)
                     if (ReviewAnswerLine.Match(cleaned[i]) is { Success: true } m)
                         review.Add(new AskReviewItem(m.Groups[1].Value.Trim(), m.Groups[2].Value.Trim()));
@@ -1078,6 +1080,11 @@ namespace Orbweaver
                     if (cleaned[i].Length > 0 && !IsHorizontalRule(cleaned[i])) question.Add(cleaned[i]);
 
             var title = question.Count > 0 ? string.Join(" ", question) : prompt.Title;
+
+            // CB-558: with no heading, ParseDialog's title is the last raw answer row ("Mail class:  First"),
+            // which is not a title and would lead the preview ahead of the ● rows. The review is named as
+            // the heading would have named it.
+            if (headingless) title = ReviewHeading;
 
             // Which tab is showing cannot be read off the bar: the terminal
             // marks it in reverse video, which capture-pane -p does not carry,
