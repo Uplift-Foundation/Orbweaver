@@ -196,8 +196,8 @@ public sealed class ClaudeAgentsListingTests : IDisposable
     [Fact]
     public void The_inherited_account_is_the_env_value_else_dot_claude_under_home()
     {
-        Assert.Equal("/h/.claude", ClaudeAgentsListing.DefaultDir(null, "/h"));
-        Assert.Equal("/h/.claude", ClaudeAgentsListing.DefaultDir("  ", "/h"));
+        Assert.Equal(Path.Combine("/h", ".claude"), ClaudeAgentsListing.DefaultDir(null, "/h"));
+        Assert.Equal(Path.Combine("/h", ".claude"), ClaudeAgentsListing.DefaultDir("  ", "/h"));
         Assert.Equal("/x/acct", ClaudeAgentsListing.DefaultDir(" /x/acct/ ", "/h"));
     }
 
