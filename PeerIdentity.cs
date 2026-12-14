@@ -177,18 +177,16 @@ namespace Orbweaver
             return new Signature(signer.GenerateSignature(), own.CertificateDer);
         }
 
-        // The same signature from an X509Certificate2 with its key attached.
-        // Not on the app's path any more: the tests use it to sign as a
-        // second identity, or as an older build would have, and it is the
-        // reference U2 holds the BouncyCastle signature byte-equal to.
-        internal static Signature Sign(X509Certificate2 certificate, byte[] message)
-        {
-            using var key = certificate.GetRSAPrivateKey()
-                ?? throw new CryptographicException("the peer certificate has no RSA private key");
-            return new Signature(
-                key.SignData(message, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1),
-                certificate.RawData);
-        }
+        // The same signature from a .NET RSA key and the DER of its
+        // certificate. Not on the app's path: the tests use it as the reference
+        // the BouncyCastle signature is held byte-equal to (U2).
+        //
+        // It takes the key and the DER, not an X509Certificate2 with a key
+        // attached (CB-559): on macOS making one of those (CopyWithPrivateKey,
+        // LoadPkcs12) creates a temporary keychain, and enough of them crashed
+        // securityd. An RSA key held in memory creates none.
+        internal static Signature Sign(RSA key, byte[] certificateDer, byte[] message) =>
+            new(key.SignData(message, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), certificateDer);
 
         // What the far side will pin us by.
         //

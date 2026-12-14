@@ -3,7 +3,8 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
+
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.IntegrationTests;
@@ -19,22 +20,14 @@ namespace Orbweaver.IntegrationTests;
 // which is the point of running it on both.
 public class PeerTlsInteropTests
 {
-    private static X509Certificate2 NewCert(string cn)
-    {
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest($"CN={cn}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-        return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
-    }
-
     // The new build's identity, and the older build's certificate.
     private static readonly Lazy<PeerIdentity.Own> New = new(() => PeerIdentity.OwnFrom(PeerIdentity.NewPkcs12("CN=new-build")));
-    private static readonly Lazy<X509Certificate2> Old = new(() => NewCert("old-build"));
-    private static readonly Lazy<X509Certificate2> Other = new(() => NewCert("someone-else"));
+    private static readonly Lazy<TestCert> Old = new(() => TestCert.Make("old-build"));
+    private static readonly Lazy<TestCert> Other = new(() => TestCert.Make("someone-else"));
 
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
 
-    private static string OldPin => PeerIdentity.PinOf(Old.Value);
+    private static string OldPin => Old.Value.Pin;
 
     private static PeerLink NewBuild(string trustedPin, List<PeerProtocol.PeerMessage>? got = null) =>
         new(new PeerLink.Seams(
@@ -54,20 +47,14 @@ public class PeerTlsInteropTests
 
         using var tcp = new TcpClient();
         await tcp.ConnectAsync(IPAddress.Loopback, link.BoundPort).WaitAsync(Bound);
-        await using var tls = new SslStream(tcp.GetStream());
 
         string? serverPin = null;
-        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+        var end = await OldBuildTls.DialAsync(tcp, Old.Value, "new-build", protocols, cert =>
         {
-            TargetHost = "new-build",
-            ClientCertificates = new X509Certificate2Collection(Old.Value),
-            EnabledSslProtocols = protocols,
-            RemoteCertificateValidationCallback = (_, cert, _, _) =>
-            {
-                serverPin = cert is null ? null : PeerIdentity.PinOfDer(cert.GetRawCertData());
-                return cert is not null;
-            }
-        }).WaitAsync(Bound);
+            serverPin = cert is null ? null : PeerIdentity.PinOfDer(cert);
+            return cert is not null;
+        }, Bound);
+        await using var tls = end.Stream;
 
         // Both pins are the ones each side holds.
         Assert.Equal(New.Value.Pin, serverPin);
@@ -103,18 +90,12 @@ public class PeerTlsInteropTests
         var oldBuild = Task.Run(async () =>
         {
             using var tcp = await listener.AcceptTcpClientAsync();
-            await using var tls = new SslStream(tcp.GetStream());
-            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            var end = await OldBuildTls.AcceptAsync(tcp, Old.Value, protocols, cert =>
             {
-                ServerCertificate = Old.Value,
-                ClientCertificateRequired = true,
-                EnabledSslProtocols = protocols,
-                RemoteCertificateValidationCallback = (_, cert, _, _) =>
-                {
-                    clientPin = cert is null ? null : PeerIdentity.PinOfDer(cert.GetRawCertData());
-                    return cert is not null;
-                }
+                clientPin = cert is null ? null : PeerIdentity.PinOfDer(cert);
+                return cert is not null;
             });
+            await using var tls = end.Stream;
 
             helloSeen.TrySetResult(await PeerProtocol.ReadAsync(tls, CancellationToken.None));
 
@@ -182,13 +163,8 @@ public class PeerTlsInteropTests
         var oldBuild = Task.Run(async () =>
         {
             using var tcp = await listener.AcceptTcpClientAsync();
-            await using var tls = new SslStream(tcp.GetStream());
-            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
-            {
-                ServerCertificate = Old.Value,
-                ClientCertificateRequired = true,
-                RemoteCertificateValidationCallback = (_, cert, _, _) => cert is not null
-            });
+            var end = await OldBuildTls.AcceptAsync(tcp, Old.Value, SslProtocols.None, cert => cert is not null);
+            await using var tls = end.Stream;
             try { await tls.ReadAsync(new byte[1]); } catch (IOException) { }
         });
 
@@ -198,7 +174,7 @@ public class PeerTlsInteropTests
 
         try
         {
-            using var link = NewBuild(PeerIdentity.PinOf(Other.Value));
+            using var link = NewBuild(Other.Value.Pin);
 
             Assert.False(await link.ConnectAsync("old-mac-t4", "127.0.0.1", port).WaitAsync(Bound));
             Assert.False(link.IsConnected("old-mac-t4"));
@@ -213,18 +189,13 @@ public class PeerTlsInteropTests
     public async Task AnOlderBuildWhosePinTheNewBuildDoesNotKnowIsNotNamed()
     {
         _ = New.Value;
-        using var link = NewBuild(PeerIdentity.PinOf(Other.Value));
+        using var link = NewBuild(Other.Value.Pin);
         link.Listen(0);
 
         using var tcp = new TcpClient();
         await tcp.ConnectAsync(IPAddress.Loopback, link.BoundPort).WaitAsync(Bound);
-        await using var tls = new SslStream(tcp.GetStream());
-        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-        {
-            TargetHost = "new-build",
-            ClientCertificates = new X509Certificate2Collection(Old.Value),
-            RemoteCertificateValidationCallback = (_, cert, _, _) => cert is not null
-        }).WaitAsync(Bound);
+        var end = await OldBuildTls.DialAsync(tcp, Old.Value, "new-build", SslProtocols.None, cert => cert is not null, Bound);
+        await using var tls = end.Stream;
 
         await PeerProtocol.WriteAsync(tls, PeerProtocol.Message(PeerProtocol.Hello, PeerProtocol.NewId(), name: "old-mac-t4b"));
 

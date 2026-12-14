@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.Tests;
@@ -20,35 +21,30 @@ public class PeerLaunchGateTests
     // Two desktops, A (the sender) and B (this desk, receiving), plus a third
     // C that B also trusts. Real RSA 2048 certificates, the shape
     // PeerIdentity.Create makes.
-    private static readonly X509Certificate2 A = Cert("a");
-    private static readonly X509Certificate2 C = Cert("c");
-    private static readonly X509Certificate2 B = Cert("b");
+    private static readonly TestCert A = Cert("a");
+    private static readonly TestCert C = Cert("c");
+    private static readonly TestCert B = Cert("b");
 
-    private static readonly string PinA = PeerIdentity.PinOf(A);
-    private static readonly string PinB = PeerIdentity.PinOf(B);
-    private static readonly string PinC = PeerIdentity.PinOf(C);
+    private static readonly string PinA = A.Pin;
+    private static readonly string PinB = B.Pin;
+    private static readonly string PinC = C.Pin;
 
     private static readonly RelayCrypto.KeyPair Phone = RelayCrypto.GenerateKeyPair();
 
-    private static X509Certificate2 Cert(string name)
-    {
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        return request.CreateSelfSigned(Now.AddDays(-1), Now.AddYears(10));
-    }
+    private static TestCert Cert(string name) => TestCert.Make(name);
 
     private static LaunchFields F(string cwd = "/w", string? nonce = null, long? expires = null) =>
         new(cwd, "claude", "", "", "", "", nonce ?? RelayCrypto.Base64Url(new byte[16]),
             expires ?? Now.ToUnixTimeSeconds() + 120, "default");
 
     // A signs `f` for `receiver` the way the sending desk does.
-    private static LaunchRequest PeerSigned(LaunchFields f, X509Certificate2? by = null, string? receiver = null) =>
+    private static LaunchRequest PeerSigned(LaunchFields f, TestCert? by = null, string? receiver = null) =>
         new("r", f, RelayCrypto.Base64Url(
-            PeerIdentity.Sign(by ?? A, LaunchGate.PeerMessage(receiver ?? PinB, LaunchGate.Body(f))).Sig));
+            PeerIdentity.Sign((by ?? A).Own, LaunchGate.PeerMessage(receiver ?? PinB, LaunchGate.Body(f))).Sig));
 
     // B's view of a request from the machine it paired as A.
     private static LaunchGate.PeerSigner AsA(byte[]? certDer = null, string? pinned = null, string? own = null) =>
-        new(pinned ?? PinA, own ?? PinB, certDer ?? A.RawData);
+        new(pinned ?? PinA, own ?? PinB, certDer ?? A.Der);
 
     private static LaunchGate.Environment Env() => new(false, _ => true, _ => true, _ => false);
 
@@ -66,13 +62,13 @@ public class PeerLaunchGateTests
     [Fact]
     public void A_launch_signed_by_the_managed_key_passes_and_nothing_else_does()
     {
-        var own = PeerIdentity.OwnFrom(A.Export(X509ContentType.Pkcs12));
+        var own = A.Own;
         var f = F();
         var signed = new LaunchRequest("r", f, RelayCrypto.Base64Url(
             PeerIdentity.Sign(own, LaunchGate.PeerMessage(PinB, LaunchGate.Body(f))).Sig));
 
         Assert.Null(Decide(signed, AsA(certDer: own.CertificateDer)));
-        Assert.Equal(RelayReplies.BadSignature, Decide(signed, AsA(certDer: C.RawData, pinned: PinC)));
+        Assert.Equal(RelayReplies.BadSignature, Decide(signed, AsA(certDer: C.Der, pinned: PinC)));
         Assert.NotNull(Decide(signed with { Fields = F(cwd: "/elsewhere") }, AsA(certDer: own.CertificateDer)));
     }
 
@@ -83,7 +79,7 @@ public class PeerLaunchGateTests
     {
         var f = F();
         var phoneDomain = new LaunchRequest("r", f, RelayCrypto.Base64Url(
-            PeerIdentity.Sign(A, LaunchGate.Message(LaunchGate.Body(f))).Sig));
+            PeerIdentity.Sign(A.Own, LaunchGate.Message(LaunchGate.Body(f))).Sig));
 
         Assert.Equal(RelayReplies.BadSignature, Decide(phoneDomain, AsA()));
         Assert.Null(Decide(PeerSigned(f), AsA()));
@@ -121,8 +117,8 @@ public class PeerLaunchGateTests
     {
         var byC = PeerSigned(F(), by: C);
 
-        Assert.Equal(RelayReplies.BadSignature, Decide(byC, AsA(certDer: C.RawData)));
-        Assert.Null(Decide(byC, AsA(certDer: C.RawData, pinned: PinC)));
+        Assert.Equal(RelayReplies.BadSignature, Decide(byC, AsA(certDer: C.Der)));
+        Assert.Null(Decide(byC, AsA(certDer: C.Der, pinned: PinC)));
     }
 
     // Carrying A's real certificate does not help a signature A did not make.
@@ -210,9 +206,8 @@ public class PeerLaunchGateTests
         Assert.Equal(RelayReplies.BadSignature, Decide(r, AsA(certDer: junk, pinned: PeerIdentity.PinOfDer(junk))));
 
         // A real, pinned certificate with no RSA key in it.
-        using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        using var ecCert = new CertificateRequest("CN=ec", ec, HashAlgorithmName.SHA256).CreateSelfSigned(Now.AddDays(-1), Now.AddDays(1));
-        Assert.Equal(RelayReplies.BadSignature, Decide(r, AsA(certDer: ecCert.RawData, pinned: PeerIdentity.PinOf(ecCert))));
+        var ecDer = TestCert.EcCertificateDer("ec");
+        Assert.Equal(RelayReplies.BadSignature, Decide(r, AsA(certDer: ecDer, pinned: PeerIdentity.PinOfDer(ecDer))));
 
         // A nonce of the wrong length, signed properly.
         Assert.Equal(RelayReplies.BadSignature, Decide(PeerSigned(F(nonce: RelayCrypto.Base64Url(new byte[15]))), AsA()));
@@ -221,10 +216,8 @@ public class PeerLaunchGateTests
     [Fact]
     public void Signing_needs_the_private_key()
     {
-        using var publicOnly = X509CertificateLoader.LoadCertificate(A.RawData);
-
-        Assert.Throws<CryptographicException>(() => PeerIdentity.Sign(publicOnly, [1]));
-        Assert.Equal(A.RawData, PeerIdentity.Sign(A, [1]).CertificateDer);
+        Assert.Throws<CryptographicException>(() => PeerIdentity.OwnFrom(TestCert.PublicOnlyPkcs12(A)));
+        Assert.Equal(A.Der, PeerIdentity.Sign(A.Own, [1]).CertificateDer);
     }
 
     [Fact]

@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Org.BouncyCastle.Tls;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.Tests;
@@ -389,14 +390,7 @@ public class OpenClawSocketTests
 
     private static (TlsServerCertificate Presented, string Fingerprint) SelfSigned(string name)
     {
-        using var key = RSA.Create(2048);
-        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(
-            "CN=" + name, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-
-        using var cert = request.CreateSelfSigned(
-            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-
-        var der = cert.RawData;
+        var der = Orbweaver.TestSupport.TestCert.Make(name).Der;
 
         // The same derivation OpenClawSocket uses and the gateway's own CLI
         // prints, computed independently here.

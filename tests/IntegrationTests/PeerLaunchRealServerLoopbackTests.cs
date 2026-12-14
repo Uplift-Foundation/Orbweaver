@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.IntegrationTests;
@@ -123,14 +124,10 @@ public class PeerLaunchRealServerLoopbackTests : IDisposable
     {
         OrbweaverSettings.PeerLaunchInboundEnabled = true;
 
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=stranger", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-        using var stranger = X509CertificateLoader.LoadPkcs12(
-            made.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
+        var stranger = TestCert.Make("stranger");
 
         var client = await Pair(signer: PeerLaunchClient.SignerFor(
-            m => PeerIdentity.PeerFor(m)?.Pin, message => Task.FromResult(PeerIdentity.Sign(stranger, message))));
+            m => PeerIdentity.PeerFor(m)?.Pin, message => Task.FromResult(PeerIdentity.Sign(stranger.Own, message))));
 
         Assert.Equal(RelayReplies.BadSignature, (await Launch(client)).Code);
     }

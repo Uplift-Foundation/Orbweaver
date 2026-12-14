@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.UnitTests;
@@ -15,17 +16,11 @@ public class PeerLaunchTrustWireClientTests
     private static readonly DateTimeOffset Now = new(2026, 11, 20, 12, 0, 0, TimeSpan.Zero);
     private static readonly PeerLaunchSpec Spec = new("claude", "/w", "default");
     private static readonly PeerLaunchTrust Question = new("TOKEN", "claude", "/w", 1_800_000_000);
-    private static readonly X509Certificate2 Cert = MakeCert();
+    private static readonly TestCert Cert = MakeCert();
     private static readonly string Receiver = new('a', 64);
     private static readonly string Nonce = "AAAAAAAAAAAAAAAAAAAAAA";
 
-    private static X509Certificate2 MakeCert()
-    {
-        using var key = RSA.Create(2048);
-        var req = new CertificateRequest("CN=sender", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var made = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-        return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
-    }
+    private static TestCert MakeCert() => TestCert.Make("sender");
 
     private static JsonElement J(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
@@ -112,7 +107,7 @@ public class PeerLaunchTrustWireClientTests
     private static PeerTrustAnswer.Fields Fields(string answer = "trust") =>
         new("TOKEN", answer, "/w", "claude", "default", "LAUNCHNONCE", Nonce, 1_800_000_000);
 
-    private static Task<PeerIdentity.Signature> Sign(byte[] m) => Task.FromResult(PeerIdentity.Sign(Cert, m));
+    private static Task<PeerIdentity.Signature> Sign(byte[] m) => Task.FromResult(PeerIdentity.Sign(Cert.Own, m));
 
     private static async Task<(string Sig, string Cert)> Signed(PeerTrustAnswer.Fields f)
     {
@@ -126,7 +121,7 @@ public class PeerLaunchTrustWireClientTests
         var f = Fields();
         var (sig, cert) = await Signed(f);
         var der = Convert.FromBase64String(cert);
-        var pin = PeerIdentity.PinOf(Cert);
+        var pin = Cert.Pin;
 
         Assert.True(PeerTrustAnswer.Verify(pin, Receiver, der, f, sig));
 
@@ -153,8 +148,8 @@ public class PeerLaunchTrustWireClientTests
     {
         var f = Fields();
         var body = PeerTrustAnswer.Body(f);
-        var asLaunch = PeerIdentity.Sign(Cert, LaunchGate.PeerMessage(Receiver, body));
-        Assert.False(PeerTrustAnswer.Verify(PeerIdentity.PinOf(Cert), Receiver, asLaunch.CertificateDer, f, RelayCrypto.Base64Url(asLaunch.Sig)));
+        var asLaunch = PeerIdentity.Sign(Cert.Own, LaunchGate.PeerMessage(Receiver, body));
+        Assert.False(PeerTrustAnswer.Verify(Cert.Pin, Receiver, asLaunch.CertificateDer, f, RelayCrypto.Base64Url(asLaunch.Sig)));
 
         var (sig, cert) = await Signed(f);
         using var x = X509CertificateLoader.LoadCertificate(Convert.FromBase64String(cert));
@@ -345,9 +340,7 @@ public class PeerLaunchTrustWireClientTests
         var garbage = new byte[] { 1, 2, 3, 4 };
         Assert.False(PeerTrustAnswer.Verify(PeerIdentity.PinOfDer(garbage), Receiver, garbage, f, "AAAA"));
 
-        using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest("CN=ec", ec, HashAlgorithmName.SHA256);
-        using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-        Assert.False(PeerTrustAnswer.Verify(PeerIdentity.PinOf(made), Receiver, made.RawData, f, "AAAA"));
+        var ecDer = TestCert.EcCertificateDer("ec");
+        Assert.False(PeerTrustAnswer.Verify(PeerIdentity.PinOfDer(ecDer), Receiver, ecDer, f, "AAAA"));
     }
 }

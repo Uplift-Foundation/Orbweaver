@@ -2100,6 +2100,50 @@ public partial class MirrorRoundTripTests : IDisposable
         Assert.Contains(log, l => l.Contains("-> ok") && l.EndsWith("call=yes"));
     }
 
+    // CB-557: Claude Code 2.1.346 draws a multi-select tab's footer "space to toggle · esc to cancel", with
+    // no "Enter to select", and the relay answered no-prompt (`no-dialog no-footer`). The pane and the pending
+    // transcript are real captures of a two-question form (Q1 multi, Q2 single) at 64 columns; the exchange is
+    // the real server and client over the protocol, and a peer is given the first question with its four boxes.
+    [Theory]
+    [InlineData("c-two-tab1-w64")]
+    [InlineData("c-two-tab1-w100")]
+    [InlineData("c-two-tab1-w32")]
+    public async Task APeerIsOfferedTheTwoQuestionFormClaudeCode2_1_346Draws(string pane)
+    {
+        var harness = new Harness(_dir) { Screen = Cb557Captures.Screen(pane) };
+        var log = new List<string>();
+        harness.Server.AnswerLog = (_, detail) => log.Add(detail);
+        harness.AddSession("ask", Cb557Captures.PathOf("c-two-tab1.jsonl"), s => s.State = "waiting");
+        await harness.HandshakeAsync("ask");
+
+        var (prompt, error) = await harness.Client.FetchPromptAsync("ask");
+
+        Assert.Null(error);
+        Assert.Contains("Send what?", prompt!.Title);
+        Assert.True(prompt.MultiSelect);
+        Assert.Equal(["Report", "Photos", "Invoice", "Notes", "Type something else"], prompt.Options.Select(o => o.Label));
+        Assert.Contains(log, l => l.Contains("-> ok") && l.EndsWith("call=yes"));
+    }
+
+    // Negative control: the same session and transcript with the footer row cut off the pane never reads
+    // the transcript (`call=no:no-footer`, the wording of the 21:33:54 relay line on 1.0.20).
+    [Fact]
+    public async Task ThatForm_WithoutItsFooter_NeverReadsTheTranscript()
+    {
+        var withoutFooter = string.Join("\n", Cb557Captures.Screen("c-two-tab1-w64").Split('\n')
+            .Where(l => !l.Contains("space to toggle")));
+        var harness = new Harness(_dir) { Screen = withoutFooter };
+        var log = new List<string>();
+        harness.Server.AnswerLog = (_, detail) => log.Add(detail);
+        harness.AddSession("ask", Cb557Captures.PathOf("c-two-tab1.jsonl"), s => s.State = "waiting");
+        await harness.HandshakeAsync("ask");
+
+        await harness.Client.FetchPromptAsync("ask");
+
+        Assert.Contains(log, l => l.EndsWith("call=no:no-footer"));
+        Assert.DoesNotContain(log, l => l.EndsWith("call=yes"));
+    }
+
     // Negative control for the test above: the same session, status and transcript row, but the
     // pane is the capture with its dialog rows removed, so the peer is answered no-prompt.
     [Fact]

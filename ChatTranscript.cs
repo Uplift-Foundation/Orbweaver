@@ -1002,6 +1002,23 @@ namespace Orbweaver
                 ?? (freeText is not null
                     ? options.FirstOrDefault(o => o.Key == (int.Parse(freeText) + 1).ToString() && o == options[^1] && LettersStart(ChatAboutLabel, o.Label))?.Key
                     : null);
+            // CB-557: 2.1.346 draws no "Chat about this" row, and the commit row sits straight under
+            // the free-text row, at the same indent a wrapped label's continuation has. A pane too narrow
+            // to leave it a row of its own reads it as the end of "Type something else Next"; it is the
+            // commit row, and not part of the label.
+            var mergedCommit = false;
+            if (multi && freeText is not null)
+                options = options.Select(o =>
+                {
+                    if (o.Key != freeText || !o.Label.StartsWith(FreeTextLabel, StringComparison.Ordinal)) return o;
+                    foreach (var row in new[] { NextRowLabel, SubmitRowLabel })
+                        if (o.Label.EndsWith(" " + row, StringComparison.Ordinal))
+                        {
+                            mergedCommit = true;
+                            return o with { Label = o.Label[..^(row.Length + 1)] };
+                        }
+                    return o;
+                }).ToList();
             options = options.Select(o =>
                 o.Key == freeText && !o.Label.StartsWith(FreeTextLabel, StringComparison.Ordinal) ? o with { Label = FreeTextRowLabel }
                 : o.Key == chatAbout && !o.Label.StartsWith(ChatAboutLabel, StringComparison.Ordinal) ? o with { Label = ChatAboutLabel }
@@ -1017,6 +1034,16 @@ namespace Orbweaver
                 if (cleaned[i].StartsWith("● ", StringComparison.Ordinal) && i + 1 < first
                     && cleaned[i + 1].StartsWith("→ ", StringComparison.Ordinal))
                     review.Add(new AskReviewItem(cleaned[i][2..].Trim(), cleaned[i + 1][2..].Trim()));
+            }
+
+            // CB-557: 2.1.346's review tab has no "Review your answers" heading. It lists each answer as
+            // "Question:   answer" under the tab bar and offers exactly "Submit answers" / "Cancel".
+            if (!isReview && options.Count == 2 && options[0].Label == SubmitAnswersLabel && options[1].Label == CancelLabel)
+            {
+                isReview = true;
+                for (var i = Math.Max(0, first - HeadWithin); i < first; i++)
+                    if (ReviewAnswerLine.Match(cleaned[i]) is { Success: true } m)
+                        review.Add(new AskReviewItem(m.Groups[1].Value.Trim(), m.Groups[2].Value.Trim()));
             }
 
             if (head < 0 && freeText is null && !isReview) return null;
@@ -1066,11 +1093,21 @@ namespace Orbweaver
 
             // The unnumbered row a multi-select question draws under its
             // options, and the option the terminal's cursor is on.
-            var submitRow = false;
+            var submitRow = mergedCommit;
             var lastOption = prompt.Options[^1].Key + ".";
             for (var i = first; i < cleaned.Length; i++)
             {
-                if (cleaned[i].TrimStart('❯', ' ').StartsWith(lastOption, StringComparison.Ordinal)) break;
+                if (cleaned[i].TrimStart('❯', ' ').StartsWith(lastOption, StringComparison.Ordinal))
+                {
+                    // CB-557: on 2.1.346 the commit row is the row right under the last option, "Type
+                    // something else", rather than above "Chat about this" (which that version does not draw).
+                    // The cursor sits on it as "❯    Next" when it is the selected row.
+                    var below = i + 1;
+                    while (below < cleaned.Length && cleaned[below].Length == 0) below++;
+                    if (multi && below < cleaned.Length && cleaned[below].TrimStart('❯', ' ') is SubmitRowLabel or NextRowLabel)
+                        submitRow = true;
+                    break;
+                }
                 if (cleaned[i] is SubmitRowLabel or NextRowLabel) submitRow = true;
             }
 
@@ -1101,6 +1138,8 @@ namespace Orbweaver
             !form.IsReview && form.FreeTextKey is null
             && int.TryParse(form.ChatAboutKey, out var chat)
             && form.CursorKey == (chat - 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        private static readonly Regex ReviewAnswerLine = new(@"^(\S.*?):\s{2,}(\S.*)$", RegexOptions.CultureInvariant);
 
         internal const string ReviewHeading = "Review your answers";
         internal const string SubmitAnswersLabel = "Submit answers";
@@ -1201,12 +1240,18 @@ namespace Orbweaver
             cleanedLine.Length > 0 && cleanedLine[^1] is '↓' or '↑'
             && (cleanedLine.Length == 1 || char.IsWhiteSpace(cleanedLine[^2]));
 
+        // CB-557: what a form's footer says after its switch hint — "Enter to select" (2.1.339) or, in 2.1.346's
+        // lowercase, "space to toggle" / "enter to confirm" / "enter to select". A list's switch hint is followed
+        // by "Esc to cancel" or nothing.
+        private static readonly Regex FormSwitchHint = new(
+            @"←/→ to switch · (enter to select|space to toggle|enter to confirm)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         internal static bool IsNavigatedList(IEnumerable<string> cleanedLines) =>
             cleanedLines.Any(l =>
                 l.StartsWith(PermissionsTabBar, StringComparison.Ordinal)
                 || (l.Contains("←/→ to switch", StringComparison.Ordinal)
-                    // CB-508: 2.1.339's form footer names the switch hint and then "Enter to select"; a list has no such footer.
-                    && !l.Contains("←/→ to switch · Enter to select", StringComparison.Ordinal))
+                    // CB-508 / CB-557: a form's footer names the switch hint and then its action; a list has no such footer.
+                    && !FormSwitchHint.IsMatch(l))
                 || l.StartsWith('⌕'));
 
         private const string BoxDrawing = "─━═│┃║╭╮╰╯┌┐└┘├┤┬┴┼╔╗╚╝▐▌╌╍┄┅";
@@ -1232,9 +1277,9 @@ namespace Orbweaver
             if (rule != cleaned.Length - 1) return false;
 
             for (var j = runEnd + 1; j < rule; j++)
-                if (cleaned[j].Contains("Enter to select", StringComparison.Ordinal)
-                    || cleaned[j].Contains("Enter to confirm", StringComparison.Ordinal)
-                    || cleaned[j].Contains("Esc to cancel", StringComparison.Ordinal))
+                if (cleaned[j].Contains("Enter to select", StringComparison.OrdinalIgnoreCase)
+                    || cleaned[j].Contains("Enter to confirm", StringComparison.OrdinalIgnoreCase)
+                    || cleaned[j].Contains("Esc to cancel", StringComparison.OrdinalIgnoreCase))
                     return true;
 
             return false;

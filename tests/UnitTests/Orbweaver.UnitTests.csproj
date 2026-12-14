@@ -27,6 +27,8 @@
   <ItemGroup>
     <!-- CB-314: race-free loopback listeners, shared rather than copied (tests/Shared/LoopbackHttp.cs). -->
     <Compile Include="..\Shared\LoopbackHttp.cs" Link="LoopbackHttp.cs" />
+    <Compile Include="..\Shared\TestCerts.cs" Link="TestCerts.cs" />
+    <Compile Include="..\Shared\KeychainGuard.cs" Link="KeychainGuard.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\Orbweaver.csproj" />
@@ -95,6 +97,7 @@
     <Compile Include="..\TranscriptTests\Cb407Captures.cs" />
     <Compile Include="..\TranscriptTests\Cb429Captures.cs" />
     <Compile Include="..\TranscriptTests\Cb373Captures.cs" />
+    <Compile Include="..\TranscriptTests\Cb557Captures.cs" />
     <Compile Include="..\TranscriptTests\Cb412Captures.cs" />
     <Compile Include="..\TranscriptTests\Cb412Checks.cs" />
     <Compile Include="..\TranscriptTests\Cb403Captures.cs" />

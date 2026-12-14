@@ -1346,6 +1346,16 @@ namespace Orbweaver.Tests
             // The other two signals, each alone.
             Check("a ←/→ footer alone marks a navigated list",
                 ChatTranscript.IsNavigatedList(new[] { "1. a", "2. b", "←/→ to switch · Esc to cancel" }));
+            // CB-557: 2.1.346's two-question form names the switch hint and then "space to toggle" (real capture).
+            foreach (var w in new[] { 100, 64, 32 })
+            {
+                var cb557 = ChatTranscript.ParseAskForm(Cb557Captures.Screen($"c-two-tab1-w{w}"));
+                Check($"2.1.346 two-question form tab 1 reads as a form at {w} columns",
+                    cb557 is { MultiSelect: true, HasSubmitRow: true } && cb557.Prompt.Options.Count == 5
+                    && cb557.Prompt.Options[4].Label == ChatTranscript.FreeTextRowLabel.TrimEnd('.') + " else");
+            }
+            Check("2.1.346's switch hint before a form action is not a list",
+                !ChatTranscript.IsNavigatedList(new[] { "↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel" }));
             Check("a search box alone marks a navigated list",
                 ChatTranscript.IsNavigatedList(new[] { "⌕ Search…", "1. a", "2. b" }));
             Check("an ordinary dialog trips none of them",

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.Tests;
@@ -32,9 +33,7 @@ public class PeerLaunchRealSnapshotTests
         OrbweaverSettings.ClaudeCodeEnabled = true;
         RemoteControlSessions.ForgetLocalSessionsForTests();
 
-        using var key = RSA.Create(2048);
-        using var sender = new CertificateRequest("CN=sender", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
-            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var sender = TestCert.Make("sender");
         var ownPin = new string('b', 64);
 
         var cwd = Path.Combine(Path.GetTempPath(), "cb357-real-snapshot-" + Guid.NewGuid().ToString("N"));
@@ -62,7 +61,7 @@ public class PeerLaunchRealSnapshotTests
         var server = new PeerLaunchServer(real with
         {
             Enabled = () => true,
-            KnownPeer = m => m == "mbp" ? new PeerIdentity.Peer(PeerIdentity.PinOf(sender), "mbp") : null,
+            KnownPeer = m => m == "mbp" ? new PeerIdentity.Peer(sender.Pin, "mbp") : null,
             OwnPin = () => ownPin,
             Launch = new RelayRemote.LaunchSeams(
                 OperatingSystem.IsWindows(),
@@ -80,7 +79,7 @@ public class PeerLaunchRealSnapshotTests
             var f = new LaunchFields(cwd, "claude", "", "", "", "",
                 RelayCrypto.Base64Url(RandomNumberGenerator.GetBytes(16)),
                 DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 120, "default");
-            var signed = PeerIdentity.Sign(sender, LaunchGate.PeerMessage(ownPin, LaunchGate.Body(f)));
+            var signed = PeerIdentity.Sign(sender.Own, LaunchGate.PeerMessage(ownPin, LaunchGate.Body(f)));
             var body = PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(
                 f.Cwd, f.Cli, "", "", f.Account, "", "", f.Nonce, f.ExpiresAt,
                 RelayCrypto.Base64Url(signed.Sig), Convert.ToBase64String(signed.CertificateDer)));
@@ -112,9 +111,7 @@ public class PeerLaunchRealSnapshotTests
         OrbweaverSettings.ClaudeCodeEnabled = true;
         RemoteControlSessions.ForgetLocalSessionsForTests();
 
-        using var key = RSA.Create(2048);
-        using var sender = new CertificateRequest("CN=sender", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
-            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var sender = TestCert.Make("sender");
         var ownPin = new string('b', 64);
         var cwd = Path.Combine(Path.GetTempPath(), "cb357-real-snapshot-none-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(cwd);
@@ -124,7 +121,7 @@ public class PeerLaunchRealSnapshotTests
         var server = new PeerLaunchServer(PeerLaunchServer.RealSeams() with
         {
             Enabled = () => true,
-            KnownPeer = m => m == "mbp" ? new PeerIdentity.Peer(PeerIdentity.PinOf(sender), "mbp") : null,
+            KnownPeer = m => m == "mbp" ? new PeerIdentity.Peer(sender.Pin, "mbp") : null,
             OwnPin = () => ownPin,
             Launch = new RelayRemote.LaunchSeams(
                 OperatingSystem.IsWindows(),
@@ -144,7 +141,7 @@ public class PeerLaunchRealSnapshotTests
             var f = new LaunchFields(cwd, "claude", "", "", "", "",
                 RelayCrypto.Base64Url(RandomNumberGenerator.GetBytes(16)),
                 now.ToUnixTimeSeconds() + 120, "default");
-            var signed = PeerIdentity.Sign(sender, LaunchGate.PeerMessage(ownPin, LaunchGate.Body(f)));
+            var signed = PeerIdentity.Sign(sender.Own, LaunchGate.PeerMessage(ownPin, LaunchGate.Body(f)));
             var body = PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(
                 f.Cwd, f.Cli, "", "", f.Account, "", "", f.Nonce, f.ExpiresAt,
                 RelayCrypto.Base64Url(signed.Sig), Convert.ToBase64String(signed.CertificateDer)));

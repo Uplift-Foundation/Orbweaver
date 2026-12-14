@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Orbweaver.TestSupport;
 using Xunit;
 
 namespace Orbweaver.Tests;
@@ -12,17 +13,12 @@ namespace Orbweaver.Tests;
 /// </summary>
 public class PeerLaunchServerTests
 {
-    private static readonly X509Certificate2 Sender = Cert("mbp");
-    private static readonly X509Certificate2 Stranger = Cert("x");
-    private static readonly string SenderPin = PeerIdentity.PinOf(Sender);
+    private static readonly TestCert Sender = Cert("mbp");
+    private static readonly TestCert Stranger = Cert("x");
+    private static readonly string SenderPin = Sender.Pin;
     private static readonly string OwnPin = new('b', 64);
 
-    private static X509Certificate2 Cert(string name)
-    {
-        using var key = RSA.Create(2048);
-        return new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
-            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-    }
+    private static TestCert Cert(string name) => TestCert.Make(name);
 
     private sealed class World
     {
@@ -61,13 +57,13 @@ public class PeerLaunchServerTests
     }
 
     private static JsonElement Body(World w, string cwd = "/w", string account = "default", string message = "",
-        X509Certificate2? by = null, string? receiver = null, long? expires = null, string? nonce = null,
+        TestCert? by = null, string? receiver = null, long? expires = null, string? nonce = null,
         Func<LaunchFields, LaunchFields>? tamper = null, string? cert = null)
     {
         var f = new LaunchFields(cwd, "claude", "", "", "", message,
             nonce ?? RelayCrypto.Base64Url(RandomNumberGenerator.GetBytes(16)),
             expires ?? w.Desk.Now.ToUnixTimeSeconds() + 120, account);
-        var signed = PeerIdentity.Sign(by ?? Sender, LaunchGate.PeerMessage(receiver ?? OwnPin, LaunchGate.Body(f)));
+        var signed = PeerIdentity.Sign((by ?? Sender).Own, LaunchGate.PeerMessage(receiver ?? OwnPin, LaunchGate.Body(f)));
         var sent = tamper?.Invoke(f) ?? f;
         return PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(
             sent.Cwd, sent.Cli, sent.Persona, sent.Model, sent.Account, sent.ParentSessionId, sent.FirstMessage,
@@ -135,7 +131,7 @@ public class PeerLaunchServerTests
             w.Desk.Now.ToUnixTimeSeconds() + 120, "default");
         var body = PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(f.Cwd, f.Cli, "", "", f.Account, "", "",
             f.Nonce, f.ExpiresAt, RelayCrypto.Base64Url(RelayCrypto.Sign(phone, LaunchGate.Message(LaunchGate.Body(f)))),
-            Convert.ToBase64String(Sender.RawData)));
+            Convert.ToBase64String(Sender.Der)));
 
         Refused(await w.Handle(body), RelayReplies.BadSignature);
         Assert.Empty(w.Desk.MacStarts);
@@ -148,7 +144,7 @@ public class PeerLaunchServerTests
         var w = new World();
         var f = new LaunchFields("/w", "claude", "", "", "", "", RelayCrypto.Base64Url(new byte[16]),
             w.Desk.Now.ToUnixTimeSeconds() + 120, "default");
-        var signed = PeerIdentity.Sign(Sender, LaunchGate.Message(LaunchGate.Body(f)));
+        var signed = PeerIdentity.Sign(Sender.Own, LaunchGate.Message(LaunchGate.Body(f)));
         var body = PeerLaunchWire.EncodeLaunch(new PeerLaunchWire.LaunchRequest(f.Cwd, f.Cli, "", "", f.Account, "", "",
             f.Nonce, f.ExpiresAt, RelayCrypto.Base64Url(signed.Sig), Convert.ToBase64String(signed.CertificateDer)));
 
@@ -162,7 +158,7 @@ public class PeerLaunchServerTests
         Refused(await w.Handle(Body(w, by: Stranger)), RelayReplies.BadSignature);
 
         // Control: pair the stranger under that name and the same shape passes.
-        w.Paired["mbp"] = new(PeerIdentity.PinOf(Stranger), "mbp");
+        w.Paired["mbp"] = new(Stranger.Pin, "mbp");
         w.ChecksIn();
         Assert.True((await w.Handle(Body(w, by: Stranger))).Ok);
     }
