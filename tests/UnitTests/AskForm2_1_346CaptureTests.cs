@@ -319,4 +319,37 @@ public class AskForm2_1_346CaptureTests : IDisposable
         Assert.True(form.IsReview);
         Assert.Equal(2, form.Review!.Count);
     }
+
+    // CB-558: the headingless review's preview carries the answers, not a raw screen row.
+    [Theory]
+    [InlineData(100)]
+    [InlineData(64)]
+    [InlineData(32)]
+    public async Task The_review_preview_holds_the_answers_and_no_raw_row(int width)
+    {
+        var (p, sent, _) = Pipeline(Cb557Captures.Screen($"c-two-tab3-submit-w{width}"));
+
+        await p.OnScannedAsync([("s1", Waiting("c-two-tab3-submit.jsonl"))]);
+
+        var prompt = JsonDocument.Parse(Assert.Single(sent.Prompts)).RootElement;
+        var preview = prompt.GetProperty("preview").GetString()!;
+        Assert.Contains("\u25cf Send what \u2192 Invoice, Report", preview);
+        Assert.Contains("\u25cf Mail class \u2192 First", preview);
+        Assert.DoesNotContain("Mail class:", preview);
+        Assert.DoesNotContain("Send what:", preview);
+        Assert.True(preview.IndexOf("Send what") < preview.IndexOf("Mail class"));
+    }
+
+    // Negative control: a review that has its heading keeps its title and rows.
+    [Fact]
+    public void A_review_with_its_heading_keeps_its_preview()
+    {
+        const string screen = "  Ask  Send what \u2714   Mail class \u2714   Submit\n\n  Review your answers\n\n"
+            + "  \u25cf Send what?\n    \u2192 Invoice, Report\n  \u25cf Mail class?\n    \u2192 First\n\n"
+            + "  \u276f 1. Submit answers\n    2. Cancel\n\n  \u2190/\u2192 to switch \u00b7 enter to select \u00b7 esc to cancel\n";
+        var form = ChatTranscript.ParseAskForm(screen)!;
+
+        Assert.True(form.IsReview);
+        Assert.StartsWith("Review your answers\n\u25cf Send what? \u2192 Invoice, Report\n\u25cf Mail class? \u2192 First", AskFormView.TitleOf(form));
+    }
 }
