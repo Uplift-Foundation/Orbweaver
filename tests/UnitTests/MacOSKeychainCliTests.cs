@@ -351,18 +351,27 @@ public class MacOSKeychainCliTests
             new SlowAcl(() => throw new InvalidOperationException("boom")), TimeSpan.FromSeconds(5)).Read("/k", "s", "a").Status);
     }
 
+    // The bound on a read is a timeout, so under load the first read can give up
+    // before the pool thread it queued has even started the inner read, and a
+    // count taken straight after the loop sees 0. The inner read signals when
+    // it has started, and the count is taken only after that signal: no sleep,
+    // no widened bound. The 30 s wait is a guard against a hang, never what
+    // the assertion rests on.
     [Fact]
     public void AtMostOneAclReadIsEverInFlightWhileSecuritydIsWedged()
     {
         using var release = new ManualResetEventSlim();
+        using var started = new ManualResetEventSlim();
         var calls = 0;
         var reader = new BoundedAclReader(
-            new SlowAcl(() => { Interlocked.Increment(ref calls); release.Wait(); return AclRead.Absent; }),
+            new SlowAcl(() => { Interlocked.Increment(ref calls); started.Set(); release.Wait(); return AclRead.Absent; }),
             TimeSpan.FromMilliseconds(50));
         try
         {
             for (var i = 0; i < 20; i++) Assert.Equal(AclReadStatus.Failed, reader.Read("/k", "s", "a").Status);
-            Assert.Equal(1, calls);
+
+            Assert.True(started.Wait(TimeSpan.FromSeconds(30)), "the first read never started");
+            Assert.Equal(1, Volatile.Read(ref calls));
         }
         finally { release.Set(); }
     }

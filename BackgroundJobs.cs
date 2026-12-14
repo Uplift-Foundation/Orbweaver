@@ -546,11 +546,15 @@ namespace Orbweaver
         {
             // --json is documented as not needing a tty, which is what makes it
             // usable from a GUI app at all.
-            if (Run(claude, configDir, "agents", "--json") is not (0, var stdout)) return null;
+            // Through the shared listing (CB-559): one launch per account, shared
+            // with the peer roster, repeated only when the files it is made of
+            // change or two minutes pass.
+            var listing = ClaudeAgentsListing.Shared.Get(configDir);
+            if (!ClaudeAgentsListing.Good(listing)) return null;
 
             try
             {
-                return Parse(stdout);
+                return Parse(listing.Stdout!);
             }
             catch
             {
@@ -710,7 +714,11 @@ namespace Orbweaver
                 if (JobIdFor(listing, sessionId) is not { } jobId) continue;
 
                 var stopped = Run(claude, configDir, "stop", jobId) is (0, _);
-                if (stopped) Invalidate();
+                if (stopped)
+                {
+                    Invalidate();
+                    ClaudeAgentsListing.Shared.Invalidate(configDir);
+                }
                 return stopped;
             }
 
