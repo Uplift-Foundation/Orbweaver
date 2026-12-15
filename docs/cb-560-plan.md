@@ -495,6 +495,15 @@ role the shared screen plays today.
     does a plan, those approvals stay on today's screen path, and the key
     press moves to its own ticket. The marker on the request makes that one
     switch.
+  - **The switch is off as built** (a constant, `AlwaysAskToolsOn`). Three
+    conditions before it goes on (lead's ruling): both reviews of the panel
+    and mirror callers as well as of the procedure; the procedure checked
+    against a real tmux pane, not only its fakes; and a refused Yes telling
+    the person on the phone to answer at the terminal. As built the phone
+    gets the stale-prompt refusal and the reason goes only to the log.
+  - A phone is not offered a "don't ask again" option whose label is longer
+    than 120 characters, because the push cuts there and a label is shown
+    whole or not offered. The desktop panel shows more, so it offers more.
   - A pane too small to show the dialog whole is zoomed for the read and the
     key press and then restored, reusing the typing gate's zoom and its
     per-pane lock. The lock is held from the first capture to the restore, so
