@@ -606,6 +606,11 @@ namespace Orbweaver
         internal static string AskOpenWhy(AskRequest request) =>
             DialogWhy(request.Prompt.Title.Length <= 120 ? request.Prompt.Title : request.Prompt.Title[..120] + "…");
 
+        // CB-560: whether an allow on the hook path can be confirmed afterwards: a probe with a
+        // receipt seam whose transcript length reads (a file not there yet reads as 0).
+        private static bool HasReceipt(SessionStatus status, PaneProbe probe) =>
+            probe.Receipt is { } seams && BlindSendReceipt.Mark(status, seams) is not null;
+
         // CB-560: a session that answers through the hook, with no request open, on a
         // screen that is not a readable prompt (or none at all): JudgeBlind at whatever
         // size, so the pane's size or a failed read is never the reason.
@@ -615,6 +620,13 @@ namespace Orbweaver
             // An allow must carry the blind-send receipt (a message that never arrived latches
             // the pane), and only a probe carries one: without it there is nothing to confirm with.
             if (probe is null) return new TypingVerdict(false, UnreadableWhy) { Diagnostic = diagnostic + " hook=answers probe=none", Pane = pane };
+
+            // A hook session always has a transcript to watch (the hook payload carries its path; a
+            // fresh session's file not existing yet reads as length 0, which still counts). A probe with
+            // no receipt seam, or a transcript that could not be read, leaves nothing to confirm the
+            // message arrived with, so the text is kept rather than typed unconfirmed.
+            if (!HasReceipt(status, probe))
+                return new TypingVerdict(false, UnreadableWhy) { Diagnostic = diagnostic + " hook=answers receipt=none", Pane = pane };
 
             var mark = PaneScreen.ShortDialogEvidence(ChatTranscript.ScreenLines(screen).ToArray());
             var latched = probe.Receipt is { } seams && BlindSendReceipt.IsLatched(status, seams);
@@ -658,6 +670,10 @@ namespace Orbweaver
                     $" panes={shortPane.Panes} record={record ?? "absent"} hook={status.State} marks={mark ?? "none"}"
                     + $"{(latched ? " latched" : "")} -> {call switch { BlindCall.Allow => "allowed", BlindCall.Zoom => "zoom", _ => "refused" }}");
 
+                // The hook path's allow always needs a receipt, whatever the pane's size; the older
+                // blind path (no hook) is left exactly as it was.
+                if (call == BlindCall.Allow && answers && !HasReceipt(status, probe!))
+                    return new TypingVerdict(false, UnreadableWhy) { Diagnostic = diagnostic + " receipt=none", Pane = pane };
                 if (call == BlindCall.Allow) return BlindAllow(status, probe, diagnostic) with { Pane = pane };
                 return new TypingVerdict(false, why ?? UnreadableWhy)
                 {

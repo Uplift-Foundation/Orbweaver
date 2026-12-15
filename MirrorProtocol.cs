@@ -1374,7 +1374,11 @@ namespace Orbweaver
         // only stores and echoes in ANSWER, and an approval is a plain dialog (options, no
         // tabs, no cursor), so a build that predates the hook reads it as it reads any other.
         internal static string CutNote(int hidden) =>
-            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"\n[{hidden} more characters not shown: see the terminal]");
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"\n[cut: {hidden:N0} more characters not shown]");
+
+        // "Yes, and don't ask again for ..." in either apostrophe: the options that grant beyond this one call.
+        internal static bool IsStandingGrant(string label) =>
+            label.Replace('\u2019', '\'').Contains("don't ask again", StringComparison.OrdinalIgnoreCase);
 
         internal static WirePrompt PromptFromRequest(AskRequest request)
         {
@@ -1389,6 +1393,9 @@ namespace Orbweaver
                 shown = shown with { Options = shown.Options.Where(o => o.Label.Length <= MaxPromptText).ToList() };
             if (shown.Title.Length > MaxPromptTitle)
             {
+                // A peer that cannot see the whole request must not be able to grant anything for good
+                // on it, however short the grant's own label is.
+                shown = shown with { Options = shown.Options.Where(o => !IsStandingGrant(o.Label)).ToList() };
                 // The note says how much is missing, so it is sized for the largest count first.
                 var keep = MaxPromptTitle - CutNote(shown.Title.Length).Length;
                 shown = shown with { Title = shown.Title[..keep] + CutNote(shown.Title.Length - keep) };

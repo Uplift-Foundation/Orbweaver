@@ -122,7 +122,27 @@ public class AskRequestViewTests
 
         Assert.True(wire.Title.Length <= MirrorProtocol.MaxPromptTitle);
         var hidden = full.Length - wire.Title.Split("\n[")[0].Length;
-        Assert.EndsWith($"\n[{hidden} more characters not shown: see the terminal]", wire.Title);
+        Assert.EndsWith($"\n[cut: {hidden:N0} more characters not shown]", wire.Title);
+        Assert.Contains("more characters", wire.Title);
+    }
+
+    [Fact]
+    public void ACutRequestOffersNoStandingGrantEvenWhenItsOwnLabelFitsWhereAnUncutOneKeepsIt()
+    {
+        var grant = "Yes, and don't ask again for git status commands in /src";
+        var curly = "Yes, and don\u2019t ask again for ls";
+        Orbweaver.AskRequest With(string preview)
+        {
+            var r = AskSliceCFixtures.Approval(preview: new[] { preview });
+            return r with { Prompt = r.Prompt with { Options = [.. r.Prompt.Options, new("4", grant), new("5", curly)] } };
+        }
+
+        var cut = MirrorProtocol.PromptFromRequest(With(new string('y', 900)));
+        var whole = MirrorProtocol.PromptFromRequest(With("ls"));
+
+        Assert.DoesNotContain(cut.Options, o => MirrorProtocol.IsStandingGrant(o.Label));
+        Assert.Equal(3, cut.Options.Count);   // Allow, Deny and the tell option stay
+        Assert.Equal(2, whole.Options.Count(o => MirrorProtocol.IsStandingGrant(o.Label)));
     }
 
     [Fact]

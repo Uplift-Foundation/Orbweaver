@@ -31,9 +31,17 @@ public class AskTypingGateTests
 
         public string? RecordOf(SessionStatus _) { RecordReads++; return Record; }
 
+        // A hook session's allow needs a receipt: by default a transcript whose length can be read.
+        public bool NoReceipt, ReceiptThrows;
+
         public PaneProbe Probe => new(
             _ => Task.FromResult(Geometry),
-            _ => { Toggles++; return Task.FromResult(true); });
+            _ => { Toggles++; return Task.FromResult(true); })
+        {
+            Receipt = NoReceipt ? null : new BlindSendReceipt.Seams(
+                _ => ReceiptThrows ? throw new IOException("unreadable") : 0,
+                (_, _) => [], _ => Task.CompletedTask, () => DateTimeOffset.UnixEpoch),
+        };
 
         public Task<TypingVerdict> Judge(IAskRequests? ask, SessionStatus? status = null, bool probe = false) =>
             TypingGate.JudgeAsync(status ?? Status(), RecordOf, Capture, true, probe ? Probe : null, ask);
@@ -225,6 +233,31 @@ public class AskTypingGateTests
         Assert.False(verdict.Allowed);
         Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
         Assert.Contains("probe=none", verdict.Diagnostic);
+    }
+
+    [Fact]
+    public async Task AHookSessionWhoseProbeCarriesNoReceiptIsRefusedAndTheTextKept()
+    {
+        var geometry = new PaneGeometry(40, 3, 1, false);
+
+        var verdict = await new Pane { Geometry = geometry, NoReceipt = true }.Judge(Hooked(), probe: true);
+
+        Assert.False(verdict.Allowed);
+        Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
+        Assert.Contains("receipt=none", verdict.Diagnostic);
+    }
+
+    [Fact]
+    public async Task AHookSessionWhoseTranscriptCannotBeReadIsRefusedWhereOneWithAMissingFileIsAllowed()
+    {
+        var geometry = new PaneGeometry(40, 3, 1, false);
+
+        var unreadable = await new Pane { Geometry = geometry, ReceiptThrows = true }.Judge(Hooked(), probe: true);
+        var fresh = await new Pane { Geometry = geometry }.Judge(Hooked(), probe: true);   // length 0: a file not there yet
+
+        Assert.False(unreadable.Allowed);
+        Assert.Contains("receipt=none", unreadable.Diagnostic);
+        Assert.True(fresh.Allowed);
     }
 
     [Theory]
