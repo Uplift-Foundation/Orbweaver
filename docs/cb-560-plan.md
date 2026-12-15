@@ -114,6 +114,10 @@ Line 2 shapes, all built by the app in C#:
    grace period of 10 minutes. A live `.app` inside that time, from the same
    app or a new one, cancels it. Exit only when the grace period runs out. An
    update or a relaunch never loses an open question.
+   At the same check, exit at once if the helper's parent process is gone:
+   Claude Code has ended and nobody is left to read an answer. No grace
+   applies to that. What the parent of the `.ps1` is under WSL is unmeasured
+   **(Ines)**; until it is, the check is unverified there.
 6. Exit at `deadline` (`at` + `<seconds>`). The installer passes `86400`
    (24 hours) and sets the hook's `timeout` to `86430`, so a question asked
    in the evening is still answerable in the morning. That Claude Code accepts
@@ -161,7 +165,10 @@ say runs when an interrupt such as Esc ends the main conversation's turn,
   it is ignored by Claude Code, which is wrong but approves nothing. That gap
   is named in the PR with the version it applies to.
 - Drops a request when its file is gone or its helper pid is dead.
-- Never writes a verdict nobody asked for. There is no default answer.
+- Writes `withdrawn` for a request it reads and will not present (too large,
+  unparseable, or a tool it does not show), so the helper does not wait out
+  its deadline. A file that is a link or not this user's is left alone.
+- Never writes an `answer` nobody gave. There is no default answer.
 
 ### The interface slices B and C share
 
