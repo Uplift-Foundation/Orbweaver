@@ -39,7 +39,7 @@ One JSON object on one line. `payload` is Claude Code's stdin, byte for byte:
 the helper concatenates and never parses it.
 
 ```json
-{"v":1,"id":"5f1c0a9e7b3d4c2e8a6f0d1b2c3e4f5a","pid":41197,"at":1797372478,"deadline":1797376048,"payload":{"session_id":"4a9c4185-5f5d-4718-bdac-fdefe3f177cc","transcript_path":"/Users/me/.claude/projects/proj/4a9c4185-5f5d-4718-bdac-fdefe3f177cc.jsonl","cwd":"/Users/me/proj","prompt_id":"5f0bb8db-d995-4cbd-ab97-85a59e635525","permission_mode":"default","hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red","description":"A warm, bold red that stands out clearly against most backgrounds."},{"label":"Blue","description":"A cool, calm blue that reads as steady and dependable."}],"multiSelect":false}]}}}
+{"v":1,"id":"5f1c0a9e7b3d4c2e8a6f0d1b2c3e4f5a","pid":41197,"at":1797372478,"deadline":1797458878,"payload":{"session_id":"4a9c4185-5f5d-4718-bdac-fdefe3f177cc","transcript_path":"/Users/me/.claude/projects/proj/4a9c4185-5f5d-4718-bdac-fdefe3f177cc.jsonl","cwd":"/Users/me/proj","prompt_id":"5f0bb8db-d995-4cbd-ab97-85a59e635525","permission_mode":"default","hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red","description":"A warm, bold red that stands out clearly against most backgrounds."},{"label":"Blue","description":"A cool, calm blue that reads as steady and dependable."}],"multiSelect":false}]}}}
 ```
 
 (The payload is a real one from the spike with the home path shortened and four
@@ -64,9 +64,12 @@ Line 2 shapes, all built by the app in C#:
 - Question: `allow` with `updatedInput` = the request's `tool_input` plus
   `answers`, a map from each question's text to the answer string (measured).
   A typed answer is the typed string (measured). A multi-select answer is its
-  labels joined with `, ` (**assumed**, confirm against the spike's `answer.py`
-  call) **(Ines)**.
+  labels joined with `, ` (measured: the spike sent `Saw, Tape` and Claude
+  read back both).
 - Approval, allow: `{"behavior":"allow"}` (measured for Bash).
+- Approval, "don't ask again": `{"behavior":"allow","updatedPermissions":[<the
+  chosen entry of the payload's permission_suggestions, verbatim>]}`. Not
+  measured **(Ines, case 3)**; the option is offered only once it is.
 - Approval, deny: `{"behavior":"deny","message":"<note>"}` (measured). With no
   note the message is the fixed text `Declined from Orbweaver.`
 - `ExitPlanMode`: `allow` with `updatedInput` = `tool_input` (what the spike's
@@ -86,8 +89,10 @@ Line 2 shapes, all built by the app in C#:
    nothing. Anything else: print nothing.
 5. Every 10 s, re-read `.app`. Exit when its pid is gone, or its content has
    not changed for 30 s (a crashed app whose pid was reused).
-6. Exit at `deadline` (`at` + `<seconds>`, which the installer sets 30 s under
-   the hook's `timeout`).
+6. Exit at `deadline` (`at` + `<seconds>`). The installer passes `86400`
+   (24 hours) and sets the hook's `timeout` to `86430`, so a question asked
+   in the evening is still answerable in the morning. That Claude Code accepts
+   a timeout that long is unmeasured **(Ines)**.
 7. On every exit, signals included: delete `<id>.req.json` and `<id>.ans`.
    **The request file disappearing is the helper's acknowledgement.**
 
@@ -108,9 +113,18 @@ no decision (measured: the terminal form stays and works).
   1 MiB. That is also the restart case: a new app instance picks up questions
   still waiting, from their first step.
 - Per session, the **oldest** open request is the one shown. Later ones queue.
-- Withdraws a request (writes `kind: withdrawn`) when any of these holds:
-  the transcript shows a result for the matching tool call; the session's
-  status file is gone or says `idle`; the session's process is dead.
+- Withdraws a request (writes `kind: withdrawn`) only on a signal that means
+  this question is over:
+  - the transcript holds the matching tool call **and** a result for it; or
+  - the session has ended: its process is dead or its status file is gone.
+
+  A tool call that is not in the transcript means "unknown", never "over":
+  an MCP approval was seen waiting for minutes with no row for its call.
+  The status file saying `idle` is **not** a signal: a teammate or background
+  subagent can ask while the main session is idle. What ends a request that
+  was dismissed with Esc and has no transcript row is open **(Ines, cases 1
+  and 6)**; until then it stays open, and answering it reports `NoEffect` or
+  is ignored by Claude Code, which is wrong but approves nothing.
 - Drops a request when its file is gone or its helper pid is dead.
 - Never writes a verdict nobody asked for. There is no default answer.
 
@@ -167,7 +181,7 @@ when we say.
 | Case | What ends the helper |
 | --- | --- |
 | Answered from Orbweaver | The `answer` verdict. |
-| Answered at the desk, or Esc | The app sees the tool call resolved in the transcript, or the status file leave the turn, and writes `withdrawn`. |
+| Answered at the desk, or Esc | The app sees the matched tool call get a result in the transcript and writes `withdrawn`. With no matched call this is not yet covered **(Ines, cases 1 and 6)**. |
 | Session ended | The app sees the session's process or status file gone and writes `withdrawn`. |
 | App not running | `.app` missing or its pid dead: exit before writing anything. |
 | App quits or crashes mid-question | `.app`'s pid dead, or unchanged for 30 s. The terminal form is untouched. |
@@ -176,10 +190,13 @@ when we say.
 
 The payload has no `tool_use_id`, so the app finds the call in the transcript by
 `tool_name` and an equal `tool_input`, taking the newest call with no result,
-and remembers its id. Until a match is found only the status-file and process
-rules apply. Whether the transcript already holds the call when the hook fires
-is known for `AskUserQuestion` (CB-327's reader relies on it) and **assumed**
-for the rest, and for teammates and subagents **(Ines)**.
+and remembers its id. Until a match is found the request is "unknown" and only
+the session-ended rule can withdraw it. Whether the transcript already holds the call when the hook fires
+is known for `AskUserQuestion` (CB-327, CB-557) and known to be **false** for
+at least one MCP approval. Subagents cannot ask questions at all (measured,
+2.1.348: `AskUserQuestion` is refused at spawn); their tool payloads carry
+`agent_id` and `agent_type` on `PostToolUse`, and whether `PermissionRequest`
+does too is being measured **(Ines)**. If it does, the label names the agent.
 
 **3. One answer, one request.** The helper reads only `<its own id>.ans` and
 checks the id inside it. The id is random per invocation, so two sessions, a
@@ -211,20 +228,32 @@ role the shared screen plays today.
   Keys, `multi`, `text`, tabs and `commit` keep their meanings. The answers are
   collected in memory and written as one verdict at the end.
 - An approval becomes a `permission` prompt with options the app writes:
-  `1. Yes`, `2. No`, `3. No, and tell Claude what to do differently`, which
-  `OptionKinds.Classify` already reads as approve, deny and tell. The preview
-  is the tool and its command, path or plan from `tool_input`.
+  `Yes`, then one `Yes, and don't ask again for <what>` per usable entry in
+  `permission_suggestions`, then `No` and `No, and tell Claude what to do
+  differently`, numbered in that order. `OptionKinds.Classify` already reads
+  those as approve, always, deny and tell. `<what>` is written from the
+  suggestion itself, so it says what will be allowed (the rule or the
+  directory), and it is the scope the phone signs. A `setMode` suggestion is
+  never offered: it is a mode switch, which no surface presses. With no
+  suggestions the option is absent. The preview is the tool name and its whole
+  input (command, path, plan, or an MCP tool's arguments). No option is ever
+  preselected: `CursorKey` is null on every approval.
 - Relay: `PromptFrames.Prompt`, `resolved`, the refusal codes and the sealed
   push are unchanged. `AnswerGate` rules 1 to 5, 7 and 8 are unchanged; rule 6
   ("a fresh capture hashes to the pending one") becomes "the request is still
   open at this `StepHash`" for hook-fed prompts.
 - Mirror: `PROMPT` returns the same `WirePrompt`, built from the form with
   `fp` = `StepHash`; `ANSWER` carries the same `fp`, `key`, `act` and text.
-- **One loss, named:** "always allow" is not offered through the hook in this
-  ticket. The payload's `permission_suggestions` would carry it, but answering
-  with one is unmeasured and the phone signs a scope it must be able to trust.
-  It stays available at the terminal. File it as a follow-up `Feature` once
-  measured **(Ines, if cheap)**.
+- "Don't ask again" depends on case 3 **(Ines)**: if `updatedPermissions` is
+  not honoured, the option is left out and that loss is named in the PR.
+- A tool that always asks (an MCP tool with `requiresUserInteraction`, whose
+  terminal dialog is an unnumbered `No` / `Yes` the reader cannot see)
+  **(Ines)**. If the hook fires and `allow` is honoured, it is one more
+  approval as above. If the hook fires and `allow` is ignored, it goes out
+  with the tool name and input and no options ("Open on desk" on the phone,
+  "Answer in the terminal" on the panel), and is answered at the terminal. If
+  the hook does not fire, nothing new is known and the panel and phone show
+  what they show today; that needs its own ticket, not a rule added here.
 - A gain: answering no longer needs a route that can press keys, so sessions
   that went out "Open on desk" because `CanPress` was false can be answered.
 
@@ -261,8 +290,8 @@ hook is unmeasured **(Ines)**; `seen` makes the design correct either way.
 - New installs: the three snippets and both installers gain a
   `PermissionRequest` entry (`ask`, matcher `*`, `timeout` T) and the `hello`
   entries, and copy the helper beside `OrbweaverHook.*`. `tools/Orbweaver.iss`
-  and `build-macos-app.sh`'s Resources copy ship it. T is 3600 until a longer
-  wait is measured **(Ines)**; a question may sit for hours, so longer is better.
+  and `build-macos-app.sh`'s Resources copy ship it. T is 86430 (24 hours plus 30 s), pending the check that Claude Code accepts
+  it **(Ines)**.
 - Windows and WSL upgrades: `Orbweaver.iss` runs `install-windows-hooks.ps1`
   after install when `wirehooks` is selected (read at its `ssPostInstall`
   step). That an update run keeps that task selected is Inno's default and is
@@ -291,32 +320,62 @@ reader still serves a session with no hook. Record it as three lists.
 
 ## 3. Slices
 
-Three engineers, different files, started together. B commits the interface
-from section 1 first (`IAskRequests.cs`); C builds against a fake of it.
+Three engineers on one branch. **A file belongs to one slice.** Anyone who
+needs a change in another slice's file asks its owner; nobody edits across.
+B commits `IAskRequests.cs` (section 1's interface, plus an `AskRequests.Shared`
+accessor that is null until startup sets it) before anything else, and C
+builds against a fake of it.
 
-**A. Helper and install.** New `OrbweaverAsk.sh`, `OrbweaverAsk.ps1`. Edits:
-`claude-hooks-snippet-{macos,windows,wsl}.json`, `tools/install-macos-hooks.sh`
-(entries, copy, `--upgrade`), `tools/install-windows-hooks.ps1`,
-`tools/Orbweaver.iss`, `tools/build-macos-app.sh`, `HookFreshness.cs` (refresh
-the helper; trigger the macOS upgrade), README install section. Tests: the
-helper as a real subprocess beside `HookScriptShTests` / `HookScriptPs1Tests`:
-no `.app` prints nothing and writes nothing; a matching verdict prints line 2
-only; `withdrawn`, a wrong id, a symlinked or foreign verdict print nothing;
-a stale `.app` ends it; the request file is gone after every exit; exit code 0
-and empty stderr always. `OrbweaverHook.*` is not edited.
+**A. Helper and install (wren-asare).**
 
-**B. Store, model and phones.** New `IAskRequests.cs`, `AskRequests.cs` (the
-directory, `.app`, adoption, withdrawal, acknowledgement), `AskPrompt.cs`
-(pure: payload to `AskForm` / `ChatPrompt` / `StepHash`, the step function,
-the verdict JSON). Edits: `PromptPipeline.cs`, `AnswerGate.cs`, the startup
-wiring. Fixtures: the spike's seven payloads with home paths scrubbed. The
-`adrienne-*.txt` captures are never committed.
+- New: `OrbweaverAsk.sh`, `OrbweaverAsk.ps1`,
+  `tests/IntegrationTests/AskHelperShTests.cs`,
+  `tests/IntegrationTests/AskHelperPs1Tests.cs`.
+- Edits: `claude-hooks-snippet-macos.json`, `claude-hooks-snippet-windows.json`,
+  `claude-hooks-snippet-wsl.json`, `tools/install-macos-hooks.sh` (entries,
+  copy, `--upgrade`), `tools/install-windows-hooks.ps1`, `tools/Orbweaver.iss`,
+  `tools/build-macos-app.sh`, `tools/build-macos-dmg.sh` if its text names the
+  hooks, `HookFreshness.cs` (refresh the helper, start the macOS upgrade),
+  `README.md` install section, and the existing
+  `tests/IntegrationTests/HookInstaller*Tests.cs`, `HookFreshnessTests.cs`,
+  `tests/UnitTests/HookFreshnessDecideTests.cs`,
+  `HookInstallerWiredTextTests.cs`.
+- Not edited: `OrbweaverHook.sh`, `OrbweaverHook.ps1`, anything for Codex or Grok.
+- Helper tests, each as a real subprocess: no `.app` prints nothing and writes
+  nothing; a matching verdict prints line 2 only; `withdrawn`, a wrong id, a
+  symlinked or foreign-owned verdict print nothing; a stale `.app` ends it; the
+  request file is gone after every exit; exit code 0 and empty stderr always.
 
-**C. Panel, peers and typing.** Edits: `LocalCliChatSession.cs`,
-`RemoteMirrorServer.cs` (`PROMPT`/`ANSWER`, and `DialogSessionAsync` must not
-refuse `no-pane` while a request is open), `MirrorProtocol.cs` (build a
-`WirePrompt` from a form with a given `fp`), `TypingGate.cs`. UI tests through
-a fake `IAskRequests`; `TranscriptTests` console suite if a parser is touched.
+**B. Store, model and phones (juno-abernathy).**
+
+- New: `IAskRequests.cs`, `AskRequests.cs` (the directory, `.app`, adoption,
+  withdrawal, acknowledgement), `AskPrompt.cs` (pure: payload to `AskForm` /
+  `ChatPrompt` / `StepHash`, the step function, the verdict JSON),
+  `tests/UnitTests/AskPromptTests.cs`, `tests/UnitTests/AskPipelineTests.cs`,
+  `tests/IntegrationTests/AskRequestsTests.cs`, fixtures under
+  `tests/UnitTests/Fixtures/ask-hook/`.
+- Edits: `PromptPipeline.cs`, `AnswerGate.cs`, `RelayClient.cs` (hands the
+  store to the pipeline and scans on `Changed`), `Program.cs` (creates the
+  store), and the existing `PromptPipelineTests.cs`, `AnswerGateTests.cs`.
+- Fixtures: the spike's seven payloads with home paths scrubbed, plus Ines's
+  as they arrive. The `adrienne-*.txt` captures are never committed.
+
+**C. Panel, peers and typing (celeste-ngata).**
+
+- Edits: `LocalCliChatSession.cs`, `SessionManager.cs` (passes the store to
+  the session; the orb's `waiting` colour if section 4 needs it),
+  `RemoteMirrorServer.cs` (`PROMPT`/`ANSWER`; `DialogSessionAsync` must not
+  refuse `no-pane` while a request is open), `PeerMirrorHost.cs` (seams),
+  `MirrorProtocol.cs` (a `WirePrompt` from a form with a given `fp`),
+  `TypingGate.cs` and its callers `RelayInput.cs`, `RunControlsHost.cs`,
+  `MirrorSlashHost.cs`, `ShadowSwitch.cs`, `PaneProbe.cs`.
+- Tests: new `tests/UiTests/AskRequestPanelTests.cs` and
+  `tests/UnitTests/AskTypingGateTests.cs`, a fake `IAskRequests` in each
+  project, edits to `TypingGateTests.cs`, `BlindTypingGateTests.cs`,
+  `ShortPaneTypingGateTests.cs`, and a mirror case in
+  `tests/IntegrationTests/MirrorRoundTripTests.cs`. A `tests/UiScreenshots`
+  capture of an approval with its tool input and "don't ask again" option,
+  since that is a new visible surface.
 
 Real-machine proof (QA): a question in a 24x23 pane and in a 12-column pane
 answered from the panel, a peer and the phone with no capture and no key in the
@@ -329,8 +388,10 @@ still shows the bare "AskUserQuestion".
 | --- | --- |
 | `ExitPlanMode`, Edit/Write, MCP approvals through the hook | Which tools B presents; any that fail are named in the PR and left to the reader. |
 | Teammate and subagent questions | Whether the transcript match in decision 2 works for them. |
-| Multi-select answer string | The verdict in section 1. |
-| A wait past a few seconds, and the timeout kill | T, and whether exit-on-deadline is ever reached. |
+| A 24-hour timeout accepted, a long wait, and the timeout kill | T, and whether exit-on-deadline is ever reached. |
+| Case 3: `allow` with `updatedPermissions` | Whether "don't ask again" is offered. |
+| Cases 1 and 6: a teammate or subagent asking, Esc at the desk | The withdrawal signal for a request with no transcript row. |
+| The always-ask MCP approval | Which of the three outcomes in decision 5 applies. |
 | Whether running sessions load a new hook | Only what the release notes say; `seen` already handles both. |
 | Whether `Notification(permission_prompt)` still fires while the hook waits | If not, the orb's `waiting` colour must come from an open request instead of the status file (B). |
 | Windows and WSL | Slice A's `.ps1`, and PowerShell's start-up delay. |
