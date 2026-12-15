@@ -295,6 +295,16 @@ public class AskTypingGateTests
     }
 
     [Fact]
+    public async Task AHookSessionOnATallPaneWhoseProbeCarriesNoReceiptIsRefusedOnTheBlindPath()
+    {
+        var verdict = await new Pane { Geometry = new PaneGeometry(80, 24, 1, false), NoReceipt = true }.Judge(Hooked(), probe: true);
+
+        Assert.False(verdict.Allowed);
+        Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
+        Assert.Contains("hook=answers receipt=none", verdict.Diagnostic);
+    }
+
+    [Fact]
     public async Task AHookSessionWhoseTranscriptCannotBeReadIsRefusedWhereOneWithAMissingFileIsAllowed()
     {
         var geometry = new PaneGeometry(40, 3, 1, false);

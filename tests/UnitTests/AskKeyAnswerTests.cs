@@ -599,6 +599,15 @@ public class AskKeyAnswerTests
     }
 
     [Fact]
+    public async Task AFieldRowThatNamesNoFieldBeforeTheFirstOneIsUnreadable()
+    {
+        // The row between the dashed rules has no "name:" shape and nothing came before it to continue.
+        var screen = Synth("echo — Shout Tool: (MCP)", ["just some words"]);
+
+        Assert.Equal(AskKeyAnswer.Unreadable, (await Refused(new Pane(screen), Request())).Why);
+    }
+
+    [Fact]
     public async Task ADialogQuotedInEarlierOutputWithADifferentLiveDialogUnderItNeverMatches()
     {
         var quoted = Full();   // matches the request; a rule and a ❯ row (live input) sit below its options
@@ -656,4 +665,24 @@ public class AskDialogMarksOnRealCapturesTests
     [Fact]
     public void AnIdlePromptCarriesNone() =>
         Assert.Null(PaneScreen.ShortDialogEvidence(ChatTranscript.ScreenLines("\n❯ \n").ToArray()));
+
+    [Fact]
+    public async Task AHoldRefusesAndReleasesTheLockWhenAnotherAnswerIsAlreadyMarkedOnThePane()
+    {
+        var status = new SessionStatus { SessionId = "s-hold3", Title = "t", TmuxPane = "%hold-test3" };
+        // Another answer's mark with the pane's lock free: the only way to reach the second check without racing a thread.
+        var answering = (System.Collections.Concurrent.ConcurrentDictionary<string, bool>)typeof(TypingGate)
+            .GetField("Answering", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+        var key = (string)typeof(TypingGate).GetMethod("PaneKey", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.Invoke(null, [status])!;
+        Assert.True(answering.TryAdd(key, true));
+        try
+        {
+            Assert.Null(await TypingGate.HoldForAnswerAsync(status, TimeSpan.FromMilliseconds(50)));
+            // The lock was given back: it can be taken straight away.
+            var gate = TypingGate.PaneLock(status);
+            Assert.True(await gate.WaitAsync(TimeSpan.FromMilliseconds(50)));
+            gate.Release();
+        }
+        finally { answering.TryRemove(key, out _); }
+    }
 }
