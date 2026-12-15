@@ -199,7 +199,7 @@ public class AskUpgradeInstallerTests
 
         // The backup is the file as it was, byte for byte.
         Assert.Equal(original, File.ReadAllText(path + ".orbweaver-pre-ask-backup"));
-        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.orbweaver-upgrade.*"));
+        Assert.Empty(Temps(path));
     }
 
     [MacInstallerFact]
@@ -320,7 +320,7 @@ public class AskUpgradeInstallerTests
 
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead,
             File.GetUnixFileMode(path));
-        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.orbweaver-upgrade.*"));
+        Assert.Empty(Temps(path));
     }
 
     [MacInstallerFact]
@@ -418,7 +418,7 @@ public class AskUpgradeInstallerTests
         Assert.Equal(real, new FileInfo(link).ResolveLinkTarget(true)!.FullName);
         AssertUpgraded(real, original);
         Assert.False(File.Exists(link + ".orbweaver-pre-ask-backup"));
-        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(link)!, "*.orbweaver-upgrade.*"));
+        Assert.Empty(Temps(link));
         Assert.Contains(link, h.Recorded());
     }
 
@@ -467,7 +467,7 @@ public class AskUpgradeInstallerTests
         // Exactly what the other writer left, no upgrade, no backup, no temp, no record.
         Assert.Equal(Wired() + "\n", File.ReadAllText(path));
         Assert.False(File.Exists(path + ".orbweaver-pre-ask-backup"));
-        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.orbweaver-upgrade.*"));
+        Assert.Empty(Temps(path));
         Assert.Empty(h.Recorded());
 
         // The next start, with nobody writing, upgrades it from what is there now.
@@ -512,7 +512,7 @@ public class AskUpgradeInstallerTests
         Assert.Contains("changed while it was being upgraded", r.Err);
         Assert.Equal(Wired() + "\n", File.ReadAllText(path));
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*orbweaver-pre-ask-backup*"));
-        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.orbweaver-upgrade.*"));
+        Assert.Empty(Temps(path));
         Assert.Empty(h.Recorded());
 
         var again = Upgrade(h);
@@ -563,18 +563,35 @@ public class AskUpgradeInstallerTests
 
     // A stop part-way leaves no temp file: a fake osascript stalls the "add", and the
     // installer is terminated while it is stuck there.
-    [MacInstallerFact]
-    public void Upgrade_StoppedPartWay_LeavesNoTemporaryFile()
+    // The settings temp ("<file>.orbweaver-upgrade.XXXXXX") and the backup's temp
+    // ("<file>.orbweaver-pre-ask-backup.XXXXXX") have different names; a leftover of
+    // either is a leftover.
+    private static string[] Temps(string settings)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(settings))!;
+        var name = Path.GetFileName(settings);
+        return Directory.GetFiles(dir)
+            .Where(f => Path.GetFileName(f).StartsWith(name + ".orbweaver-upgrade.", StringComparison.Ordinal)
+                     || Path.GetFileName(f).StartsWith(name + ".orbweaver-pre-ask-backup.", StringComparison.Ordinal))
+            .ToArray();
+    }
+
+    // Stalls the installer at one step with a fake first on PATH, terminates it, and
+    // checks that nothing is left behind. "tool" is what is faked and "when" is the
+    // argument that marks the step: the JXA "add" (the settings temp exists), or the
+    // copy to the backup's temp name (both temps exist).
+    private static void StoppedAt(string tool, string marker, int expectedTemps)
     {
         using var h = new Home();
         var path = h.Write(".claude", Wired());
         var gate = Path.Combine(h.Root, "stalled");
-        var bin = FakeBin(h, "osascript", $$"""
+        var real = tool == "cp" ? "/bin/cp" : "/usr/bin/osascript";
+        var bin = FakeBin(h, tool, $$"""
             #!/bin/bash
             for a in "$@"; do
-              if [ "$a" = add ]; then : > "{{gate}}"; exec sleep 30; fi
+              case "$a" in {{marker}}) : > "{{gate}}"; exec sleep 30 ;; esac
             done
-            exec /usr/bin/osascript "$@"
+            exec {{real}} "$@"
             """);
         var psi = new ProcessStartInfo("/bin/bash") { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true };
         psi.ArgumentList.Add(Installer);
@@ -590,19 +607,26 @@ public class AskUpgradeInstallerTests
         var until = DateTime.UtcNow.AddSeconds(30);
         while (!File.Exists(gate) && DateTime.UtcNow < until) Thread.Sleep(50);
         Assert.True(File.Exists(gate), "the installer never reached the stalled step");
-        // The temp file exists while it is stalled: the control for the assertion below.
-        Assert.Single(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.orbweaver-upgrade.*"));
+        // The control for the assertion below: while it is stalled the temps exist.
+        Assert.Equal(expectedTemps, Temps(path).Length);
 
         // bash runs its trap when the foreground child ends, so end the stalled child
-        // too (in real life it is a quick osascript).
+        // too (in real life it is a quick osascript or cp).
         using var kill = Process.Start("kill", new[] { "-TERM", p.Id.ToString() })!;
         kill.WaitForExit();
         using var child = Process.Start("pkill", new[] { "-TERM", "-P", p.Id.ToString() })!;
         child.WaitForExit();
         Assert.True(p.WaitForExit(20_000), "the installer did not stop");
 
-        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.orbweaver-upgrade.*"));
+        Assert.Empty(Temps(path));
+        Assert.False(File.Exists(path + ".orbweaver-pre-ask-backup"));
         Assert.Equal(Wired(), File.ReadAllText(path));
         Assert.Empty(h.Recorded());
     }
+
+    [MacInstallerFact]
+    public void Upgrade_StoppedBuildingTheNewFile_LeavesNoTemporaryFile() => StoppedAt("osascript", "add", 1);
+
+    [MacInstallerFact]
+    public void Upgrade_StoppedCopyingTheBackup_LeavesNeitherTemporaryFile() => StoppedAt("cp", "*orbweaver-pre-ask-backup.*", 2);
 }

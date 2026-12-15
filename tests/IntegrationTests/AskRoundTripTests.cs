@@ -98,35 +98,31 @@ public sealed class AskRoundTripTests : IDisposable
 
     private const string Open = "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"";
 
-    [Fact]
+    [UnixFact]
     public async Task A_plain_allow_prints_exactly_the_bare_allow()
     {
-        if (OperatingSystem.IsWindows()) return;
         var output = await RoundTrip(Payload("Bash", "{\"command\":\"ls\"}"), new AskAnswer(Key: "1"));
         Assert.Equal(Open + "allow\"}}}", output.TrimEnd());
     }
 
-    [Fact]
+    [UnixFact]
     public async Task A_deny_with_a_note_prints_a_deny_carrying_the_note_word_for_word()
     {
-        if (OperatingSystem.IsWindows()) return;
         var output = await RoundTrip(Payload("Bash", "{\"command\":\"ls\"}"), new AskAnswer(Key: "3", Note: "use rg instead"));
         Assert.Equal(Open + "deny\",\"message\":\"use rg instead\"}}}", output.TrimEnd());
     }
 
-    [Fact]
+    [UnixFact]
     public async Task A_plain_deny_prints_a_deny_with_the_fixed_message()
     {
-        if (OperatingSystem.IsWindows()) return;
         var output = await RoundTrip(Payload("Bash", "{\"command\":\"ls\"}"), new AskAnswer(Key: "2"));
         Assert.StartsWith(Open + "deny\"", output);
         Assert.Contains("Declined from Orbweaver.", output);
     }
 
-    [Fact]
+    [UnixFact]
     public async Task Dont_ask_again_prints_the_allow_with_only_the_picked_suggestion()
     {
-        if (OperatingSystem.IsWindows()) return;
         const string Suggestions = ",\"permission_suggestions\":[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]";
         var output = await RoundTrip(Payload("Bash", "{\"command\":\"ls\"}", Suggestions), new AskAnswer(Key: "2"));
         Assert.StartsWith(Open + "allow\",\"updatedPermissions\":[{\"type\":\"addRules\"", output);
@@ -134,10 +130,9 @@ public sealed class AskRoundTripTests : IDisposable
         Assert.Contains("\"destination\":\"localSettings\"", output);
     }
 
-    [Fact]
+    [UnixFact]
     public async Task A_question_prints_an_allow_with_the_answers_in_updatedInput()
     {
-        if (OperatingSystem.IsWindows()) return;
         const string Input = "{\"questions\":[{\"question\":\"Which colour?\",\"header\":\"Colour\",\"multiSelect\":false,\"options\":[{\"label\":\"Red\",\"description\":\"warm\"},{\"label\":\"Blue\",\"description\":\"cool\"}]}]}";
         var output = await RoundTrip(Payload("AskUserQuestion", Input), new AskAnswer(Key: "2"));
         Assert.StartsWith(Open + "allow\",\"updatedInput\":{\"questions\":", output);

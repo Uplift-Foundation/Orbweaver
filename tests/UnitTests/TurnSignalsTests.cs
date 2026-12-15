@@ -262,6 +262,38 @@ public class AskTurnSoundsTests
     }
 
     [Fact]
+    public void WorkRememberedAcrossScans_StillCountsWhenTheSessionIsIdleAgainBeforeTheRequestCloses()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "idle", false);
+        Scan(sounds, tracker, "generating", true);   // worked while open
+        Scan(sounds, tracker, "idle", true);          // idle again, request still open: the memory stays
+
+        Assert.Equal(TurnSignal.Finished, Scan(sounds, tracker, "idle", false).Signal);
+    }
+
+    [Fact]
+    public void ARequestThatClosesOnASessionThatBeganWorkingWithoutAScan_PlaysNothingForThatAlone()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "idle", false);
+        Scan(sounds, tracker, "idle", true);          // opened while idle, never seen working
+
+        // It closes and the session is already generating: not idle, so no settle,
+        // and waiting to generating is not a signal.
+        Assert.Equal(TurnSignal.None, Scan(sounds, tracker, "generating", false).Signal);
+    }
+
+    [Fact]
+    public void ACloseWithNoRequestEverOpen_IsJustTheOrdinaryTracker_EvenWhenIdle()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "generating", false);
+        // No request was ever open, so nothing is settled: the ordinary finish plays.
+        Assert.Equal(TurnSignal.Finished, Scan(sounds, tracker, "idle", false).Signal);
+    }
+
+    [Fact]
     public void ASessionNoLongerSeen_IsForgotten_SoAReusedIdStartsFresh()
     {
         var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
