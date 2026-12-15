@@ -789,6 +789,36 @@ public sealed class AskRequestsTests : IDisposable
 
     private string Write(string fixture, out string id) { _h.Request(fixture, out id); return _h.ReqPath(id); }
 
+    [Fact]
+    public void A_strike_left_by_a_request_that_closed_another_way_does_not_count_for_the_next_one()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var first);
+        s.Scan();
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        s.CheckOver();                                             // one strike
+        _h.HelperEnds(first);                                       // the request closes some other way
+        s.Scan();
+        s.CheckOver();                                             // nothing open: the strike goes
+        _h.Request(Two, out _, pid: 40565);
+        s.Scan();
+        s.CheckOver();                                             // the first missed read of the new request
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public async Task AllOpenFor_counts_a_request_whose_verdict_is_written_while_OpenFor_hides_it()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        int all = -1; AskRequest? shown = new AskRequest("x", "x", "x", "x", null, new ChatPrompt("", []), [], "", null);
+        _h.OnDelay = _ => { if (all < 0) { all = s.AllOpenFor(AskHarness.Session1).Count; shown = s.OpenFor(AskHarness.Session1); } };
+        await s.AnswerAsync(id, s.OpenFor(AskHarness.Session1)!.StepHash, Key("1"));
+        Assert.Equal(1, all);
+        Assert.Null(shown);
+    }
+
     // ---- one missed read never ends a session
 
     [Fact]

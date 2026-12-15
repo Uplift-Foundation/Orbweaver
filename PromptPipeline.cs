@@ -797,8 +797,9 @@ namespace Orbweaver
                     _seams.Log($"resolved {answer.RequestId} phone:{phoneId}");
                     return;
                 case AskOutcome.NoEffect:
-                    // The verdict is written and nobody took it. Left in place and not answered
-                    // (CB-406): the request may still be taken, and the scan settles it when it is not.
+                    // The verdict was written and nobody took it in five seconds, so the store took it
+                    // back by rename and the request is answerable again: the card stays and not
+                    // answered, so a retry is decided by the gate like any answer (CB-406).
                     _seams.Log($"press-no-effect {answer.RequestId}");
                     _send.Refusal(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt);
                     pending.Answered = false;

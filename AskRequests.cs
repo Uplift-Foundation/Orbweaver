@@ -189,10 +189,14 @@ namespace Orbweaver
             lock (_gate) return Oldest(sessionId) is { } e ? Show(e) : null;
         }
 
+        // Everything still open for the session, including a request a newer identical one hides and one
+        // whose verdict is written but not yet taken: callers use it to ask "is anything else waiting?"
+        // (the key press, the typing check), and leaving one out could let a key or a message land in
+        // the wrong dialog. OpenFor is the one that hides them.
         public IReadOnlyList<AskRequest> AllOpenFor(string sessionId)
         {
             lock (_gate)
-                return _open.Values.Where(e => e.File.SessionId == sessionId && !e.Written)
+                return _open.Values.Where(e => e.File.SessionId == sessionId)
                     .OrderBy(e => e.File.At).ThenBy(e => e.Seq).Select(Show).OfType<AskRequest>().ToList();
         }
 
@@ -333,6 +337,10 @@ namespace Orbweaver
             // a session only when two passes in a row agree, so one missed read (a rewrite in
             // flight) never closes its questions.
             var looked = new Dictionary<string, AskOverRule.Facts>();
+            // A strike belongs to a session with something open: one left behind by a request that
+            // closed some other way must not make the next request's first missed read count as a second.
+            var withOpen = all.Select(o => o.File.SessionId).ToHashSet();
+            foreach (var stale in _goneStrikes.Keys.Where(k => !withOpen.Contains(k)).ToList()) _goneStrikes.Remove(stale);
             foreach (var sid in all.Select(o => o.File.SessionId).Distinct())
             {
                 var f = _seams.Facts(sid);
