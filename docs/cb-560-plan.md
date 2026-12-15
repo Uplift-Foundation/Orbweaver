@@ -520,10 +520,12 @@ builds against a fake of it.
 - Edits: `PromptPipeline.cs`, `AnswerGate.cs`, `RelayClient.cs` (hands the
   store to the pipeline and scans on `Changed`), `Program.cs` (creates the
   store), and the existing `PromptPipelineTests.cs`, `AnswerGateTests.cs`.
-- New: `AskKeyAnswer.cs`, the shared read-confirm-highlight-confirm-Enter
-  procedure for an always-ask tool, with capture, key and zoom as seams. The
-  zoom itself is lifted out of `TypingGate.JudgeZoomedAsync` by slice C into
-  something both can call; B does not edit `TypingGate.cs`.
+- For an always-ask tool, B marks the request as one (the recognition rule
+  in decision 5, in one function) and calls slice C's shared procedure; B
+  never writes an allow verdict for it.
+- An approval's "No, and tell Claude what to do differently" option is built
+  with `FreeText: true`, so the desktop panel and a peer panel draw the box
+  that carries the reason.
 - The unnumbered `No` / `Yes` dialog in the fallback reader (`ChatTranscript`'s
   dialog parser, which B owns for this), with real captures as fixtures.
   Likely needed: the hooks docs say, for `PreToolUse`, that a hook cannot
@@ -545,7 +547,12 @@ builds against a fake of it.
 
 **C. Panel, peers and typing (celeste-ngata).**
 
-- New: `AskPromptView.cs` (a request as the prompt a panel draws).
+- New: `AskPromptView.cs` (a request as the prompt a panel draws), and
+  `AskKeyAnswer.cs`, the shared procedure for an always-ask tool: read the
+  dialog in either form, confirm, move the highlight, confirm, Enter, with
+  capture, key and zoom as seams. The zoom is lifted out of
+  `TypingGate.JudgeZoomedAsync` so both can call it. The panel, the mirror
+  and the phone pipeline all go through this one procedure.
 - Edits: `FormAnswer.cs` (the store-backed answer beside the screen one),
   `LocalCliChatSession.cs`, `SessionManager.cs` (passes the store to
   the session; the orb's `waiting` colour if section 4 needs it),
