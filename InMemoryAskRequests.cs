@@ -64,6 +64,14 @@ namespace Orbweaver
             lock (_gate) return _open.FirstOrDefault(r => r.SessionId == sessionId);
         }
 
+        public IReadOnlyList<AskRequest> AllOpenFor(string sessionId)
+        {
+            lock (_gate) return _open.Where(r => r.SessionId == sessionId).ToList();
+        }
+
+        internal int Refreshes;
+        public void Refresh() { lock (_gate) Refreshes++; }
+
         public bool Answers(string sessionId, DateTimeOffset processStart)
         {
             lock (_gate) return _hooked.TryGetValue(sessionId, out var touched) && touched > processStart;

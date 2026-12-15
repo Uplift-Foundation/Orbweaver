@@ -180,6 +180,15 @@ namespace Orbweaver
             lock (_gate) return Oldest(sessionId) is { } e ? Show(e) : null;
         }
 
+        public IReadOnlyList<AskRequest> AllOpenFor(string sessionId)
+        {
+            lock (_gate)
+                return _open.Values.Where(e => e.File.SessionId == sessionId && !e.Written)
+                    .OrderBy(e => e.File.At).ThenBy(e => e.Seq).Select(Show).OfType<AskRequest>().ToList();
+        }
+
+        public void Refresh() => Scan();
+
         // Callers hold _gate: an entry's step, ticks and answers change only under it.
         private static AskRequest? Show(Entry e) => AskPrompts.Build(e.File, e.Step, e.Ticks, e.Answers);
 

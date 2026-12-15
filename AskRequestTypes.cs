@@ -23,6 +23,14 @@ namespace Orbweaver
         // False by default so a stand-in that knows nothing about hooks never claims one.
         bool Answers(string sessionId, DateTimeOffset processStart) => false;
 
+        // Every open request for the session, oldest first. OpenFor is the first of these.
+        // A stand-in that only knows one gives that one.
+        IReadOnlyList<AskRequest> AllOpenFor(string sessionId) => OpenFor(sessionId) is { } r ? new[] { r } : Array.Empty<AskRequest>();
+
+        // Re-read whatever the store reads (the real one rescans its folder), so what is asked
+        // next reflects the moment it is asked and not the last time something was heard.
+        void Refresh() { }
+
         // Same as asking with no start time: always false (see above).
         bool Answers(string sessionId) => false;
 
@@ -42,6 +50,13 @@ namespace Orbweaver
         AskForm? Form, ChatPrompt Prompt, IReadOnlyList<string> Preview, string StepHash, string? Plan)
     {
         internal const string QuestionKind = "question", PermissionKind = "permission";
+
+        // An approval a hook allow cannot answer (an always-ask MCP tool): Allow is only ever a key
+        // press at the terminal, through AskKeyAnswer. McpServer is the MCP server's name, and
+        // ToolInput the payload's own input, the one thing a dialog's field rows are compared to.
+        internal bool TerminalOnly { get; init; }
+        internal string? McpServer { get; init; }
+        internal System.Text.Json.JsonElement? ToolInput { get; init; }
     }
 
     // Exactly one of: Key (an option), Keys (a multi-select's whole selection),
