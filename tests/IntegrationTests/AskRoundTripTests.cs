@@ -116,8 +116,8 @@ public sealed class AskRoundTripTests : IDisposable
     public async Task A_plain_deny_prints_a_deny_with_the_fixed_message()
     {
         var output = await RoundTrip(Payload("Bash", "{\"command\":\"ls\"}"), new AskAnswer(Key: "2"));
-        Assert.StartsWith(Open + "deny\"", output);
-        Assert.Contains("Declined from Orbweaver.", output);
+        // A plain No from the main session stops the turn, like the terminal's.
+        Assert.Equal(Open + "deny\",\"message\":\"Declined from Orbweaver.\",\"interrupt\":true}}}", output.TrimEnd());
     }
 
     [UnixFact]

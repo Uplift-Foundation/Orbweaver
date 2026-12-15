@@ -339,11 +339,12 @@ namespace Orbweaver
         // checked again against deny and ask rules, so echoing can only cause trouble). Only a
         // plan approval echoes its input (a bare allow did not approve ExitPlanMode). A "don't
         // ask again" adds updatedPermissions holding only the one entry the person picked,
-        // verbatim. Whether a plain "No" on an approval also interrupts the turn. The terminal's plain No is
-        // still being measured; until then it does not. One constant, so the answer is one edit.
-        internal const bool PlainNoInterrupts = false;
+        // verbatim. A plain "No" from the main session is a deny with interrupt:true: measured on
+        // Claude Code 2.1.348, the terminal's plain No gives Claude the generic rejection and the
+        // turn STOPS, which a deny without interrupt does not do (Claude carries on). A subagent's
+        // plain No keeps the deny without interrupt until what interrupt stops there is measured.
 
-        internal static string PermissionVerdict(AskRequestFile f, Decision d, bool plainNoInterrupts = PlainNoInterrupts) => Verdict(w =>
+        internal static string PermissionVerdict(AskRequestFile f, Decision d) => Verdict(w =>
         {
             if (d.Choice == Choice.Deny)
             {
@@ -352,7 +353,7 @@ namespace Orbweaver
                 w.WriteString("message", told ? d.Note : DeclinedText);
                 // "No, and tell Claude what to do differently" never interrupts: Claude carries on
                 // with the person's words.
-                if (!told && plainNoInterrupts) w.WriteBoolean("interrupt", true);
+                if (!told && f.AgentId is null) w.WriteBoolean("interrupt", true);
                 return;
             }
             w.WriteString("behavior", "allow");

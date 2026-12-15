@@ -682,16 +682,18 @@ public class AskPromptsTests
     }
 
     [Fact]
-    public void Only_a_plain_no_can_interrupt_and_only_when_the_one_constant_says_so()
+    public void A_plain_no_from_the_main_session_interrupts_a_subagents_does_not_and_a_note_never_does()
     {
-        var f = File(Bash);
         var no = new AskPrompts.Decision(AskPrompts.Choice.Deny, null);
         var tell = new AskPrompts.Decision(AskPrompts.Choice.Deny, "use rg");
-        Assert.False(AskPrompts.PlainNoInterrupts);
-        Assert.DoesNotContain("interrupt", AskPrompts.PermissionVerdict(f, no));
-        Assert.EndsWith("\"message\":\"Declined from Orbweaver.\",\"interrupt\":true}}}", AskPrompts.PermissionVerdict(f, no, plainNoInterrupts: true));
-        Assert.DoesNotContain("interrupt", AskPrompts.PermissionVerdict(f, tell, plainNoInterrupts: true));
-        Assert.Contains("\"message\":\"use rg\"", AskPrompts.PermissionVerdict(f, tell, plainNoInterrupts: true));
+        const string Head = "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",";
+        var main = File(Bash);
+        Assert.Null(main.AgentId);
+        Assert.Equal(Head + "\"message\":\"Declined from Orbweaver.\",\"interrupt\":true}}}", AskPrompts.PermissionVerdict(main, no));
+        var sub = main with { AgentId = "a1b2c3d4e5f6a7b8c" };
+        Assert.Equal(Head + "\"message\":\"Declined from Orbweaver.\"}}}", AskPrompts.PermissionVerdict(sub, no));
+        Assert.Equal(Head + "\"message\":\"use rg\"}}}", AskPrompts.PermissionVerdict(main, tell));
+        Assert.Equal(Head + "\"message\":\"use rg\"}}}", AskPrompts.PermissionVerdict(sub, tell));
     }
 
     [Fact]
