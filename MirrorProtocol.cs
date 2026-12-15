@@ -1373,9 +1373,22 @@ namespace Orbweaver
         // one uses. No frame changes: `fp` is the request's step hash, which the far side
         // only stores and echoes in ANSWER, and an approval is a plain dialog (options, no
         // tabs, no cursor), so a build that predates the hook reads it as it reads any other.
+        internal const string CutNote = "\n[cut: the full text is in the terminal]";
+
         internal static WirePrompt PromptFromRequest(AskRequest request)
         {
             var shown = AskPromptView.Display(request);
+
+            // A peer must never see a cut version of what it is about to grant or run as if it
+            // were whole. An approval's option whose label the wire would clip (a "don't ask
+            // again" carries the exact rule granted for good) is left out, so the peer is
+            // offered the options it can read in full and the rest stay at the terminal, and
+            // a title the wire would clip says so in its last line rather than ending mid-command.
+            if (request.Kind == AskRequest.PermissionKind)
+                shown = shown with { Options = shown.Options.Where(o => o.Label.Length <= MaxPromptText).ToList() };
+            if (shown.Title.Length > MaxPromptTitle)
+                shown = shown with { Title = shown.Title[..(MaxPromptTitle - CutNote.Length)] + CutNote };
+
             var form = request.Form is { } f
                 ? f with { Prompt = shown }
                 : new AskForm(shown, Array.Empty<AskTab>(), -1, null, null);

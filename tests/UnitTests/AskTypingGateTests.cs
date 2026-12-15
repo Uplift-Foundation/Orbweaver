@@ -124,12 +124,13 @@ public class AskTypingGateTests
     [Fact]
     public async Task AHookSessionIsTypedIntoOnAScreenThatReadsAsNothing()
     {
-        var pane = new Pane();
+        var pane = new Pane { Geometry = new PaneGeometry(40, 20, 1, false) };
 
-        var verdict = await pane.Judge(Hooked());
+        var verdict = await pane.Judge(Hooked(), probe: true);
 
         Assert.True(verdict.Allowed);
         Assert.Contains("hook=answers", verdict.Diagnostic);
+        Assert.True(verdict.Blind);
     }
 
     [Fact]
@@ -176,22 +177,53 @@ public class AskTypingGateTests
         Assert.True(pane.Toggles > 0);
     }
 
-    [Fact]
-    public async Task AFailedCaptureDoesNotBlockAHookSession()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFailedCaptureIsRefusedForAHookSessionToo(bool throws)
     {
-        var verdict = await new Pane { Throw = true }.Judge(Hooked());
+        var pane = new Pane { Throw = throws, Screen = null, Geometry = new PaneGeometry(79, 3, 1, false) };
 
-        Assert.True(verdict.Allowed);
-        Assert.StartsWith("capture=threw:InvalidOperationException hook=answers", verdict.Diagnostic);
+        var verdict = await pane.Judge(Hooked(), probe: true);
+
+        Assert.False(verdict.Allowed);
+        Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
+        Assert.DoesNotContain("hook=answers", verdict.Diagnostic);
+    }
+
+    // Side by side: a capture that works on a small pane and shows no prompt box is allowed, and
+    // one that fails on the same pane is not.
+    [Fact]
+    public async Task ASmallPaneThatCapturesIsAllowedWhereOneThatFailsToCaptureIsNot()
+    {
+        var geometry = new PaneGeometry(40, 3, 1, false);
+
+        Assert.True((await new Pane { Geometry = geometry, Record = "idle" }.Judge(Hooked(), probe: true)).Allowed);
+        Assert.False((await new Pane { Geometry = geometry, Record = "idle", Screen = null }.Judge(Hooked(), probe: true)).Allowed);
     }
 
     [Fact]
-    public async Task ANullCaptureDoesNotBlockAHookSession()
+    public async Task AFailedCaptureIsRetriedWithinTheWindowBeforeItRefuses()
     {
-        var verdict = await new Pane { Screen = null }.Judge(Hooked());
+        var pane = new Pane { Screen = null };
+        var waits = new List<TimeSpan>();
 
-        Assert.True(verdict.Allowed);
-        Assert.StartsWith("capture=null hook=answers", verdict.Diagnostic);
+        var verdict = await TypingGate.JudgeWithWaitAsync(Status(), pane.RecordOf, pane.Capture, true,
+            t => { waits.Add(t); return Task.CompletedTask; }, null, null, Hooked());
+
+        Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
+        Assert.Equal(TypingGate.RetryWindow, TimeSpan.FromTicks(waits.Sum(w => w.Ticks)));
+        Assert.True(pane.Captures > 1);
+    }
+
+    [Fact]
+    public async Task AHookSessionWithNoProbeCannotBeAllowedBlindBecauseNothingWouldConfirmTheSend()
+    {
+        var verdict = await new Pane().Judge(Hooked());
+
+        Assert.False(verdict.Allowed);
+        Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
+        Assert.Contains("probe=none", verdict.Diagnostic);
     }
 
     [Theory]
@@ -227,7 +259,7 @@ public class AskTypingGateTests
     [Fact]
     public async Task AHookStateOfWaitingWithNoRecordStillRefusesAnUnreadablePane()
     {
-        var verdict = await new Pane { Record = null }.Judge(Hooked(), Status("waiting"));
+        var verdict = await new Pane { Record = null, Geometry = new PaneGeometry(40, 20, 1, false) }.Judge(Hooked(), Status("waiting"), probe: true);
 
         Assert.Equal(TypingGate.HookWaitingWhy, verdict.Why);
     }
@@ -304,9 +336,9 @@ public class AskTypingGateTests
     }
 
     [Fact]
-    public async Task AHookSessionWithNoProbeReadsTheMarksToo()
+    public async Task AHookSessionReadsTheMarksOnATallPaneToo()
     {
-        var verdict = await new Pane { Screen = "x\n❯ No" }.Judge(Hooked());
+        var verdict = await new Pane { Screen = "x\n❯ No", Geometry = new PaneGeometry(40, 20, 1, false) }.Judge(Hooked(), probe: true);
 
         Assert.Equal(TypingGate.ShortDialogWhy, verdict.Why);
     }
@@ -327,5 +359,41 @@ public class AskTypingGateTests
 
         Assert.Equal(TypingGate.LatchedWhy, verdict.Why);
         BlindSendReceipt.Clear(status);
+    }
+
+    // ---- a teammate's question: a form on the lead's pane the hook never reported ----
+    // Made-up text in the shape QA measured: a numbered form in a narrow pane with its footer cut.
+
+    private const string NarrowForm = "Which fruit should I pick today for the jam?\n❯ 1. Apple\n↑ 12 more lines\nesc to cancel";
+
+    [Fact]
+    public async Task ANarrowCutFormIsRefusedForAHookSessionWithNoOpenRequestWhenTheRecordSaysWaiting()
+    {
+        var pane = new Pane { Record = "waiting", Screen = NarrowForm, Geometry = new PaneGeometry(24, 23, 1, false) };
+
+        Assert.Equal(TypingGate.WaitingWhy, (await pane.Judge(Hooked(), probe: true)).Why);
+    }
+
+    [Fact]
+    public async Task TheSameFormIsStillRefusedWithNoWaitingRecord()
+    {
+        var pane = new Pane { Record = "idle", Screen = NarrowForm, Geometry = new PaneGeometry(24, 23, 1, false) };
+
+        var verdict = await pane.Judge(Hooked(), probe: true);
+
+        Assert.False(verdict.Allowed);
+        Assert.Equal(TypingGate.ShortDialogWhy, verdict.Why);
+        Assert.Contains("marks=option", verdict.Diagnostic);
+    }
+
+    [Fact]
+    public async Task AnIdleSmallPaneIsAllowedForTheSameSession()
+    {
+        var pane = new Pane { Record = "idle", Screen = ShortPaneFixtures.Rows3, Geometry = new PaneGeometry(24, 23, 1, false) };
+
+        var verdict = await pane.Judge(Hooked(), probe: true);
+
+        Assert.True(verdict.Allowed);
+        Assert.Contains("marks=none", verdict.Diagnostic);
     }
 }

@@ -539,16 +539,13 @@ namespace Orbweaver
             catch (Exception e)
             {
                 // The type only: a message can carry a path or a pane's text.
-                var threw = "capture=threw:" + e.GetType().Name;
-                return answers
-                    ? HookBlind(status, probe, threw, record, null, null)
-                    : new TypingVerdict(false, UnreadableWhy) { Diagnostic = threw };
+                return new TypingVerdict(false, UnreadableWhy) { Diagnostic = "capture=threw:" + e.GetType().Name };
             }
 
-            if (screen is null)
-                return answers
-                    ? HookBlind(status, probe, "capture=null", record, null, null)
-                    : new TypingVerdict(false, UnreadableWhy) { Diagnostic = "capture=null" };
+            // CB-560: a capture that fails outright is refused for a hook session too (after
+            // the retry window): with no screen the dialog marks have nothing to read, and a
+            // small pane still captures, so a pane's size is never what lands here.
+            if (screen is null) return new TypingVerdict(false, UnreadableWhy) { Diagnostic = "capture=null" };
 
             var (reading, check) = PaneScreen.Read(screen);
             var diagnostic = $"lines={ChatTranscript.ScreenLines(screen).Length} check={check}";
@@ -588,10 +585,14 @@ namespace Orbweaver
         // screen that is not a readable prompt (or none at all): JudgeBlind at whatever
         // size, so the pane's size or a failed read is never the reason.
         private static TypingVerdict HookBlind(
-            SessionStatus status, PaneProbe? probe, string diagnostic, string? record, string? screen, PaneGeometry? pane)
+            SessionStatus status, PaneProbe? probe, string diagnostic, string? record, string screen, PaneGeometry? pane)
         {
-            var mark = screen is null ? null : PaneScreen.ShortDialogEvidence(ChatTranscript.ScreenLines(screen).ToArray());
-            var latched = probe?.Receipt is { } seams && BlindSendReceipt.IsLatched(status, seams);
+            // An allow must carry the blind-send receipt (a message that never arrived latches
+            // the pane), and only a probe carries one: without it there is nothing to confirm with.
+            if (probe is null) return new TypingVerdict(false, UnreadableWhy) { Diagnostic = diagnostic + " hook=answers probe=none", Pane = pane };
+
+            var mark = PaneScreen.ShortDialogEvidence(ChatTranscript.ScreenLines(screen).ToArray());
+            var latched = probe.Receipt is { } seams && BlindSendReceipt.IsLatched(status, seams);
             var (call, why) = JudgeBlind(status.Source, record, status.State, mark,
                 pane ?? new PaneGeometry(0, 0, 0, false), latched, answersThroughHook: true);
             diagnostic += string.Create(CultureInfo.InvariantCulture,

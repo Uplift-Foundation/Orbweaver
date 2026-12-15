@@ -88,6 +88,50 @@ public class AskRequestViewTests
         Assert.Equal("1. do the thing", wire.Plan);
     }
 
+    [Fact]
+    public void AnApprovalOptionTheWireWouldClipIsLeftOutNotShownCut()
+    {
+        var grant = "Yes, and don't ask again for " + new string('x', MirrorProtocol.MaxPromptText);
+        var request = AskSliceCFixtures.Approval();
+        request = request with { Prompt = request.Prompt with { Options = [.. request.Prompt.Options, new("4", grant)] } };
+
+        var wire = MirrorProtocol.PromptFromRequest(request);
+
+        Assert.Equal(new[] { "1", "2", "3" }, wire.Options.Select(o => o.Key));
+        Assert.DoesNotContain(wire.Options, o => o.Label.StartsWith("Yes, and don't"));
+        // The panel on this machine still offers it whole.
+        Assert.Contains(AskPromptView.Display(request).Options, o => o.Label == grant);
+    }
+
+    [Fact]
+    public void AnApprovalOptionThatFitsGoesOutWhole()
+    {
+        var grant = "Yes, and don't ask again for git status commands in /src";
+        var request = AskSliceCFixtures.Approval();
+        request = request with { Prompt = request.Prompt with { Options = [.. request.Prompt.Options, new("4", grant)] } };
+
+        Assert.Contains(MirrorProtocol.PromptFromRequest(request).Options, o => o.Label == grant);
+    }
+
+    [Fact]
+    public void ATitleTheWireWouldClipSaysSoInsteadOfEndingMidCommand()
+    {
+        var wire = MirrorProtocol.PromptFromRequest(AskSliceCFixtures.Approval(preview: new[] { new string('y', 900) }));
+
+        Assert.Equal(MirrorProtocol.MaxPromptTitle, wire.Title.Length);
+        Assert.EndsWith(MirrorProtocol.CutNote, wire.Title);
+    }
+
+    [Fact]
+    public void AQuestionWithALongOptionIsStillClippedAsItAlwaysWas()
+    {
+        var question = AskSliceCFixtures.Question();
+        var longOption = question.Prompt with { Options = [new("1", new string('z', 300))] };
+        question = question with { Prompt = longOption, Form = question.Form! with { Prompt = longOption } };
+
+        Assert.Equal(MirrorProtocol.MaxPromptText, MirrorProtocol.PromptFromRequest(question).Options.Single().Label.Length);
+    }
+
     // ---- FormAnswer.AnswerAskAsync ----
 
     private static async Task<(string? Code, InMemoryAskRequests Store)> Run(
