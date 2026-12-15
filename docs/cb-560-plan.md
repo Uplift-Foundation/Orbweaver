@@ -385,11 +385,12 @@ role the shared screen plays today.
   - Shown from the payload like any approval (tool, whole input, `Yes` and
     `No`, nothing preselected, no "don't ask again"). **An allow verdict is
     never written for one.**
-  - Allow is a key sequence, in this order: capture the pane; confirm the
-    dialog names this request's tool and shows this request's input values;
-    find `Yes` wherever it is (numbered or not, first or second); move the
-    highlight to it; capture again and confirm the same dialog with `Yes`
-    highlighted; only then press Enter. Then withdraw the request as soon
+  - Allow presses one key, Enter, and only when everything below holds:
+    capture the pane; confirm the dialog is this request's (the rule below);
+    confirm `Yes` is highlighted; capture again and confirm the same dialog
+    with `Yes` still highlighted; then Enter. A highlight anywhere else is
+    refused: no arrow key is pressed, since only Down has been measured.
+    Then withdraw the request as soon
     as a successful capture no longer shows that dialog, or the transcript
     shows the result, whichever is first: an open request blocks typing, and
     a tool can run for minutes. A failed capture is not "gone". If the same
@@ -397,14 +398,21 @@ role the shared screen plays today.
     is reported as not taken.
   - Measured keys on the numbered form (`1. Yes` preselected, `2. No`):
     Enter or `1` is Yes, Down moves to No, `y` and typed text do nothing,
-    Esc cancels. The procedure still moves the highlight and re-reads; it
-    never relies on what is preselected.
+    Esc cancels. The procedure reads the highlight off the screen both
+    times; it never assumes what is preselected.
   - What ties the dialog to the request. The dialog's heading shows the
     tool's display title, not its name, so a name check alone would refuse
     real connector tools. The rule: the dialog names the same server, this
     is the session's only open request, and every field of the input
     matches whole, compared exactly (case kept, a whole value, not a
-    substring) and only against the dialog's own rows, never text above it.
+    substring) and only against the dialog's own rows, from its heading down
+    to its last option, never text above it. Reading the whole screen breaks
+    on a real case: a request answered at the desk is still open for a
+    moment while a second call to the same tool raises its dialog, with the
+    first call's values still drawn above. A tool with no input fields is
+    the one exception to dropping the name: there the heading's title must
+    contain the tool's name, because nothing else ties the dialog to the
+    request.
     One more refusal closes the hole this leaves: a dialog whose heading
     says it is from another agent is a teammate's, which never becomes a
     request (CB-562), and could show the same server and values for a
@@ -438,6 +446,13 @@ role the shared screen plays today.
     required: a pane that does not show it whole is zoomed, and refused if
     the zoomed read does not show it either.
   - Every measurement in this section is one trial on 2.1.348.
+  - **A time limit** (lead's ruling). This procedure is the only code here
+    that can approve something by pressing a key, and it has to pass two
+    reviews. If it has not when the rest is ready for CI, the ticket ships
+    without it: the store withdraws an always-ask request on read, as it
+    does a plan, those approvals stay on today's screen path, and the key
+    press moves to its own ticket. The marker on the request makes that one
+    switch.
   - A pane too small to show the dialog whole is zoomed for the read and the
     key press and then restored, reusing the typing gate's zoom and its
     per-pane lock. The lock is held from the first capture to the restore, so
@@ -524,8 +539,8 @@ hook is unmeasured **(Ines)**; `seen` makes the design correct either way.
 - New installs: the three snippets and both installers gain a
   `PermissionRequest` entry (`ask`, matcher `*`, `timeout` T), the `hello`
   entries, and copy the helper beside `OrbweaverHook.*`. `tools/Orbweaver.iss`
-  and `build-macos-app.sh`'s Resources copy ship it. T is 86430 (24 hours plus 30 s), pending the check that Claude Code accepts
-  it **(Ines)**.
+  and `build-macos-app.sh`'s Resources copy ship it. T is 86430 (24 hours plus 30 s), which Claude Code accepts (measured, one trial; a full-length wait is not
+  measured).
 - Windows and WSL upgrades: `Orbweaver.iss` runs `install-windows-hooks.ps1`
   after install when `wirehooks` is selected (read at its `ssPostInstall`
   step). That an update run keeps that task selected is Inno's default and is
@@ -538,15 +553,18 @@ hook is unmeasured **(Ines)**; `seen` makes the design correct either way.
   and copies the helper. This is a deliberate exception to `HookFreshness`'s
   "never touches settings.json"; the alternative is asking every DMG user to
   re-run "Install Hooks.command". Its limits:
-  - only a settings file that already invokes `OrbweaverHook`, never an
-    unwired machine or profile;
+  - only a settings file that already invokes the hook, under its current
+    name or the old `ClaudeBuddyHook` one, never an unwired machine or
+    profile. A machine with only the old hook copy is included (lead's
+    ruling: those people would otherwise keep this bug without knowing). It
+    gets the new entries and the helper and nothing else; the rest of its
+    migration still waits for the installer;
   - only our own entries are added, and everything else in the file is kept;
   - a backup copy is written first, and the new file is written atomically;
   - a file that does not parse is left exactly as it is;
   - once per settings file, recorded in Orbweaver's own data directory by the
     file's path. A user who later removes the entry is not overruled at the
     next launch.
-  - a file wired under the old `ClaudeBuddyHook` name counts as wired;
   - a settings file that is a symbolic link is followed and the real file is
     written, so the link survives;
   - the file is read again just before the rename, and the upgrade is
@@ -638,8 +656,12 @@ builds against a fake of it.
   **what the verdict grants is exactly what the option's label says.** One
   option forwards one suggestion; a label never names less than is granted.
 - A multi-question form ends on the review step and writes nothing before
-  Submit. Cancel is a deny with a fixed message (whether the terminal's Cancel
-  also stops the turn is being measured **(Ines)**).
+  Submit. Cancel is a deny with `interrupt: true`, which is what the
+  terminal's Cancel does (measured); its message is not passed on, and a deny
+  with only a message lets Claude carry on. Whether a plain `No` on an
+  approval should also interrupt, and what that does to a background
+  subagent, is being measured **(Ines)**; until then `No` is the deny with
+  its message.
 
 **C. Panel, peers and typing (celeste-ngata).**
 
@@ -674,9 +696,9 @@ still shows the bare "AskUserQuestion".
 
 | Measurement | What it changes |
 | --- | --- |
-| The Edit tool itself and MCP approvals | Which tools B presents; any that fail are named in the PR and left to the reader. `ExitPlanMode`, Write and Bash are measured. |
+| MCP approvals for an ordinary tool | Which tools B presents; any that fail are named in the PR. Edit behaves like Write (measured). |
 | Teammate and subagent questions | Whether the transcript match in decision 2 works for them. |
-| A 24-hour timeout accepted, a long wait, and the timeout kill | T, and whether exit-on-deadline is ever reached. |
+| A full-length wait and the timeout kill | Whether exit-on-deadline is ever reached. The 86430 s value itself is accepted. |
 | In-process teammate mode | Whether the table in decision 2 holds there. |
 | The always-ask MCP approval, and the keys that choose `Yes` | Which of the three outcomes in decision 5 applies, and so whether B builds the reader rule. |
 | The parent of the `.ps1` helper under WSL | Whether the parent-gone exit can be turned on there. |
