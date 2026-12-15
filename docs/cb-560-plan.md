@@ -433,7 +433,11 @@ With no open request, every consumer runs exactly today's code.
   `JudgeBlind` gets one new rule after its hook-waiting rule: a session that
   answers through the hook is allowed and never zoomed. The record, dialog-mark
   and latch rules above it still apply, and the blind-send receipt still
-  confirms the message arrived.
+  confirms the message arrived. This rule refuses when there is no
+  receipt to confirm with: no probe, or a probe whose receipt is null. A
+  fresh session with no transcript file yet still has one (a missing file
+  reads as length 0); the receipt is null only when there is no transcript
+  path or the read fails. Each case has a test.
 - `Answers` is false: today's code, unchanged.
 
 **"A hook session with no open request" does not mean "no question is up".**
