@@ -503,7 +503,14 @@ builds against a fake of it.
   outcome it serves wait for her. B and C share one set of captures, so the
   reader and the typing mark agree on what the dialog looks like.
 - Fixtures: the spike's seven payloads with home paths scrubbed, plus Ines's
-  as they arrive. The `adrienne-*.txt` captures are never committed.
+  as they arrive. Pane captures from a real session are never committed
+  unscrubbed.
+- A test per approval option, for every suggestion type in the fixtures:
+  **what the verdict grants is exactly what the option's label says.** One
+  option forwards one suggestion; a label never names less than is granted.
+- A multi-question form ends on the review step and writes nothing before
+  Submit. Cancel is a deny with a fixed message (whether the terminal's Cancel
+  also stops the turn is being measured **(Ines)**).
 
 **C. Panel, peers and typing (celeste-ngata).**
 
