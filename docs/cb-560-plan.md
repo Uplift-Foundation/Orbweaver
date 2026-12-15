@@ -349,22 +349,33 @@ role the shared screen plays today.
   classification of the request's own options. So the label must be written
   so that `Classify` gives `always`, and must avoid the phrase `start with`,
   which `ScopeOf` would read as a prefix when the rule is the exact command.
-- A tool that always asks (an MCP tool with `requiresUserInteraction`, whose
-  terminal dialog is an unnumbered `No` / `Yes` the reader cannot see)
-  **(Ines)**. If the hook fires and `allow` is honoured, it is one more
-  approval as above and nothing below is built. Both other outcomes stay in
-  this ticket, because being sent to the terminal is the complaint:
-  - The hook fires and `allow` is ignored: the request is shown from the
-    payload (tool name and whole input, `No` and `Yes`, nothing preselected)
-    and answered by key. Before pressing, the reader must find the unnumbered
-    `No` / `Yes` dialog on screen and match it to that tool; if it does not
-    match, nothing is pressed and the answer is refused `prompt-changed`.
-  - The hook does not fire: the fallback reader learns the unnumbered
-    `No` / `Yes` dialog and shows it with the tool name and input it reads
-    there, answered the same verified way.
+- A tool that always asks (an MCP tool marked
+  `anthropic/requiresUserInteraction`). Measured on 2.1.348 in bypass mode:
+  the hook fires, with an `mcp_server` key and empty `permission_suggestions`,
+  and **neither a bare allow nor an allow with `updatedInput` is honoured**:
+  the dialog stays and the tool does not run. So the hook informs and cannot
+  approve, and the terminal dialog is what gets answered:
+  - The request is shown from the payload: tool name, server name, the whole
+    input, `Yes` and `No`, nothing preselected, no "don't ask again".
+  - `Yes` writes no verdict. The app reads the screen, confirms the dialog
+    there is for that tool, presses the key, sees the dialog go, and then
+    withdraws the request so its helper ends. No match on screen: nothing is
+    pressed and the answer is refused `prompt-changed`.
+  - `No` goes the same way unless a hook deny is found to work **(Ines)**, in
+    which case it is the ordinary deny verdict.
+  - The dialog has at least two forms: numbered `1. Yes / 2. No` with Yes
+    preselected (this build), which today's parser reads, and unnumbered
+    `No` / `Yes` with No preselected (the one a live session was stuck on),
+    which the fallback reader must learn. Keys for each are unmeasured
+    **(Ines)**.
+  - How the store knows a request is of this kind is the open point. The
+    payload has no flag for it. One sign is measured: in bypass mode nothing
+    else but a question or a plan reaches the hook. For other modes there is
+    no measured sign yet **(Ines)**; until there is, an MCP approval outside
+    bypass mode is answered by an ordinary allow, and if its dialog is still
+    there after the helper took the verdict the app falls back to the key
+    press above rather than reporting it answered.
 
-  Which keys choose `Yes` when `No` is preselected is unmeasured **(Ines)**.
-  Both are conditional tasks for slice B.
 - A gain: answering no longer needs a route that can press keys, so sessions
   that went out "Open on desk" because `CanPress` was false can be answered.
 
