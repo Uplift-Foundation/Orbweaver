@@ -10,7 +10,8 @@ namespace Orbweaver.UnitTests;
 // still refused the way it was. A session without the hook is today's code (every control).
 public class AskTypingGateTests
 {
-    private static SessionStatus Status(string state = "idle") => new() { SessionId = "s1", Title = "t", State = state };
+    private static SessionStatus Status(string state = "idle") =>
+        new() { SessionId = "s1", Title = "t", State = state, SessionPid = Environment.ProcessId };
 
     private sealed class Pane
     {
@@ -348,7 +349,7 @@ public class AskTypingGateTests
     {
         var status = new SessionStatus
         {
-            SessionId = "s1", Title = "t", State = "idle", Source = SessionSource.ClaudeCode,
+            SessionId = "s1", Title = "t", State = "idle", Source = SessionSource.ClaudeCode, SessionPid = Environment.ProcessId,
             TmuxPane = "%" + Guid.NewGuid().ToString("N")[..8], TmuxSocket = "/tmp/s",
         };
         var seams = new BlindSendReceipt.Seams(_ => 0, (_, _) => [], _ => Task.CompletedTask, () => DateTimeOffset.UnixEpoch);
@@ -395,5 +396,45 @@ public class AskTypingGateTests
 
         Assert.True(verdict.Allowed);
         Assert.Contains("marks=none", verdict.Diagnostic);
+    }
+
+    // ---- the marker must be newer than the session's own process ----
+
+    [Fact]
+    public async Task AStaleMarkerGetsTodaysTypingRules()
+    {
+        var store = new InMemoryAskRequests();
+        store.MarkHooked("s1", DateTimeOffset.UtcNow.AddDays(-30));   // an earlier run of this session id
+        var geometry = new PaneGeometry(40, 20, 1, false);
+
+        var stale = await new Pane { Geometry = geometry }.Judge(store, probe: true);
+        var fresh = await new Pane { Geometry = geometry }.Judge(Hooked(), probe: true);
+
+        Assert.False(stale.Allowed);
+        Assert.Equal(TypingGate.UnreadableWhy, stale.Why);   // exactly what a session without the hook gets
+        Assert.True(fresh.Allowed);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(int.MaxValue)]   // a pid that is not running
+    public void NoReadableProcessStartMeansNotAnswering(int pid)
+    {
+        var status = Status();
+        status.SessionPid = pid;
+
+        Assert.False(TypingGate.HookAnswers(Hooked(), status));
+    }
+
+    [Fact]
+    public void NoSessionIdNoStoreOrAProcessThatIsRunningDecideAsExpected()
+    {
+        var unnamed = Status();
+        unnamed.SessionId = "";
+
+        Assert.False(TypingGate.HookAnswers(Hooked(), unnamed));
+        Assert.False(TypingGate.HookAnswers(null, Status()));
+        Assert.True(TypingGate.HookAnswers(Hooked(), Status()));
     }
 }

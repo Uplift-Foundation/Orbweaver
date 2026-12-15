@@ -1373,7 +1373,8 @@ namespace Orbweaver
         // one uses. No frame changes: `fp` is the request's step hash, which the far side
         // only stores and echoes in ANSWER, and an approval is a plain dialog (options, no
         // tabs, no cursor), so a build that predates the hook reads it as it reads any other.
-        internal const string CutNote = "\n[cut: the full text is in the terminal]";
+        internal static string CutNote(int hidden) =>
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"\n[{hidden} more characters not shown: see the terminal]");
 
         internal static WirePrompt PromptFromRequest(AskRequest request)
         {
@@ -1387,7 +1388,11 @@ namespace Orbweaver
             if (request.Kind == AskRequest.PermissionKind)
                 shown = shown with { Options = shown.Options.Where(o => o.Label.Length <= MaxPromptText).ToList() };
             if (shown.Title.Length > MaxPromptTitle)
-                shown = shown with { Title = shown.Title[..(MaxPromptTitle - CutNote.Length)] + CutNote };
+            {
+                // The note says how much is missing, so it is sized for the largest count first.
+                var keep = MaxPromptTitle - CutNote(shown.Title.Length).Length;
+                shown = shown with { Title = shown.Title[..keep] + CutNote(shown.Title.Length - keep) };
+            }
 
             var form = request.Form is { } f
                 ? f with { Prompt = shown }

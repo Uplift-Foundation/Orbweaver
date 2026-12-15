@@ -190,4 +190,72 @@ public partial class MirrorRoundTripTests
         Assert.Equal(["2"], harness.Pressed);
         Assert.Empty(store.Answered);
     }
+
+    // ---- every typed path asks the shared store (nothing here sets an `ask` argument) ----
+
+    private sealed class SharedStore : IDisposable
+    {
+        public readonly InMemoryAskRequests Store = new();
+        private readonly IAskRequests? _before = AskRequests.Shared;
+
+        public SharedStore() => AskRequests.Shared = Store;
+        public void Dispose() => AskRequests.Shared = _before;
+    }
+
+    [Fact]
+    public async Task AMirroredMessageIsRefusedWhileARequestIsOpenAndTypedWhenNoneIs()
+    {
+        using var shared = new SharedStore();
+        var harness = new Harness(_dir);   // its pane reads as a clean prompt: the request is the only reason
+        harness.AddSession("ask", WriteTranscript("ask-input.jsonl", Conversation(2)), s => s.SessionId = AskSid);
+        await harness.HandshakeAsync("ask");
+
+        Assert.Null((await harness.Client.SendInputDetailedAsync("ask", "before")).Error);   // control
+
+        shared.Store.Open(Question());
+        var refused = await harness.Client.SendInputDetailedAsync("ask", "during");
+
+        Assert.Equal(MirrorProtocol.ErrNotAtPrompt, refused.Error);
+        Assert.StartsWith("it is showing a dialog", refused.Why);
+        Assert.Equal(["before"], harness.Typed.Select(t => t.Text));
+    }
+
+    [Fact]
+    public async Task TheSlashHostsTypedArmAndTheRunHostAskTheSharedStoreToo()
+    {
+        using var shared = new SharedStore();
+        var typed = new List<string>();
+        var harness = new Harness(_dir, wireSlash: true);
+        harness.SlashHost = new MirrorSlashHost(new MirrorSlashHost.Seams(
+            _ => true, _ => false, _ => null,
+            _ => new[] { new SlashCommand("/ship-it", "") },
+            (_, line) => { typed.Add(line); return Task.FromResult(true); },
+            (_, _, _) => Task.FromResult(MirrorSlashHost.ControlVerdict.Done),
+            RecordStatus: harness.ReadRecord, CapturePane: harness.CaptureScreen, CanReadPane: _ => true));
+        harness.AddSession("ask", WriteTranscript("ask-slash.jsonl", Conversation(2)), s => s.SessionId = AskSid);
+        await harness.HandshakeAsync("ask");
+        shared.Store.Open(Question());
+
+        var outcome = await harness.Client.SendInputDetailedAsync("ask", "/ship-it", slash: true);
+
+        Assert.Equal(MirrorProtocol.ViaRefused, outcome.Via);
+        Assert.Empty(typed);
+    }
+
+    [Fact]
+    public async Task TheRunHostsTypedPathAsksTheSharedStore()
+    {
+        using var shared = new SharedStore();
+        var typed = new List<string>();
+        var status = new SessionStatus { SessionId = AskSid, Source = SessionSource.ClaudeCode, State = "idle", TmuxPane = "%1" };
+        shared.Store.Open(Question());
+
+        var (ok, refusal, _) = await TypingGate.GuardedTypeAsync(status, "/model x",
+            (_, line) => { typed.Add(line); return Task.FromResult(true); },
+            _ => "idle", _ => Task.FromResult<string?>(PaneFixtures.MacPromptAfterEsc), _ => true);
+
+        Assert.False(ok);
+        Assert.StartsWith("it is showing a dialog", refusal);
+        Assert.Empty(typed);
+    }
 }

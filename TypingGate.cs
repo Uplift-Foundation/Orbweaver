@@ -166,6 +166,10 @@ namespace Orbweaver
             // zoomed until this returns, typing included, and puts it back on every
             // way out, a throwing typeInto too.
             Func<Task>? release = null;
+
+            // CB-560: the app's one store, when the caller named none. Every typed path
+            // reaches this method, so a path added later cannot forget to ask it.
+            ask ??= AskRequests.Shared;
             try
             {
                 // CB-560: an open request refuses even a route with neither read wired.
@@ -511,13 +515,15 @@ namespace Orbweaver
             PaneProbe? probe = null,
             IAskRequests? ask = null)
         {
+            ask ??= AskRequests.Shared;
+
             // CB-560: a question or approval the hook reported is a dialog, and it is
             // known without reading the pane at any size. It needs a person, so the wait
             // never re-reads it (the same finality as a `waiting` record).
             if (ask?.OpenFor(status.SessionId) is { } open)
                 return new TypingVerdict(false, AskOpenWhy(open)) { FromWaitingRecord = true };
 
-            var answers = ask?.Answers(status.SessionId) == true;
+            var answers = HookAnswers(ask, status);
             var record = recordStatus(status);
             var waiting = string.Equals(record, "waiting", StringComparison.Ordinal);
             if (waiting)
@@ -574,6 +580,25 @@ namespace Orbweaver
                     : new TypingVerdict(false, DialogWhy(ChatTranscript.ParseDialog(screen)!.Title)) { Diagnostic = diagnostic },
                 _ => await UnreadableAsync(status, probe, diagnostic, shape, record, screen, answers).ConfigureAwait(false),
             };
+        }
+
+        // CB-560: whether this session's own process loaded the hook: the store's marker for the
+        // session, newer than when that process started, so a session resumed without the hook
+        // (same session id, new process) is never typed into blind. A process whose start cannot be
+        // read counts as not answering: today's rules, which only ever refuse more.
+        internal static bool HookAnswers(IAskRequests? ask, SessionStatus status)
+        {
+            if (ask is null || status.SessionPid <= 0 || string.IsNullOrEmpty(status.SessionId)) return false;
+
+            DateTimeOffset start;
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(status.SessionPid);
+                start = new DateTimeOffset(process.StartTime);
+            }
+            catch (Exception) { return false; }
+
+            return ask.Answers(status.SessionId, start);
         }
 
         // CB-560: why a typed message waits while a hook-reported request is open. Starts

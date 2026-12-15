@@ -118,8 +118,11 @@ public class AskRequestViewTests
     {
         var wire = MirrorProtocol.PromptFromRequest(AskSliceCFixtures.Approval(preview: new[] { new string('y', 900) }));
 
-        Assert.Equal(MirrorProtocol.MaxPromptTitle, wire.Title.Length);
-        Assert.EndsWith(MirrorProtocol.CutNote, wire.Title);
+        var full = AskPromptView.Display(AskSliceCFixtures.Approval(preview: new[] { new string('y', 900) })).Title;
+
+        Assert.True(wire.Title.Length <= MirrorProtocol.MaxPromptTitle);
+        var hidden = full.Length - wire.Title.Split("\n[")[0].Length;
+        Assert.EndsWith($"\n[{hidden} more characters not shown: see the terminal]", wire.Title);
     }
 
     [Fact]

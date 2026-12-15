@@ -1886,7 +1886,7 @@ namespace Orbweaver
         // it from the store and answers it into the store: no capture, no key press, at any
         // pane size and on any terminal. A session with no open request runs exactly the
         // screen-reading code below, which is also what a session without the hook gets.
-        internal IAskRequests? Ask { get; init; }
+        internal IAskRequests? Ask { get; init; } = AskRequests.Shared;
 
         private readonly object _askLock = new();
         private bool _askSubscribed;

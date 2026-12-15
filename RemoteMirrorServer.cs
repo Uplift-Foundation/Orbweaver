@@ -1254,7 +1254,8 @@ namespace Orbweaver
         // CB-560: the app's store of questions and approvals the hook reported. Set by the
         // host that owns one; null (a harness, or a build without it) means every session
         // is read off its screen exactly as before.
-        internal IAskRequests? Ask { get; set; }
+        internal IAskRequests? Ask { get => _ask ?? AskRequests.Shared; set => _ask = value; }
+        private IAskRequests? _ask;
 
         // The request this machine holds open for a session, if any. While one is open the
         // peer is served from it: no screen is captured and no key is pressed, so the
