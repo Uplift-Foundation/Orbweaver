@@ -251,6 +251,9 @@ namespace Orbweaver
 
             Start();
 
+            // CB-560: with a request open the panel shows it and nothing here reads the screen.
+            if (ShowAsk()) return;
+
             var waiting = string.Equals(status.State, "waiting", StringComparison.OrdinalIgnoreCase);
 
             if (!waiting)
@@ -292,6 +295,14 @@ namespace Orbweaver
         public void Start()
         {
             if (_started) return;
+
+            // CB-560: a question or approval the hook reports is shown the moment it
+            // opens or moves a step, not at the next scan.
+            if (Ask is not null && !_askSubscribed)
+            {
+                _askSubscribed = true;
+                Ask.Changed += OnAskChanged;
+            }
 
             // The hunt runs when the recorded path is missing as well as when
             // there is none. A recorded path can be wrong, not just late: a
@@ -390,6 +401,8 @@ namespace Orbweaver
 
         public void Dispose()
         {
+            if (_askSubscribed) Ask!.Changed -= OnAskChanged;
+            _askSubscribed = false;
             _runHost.Changed -= OnRunHostChanged;
             _watcher?.Dispose();
             _watcher = null;
@@ -1611,7 +1624,8 @@ namespace Orbweaver
                 TerminalFocuser.CapturePane,
                 TerminalFocuser.CanReadPane(status),
                 probe: PaneProbe.Real,
-                log: MirrorLog.Say);
+                log: MirrorLog.Say,
+                ask: Ask);
 
         // Null when typing may go ahead. Otherwise the note has been written
         // under the composer, nothing is pending, and the send has Failed — so
@@ -1865,12 +1879,90 @@ namespace Orbweaver
 
         private bool _refreshing;
 
+        // --- CB-560: questions and approvals the hook reports ---
+        //
+        // Claude Code's PermissionRequest hook hands the question or approval to this app
+        // as a request (IAskRequests), so for a session that has one open the panel shows
+        // it from the store and answers it into the store: no capture, no key press, at any
+        // pane size and on any terminal. A session with no open request runs exactly the
+        // screen-reading code below, which is also what a session without the hook gets.
+        internal IAskRequests? Ask { get; init; }
+
+        private readonly object _askLock = new();
+        private bool _askSubscribed;
+
+        // The request on show, by id and step, or null when the prompt is not one.
+        private AskRequest? _askShown;
+
+        private void OnAskChanged(string sessionId)
+        {
+            if (string.Equals(sessionId, SessionId, StringComparison.Ordinal)) ShowAsk();
+        }
+
+        // Brings the prompt in line with the store. True when a request is open, in which
+        // case the prompt is its current step and the caller reads nothing from the screen.
+        // A request that has closed takes its prompt down; the next scan then decides what
+        // the session is showing, as it always did.
+        private bool ShowAsk()
+        {
+            if (Ask is null) return false;
+
+            lock (_askLock)
+            {
+                var open = Ask.OpenFor(SessionId);
+                if (open is null)
+                {
+                    if (_askShown is not null)
+                    {
+                        _askShown = null;
+                        SetPrompt(null);
+                    }
+
+                    return false;
+                }
+
+                if (_askShown?.Id == open.Id && _askShown.StepHash == open.StepHash) return true;
+
+                _askShown = open;
+                _waiting = true;
+                _overlayHash = null;
+                _loginHash = null;
+                _dialogHash = null;
+                _formFingerprint = null;
+                SetPrompt(AskPromptView.Display(open));
+                return true;
+            }
+        }
+
+        private async Task AnswerAskAsync(AskRequest request, ChatPromptOption option, string? text)
+        {
+            var commit = option.Key == AskFormView.CommitKey;
+            var code = await FormAnswer.AnswerAskAsync(
+                Ask!, request, request.StepHash,
+                key: commit ? null : option.Key,
+                action: commit ? MirrorProtocol.ActionCommit : null,
+                text: text);
+
+            if (code is null)
+            {
+                // Taken, or on to the next step: the store's Changed already moved the prompt
+                // (or closed it); this makes sure it has, whichever order they arrive in.
+                ShowAsk();
+                return;
+            }
+
+            Note(FormRefusalNote(code));
+            ShowAsk();
+        }
+
         private async Task RefreshPromptAsync()
         {
             _refreshing = true;
 
             try
             {
+                if (ShowAsk()) return;
+
                 var generation = _generation;
                 var screen = await Capture(_status);
 
@@ -2156,6 +2248,19 @@ namespace Orbweaver
                 return;
             }
 
+            if (_askShown is { } askShown)
+            {
+                // Typed into the box and sent, never pressed: see AnswerFreeTextAsync.
+                if (option.FreeText)
+                {
+                    Note("Type your answer in the box, then send it.");
+                    return;
+                }
+
+                await AnswerAskAsync(askShown, option, text: null);
+                return;
+            }
+
             if (_overlayHash is { } overlayHash)
             {
                 await AnswerOverlayAsync(overlayHash);
@@ -2353,6 +2458,12 @@ namespace Orbweaver
             if (!_format.ReplyEnabled())
             {
                 Note("Replying is off, so this can only be answered in the terminal.");
+                return;
+            }
+
+            if (_askShown is { } askShown)
+            {
+                if (option.FreeText) await AnswerAskAsync(askShown, option, text);
                 return;
             }
 

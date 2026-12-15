@@ -1369,7 +1369,23 @@ namespace Orbweaver
                 ? AskFormTranscript.PendingPlan(TranscriptReader.TailLines(transcriptPath))
                 : null;
 
-        private static WirePrompt Bounded(AskForm form)
+        // CB-560: the prompt of a request the hook reported, on the same wire a screen-read
+        // one uses. No frame changes: `fp` is the request's step hash, which the far side
+        // only stores and echoes in ANSWER, and an approval is a plain dialog (options, no
+        // tabs, no cursor), so a build that predates the hook reads it as it reads any other.
+        internal static WirePrompt PromptFromRequest(AskRequest request)
+        {
+            var shown = AskPromptView.Display(request);
+            var form = request.Form is { } f
+                ? f with { Prompt = shown }
+                : new AskForm(shown, Array.Empty<AskTab>(), -1, null, null);
+            var wire = Bounded(form, request.StepHash);
+            return request.Kind == AskRequest.PermissionKind && request.Plan is not null
+                ? wire with { PlanApproval = true, Plan = BoundedPlan(request.Plan) }
+                : wire;
+        }
+
+        private static WirePrompt Bounded(AskForm form, string? fingerprint = null)
         {
             var title = Clip(form.Prompt.Title, MaxPromptTitle);
             var options = form.Prompt.Options.Take(MaxPromptOptions)
@@ -1382,7 +1398,7 @@ namespace Orbweaver
 
             string? Known(string? key) => options.Any(o => o.Key == key) ? key : null;
 
-            return new WirePrompt(title, options, PromptFingerprint(title, options, form.CurrentTab, ticked, wireTabs),
+            return new WirePrompt(title, options, fingerprint ?? PromptFingerprint(title, options, form.CurrentTab, ticked, wireTabs),
                 wireTabs, form.CurrentTab, Known(form.FreeTextKey), Known(form.ChatAboutKey),
                 form.MultiSelect, ticked, form.HasSubmitRow, review,
                 Known(form.SubmitAnswersKey), Known(form.CancelKey), Known(form.CursorKey),

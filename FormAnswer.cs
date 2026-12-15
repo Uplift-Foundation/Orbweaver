@@ -82,6 +82,42 @@ namespace Orbweaver
             return await PressAsync(press, status, key!).ConfigureAwait(false);
         }
 
+        // CB-560: the same answer, for a request the hook reported. Nothing is read off a
+        // screen and no key is pressed: the store holds the form, checks the step, and
+        // writes the verdict. This only turns the caller's choice (the shapes the mirror
+        // frame and the panel's click already have) into an AskAnswer, refusing here what
+        // FreeTextAsync above refuses on a screen, and returns the same codes.
+        internal static async Task<string?> AnswerAskAsync(
+            IAskRequests ask, AskRequest request, string stepHash, string? key, string? action, string? text)
+        {
+            AskAnswer answer;
+            if (action == MirrorProtocol.ActionCommit) answer = new AskAnswer(Commit: true);
+            else if (action is not null || key is null) return MirrorProtocol.ErrBadKey;
+            else if (text is null)
+            {
+                // The free-text row answers with text, never by its digit: that would be an empty answer.
+                if (request.Form is { } form && key == form.FreeTextKey) return MirrorProtocol.ErrBadKey;
+                answer = new AskAnswer(Key: key);
+            }
+            else if (!IsUsableFreeText(text)) return MirrorProtocol.ErrBadKey;
+            else if (request.Kind == AskRequest.PermissionKind) answer = new AskAnswer(Key: key, Note: text);
+            else if (request.Form is not { } typed || key != typed.FreeTextKey) return MirrorProtocol.ErrBadKey;
+            else if (typed.MultiSelect) return MirrorProtocol.ErrUnsupported;
+            else answer = new AskAnswer(Text: text);
+
+            AskOutcome outcome;
+            try { outcome = await ask.AnswerAsync(request.Id, stepHash, answer).ConfigureAwait(false); }
+            catch { return MirrorProtocol.ErrTypeFailed; }
+
+            return outcome switch
+            {
+                AskOutcome.Took or AskOutcome.Advanced => null,
+                AskOutcome.Changed => MirrorProtocol.ErrPromptChanged,
+                AskOutcome.Refused => MirrorProtocol.ErrBadKey,
+                _ => MirrorProtocol.ErrTypeFailed,
+            };
+        }
+
         // Whether the cursor is on a multi-select form's commit row: "❯    Submit" or "❯    Next".
         internal static bool CursorOnCommitRow(string? screen) =>
             screen is not null && ChatTranscript.ScreenLines(screen)

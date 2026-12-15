@@ -1,0 +1,276 @@
+using Orbweaver;
+using Orbweaver.Tests;
+using Xunit;
+
+namespace Orbweaver.UnitTests;
+
+// CB-560 slice C: the typing check for a session whose questions and approvals reach the app
+// through the hook. An open request is a dialog without reading the pane; a hook session with
+// none open is never refused for how its pane looks, and everything the hook does not cover is
+// still refused the way it was. A session without the hook is today's code (every control).
+public class AskTypingGateTests
+{
+    private static SessionStatus Status(string state = "idle") => new() { SessionId = "s1", Title = "t", State = state };
+
+    private sealed class Pane
+    {
+        public string? Screen = ShortPaneFixtures.Rows3;   // reads as neither prompt nor dialog
+        public bool Throw;
+        public int Captures;
+        public string? Record = "idle";
+        public PaneGeometry? Geometry;
+        public int Toggles;
+        public int RecordReads;
+
+        public Task<string?> Capture(SessionStatus _)
+        {
+            Captures++;
+            return Throw ? throw new InvalidOperationException("tmux went away") : Task.FromResult(Screen);
+        }
+
+        public string? RecordOf(SessionStatus _) { RecordReads++; return Record; }
+
+        public PaneProbe Probe => new(
+            _ => Task.FromResult(Geometry),
+            _ => { Toggles++; return Task.FromResult(true); });
+
+        public Task<TypingVerdict> Judge(IAskRequests? ask, SessionStatus? status = null, bool probe = false) =>
+            TypingGate.JudgeAsync(status ?? Status(), RecordOf, Capture, true, probe ? Probe : null, ask);
+    }
+
+    private static InMemoryAskRequests Hooked()
+    {
+        var store = new InMemoryAskRequests();
+        store.MarkHooked("s1");
+        return store;
+    }
+
+    // ---- an open request ----
+
+    [Fact]
+    public async Task AnOpenRequestRefusesAsADialogWithoutReadingAnything()
+    {
+        var store = Hooked();
+        store.Open(AskSliceCFixtures.Question(title: "Which colour?"));
+        var pane = new Pane { Screen = PaneFixtures.MacPromptAfterEsc };   // would read as a prompt
+
+        var verdict = await pane.Judge(store);
+
+        Assert.False(verdict.Allowed);
+        Assert.Equal(TypingGate.DialogWhy("Which colour?"), verdict.Why);
+        Assert.True(verdict.FromWaitingRecord);
+        Assert.Equal(0, pane.Captures);
+        Assert.Equal(0, pane.RecordReads);
+    }
+
+    [Fact]
+    public async Task ControlTheSameSessionWithNoStoreIsReadOffItsScreen()
+    {
+        var pane = new Pane { Screen = PaneFixtures.MacPromptAfterEsc };
+
+        Assert.True((await pane.Judge(null)).Allowed);
+        Assert.Equal(1, pane.Captures);
+    }
+
+    [Fact]
+    public async Task AnOpenRequestOnAnotherSessionDoesNotRefuse()
+    {
+        var store = Hooked();
+        store.Open(AskSliceCFixtures.Question(session: "other"));
+
+        Assert.True((await new Pane { Screen = PaneFixtures.MacPromptAfterEsc }.Judge(store)).Allowed);
+    }
+
+    [Fact]
+    public void ALongTitleIsClippedInTheRefusal()
+    {
+        var why = TypingGate.AskOpenWhy(AskSliceCFixtures.Question(title: new string('x', 400)));
+
+        Assert.StartsWith(TypingGate.DialogWhy(new string('x', 120)), why);
+        Assert.EndsWith("…", why);
+        Assert.True(why.Length < 200);
+    }
+
+    [Fact]
+    public async Task AnOpenRequestRefusesTheGuardedSendWithNoReadWiredAtAll()
+    {
+        var store = Hooked();
+        store.Open(AskSliceCFixtures.Approval());
+        var typed = new List<string>();
+
+        var (ok, refusal, _) = await TypingGate.GuardedTypeAsync(Status(), "hi",
+            (_, t) => { typed.Add(t); return Task.FromResult(true); }, null, null, null, ask: store);
+
+        Assert.False(ok);
+        Assert.StartsWith(TypingGate.DialogWhy("Bash"), refusal);
+        Assert.Empty(typed);
+    }
+
+    [Fact]
+    public async Task ControlGuardedSendWithNoRequestTypes()
+    {
+        var typed = new List<string>();
+
+        var (ok, refusal, _) = await TypingGate.GuardedTypeAsync(Status(), "hi",
+            (_, t) => { typed.Add(t); return Task.FromResult(true); }, null, null, null, ask: Hooked());
+
+        Assert.True(ok);
+        Assert.Null(refusal);
+        Assert.Equal(new[] { "hi" }, typed);
+    }
+
+    // ---- a hook session with none open: the pane's looks are never the reason ----
+
+    [Fact]
+    public async Task AHookSessionIsTypedIntoOnAScreenThatReadsAsNothing()
+    {
+        var pane = new Pane();
+
+        var verdict = await pane.Judge(Hooked());
+
+        Assert.True(verdict.Allowed);
+        Assert.Contains("hook=answers", verdict.Diagnostic);
+    }
+
+    [Fact]
+    public async Task ControlTheSameScreenWithoutTheHookIsRefusedAsUnreadable()
+    {
+        var verdict = await new Pane().Judge(new InMemoryAskRequests());
+
+        Assert.False(verdict.Allowed);
+        Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
+    }
+
+    [Fact]
+    public async Task AHookSessionOnATallPaneIsAllowedWithItsSizeLogged()
+    {
+        var pane = new Pane { Geometry = new PaneGeometry(79, 38, 1, false) };
+
+        var verdict = await pane.Judge(Hooked(), probe: true);
+
+        Assert.True(verdict.Allowed);
+        Assert.Contains("pane=79x38", verdict.Diagnostic);
+        Assert.Equal(0, pane.Toggles);
+    }
+
+    [Fact]
+    public async Task AHookSessionOnATwoRowPaneInACrowdedWindowIsAllowedAndNeverZoomed()
+    {
+        var pane = new Pane { Record = null, Geometry = new PaneGeometry(55, 2, 0, false, 4) };
+
+        var verdict = await TypingGate.JudgeWithWaitAsync(Status(), pane.RecordOf, pane.Capture, true,
+            _ => Task.CompletedTask, pane.Probe, null, Hooked());
+
+        Assert.True(verdict.Allowed);
+        Assert.Equal(0, pane.Toggles);
+    }
+
+    [Fact]
+    public async Task ControlTheSameTwoRowPaneWithoutTheHookIsZoomed()
+    {
+        var pane = new Pane { Record = null, Geometry = new PaneGeometry(55, 2, 0, false, 4) };
+
+        await TypingGate.JudgeWithWaitAsync(Status(), pane.RecordOf, pane.Capture, true,
+            _ => Task.CompletedTask, pane.Probe, null, new InMemoryAskRequests());
+
+        Assert.True(pane.Toggles > 0);
+    }
+
+    [Fact]
+    public async Task AFailedCaptureDoesNotBlockAHookSession()
+    {
+        var verdict = await new Pane { Throw = true }.Judge(Hooked());
+
+        Assert.True(verdict.Allowed);
+        Assert.StartsWith("capture=threw:InvalidOperationException hook=answers", verdict.Diagnostic);
+    }
+
+    [Fact]
+    public async Task ANullCaptureDoesNotBlockAHookSession()
+    {
+        var verdict = await new Pane { Screen = null }.Judge(Hooked());
+
+        Assert.True(verdict.Allowed);
+        Assert.StartsWith("capture=null hook=answers", verdict.Diagnostic);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ControlAFailedCaptureWithoutTheHookStillRefuses(bool throws)
+    {
+        var verdict = await new Pane { Throw = throws, Screen = null }.Judge(new InMemoryAskRequests());
+
+        Assert.False(verdict.Allowed);
+        Assert.Equal(TypingGate.UnreadableWhy, verdict.Why);
+    }
+
+    // ---- what the hook does not cover is still refused ----
+
+    [Fact]
+    public async Task AWaitingRecordStillRefusesAHookSession()
+    {
+        var verdict = await new Pane { Record = "waiting" }.Judge(Hooked());
+
+        Assert.Equal(TypingGate.WaitingWhy, verdict.Why);
+    }
+
+    [Fact]
+    public async Task ADialogOnTheScreenStillRefusesAHookSession()
+    {
+        var verdict = await new Pane { Screen = PaneFixtures.MiniExitDialog }.Judge(Hooked());
+
+        Assert.False(verdict.Allowed);
+        Assert.StartsWith("it is showing a dialog", verdict.Why);
+    }
+
+    [Fact]
+    public async Task AHookStateOfWaitingWithNoRecordStillRefusesAnUnreadablePane()
+    {
+        var verdict = await new Pane { Record = null }.Judge(Hooked(), Status("waiting"));
+
+        Assert.Equal(TypingGate.HookWaitingWhy, verdict.Why);
+    }
+
+    [Fact]
+    public async Task AVisibleDialogMarkOnAShortPaneStillRefusesAHookSession()
+    {
+        var pane = new Pane { Screen = ShortScreenFixtures.Screens["dlg-permission-h1"], Geometry = new PaneGeometry(100, 1, 1, false, 1) };
+
+        var verdict = await pane.Judge(Hooked(), probe: true);
+
+        Assert.Equal(TypingGate.ShortDialogWhy, verdict.Why);
+    }
+
+    // ---- JudgeBlind, the new rule on its own ----
+
+    [Theory]
+    [InlineData(2, 4, null, "Allow")]
+    [InlineData(2, 4, "waiting", "Refuse")]
+    [InlineData(40, 1, null, "Allow")]
+    public void JudgeBlindAllowsAHookSessionAndNeverZooms(int height, int panes, string? hook, string call)
+    {
+        var (got, _) = TypingGate.JudgeBlind(SessionSource.ClaudeCode, null, hook, null,
+            new PaneGeometry(55, height, 0, false, panes), latched: false, answersThroughHook: true);
+
+        Assert.Equal(call, got.ToString());
+    }
+
+    [Fact]
+    public void JudgeBlindWithoutTheHookStillZoomsTheSameCorner()
+    {
+        var (got, _) = TypingGate.JudgeBlind(SessionSource.ClaudeCode, null, null, null,
+            new PaneGeometry(55, 2, 0, false, 4), latched: false);
+
+        Assert.Equal(BlindCall.Zoom, got);
+    }
+
+    [Fact]
+    public void JudgeBlindStillRefusesALatchedHookSession()
+    {
+        var (got, why) = TypingGate.JudgeBlind(SessionSource.ClaudeCode, "idle", null, null,
+            new PaneGeometry(55, 2, 0, false, 4), latched: true, answersThroughHook: true);
+
+        Assert.Equal((BlindCall.Refuse, TypingGate.LatchedWhy), (got, why));
+    }
+}

@@ -1251,10 +1251,30 @@ namespace Orbweaver
         // answered from anywhere but the terminal. This, with ANSWER below, is
         // the way through: the far side reads its own screen, and presses only
         // a key it has just read there.
+        // CB-560: the app's store of questions and approvals the hook reported. Set by the
+        // host that owns one; null (a harness, or a build without it) means every session
+        // is read off its screen exactly as before.
+        internal IAskRequests? Ask { get; set; }
+
+        // The request this machine holds open for a session, if any. While one is open the
+        // peer is served from it: no screen is captured and no key is pressed, so the
+        // pane's size, its terminal and whether it can be read at all stop mattering.
+        private AskRequest? OpenAsk(SessionStatus status) => Ask?.OpenFor(status.SessionId);
+
         private async Task PromptAsync(string fromPeer, MirrorProtocol.MirrorFrame frame)
         {
             var (status, name, refused) = await DialogSessionAsync(fromPeer, frame).ConfigureAwait(false);
             if (status is null) { AnswerLog("prompt", $"n={name} -> err code={refused}"); return; }
+
+            if (OpenAsk(status) is { } open)
+            {
+                var served = MirrorProtocol.PromptFromRequest(open);
+                AnswerLog("prompt", $"n={name} -> ok options={served.Options.Count} fp={served.Fingerprint} source=hook");
+                await SendTransferAsync(fromPeer, frame.Id, MirrorProtocol.EncodePrompt(served),
+                    new Dictionary<string, string> { [MirrorProtocol.FingerprintField] = served.Fingerprint }, sub: null)
+                    .ConfigureAwait(false);
+                return;
+            }
 
             var (prompt, callWhy) = await ReadPromptAsync(status).ConfigureAwait(false);
             // call=yes, or call=no:<fixed word> naming the condition that found none; never content.
@@ -1307,10 +1327,14 @@ namespace Orbweaver
             var wanted = frame.Get(MirrorProtocol.FingerprintField) ?? "";
             var text = frame.Payload is { Length: > 0 } bytes ? Encoding.UTF8.GetString(bytes) : null;
 
-            var code = _seams.PressKey is not { } press
-                ? MirrorProtocol.ErrUnsupported
-                : await FormAnswer.AnswerAsync(status, DialogCapture!, press, _seams.TypeLiteral,
-                    wanted, key, action, text, why => AnswerLog("answer", $"n={name} {why}")).ConfigureAwait(false);
+            string? code;
+            if (OpenAsk(status) is { } open)
+                code = await FormAnswer.AnswerAskAsync(Ask!, open, wanted, key, action, text).ConfigureAwait(false);
+            else
+                code = _seams.PressKey is not { } press
+                    ? MirrorProtocol.ErrUnsupported
+                    : await FormAnswer.AnswerAsync(status, DialogCapture!, press, _seams.TypeLiteral,
+                        wanted, key, action, text, why => AnswerLog("answer", $"n={name} {why}")).ConfigureAwait(false);
 
             var what = action is null ? $"key={key}" : $"act={action}";
             if (code is not null)
@@ -1341,7 +1365,10 @@ namespace Orbweaver
                      || Resolve(name, _seams.Agents(), _seams.LocalSessions()) is not { } resolved)
                 code = MirrorProtocol.ErrNoSession;
             else if (!_seams.ReplyEnabled(resolved.Status.Source)) code = MirrorProtocol.ErrReplyOff;
-            else if (DialogCapture is null || !(DialogCanRead?.Invoke(resolved.Status) ?? true))
+            // CB-560: a request the hook reported needs no pane, so one that cannot be read
+            // (no capture on this route, a terminal that cannot be captured) is not a refusal.
+            else if (OpenAsk(resolved.Status) is null
+                     && (DialogCapture is null || !(DialogCanRead?.Invoke(resolved.Status) ?? true)))
                 code = MirrorProtocol.ErrNoPane;
             else status = resolved.Status;
 
@@ -2768,7 +2795,7 @@ namespace Orbweaver
         private Task<(bool Typed, string? Refusal, string? Diagnostic)> GuardedTypeAsync(
             SessionStatus status, string text, string who) =>
             TypingGate.GuardedTypeAsync(status, text, _seams.TypeInto,
-                _seams.RecordStatus, _seams.CapturePane, _seams.CanReadPane, _seams.Shadow, InputLog, who, _seams.GateDelay, _seams.Probe);
+                _seams.RecordStatus, _seams.CapturePane, _seams.CanReadPane, _seams.Shadow, InputLog, who, _seams.GateDelay, _seams.Probe, Ask);
 
         // --- sending ------------------------------------------------------------
 
