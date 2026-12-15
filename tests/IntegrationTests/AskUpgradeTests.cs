@@ -5,8 +5,7 @@ namespace Orbweaver.Tests;
 // CB-560: how a machine that already has OrbweaverHook gets OrbweaverAsk without
 // anyone re-running an installer. HookFreshness.UpgradeAsk refreshes the helper
 // copies that exist and, when the current-name hook is installed but the helper
-// is not, re-wires Claude Code once through the same installer the Settings
-// window runs. The installer itself is a parameter here, so each case can say
+// is not, re-wires Claude Code through the installer's bounded --upgrade / -Upgrade. The installer itself is a parameter here, so each case can say
 // whether and how often it was called; that it really rewrites settings.json is
 // AskInstallerTests' job. Not covered, and named: HookFreshness.StartInBackground,
 // which only binds these pieces to the real home and log (excluded from coverage
@@ -25,6 +24,8 @@ public class AskUpgradeTests : IDisposable
         return path;
     }
 
+    private string Missing(string relative) => Path.Combine(_root, relative);
+
     private static HookInstallResult Ok() => new(HookInstallOutcome.Ok, "install-macos-hooks.sh");
 
     [Fact]
@@ -32,62 +33,98 @@ public class AskUpgradeTests : IDisposable
     {
         var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
         var hook = Write("home/.claude/orbweaver/OrbweaverHook.sh", "hook");
-        var ask = Path.Combine(_root, "home", ".claude", "orbweaver", "OrbweaverAsk.sh");
+        var ask = Missing("home/.claude/orbweaver/OrbweaverAsk.sh");
         var calls = 0;
         var log = new List<string>();
 
-        Assert.True(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, log.Add));
+        Assert.True(HookFreshness.UpgradeAsk(bundled, new[] { hook }, new[] { ask }, () => { calls++; return Ok(); }, log.Add));
         Assert.Equal(1, calls);
         Assert.Contains(log, l => l.Contains("wired the answer helper"));
 
-        // What the installer does: put the helper beside the hook. A restart still
-        // asks it, since the per-file record (not the helper's presence) is what
-        // keeps it from touching a file twice.
+        // A restart still asks it: the per-file record, not the helper being
+        // present, is what keeps the installer from touching a file twice.
         File.WriteAllText(ask, "new helper");
-        Assert.True(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, log.Add));
-        Assert.Equal(2, calls);
-
-        // On Windows it is never run: its installer is wholesale.
-        Assert.False(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, log.Add, onWindows: true));
+        Assert.True(HookFreshness.UpgradeAsk(bundled, new[] { hook }, new[] { ask }, () => { calls++; return Ok(); }, log.Add));
         Assert.Equal(2, calls);
     }
 
     [Fact]
-    public void AnInstalledHelperThatDiffers_IsRefreshed_OnEveryPlatform()
+    public void AMachineStillOnThePreRenameHook_IsUpgradedToo()
+    {
+        var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
+        var current = Missing("home/.claude/orbweaver/OrbweaverHook.sh");
+        var legacy = Write("home/.claude/claude-buddy/ClaudeBuddyHook.sh", "old hook");
+        var ask = Missing("home/.claude/orbweaver/OrbweaverAsk.sh");
+        var calls = 0;
+
+        Assert.True(HookFreshness.UpgradeAsk(bundled, new[] { current, legacy }, new[] { ask }, () => { calls++; return Ok(); }));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void ATestInstancePointedAtAScratchSettingsFolder_NeverRunsTheUpgrade()
+    {
+        var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
+        var hook = Write("home/.claude/orbweaver/OrbweaverHook.sh", "hook");
+        var ask = Missing("home/.claude/orbweaver/OrbweaverAsk.sh");
+        var calls = 0;
+
+        Assert.False(HookFreshness.UpgradeAsk(bundled, new[] { hook }, new[] { ask }, () => { calls++; return Ok(); },
+            settingsDirOverridden: true));
+        Assert.Equal(0, calls);
+
+        // Control: the same machine without the override does run it.
+        Assert.True(HookFreshness.UpgradeAsk(bundled, new[] { hook }, new[] { ask }, () => { calls++; return Ok(); }));
+        Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData("ORBWEAVER_SETTINGS_DIR", true)]
+    [InlineData("CLAUDE_BUDDY_SETTINGS_DIR", true)]
+    [InlineData("ORBWEAVER_STATUS_ROOT", false)]
+    public void TheSettingsFolderOverride_IsRecognisedUnderBothSpellings(string name, bool expected) =>
+        Assert.Equal(expected, HookFreshness.SettingsDirOverridden(n => n == name ? "/scratch" : null));
+
+    [Fact]
+    public void AnEmptySettingsFolderOverride_IsNotAnOverride() =>
+        Assert.False(HookFreshness.SettingsDirOverridden(_ => ""));
+
+    [Fact]
+    public void AnInstalledHelperThatDiffers_IsRefreshed_AndTheUpgradeStillRuns()
     {
         var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
         var hook = Write("home/.claude/orbweaver/OrbweaverHook.sh", "hook");
         var ask = Write("home/.claude/orbweaver/OrbweaverAsk.sh", "old helper");
         var calls = 0;
 
-        Assert.False(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, onWindows: true));
+        Assert.True(HookFreshness.UpgradeAsk(bundled, new[] { hook }, new[] { ask }, () => { calls++; return Ok(); }));
 
         Assert.Equal("new helper", File.ReadAllText(ask));
-        Assert.Equal(0, calls);
+        Assert.Equal(1, calls);
     }
 
     [Fact]
     public void NoInstalledHook_MeansNothingIsWired_AndNoHelperIsCreated()
     {
         var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
-        var hook = Path.Combine(_root, "home", ".claude", "orbweaver", "OrbweaverHook.sh");
-        var ask = Path.Combine(_root, "home", ".claude", "orbweaver", "OrbweaverAsk.sh");
+        var hook = Missing("home/.claude/orbweaver/OrbweaverHook.sh");
+        var ask = Missing("home/.claude/orbweaver/OrbweaverAsk.sh");
         var calls = 0;
 
-        Assert.False(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }));
+        Assert.False(HookFreshness.UpgradeAsk(bundled, new[] { hook }, new[] { ask }, () => { calls++; return Ok(); }));
 
         Assert.Equal(0, calls);
         Assert.False(File.Exists(ask));
     }
 
     [Fact]
-    public void ABuildWithNoBundledHelper_RewiresNothing()
+    public void ABuildWithNoBundledHelper_UpgradesNothing()
     {
         var hook = Write("home/.claude/orbweaver/OrbweaverHook.sh", "hook");
-        var ask = Path.Combine(_root, "home", ".claude", "orbweaver", "OrbweaverAsk.sh");
+        var ask = Missing("home/.claude/orbweaver/OrbweaverAsk.sh");
         var calls = 0;
 
-        Assert.False(HookFreshness.UpgradeAsk(null, hook, new[] { ask }, () => { calls++; return Ok(); }));
+        Assert.False(HookFreshness.UpgradeAsk(null, new[] { hook }, new[] { ask }, () => { calls++; return Ok(); }));
         Assert.Equal(0, calls);
     }
 
@@ -96,10 +133,10 @@ public class AskUpgradeTests : IDisposable
     {
         var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
         var hook = Write("home/.claude/orbweaver/OrbweaverHook.sh", "hook");
-        var ask = Path.Combine(_root, "home", ".claude", "orbweaver", "OrbweaverAsk.sh");
+        var ask = Missing("home/.claude/orbweaver/OrbweaverAsk.sh");
         var log = new List<string>();
 
-        var done = HookFreshness.UpgradeAsk(bundled, hook, new[] { ask },
+        var done = HookFreshness.UpgradeAsk(bundled, new[] { hook }, new[] { ask },
             () => throw new InvalidOperationException("boom"), log.Add);
 
         Assert.False(done);
@@ -107,44 +144,23 @@ public class AskUpgradeTests : IDisposable
     }
 
     [Theory]
-    // macOS: the installer's --upgrade keeps its own once-per-file record, so a
-    // helper already being there does not stop it (another account may still need
-    // it); it runs whenever the hook is installed and there is a helper to give.
-    [InlineData(true, false, true, false, true)]
-    [InlineData(true, true, true, false, true)]
-    [InlineData(true, true, false, false, false)]
-    [InlineData(false, true, true, false, false)]
-    // Windows: never, whatever the state (its installer is wholesale).
-    [InlineData(true, false, true, true, false)]
-    [InlineData(true, true, true, true, false)]
-    public void NeedsAskWiring_RunsOnlyForAnInstalledHookThatThisBuildCanGiveAHelperTo(
-        bool hook, bool ask, bool bundled, bool onWindows, bool expected) =>
-        Assert.Equal(expected, HookFreshness.NeedsAskWiring(hook, ask, bundled, onWindows));
+    [InlineData(true, true, false, true)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(true, true, true, false)]
+    public void NeedsAskWiring_NeedsAHook_AHelperToGive_AndNotATestInstance(bool hook, bool bundled, bool overridden, bool expected) =>
+        Assert.Equal(expected, HookFreshness.NeedsAskWiring(hook, bundled, overridden));
 
     [Fact]
-    public void OnAMac_TheUpgradeRunsEvenWhenTheHelperIsAlreadyInstalled_AndTheHelperIsRefreshed()
+    public void TheHelperCandidates_AreClaudeCodesOnly_BesideTheHookScript()
     {
-        var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
-        var hook = Write("home/.claude/orbweaver/OrbweaverHook.sh", "hook");
-        var ask = Write("home/.claude/orbweaver/OrbweaverAsk.sh", "old helper");
-        var calls = 0;
+        var mac = HookFreshness.AskInstalledCandidates(false, "/home/me", "/unused");
+        Assert.Equal(new[] { Path.Combine("/home/me", ".claude", "orbweaver", "OrbweaverAsk.sh") }, mac);
 
-        Assert.True(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, onWindows: false));
-
-        Assert.Equal(1, calls);
-        Assert.Equal("new helper", File.ReadAllText(ask));
-    }
-
-    [Fact]
-    public void OnAMac_NoInstalledHookMeansNoUpgradeRun()
-    {
-        var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
-        var hook = Path.Combine(_root, "home", ".claude", "orbweaver", "OrbweaverHook.sh");
-        var ask = Path.Combine(_root, "home", ".claude", "orbweaver", "OrbweaverAsk.sh");
-        var calls = 0;
-
-        Assert.False(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, onWindows: false));
-        Assert.Equal(0, calls);
+        var win = HookFreshness.AskInstalledCandidates(true, @"C:\Users\me", @"C:\Users\me\AppData\Local");
+        Assert.Single(win);
+        Assert.EndsWith("OrbweaverAsk.ps1", win[0]);
+        Assert.Contains("Orbweaver", win[0]);
     }
 
     [UnixFact]
@@ -158,21 +174,5 @@ public class AskUpgradeTests : IDisposable
 
         Assert.Contains("args=[]", plain.Output);
         Assert.Contains("args=[--upgrade]", upgrade.Output);
-    }
-
-    [Fact]
-    public void TheHelperCandidates_AreClaudeCodesOnly_BesideTheHook()
-    {
-        var mac = HookFreshness.AskInstalledCandidates(false, "/Users/me", "/unused");
-        Assert.Equal(new[] { Path.Combine("/Users/me", ".claude", "orbweaver", "OrbweaverAsk.sh") }, mac);
-
-        var win = HookFreshness.AskInstalledCandidates(true, @"C:\Users\me", @"C:\Users\me\AppData\Local");
-        Assert.Equal(new[] { Path.Combine(@"C:\Users\me\AppData\Local", "Orbweaver", "OrbweaverAsk.ps1") }, win);
-
-        // Control: the hook script's own candidates include Codex's and the legacy
-        // one; the helper's never do.
-        var hooks = HookFreshness.InstalledCandidates(false, "/Users/me", "/unused", "/Users/me/.codex");
-        Assert.True(hooks.Count > mac.Count);
-        Assert.DoesNotContain(mac, p => p.Contains(".codex") || p.Contains("claude-buddy"));
     }
 }

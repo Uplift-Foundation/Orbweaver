@@ -130,13 +130,15 @@ namespace Orbweaver
                 name, environment: environment);
         }
 
-        // The macOS answer-helper upgrade (CB-560): add only the helper's entries
-        // to settings files that already invoke the hook, once per file. The
+        // The answer-helper upgrade (CB-560), both platforms: add only the helper's
+        // entries to settings files that already invoke the hook, once per file. The
         // limits live in the installer's --upgrade block.
         // Excluded from coverage: binds RunScript to the shipped installer.
         [ExcludeFromCodeCoverage]
         public static HookInstallResult UpgradeClaudeCodeAsk() =>
-            RunScript("install-macos-hooks.sh", extraArguments: new[] { "--upgrade" });
+            OperatingSystem.IsWindows()
+                ? RunPowerShell("install-windows-hooks.ps1", extraArguments: new[] { "-Upgrade" })
+                : RunScript("install-macos-hooks.sh", extraArguments: new[] { "--upgrade" });
 
         // Excluded from coverage: the only line that is not Resolve, Run or
         // PowerShellArguments names Windows PowerShell's exe, which only Windows
@@ -146,13 +148,14 @@ namespace Orbweaver
         [ExcludeFromCodeCoverage]
         internal static HookInstallResult RunPowerShell(
             string name, string? baseDirectory = null,
-            IReadOnlyDictionary<string, string?>? environment = null)
+            IReadOnlyDictionary<string, string?>? environment = null,
+            string[]? extraArguments = null)
         {
             var script = Resolve(name, baseDirectory);
             if (script is null) return Finish(name, HookInstallResult.NotFound(name));
 
             return Run(@"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
-                PowerShellArguments(script), name, environment: environment);
+                PowerShellArguments(script).Concat(extraArguments ?? []).ToArray(), name, environment: environment);
         }
 
         // Where the installers live, in both layouts this app runs from.

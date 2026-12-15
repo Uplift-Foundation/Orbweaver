@@ -76,38 +76,38 @@ namespace Orbweaver
             };
         }
 
-        // Whether to run the macOS --upgrade so Claude Code calls the helper. Only
-        // when the current-name hook copy is installed (a machine still on the
-        // pre-rename path is migrated by running an installer, not behind its back)
-        // and this build has a helper to give. The installer keeps its own
-        // once-per-settings-file record, so it is asked at every start and a person
-        // who removed the entries is not overruled.
-        //
-        // Never on Windows: the only installer there re-wires wholesale (every entry,
-        // the team skill, saved profiles), which is more than an upgrade may do. A
-        // Windows machine gets the helper's entries from Setup's "wire hooks" task,
-        // and the app still refreshes an installed copy of the script.
-        internal static bool NeedsAskWiring(
-            bool hookInstalled, bool askInstalled, bool askBundled, bool onWindows = false) =>
-            hookInstalled && askBundled && !onWindows;
+        // Whether to run the installer's --upgrade so Claude Code calls the helper.
+        // Only when a hook copy is installed under either name (a machine on the
+        // pre-rename hook is wired, and the installer upgrades it too, adding only
+        // the new entries), this build has a helper to give, and this is not a test
+        // instance: one pointed at a scratch settings folder would otherwise edit the
+        // real ~/.claude/settings.json while keeping its record in the scratch
+        // folder. The installer keeps its own once-per-settings-file record, so it
+        // is asked at every start and a person who removed the entries is not
+        // overruled.
+        internal static bool NeedsAskWiring(bool hookInstalled, bool askBundled, bool settingsDirOverridden) =>
+            hookInstalled && askBundled && !settingsDirOverridden;
+
+        // Whether this process was pointed at its own settings folder, under either
+        // spelling of the variable.
+        internal static bool SettingsDirOverridden(Func<string, string?> env) =>
+            !string.IsNullOrEmpty(BrandEnv.Get(BrandEnv.SettingsDir, env));
 
         // The upgrade for people who already have the hook: refresh the helper
-        // copies that exist, and re-wire once if they do not. `reapply` is the
-        // installer run (HookInstaller.ReapplyClaudeCode in the app), a parameter
-        // so a test can see whether and how often it was called. Never throws.
+        // copies that exist, and run the installer's --upgrade. `upgrade` is that
+        // run (HookInstaller.UpgradeClaudeCodeAsk in the app), a parameter so a test
+        // can see whether and how often it was called. Never throws.
         internal static bool UpgradeAsk(
-            string? bundledAskPath, string currentHookCopy, IReadOnlyList<string> askCandidates,
-            Func<HookInstallResult> reapply, Action<string>? log = null, bool onWindows = false)
+            string? bundledAskPath, IReadOnlyList<string> hookCopies, IReadOnlyList<string> askCandidates,
+            Func<HookInstallResult> upgrade, Action<string>? log = null, bool settingsDirOverridden = false)
         {
             try
             {
                 Refresh(bundledAskPath, askCandidates, log);
-                var needs = NeedsAskWiring(
-                    File.Exists(currentHookCopy), askCandidates.Any(File.Exists), bundledAskPath is not null,
-                    onWindows);
+                var needs = NeedsAskWiring(hookCopies.Any(File.Exists), bundledAskPath is not null, settingsDirOverridden);
                 if (!needs) return false;
 
-                var result = reapply();
+                var result = upgrade();
                 log?.Invoke($"wired the answer helper into Claude Code: {result.Outcome}");
                 return true;
             }
@@ -245,10 +245,10 @@ namespace Orbweaver
                             onWindows ? Brand.AskScriptPowerShell : Brand.AskScriptShell,
                             AppContext.BaseDirectory),
                         NewChatHookState.HookCopyCandidates(
-                            NewChatCli.ClaudeCode, onWindows, userProfile, localAppData, _ => null)[0],
+                            NewChatCli.ClaudeCode, onWindows, userProfile, localAppData, _ => null),
                         AskInstalledCandidates(onWindows, userProfile, localAppData),
-                        onWindows ? HookInstaller.ReapplyClaudeCode : HookInstaller.UpgradeClaudeCodeAsk,
-                        log, onWindows);
+                        HookInstaller.UpgradeClaudeCodeAsk,
+                        log, SettingsDirOverridden(Environment.GetEnvironmentVariable));
                 }
                 catch
                 {

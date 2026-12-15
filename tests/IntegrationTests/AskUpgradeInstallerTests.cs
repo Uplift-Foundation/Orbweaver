@@ -72,7 +72,7 @@ public class AskUpgradeInstallerTests
 
     // What an install before CB-560 left: the eight state hooks, plus things that
     // are not ours (a foreign hook in a shared event, a model, a permissions block).
-    private static string Wired(string hookName = "OrbweaverHook.sh", bool withAsk = false)
+    internal static string Wired(string hookName = "OrbweaverHook.sh", bool withAsk = false)
     {
         var states = new (string Event, string? Matcher, string State)[]
         {
@@ -127,7 +127,8 @@ public class AskUpgradeInstallerTests
     private static (int Exit, string Out, string Err) Upgrade(Home h, params string[] more) =>
         RunInstaller(h, Installer, new[] { "--upgrade" }.Concat(more));
 
-    private static (int Exit, string Out, string Err) RunInstaller(Home h, string script, IEnumerable<string> args)
+    private static (int Exit, string Out, string Err) RunInstaller(
+        Home h, string script, IEnumerable<string> args, string? pathPrefix = null)
     {
         var psi = new ProcessStartInfo("/bin/bash")
         {
@@ -138,6 +139,8 @@ public class AskUpgradeInstallerTests
         psi.ArgumentList.Add(script);
         foreach (var a in args) psi.ArgumentList.Add(a);
         psi.Environment["HOME"] = h.Root;
+        if (pathPrefix is not null)
+            psi.Environment["PATH"] = pathPrefix + ":" + Environment.GetEnvironmentVariable("PATH");
         foreach (var k in new[] { "CODEX_HOME", "GROK_HOME", "CLAUDE_CONFIG_DIR",
                      BrandEnv.Name(BrandEnv.SettingsDir), BrandEnv.LegacyPrefix + BrandEnv.SettingsDir })
             psi.Environment.Remove(k);
@@ -393,5 +396,84 @@ public class AskUpgradeInstallerTests
 
         Assert.Equal(3, r.Exit);
         AssertUpgraded(h.Settings(".claude"), Wired());
+    }
+
+    [MacInstallerFact]
+    public void Upgrade_AsymlinkedSettingsFile_IsWrittenThroughToItsTarget_AndStaysALink()
+    {
+        using var h = new Home();
+        var real = Path.Combine(h.Root, "dotfiles", "claude-settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(real)!);
+        var original = Wired();
+        File.WriteAllText(real, original);
+        var link = h.Settings(".claude");
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        File.CreateSymbolicLink(link, real);
+
+        var r = Upgrade(h);
+
+        Assert.True(r.Exit == 0, r.Out + r.Err);
+        // The link is still a link to the same target, and the target is what changed.
+        Assert.NotNull(new FileInfo(link).LinkTarget);
+        Assert.Equal(real, new FileInfo(link).ResolveLinkTarget(true)!.FullName);
+        AssertUpgraded(real, original);
+        Assert.False(File.Exists(link + ".orbweaver-pre-ask-backup"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(link)!, "*.orbweaver-upgrade.*"));
+        Assert.Contains(link, h.Recorded());
+    }
+
+    [MacInstallerFact]
+    public void Upgrade_ABrokenLink_IsLeftAlone_AndNotRecorded()
+    {
+        using var h = new Home();
+        var link = h.Settings(".claude");
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        File.CreateSymbolicLink(link, Path.Combine(h.Root, "nowhere.json"));
+
+        var r = Upgrade(h);
+
+        Assert.Equal(0, r.Exit);
+        Assert.Empty(h.Recorded());
+    }
+
+    // Claude Code writes settings.json too. A fake osascript, first on PATH, changes
+    // the file right after the installer has read it and built its replacement, which
+    // is the moment the check exists for.
+    [MacInstallerFact]
+    public void Upgrade_AFileThatChangesWhileItIsBeingUpgraded_IsLeftAlone_NotRecorded_AndRetriedNextTime()
+    {
+        using var h = new Home();
+        var path = h.Write(".claude", Wired());
+        var bin = Path.Combine(h.Root, "fakebin");
+        Directory.CreateDirectory(bin);
+        var fake = Path.Combine(bin, "osascript");
+        File.WriteAllText(fake, """
+            #!/bin/bash
+            out="$(/usr/bin/osascript "$@")"; code=$?
+            prev=""
+            for a in "$@"; do
+              if [ "$a" = add ]; then printf '\n' >> "$prev"; fi
+              prev="$a"
+            done
+            printf '%s' "$out"
+            exit $code
+            """.Replace("\r", ""));
+        File.SetUnixFileMode(fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        var r = RunInstaller(h, Installer, new[] { "--upgrade" }, pathPrefix: bin);
+
+        Assert.True(r.Exit == 0, r.Out + r.Err);
+        Assert.Contains("changed while it was being upgraded", r.Err);
+        // Exactly what the other writer left, no upgrade, no backup, no temp, no record.
+        Assert.Equal(Wired() + "\n", File.ReadAllText(path));
+        Assert.False(File.Exists(path + ".orbweaver-pre-ask-backup"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.orbweaver-upgrade.*"));
+        Assert.Empty(h.Recorded());
+
+        // The next start, with nobody writing, upgrades it from what is there now.
+        var again = Upgrade(h);
+        Assert.True(again.Exit == 0, again.Out + again.Err);
+        AssertUpgraded(path, Wired() + "\n");
+        Assert.Contains(path, h.Recorded());
     }
 }

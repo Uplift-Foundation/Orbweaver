@@ -218,7 +218,7 @@ function run(argv) {
 
   const cmds = commands(settings);
   // Either name: a file still on the pre-rename hook is wired too, and gets the
-  // same four-less set of new entries; the rest of it is not migrated here.
+  // same three new entries; the rest of it is not migrated here.
   const wired = cmds.some(function (c) {
     return c.indexOf('OrbweaverHook.') !== -1 || c.indexOf('ClaudeBuddyHook.') !== -1;
   });
@@ -257,8 +257,20 @@ JAVASCRIPT
       return 0
     fi
 
+    # A settings.json that is a symlink (dotfiles kept in a repo): everything below
+    # is done to the real file, so the link survives and stays the file Claude Code
+    # reads. A link that cannot be resolved is left alone.
+    local real="$file" before
+    if [[ -L "$file" ]]; then
+      real="$(readlink -f "$file" 2>/dev/null)" && [[ -f "$real" ]] || {
+        echo "warning: could not resolve the link $file; left as it is." >&2
+        return 0
+      }
+    fi
+    before="$(cksum < "$real")"
+
     local verdict
-    verdict=$(osascript -l JavaScript -e "$UPGRADE_JXA" "$file" inspect "$ASK_SECONDS" "$ASK_TIMEOUT" 2>/dev/null) || verdict="unparseable"
+    verdict=$(osascript -l JavaScript -e "$UPGRADE_JXA" "$real" inspect "$ASK_SECONDS" "$ASK_TIMEOUT" 2>/dev/null) || verdict="unparseable"
     case "$verdict" in
       unwired)
         echo "Skipping $file: it does not invoke OrbweaverHook."
@@ -288,8 +300,8 @@ JAVASCRIPT
     fi
 
     local tmp mode
-    tmp="$(mktemp "$file.orbweaver-upgrade.XXXXXX")" || { echo "warning: could not write beside $file." >&2; return 0; }
-    if ! osascript -l JavaScript -e "$UPGRADE_JXA" "$file" add "$ASK_SECONDS" "$ASK_TIMEOUT" > "$tmp" 2>/dev/null \
+    tmp="$(mktemp "$real.orbweaver-upgrade.XXXXXX")" || { echo "warning: could not write beside $file." >&2; return 0; }
+    if ! osascript -l JavaScript -e "$UPGRADE_JXA" "$real" add "$ASK_SECONDS" "$ASK_TIMEOUT" > "$tmp" 2>/dev/null \
        || ! osascript -l JavaScript -e "$UPGRADE_JXA" "$tmp" inspect "$ASK_SECONDS" "$ASK_TIMEOUT" >/dev/null 2>&1 \
        || [[ "$(osascript -l JavaScript -e "$UPGRADE_JXA" "$tmp" inspect "$ASK_SECONDS" "$ASK_TIMEOUT" 2>/dev/null)" != "has" ]]; then
       rm -f "$tmp"
@@ -297,10 +309,19 @@ JAVASCRIPT
       return 0
     fi
 
-    cp -p "$file" "$file.orbweaver-pre-ask-backup"
-    mode="$(stat -f %Lp "$file" 2>/dev/null || echo 600)"
+    # Claude Code writes this file too. If it changed since it was read, what was
+    # built is stale: leave the file, and do not record it, so the next start
+    # tries again from what is there now.
+    if [[ "$(cksum < "$real")" != "$before" ]]; then
+      rm -f "$tmp"
+      echo "warning: $file changed while it was being upgraded; left as it is, will retry." >&2
+      return 0
+    fi
+
+    cp -p "$real" "$real.orbweaver-pre-ask-backup"
+    mode="$(stat -f %Lp "$real" 2>/dev/null || echo 600)"
     chmod "$mode" "$tmp"
-    mv "$tmp" "$file"
+    mv "$tmp" "$real"
     record_file "$file"
     echo "Added the answer helper's hooks to $file (backup: $file.orbweaver-pre-ask-backup)."
   }
