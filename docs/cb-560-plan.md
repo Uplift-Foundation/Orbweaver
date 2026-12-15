@@ -406,9 +406,13 @@ role the shared screen plays today.
   - The dialog reader and the key sequence are **one shared procedure** that
     the panel, the mirror and the phone pipeline all call. Fixtures are real
     captures. The numbered form with Yes preselected is captured. The
-    unnumbered form with No preselected, seen on a live session, could not
-    be reproduced by QA: the reader finds `Yes` by its text in either
-    layout, and the PR says that form is untested against a real capture.
+    unnumbered form with No first and preselected appeared on a live session
+    for a permanent delete, and QA has not reproduced it. **Until it is
+    captured and its keys measured, the procedure recognises that layout and
+    refuses**; the card stays and the dialog is answered in the terminal. No
+    key is pressed on a layout nobody has measured. If QA captures it, the
+    refusal comes out and those captures become the fixtures; if not, the PR
+    names it as a layout that must be answered in the terminal.
 
 - A gain: answering no longer needs a route that can press keys, so sessions
   that went out "Open on desk" because `CanPress` was false can be answered.
