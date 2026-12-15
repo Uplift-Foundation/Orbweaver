@@ -495,12 +495,22 @@ role the shared screen plays today.
     does a plan, those approvals stay on today's screen path, and the key
     press moves to its own ticket. The marker on the request makes that one
     switch.
-  - **The switch is off as built** (a constant, `AlwaysAskToolsOn`). Three
-    conditions before it goes on (lead's ruling): both reviews of the panel
-    and mirror callers as well as of the procedure; the procedure checked
-    against a real tmux pane, not only its fakes; and a refused Yes telling
-    the person on the phone to answer at the terminal. As built the phone
-    gets the stale-prompt refusal and the reason goes only to the log.
+  - **The switch is off as built** (a constant, `AlwaysAskToolsOn`), and
+    this ticket ships with it off (lead's ruling). Switching it on is its
+    own ticket, with these conditions:
+    - one shared path for the panel, the peer and the phone, built on the
+      panel's version. As built there are two: the phone's in
+      `PromptPipeline` and the panel's and peer's in `FormAnswer`;
+    - Yes decided by the option classifier's kind, not by the label's text;
+    - a refused Yes tells the person on the phone or a peer to answer at
+      the terminal. As built only the panel shows the reason; the phone and
+      the peer get a generic refusal and the reason goes to the log;
+    - a missing key seam refuses everywhere, so a test can never press real
+      keys;
+    - exceptions from the key press and the withdrawal caught on the phone
+      path too;
+    - both reviews of the callers, and the procedure checked against a
+      real tmux pane, not only its fakes.
   - A phone is not offered a "don't ask again" option whose label is longer
     than 120 characters, because the push cuts there and a label is shown
     whole or not offered. The desktop panel shows more, so it offers more.
