@@ -81,8 +81,16 @@ Line 2 shapes, all built by the app in C#:
 - Approval, deny: `{"behavior":"deny","message":"<note>"}` (measured for Bash
   and `ExitPlanMode`; the text reaches the model as an error result). With no
   note the message is the fixed text `Declined from Orbweaver.`
-- `ExitPlanMode` is an approval like any other. Its plan is `tool_input.plan`
-  and it has no suggestions.
+- `ExitPlanMode`: its plan is `tool_input.plan` and it has no suggestions.
+  A hook allow lands the session in default mode (measured), where the
+  terminal lets the person pick the mode. Someone who runs in bypass would be
+  asked about every edit after approving a plan from a phone. Whether
+  `updatedPermissions` with a `setMode` on the same allow sets the mode is
+  being measured **(Ines)**. If it does, the request offers the terminal's own
+  choices. If it does not, **plan approvals are not answered through the
+  hook**: the store withdraws an `ExitPlanMode` request as soon as it reads
+  it, so the helper exits, no request is open, and today's reader handles the
+  plan. The PR names that.
 
 ### What the helper does
 
@@ -269,7 +277,9 @@ profile and its ACL is the control; the ownership test means nothing on a WSL
 same user is out of scope: it can type into the terminal today. Nothing is ever
 allowed by absence, by timeout, or by a file that fails a check.
 
-**5. Feeding the panel, peers and phones. No frame changes.** `AskRequests`
+**5. Feeding the panel, peers and phones. No frame changes.** The rule every
+choice below is held to: answering from Orbweaver never gives the person fewer
+choices, or a different result, than the same answer in the terminal. `AskRequests`
 holds one form state per request and is the single source all three read, the
 role the shared screen plays today.
 
@@ -283,11 +293,12 @@ role the shared screen plays today.
   `No` and `No, and tell Claude what to do differently`, numbered in that
   order. `OptionKinds.Classify` already reads those as approve, always, deny
   and tell. Which entries are usable, and their words:
-  - `addRules`: `Yes, and don't ask again for <ruleContent> (saved to <where>)`,
-    where `<where>` is read from `destination`: "this project's settings" for
-    `localSettings`, "this session" for `session`. The words must say it is
-    saved, because it is: the rule is written to disk and outlives the
-    session.
+  - `addRules` with destination `localSettings`:
+    `Yes, and don't ask again for <the exact command> in this project, from
+    now on`. The command is shown whole, never shortened, because the rule is
+    written to the project's `.claude/settings.local.json` and outlives the
+    session. An `addRules` with any other destination is not offered until
+    measured.
   - `setMode` with mode `acceptEdits` and destination `session`:
     `Yes, allow all edits during this session`, the terminal's own wording,
     which phones can already press today (`OptionKinds.Classify` reads it as
@@ -297,7 +308,14 @@ role the shared screen plays today.
     does.
 
   The scope the phone signs is what `ScopeOf` makes of the label, so for both
-  the whole label is the scope. With no usable suggestion the option is
+  the whole label is the scope. Read on the desktop side: the frame carries
+  `scope` as a free string, the phone signs it, and rule 7 picks the `always`
+  option whose scope equals the signed one, so two such options need only
+  differ, which they do. Both rulings are expressible as they are. One limit:
+  the sealed push is capped (`PushSeal.MaxE`), and a very long command is a
+  long scope that `FitPush` may not fit, in which case the prompt still
+  arrives and the alert carries less. That is how a long always-allow label
+  behaves today. The mobile side is being read by B. With no usable suggestion the option is
   absent. The preview is the tool name and its whole input (command, path and
   content, the plan from `tool_input.plan`, or an MCP tool's arguments). No
   option is ever preselected: `CursorKey` is null on every approval.
