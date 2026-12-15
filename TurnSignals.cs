@@ -182,7 +182,11 @@ namespace Orbweaver
             var wasOpen = _worked.TryGetValue(sessionId, out var worked);
             if (askOpen)
             {
-                _worked[sessionId] = (wasOpen && worked) || realState == "generating";
+                // A real "waiting" counts as working too: a status file that already said
+                // waiting when the request opened is a turn in progress, and its end is
+                // a finished turn. (A background subagent's approval writes no waiting
+                // state, so it never gets here this way.)
+                _worked[sessionId] = (wasOpen && worked) || realState is "generating" or "waiting";
                 return false;
             }
 

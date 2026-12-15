@@ -229,6 +229,18 @@ public class AskTurnSoundsTests
     }
 
     [Fact]
+    public void ASessionWhoseFileAlreadySaidWaiting_AndWhoseTurnEndsBeforeTheNextScan_StillPlaysTheFinishedSound()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "idle", false);
+        // The first scan with the request open finds the file already saying waiting.
+        Scan(sounds, tracker, "waiting", true);
+
+        // The request closes and the turn ends before the next scan: idle at close.
+        Assert.Equal(TurnSignal.Finished, Scan(sounds, tracker, "idle", false).Signal);
+    }
+
+    [Fact]
     public void ASessionStillWorkingWhenTheRequestCloses_PlaysNothing()
     {
         var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
