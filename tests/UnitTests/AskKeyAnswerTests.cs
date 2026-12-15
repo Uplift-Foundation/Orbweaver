@@ -1,16 +1,19 @@
-using System.Text.RegularExpressions;
+using System.Text.Json;
 using Orbweaver;
+using Orbweaver.Tests;
 using Xunit;
 
 namespace Orbweaver.UnitTests;
 
-// CB-560: the verified key press for an approval a hook allow cannot answer. The dialogs are QA's real
-// captures of Claude Code 2.1.348 (80x23, 55x11, 24x23; see Fixtures/ask-dialog/README.md). The one
-// layout with no capture, the unnumbered No-first one, appears here only as a refusal control, in text
-// written for the test.
+// CB-560: the verified key press for an approval a hook allow cannot answer. The main dialogs are QA's real
+// captures of Claude Code 2.1.348 (80x23, 55x11, 24x23; see Fixtures/ask-dialog/README.md), paired with the
+// payload they were taken for. Variants that need a different heading or field set (a teammate's heading,
+// `id: 12`, a title without the tool's name) are SYNTHETIC, built in Synth() on the real structure: nobody
+// has captured them. The unnumbered No-first layout has no capture and appears only as a refusal control.
+[Collection("AskShared")]
 public class AskKeyAnswerTests
 {
-    private static readonly SessionStatus Status = new() { SessionId = "s1", Title = "t" };
+    private static readonly SessionStatus Status = new() { SessionId = "s1", Title = "t", TmuxPane = "%ask1" };
 
     private static string Fixture(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ask-dialog", name + ".txt"));
@@ -20,12 +23,29 @@ public class AskKeyAnswerTests
     private static string Narrow24() => Fixture("dialog-24x23");
     private const string Idle = "\n❯ \n";
 
-    private static AskRequest Request(string id = "r1", string tool = "mcp__echo__shout", params string[] input) =>
-        new(id, "s1", tool, AskRequest.PermissionKind, null, new ChatPrompt("t", []),
-            [tool, .. (input.Length == 0 ? ["text: abc"] : input)], "h", null);
+    private static string OnNo(string screen) => screen.Replace(" ❯ 1. Yes", "   1. Yes").Replace("   2. No", " ❯ 2. No");
 
-    // A pane that answers keys as the terminal does: Up/Down move the ❯ among the numbered rows, Enter
-    // answers (the screen becomes AfterEnter), a digit would answer at once (and must never be sent).
+    private static string Synth(string header, string[] fields, string earlier = "", bool yes = true)
+    {
+        var solid = new string('─', 40);
+        var dashed = new string('╌', 40);
+        return earlier + "\n" + solid + "\n Tool use\n " + header + "\n" + dashed + "\n " + string.Join("\n ", fields) + "\n" + dashed
+            + "\n About the tool:\n │ does a thing\n\n Do you want to proceed?\n "
+            + (yes ? "❯ 1. Yes\n   2. No" : "   1. Yes\n ❯ 2. No") + "\n\n tab to amend · esc to cancel\n";
+    }
+
+    private static AskRequest Request(string id = "r1", string tool = "mcp__echo__shout", string server = "echo", string input = "{\"text\":\"abc\"}") =>
+        new(id, "s1", tool, AskRequest.PermissionKind, null, new ChatPrompt("t", []), [tool], "h", null)
+        { TerminalOnly = true, McpServer = server, ToolInput = JsonDocument.Parse(input).RootElement.Clone() };
+
+    private static InMemoryAskRequests StoreWith(params AskRequest[] requests)
+    {
+        var store = new InMemoryAskRequests();
+        foreach (var r in requests) store.Open(r);
+        return store;
+    }
+
+    // A pane that answers Enter (the screen becomes AfterEnter) and records every key it is sent.
     private sealed class Pane(string screen)
     {
         public string Screen = screen, AfterEnter = Idle;
@@ -33,6 +53,7 @@ public class AskKeyAnswerTests
         public int Captures;
         public bool PressFails, PressThrows, CaptureThrows, EnterIgnored;
         public Func<int, string?>? CaptureOverride;   // by capture number, 1-based; null = the live screen
+        public List<TimeSpan> Delays = new();
 
         public Task<string?> Capture(SessionStatus _)
         {
@@ -46,68 +67,200 @@ public class AskKeyAnswerTests
             Keys.Add(key);
             if (PressThrows) throw new InvalidOperationException("tmux went away");
             if (PressFails) return Task.FromResult(false);
-            if (key is "Down" or "Up") Screen = Highlight(Screen, key == "Down" ? +1 : -1);
             if (key == "Enter" && !EnterIgnored) Screen = AfterEnter;
             return Task.FromResult(true);
         }
 
-        public List<TimeSpan> Delays = new();
         public Task Delay(TimeSpan t) { Delays.Add(t); return Task.CompletedTask; }
 
+        public static Task<Func<Task>?> Free(SessionStatus _) => Task.FromResult<Func<Task>?>(() => Task.CompletedTask);
+
         public AskKeyAnswer.Seams Seams(Func<SessionStatus, Task<Func<Task>?>>? zoom = null, Func<SessionStatus, Task<Func<Task>?>>? hold = null) =>
-            new(Capture, Press, zoom, hold, Delay);
+            new(Capture, Press, hold ?? Free, zoom, Delay);
     }
 
-    private static readonly Regex NumberedRow = new(@"^(\s*)(❯ )?(\d\. (Yes|No))$");
+    private static Task<AskKeyAnswer.Result> Allow(Pane pane, AskRequest request, IAskRequests? store = null,
+        Func<SessionStatus, Task<Func<Task>?>>? zoom = null) =>
+        AskKeyAnswer.AllowAsync(Status, request, store ?? StoreWith(request), pane.Seams(zoom));
 
-    private static string Highlight(string screen, int by)
+    private static async Task<AskKeyAnswer.Result> Refused(Pane pane, AskRequest request, IAskRequests? store = null)
     {
-        var lines = screen.Split('\n');
-        var rows = Enumerable.Range(0, lines.Length).Where(i => NumberedRow.IsMatch(lines[i])).ToList();
-        var now = rows.FindIndex(i => lines[i].Contains('❯'));
-        var to = Math.Clamp(now + by, 0, rows.Count - 1);
-        foreach (var i in rows) lines[i] = NumberedRow.Replace(lines[i], m => m.Groups[1].Value.TrimEnd() + " " + m.Groups[3].Value);
-        lines[rows[to]] = NumberedRow.Replace(lines[rows[to]], m => " ❯ " + m.Groups[3].Value);
-        return string.Join('\n', lines);
+        var result = await Allow(pane, request, store);
+        Assert.False(result.Pressed);
+        Assert.Empty(pane.Keys);
+        return result;
     }
 
-    private static string OnNo(string screen) => Highlight(screen, +1);
-
-    // ---- the real dialog, answered ----
+    // ---- the real dialog, paired with its payload ----
 
     [Fact]
-    public async Task TheRealDialogIsAnsweredByEnterAloneWhenYesIsAlreadyHighlightedThenSeenGone()
+    public async Task TheRealDialogIsAnsweredByEnterAloneThenSeenGone()
     {
         var pane = new Pane(Full());
 
-        var result = await AskKeyAnswer.AllowAsync(Status, Request(), [], pane.Seams());
+        var result = await Allow(pane, Request());
 
         Assert.Equal((true, true, ""), (result.Pressed, result.Taken, result.Why));
         Assert.Equal(["Enter"], pane.Keys);
     }
 
     [Fact]
-    public async Task AHighlightOnNoIsMovedUpToYesAndReadBackBeforeEnter()
+    public async Task AHighlightNotOnYesIsRefusedAndNothingIsPressedNotEvenAnArrow()
     {
-        var pane = new Pane(OnNo(Full()));
-
-        var result = await AskKeyAnswer.AllowAsync(Status, Request(), [], pane.Seams());
-
-        Assert.True(result.Taken);
-        Assert.Equal(["Up", "Enter"], pane.Keys);
+        Assert.Equal(AskKeyAnswer.NotOnYes, (await Refused(new Pane(OnNo(Full())), Request())).Why);
     }
 
     [Fact]
-    public async Task NoDigitIsEverSentBecauseADigitAnswersBeforeTheSecondRead()
+    public async Task TheStoreIsReReadBeforeEnter()
     {
-        var pane = new Pane(OnNo(Full()));
+        var request = Request();
+        var store = StoreWith(request);
 
-        await AskKeyAnswer.AllowAsync(Status, Request(), [], pane.Seams());
+        await Allow(new Pane(Full()), request, store);
 
-        Assert.DoesNotContain(pane.Keys, k => k.Length == 1 && char.IsDigit(k[0]));
+        Assert.True(store.Refreshes >= 2);   // at the first look and again just before Enter
     }
 
-    // ---- a pane too small to show the tool whole ----
+    // ---- only this dialog's own rows count ----
+
+    [Fact]
+    public async Task AnEarlierCallsValuesStillAboveANewDialogAreNotThisRequestsValues()
+    {
+        var earlier = Full("abc");    // a finished call for "abc", still in the scrollback
+        var now = Synth("echo — Shout Tool: (MCP)", ["text: \"xyz\""], earlier);
+
+        Assert.Equal(AskKeyAnswer.InputNotShown, (await Refused(new Pane(now), Request())).Why);
+    }
+
+    [Fact]
+    public async Task AnEarlierDialogForThisRequestsValuesAboveALaterOneForOthersIsStillRefused()
+    {
+        var screen = Synth("echo — Shout Tool: (MCP)", ["text: \"abc\""], Synth("echo — Shout Tool: (MCP)", ["text: \"abc\""]))
+            .Replace("text: \"abc\"\n╌", "text: \"other\"\n╌");   // the last dialog's own value changed
+
+        Assert.Equal(AskKeyAnswer.InputNotShown, (await Refused(new Pane(screen), Request())).Why);
+    }
+
+    [Fact]
+    public async Task TheModelsOwnTextNamingTheToolAboveAnUnrelatedDialogIsNotTheHeading()
+    {
+        var screen = "I will call echo — Shout Tool: (MCP) now\n" + Synth("other — Do Stuff: (MCP)", ["text: \"abc\""]);
+
+        Assert.Equal(AskKeyAnswer.ServerMismatch, (await Refused(new Pane(screen), Request())).Why);
+    }
+
+    [Fact]
+    public async Task AClockOrSpinnerElsewhereOnTheScreenIsNotTheDialogChanging()
+    {
+        var pane = new Pane(Full()) { CaptureOverride = n => n == 2 ? Full().Replace("✻ Cooked for 2s", "✻ Cooked for 3s") : null };
+
+        Assert.True((await Allow(pane, Request())).Taken);
+    }
+
+    // ---- fields are compared exactly ----
+
+    [Theory]
+    [InlineData("{\"id\":1}", "id: 12")]                                   // 1 is not 12
+    [InlineData("{\"id\":12}", "id: 1")]
+    [InlineData("{\"id\":\"AbC\"}", "id: \"abc\"")]                       // case counts
+    [InlineData("{\"id\":1}", "id: 1\n extra: 2")]                         // an extra field on screen
+    [InlineData("{\"id\":1,\"also\":2}", "id: 1")]                        // a field the payload has and the screen lacks
+    [InlineData("{\"path\":\"/a/b\"}", "path: \"/a/b/c\"")]               // a longer path that starts the same
+    [InlineData("{\"path\":\"/a/b\"}", "path: \"/a/…")]                   // a cut value
+    public async Task AFieldSetThatIsNotExactlyThePayloadsIsRefused(string payload, string screenFields)
+    {
+        var screen = Synth("echo — Shout Tool: (MCP)", screenFields.Split('\n'));
+
+        Assert.Equal(AskKeyAnswer.InputNotShown, (await Refused(new Pane(screen), Request(input: payload))).Why);
+    }
+
+    [Fact]
+    public async Task NumbersStringsAndAWrappedValueAreMatchedWhole()
+    {
+        var ok = Synth("echo — Shout Tool: (MCP)", ["id: 12", "name: \"two", "words\""]);
+
+        Assert.True((await Allow(new Pane(ok), Request(input: "{\"id\":12,\"name\":\"twowords\"}"))).Taken);
+    }
+
+    // ---- the display title ----
+
+    [Fact]
+    public async Task ATitleWithoutTheToolsNameIsAcceptedWhenTheServerMatchesAndEveryFieldDoes()
+    {
+        var screen = Synth("echo — Delete this artifact Tool: (MCP)", ["id: 7"]);
+
+        Assert.True((await Allow(new Pane(screen), Request(tool: "mcp__echo__delete_artifact", input: "{\"id\":7}"))).Taken);
+    }
+
+    [Fact]
+    public async Task AToolWithNoInputIsTiedToItsDialogByItsNameInTheTitle()
+    {
+        var named = Synth("echo — Delete artifact Tool: (MCP)", []);
+        var unnamed = Synth("echo — Something else: (MCP)", []);
+        var request = Request(tool: "mcp__echo__delete_artifact", input: "{}");
+
+        Assert.True((await Allow(new Pane(named), request)).Taken);
+        Assert.Equal(AskKeyAnswer.ToolNotShown, (await Refused(new Pane(unnamed), request)).Why);
+    }
+
+    [Fact]
+    public async Task AnotherServerIsRefused()
+    {
+        Assert.Equal(AskKeyAnswer.ServerMismatch, (await Refused(new Pane(Full()), Request(server: "other"))).Why);
+    }
+
+    // ---- another agent's dialog ----
+
+    [Fact]
+    public async Task ATeammatesDialogIsRefusedWhereTheLeadsIdenticalOneIsAnswered()
+    {
+        var lead = Synth("echo — Shout Tool: (MCP)", ["text: \"abc\""]);
+        var teammate = Synth("echo — Shout Tool: (MCP) · from the runner2 agent", ["text: \"abc\""]);
+
+        Assert.True((await Allow(new Pane(lead), Request())).Taken);
+        Assert.Equal(AskKeyAnswer.OtherAgent, (await Refused(new Pane(teammate), Request())).Why);
+    }
+
+    [Theory]
+    [InlineData("echo — Shout Tool: (MCP) trailing")]   // something after (MCP)
+    [InlineData("echo — Shout To… (MCP)")]              // cut
+    [InlineData("Shout Tool: (MCP)")]                   // no server
+    public async Task AHeadingThatIsNotWholeAndRecognisedIsRefused(string header)
+    {
+        Assert.Equal(AskKeyAnswer.ToolNotShown, (await Refused(new Pane(Synth(header, ["text: \"abc\""])), Request())).Why);
+    }
+
+    // ---- only one request ----
+
+    [Fact]
+    public async Task AnotherOpenRequestForTheSessionRefusesEvenWithDifferentToolAndInput()
+    {
+        var mine = Request("r1");
+        var other = Request("r2", "mcp__echo__whisper", input: "{\"text\":\"zzz\"}");
+
+        Assert.Equal(AskKeyAnswer.NotOnlyRequest, (await Refused(new Pane(Full()), mine, StoreWith(mine, other))).Why);
+    }
+
+    [Fact]
+    public async Task ARequestThatHasClosedIsRefused()
+    {
+        Assert.Equal(AskKeyAnswer.Closed, (await Refused(new Pane(Full()), Request(), new InMemoryAskRequests())).Why);
+    }
+
+    [Fact]
+    public async Task ARequestThatOpensBetweenTheSecondReadAndEnterStopsTheEnter()
+    {
+        var mine = Request("r1");
+        var store = StoreWith(mine);
+        var pane = new Pane(Full()) { CaptureOverride = n => { if (n == 2) store.Open(Request("r2", input: "{\"text\":\"zzz\"}")); return null; } };
+
+        var result = await Allow(pane, mine, store);
+
+        Assert.Equal(AskKeyAnswer.NotOnlyRequest, result.Why);
+        Assert.Empty(pane.Keys);
+    }
+
+    // ---- a pane too small to show the dialog ----
 
     private sealed class Zoomer(Pane pane, string zoomedScreen)
     {
@@ -126,13 +279,13 @@ public class AskKeyAnswerTests
     [Theory]
     [InlineData("55")]   // the header has scrolled off
     [InlineData("24")]   // the header is cut: "echo — Shout To… (MCP)"
+    [InlineData("cutvalue")]   // the header fits, a value is cut
     public async Task ASmallPaneIsZoomedReadAgainAnsweredAndPutBack(string size)
     {
-        var pane = new Pane(size == "55" ? Small55() : Narrow24());
-        var zoom = new Zoomer(pane, Full());
-        var request = Request(input: "text: abc");
+        var pane = new Pane(size switch { "55" => Small55(), "24" => Narrow24(), _ => Full("sz").Replace("\"sz\"", "\"s…") });
+        var zoom = new Zoomer(pane, Full("sz"));
 
-        var result = await AskKeyAnswer.AllowAsync(Status, request, [], pane.Seams(zoom.Zoom));
+        var result = await Allow(pane, Request(input: "{\"text\":\"sz\"}"), zoom: zoom.Zoom);
 
         Assert.True(result.Taken);
         Assert.Equal((1, 1), (zoom.Zooms, zoom.Releases));
@@ -141,22 +294,23 @@ public class AskKeyAnswerTests
     [Theory]
     [InlineData("55")]
     [InlineData("24")]
-    public async Task ASmallPaneWithNoZoomOrWhoseZoomedReadStillCutsTheToolIsRefusedAndKept(string size)
+    public async Task ASmallPaneWithNoZoomOrWhoseZoomedReadStillCutsTheDialogIsRefusedAndKept(string size)
     {
         var small = size == "55" ? Small55() : Narrow24();
+        var request = Request(input: "{\"text\":\"sz\"}");
 
         var noZoom = new Pane(small);
-        var a = await AskKeyAnswer.AllowAsync(Status, Request(input: "text: sz"), [], noZoom.Seams());
+        var a = await Allow(noZoom, request);
 
         var stillCut = new Pane(small);
         var zoom = new Zoomer(stillCut, small);
-        var b = await AskKeyAnswer.AllowAsync(Status, Request(input: "text: sz"), [], stillCut.Seams(zoom.Zoom));
+        var b = await Allow(stillCut, request, zoom: zoom.Zoom);
 
         Assert.Equal((false, AskKeyAnswer.ToolNotShown), (a.Pressed, a.Why));
         Assert.Equal((false, AskKeyAnswer.ToolNotShown), (b.Pressed, b.Why));
         Assert.Empty(noZoom.Keys);
         Assert.Empty(stillCut.Keys);
-        Assert.Equal((1, 1), (zoom.Zooms, zoom.Releases));   // zoomed once and put back
+        Assert.Equal((1, 1), (zoom.Zooms, zoom.Releases));
     }
 
     [Fact]
@@ -164,7 +318,7 @@ public class AskKeyAnswerTests
     {
         var pane = new Pane(Small55());
 
-        var result = await AskKeyAnswer.AllowAsync(Status, Request(input: "text: sz"), [], pane.Seams(new Zoomer(pane, Full()) { Unavailable = true }.Zoom));
+        var result = await Allow(pane, Request(input: "{\"text\":\"sz\"}"), zoom: new Zoomer(pane, Full()) { Unavailable = true }.Zoom);
 
         Assert.Equal(AskKeyAnswer.ZoomUnavailable, result.Why);
         Assert.Empty(pane.Keys);
@@ -175,11 +329,11 @@ public class AskKeyAnswerTests
     {
         var pane = new Pane(Small55());
 
-        var result = await AskKeyAnswer.AllowAsync(Status, Request(), [], pane.Seams(_ =>
+        var result = await Allow(pane, Request(), zoom: _ =>
         {
             pane.Screen = Full();
             return Task.FromResult<Func<Task>?>(() => throw new InvalidOperationException("tmux went away"));
-        }));
+        });
 
         Assert.True(result.Taken);
     }
@@ -192,12 +346,13 @@ public class AskKeyAnswerTests
         var order = new List<string>();
         var pane = new Pane(Small55());
         var zoom = new Zoomer(pane, Full());
+        var request = Request();
 
-        var busy = await AskKeyAnswer.AllowAsync(Status, Request(), [], pane.Seams(hold: _ => Task.FromResult<Func<Task>?>(null)));
+        var busy = await AskKeyAnswer.AllowAsync(Status, request, StoreWith(request), pane.Seams(hold: _ => Task.FromResult<Func<Task>?>(null)));
         Assert.Equal(AskKeyAnswer.PaneBusy, busy.Why);
         Assert.Equal(0, pane.Captures);
 
-        var result = await AskKeyAnswer.AllowAsync(Status, Request(), [], pane.Seams(
+        var result = await AskKeyAnswer.AllowAsync(Status, request, StoreWith(request), pane.Seams(
             async s => { order.Add("zoom"); return await zoom.Zoom(s) is { } undo ? async () => { order.Add("unzoom"); await undo(); } : null; },
             _ => { order.Add("lock"); return Task.FromResult<Func<Task>?>(() => { order.Add("unlock"); return Task.CompletedTask; }); }));
 
@@ -205,50 +360,75 @@ public class AskKeyAnswerTests
         Assert.Equal(["lock", "zoom", "unzoom", "unlock"], order);
     }
 
-    // ---- refusals press nothing they should not ----
-
-    private static async Task<(AskKeyAnswer.Result Result, Pane Pane)> Refused(Pane pane, AskRequest? request = null,
-        IReadOnlyList<AskRequest>? others = null)
+    // The real hold is the typing gate's own: a message to the held pane is refused and kept, and typed
+    // again once it is released. A second hold on the same pane is refused while the first is up.
+    [Fact]
+    public async Task ATypedMessageIsRefusedWhileTheGatesOwnLockIsHeldForAKeyPress()
     {
-        var result = await AskKeyAnswer.AllowAsync(Status, request ?? Request(), others ?? [], pane.Seams());
-        Assert.False(result.Pressed);
-        Assert.DoesNotContain("Enter", pane.Keys);
-        return (result, pane);
+        var status = new SessionStatus { SessionId = "s-hold", Title = "t", TmuxPane = "%hold-test" };
+        var prompt = PaneFixtures.MacPromptAfterEsc;
+
+        var release = await TypingGate.HoldForAnswerAsync(status, TimeSpan.FromSeconds(1));
+        Assert.NotNull(release);
+        var second = await TypingGate.HoldForAnswerAsync(status, TimeSpan.FromMilliseconds(20));
+        var during = await TypingGate.JudgeAsync(status, _ => "idle", _ => Task.FromResult<string?>(prompt), true);
+        var guarded = await TypingGate.GuardedTypeAsync(status, "hi", (_, _) => Task.FromResult(true), _ => "idle", _ => Task.FromResult<string?>(prompt), _ => true);
+
+        await release!();
+        await release();   // a second release is a no-op, not a second unlock
+        var after = await TypingGate.JudgeAsync(status, _ => "idle", _ => Task.FromResult<string?>(prompt), true);
+
+        Assert.Null(second);
+        Assert.False(during.Allowed);
+        Assert.Equal(TypingGate.AnsweringWhy, during.Why);
+        Assert.False(guarded.Typed);
+        Assert.Equal(TypingGate.AnsweringWhy, guarded.Refusal);
+        Assert.True(after.Allowed);
     }
+
+    [Fact]
+    public async Task APaneHeldByAnotherLockHolderMakesTheHoldWaitThenGiveUp()
+    {
+        var status = new SessionStatus { SessionId = "s-hold2", Title = "t", TmuxPane = "%hold-test2" };
+        var gate = TypingGate.PaneLock(status);
+        await gate.WaitAsync();
+        try { Assert.Null(await TypingGate.HoldForAnswerAsync(status, TimeSpan.FromMilliseconds(20))); }
+        finally { gate.Release(); }
+        Assert.False(TypingGate.IsAnswering(status));
+    }
+
+    // ---- refusals press nothing ----
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    public async Task ANullOrBlankCaptureRefusesWithNothingPressed(string? screen)
+    public async Task ANullOrBlankCaptureRefuses(string? screen)
     {
-        var (result, pane) = await Refused(new Pane("x") { CaptureOverride = _ => screen ?? "" });
-        Assert.Equal(AskKeyAnswer.NoCapture, result.Why);
-        Assert.Empty(pane.Keys);
+        Assert.Equal(AskKeyAnswer.NoCapture, (await Refused(new Pane("x") { CaptureOverride = _ => screen ?? "" }, Request())).Why);
     }
 
     [Fact]
     public async Task AThrowingCaptureRefuses()
     {
-        var (result, _) = await Refused(new Pane(Full()) { CaptureThrows = true });
-        Assert.Equal(AskKeyAnswer.NoCapture, result.Why);
+        Assert.Equal(AskKeyAnswer.NoCapture, (await Refused(new Pane(Full()) { CaptureThrows = true }, Request())).Why);
     }
 
     [Fact]
-    public async Task AScreenThatIsNotADialogIsUnreadable()
+    public async Task AScreenWithNoDialogOrABrokenOneIsRefused()
     {
-        var (result, pane) = await Refused(new Pane("❯ \nsome unrelated text"));
-        Assert.Equal(AskKeyAnswer.Unreadable, result.Why);
-        Assert.Empty(pane.Keys);
-    }
+        Assert.Equal(AskKeyAnswer.ToolNotShown, (await Refused(new Pane("❯ \nsome unrelated text"), Request())).Why);
 
-    [Fact]
-    public async Task ADialogWithTwoYesRowsOrNoNoIsRefused()
-    {
+        var noDashed = Full().Replace("text: \"abc\"\n", "text: \"abc\"\n").Replace("╌", "-");
+        Assert.Equal(AskKeyAnswer.Unreadable, (await Refused(new Pane(noDashed), Request())).Why);
+
         var twoYes = Full().Replace("2. No", "2. Yes");
-        var noNo = Full().Replace("   2. No\n", "");
+        Assert.Equal(AskKeyAnswer.Unreadable, (await Refused(new Pane(twoYes), Request())).Why);
 
-        Assert.Equal(AskKeyAnswer.Unreadable, (await Refused(new Pane(twoYes))).Result.Why);
-        Assert.Equal(AskKeyAnswer.Unreadable, (await Refused(new Pane(noNo))).Result.Why);
+        var noOptions = Full().Replace("1. Yes", "Yes ").Replace("2. No", "No ");
+        Assert.Equal(AskKeyAnswer.Unreadable, (await Refused(new Pane(noOptions), Request())).Why);
+
+        var noSecondRule = string.Join('\n', Full().Split('\n').Reverse().SkipWhile(l => !l.Contains('╌')).Skip(1).Reverse().Concat(["text: \"abc\""]));
+        Assert.Equal(AskKeyAnswer.Unreadable, (await Refused(new Pane(noSecondRule), Request())).Why);
     }
 
     // The unnumbered No-first layout appeared once, on a permanent delete, and nobody captured it or
@@ -256,155 +436,53 @@ public class AskKeyAnswerTests
     [Fact]
     public async Task TheUnnumberedNoFirstLayoutIsRecognisedAndRefusedWithNoKeyPressed()
     {
-        var screen = Full().Replace("❯ 1. Yes", "❯ No").Replace("   2. No", "  Yes");
+        var screen = Full().Replace(" ❯ 1. Yes", " ❯ No").Replace("   2. No", "   Yes");
 
-        var (result, pane) = await Refused(new Pane(screen));
-
-        Assert.Equal(AskKeyAnswer.UnmeasuredLayout, result.Why);
-        Assert.Empty(pane.Keys);
-    }
-
-    [Theory]
-    [InlineData("echo — Shout Tool: (MCP)", "other — Shout Tool: (MCP)")]     // another server
-    [InlineData("echo — Shout Tool: (MCP)", "echo — Whisper Tool: (MCP)")]    // another tool
-    [InlineData("echo — Shout Tool: (MCP)", "echo — Shout To… (MCP)")]        // a cut title
-    [InlineData("echo — Shout Tool: (MCP)", "Shout Tool: (MCP)")]            // no header shape
-    public async Task ADialogWhoseHeaderIsNotThisToolWholeIsRefused(string was, string now)
-    {
-        var (result, pane) = await Refused(new Pane(Full().Replace(was, now)));
-
-        Assert.Equal(AskKeyAnswer.ToolNotShown, result.Why);
-        Assert.Empty(pane.Keys);
-    }
-
-    [Theory]
-    [InlineData("mcp__echo")]       // too few parts
-    [InlineData("bash__echo__shout")]   // not an MCP tool
-    [InlineData("mcp____shout")]    // no server
-    public async Task AToolThatIsNotAnMcpNameCannotBeMatchedToADialogSoItIsRefused(string tool)
-    {
-        var (result, _) = await Refused(new Pane(Full()), Request(tool: tool));
-        Assert.Equal(AskKeyAnswer.ToolNotShown, result.Why);
+        Assert.Equal(AskKeyAnswer.UnmeasuredLayout, (await Refused(new Pane(screen), Request())).Why);
     }
 
     [Fact]
-    public async Task ADialogWhoseInputValueDiffersIsRefused()
+    public async Task ARequestWithNoToolInputOrNoServerCannotBeMatched()
     {
-        var (result, _) = await Refused(new Pane(Full("xyz")));
-        Assert.Equal(AskKeyAnswer.InputNotShown, result.Why);
+        var noInput = Request() with { };
+        var bare = new AskRequest("r1", "s1", "mcp__echo__shout", AskRequest.PermissionKind, null, new ChatPrompt("t", []), [], "h", null);
+
+        Assert.Equal(AskKeyAnswer.InputNotShown, (await Refused(new Pane(Full()), bare with { }, StoreWith(bare))).Why);   // server comes from the tool name
+        var noServer = new AskRequest("r1", "s1", "shout", AskRequest.PermissionKind, null, new ChatPrompt("t", []), [], "h", null);
+        Assert.Equal(AskKeyAnswer.ServerMismatch, (await Refused(new Pane(Full()), noServer, StoreWith(noServer))).Why);
+        _ = noInput;
     }
-
-    [Fact]
-    public async Task AValueTheTerminalWrappedAcrossRowsStillMatches()
-    {
-        var wrapped = Full().Replace("text: \"abc\"", "text: \"a\n b\n c\"");
-        Assert.True((await AskKeyAnswer.AllowAsync(Status, Request(), [], new Pane(wrapped).Seams())).Taken);
-    }
-
-    [Theory]
-    [InlineData("text: abc…")]                                  // the screen's value is cut
-    [InlineData("text: abc… (cut, 4000 characters in all)")]    // the payload's own cut
-    public async Task ACutValueIsNeverAcceptedWhateverTheDialogShows(string previewLine)
-    {
-        var (result, pane) = await Refused(new Pane(Full()), Request(input: previewLine));
-
-        Assert.Equal(AskKeyAnswer.InputNotShown, result.Why);
-        Assert.Empty(pane.Keys);
-    }
-
-    [Fact]
-    public async Task ACutValueOnTheScreenIsRefusedEvenWhenItsVisiblePartMatches()
-    {
-        var onScreenCut = Full().Replace("text: \"abc\"", "text: \"the customer asked tw…");
-
-        var (result, _) = await Refused(new Pane(onScreenCut), Request(input: "text: the customer asked twice and so on"));
-
-        Assert.Equal(AskKeyAnswer.InputNotShown, result.Why);
-    }
-
-    // ---- two requests that could be this dialog ----
-
-    [Fact]
-    public async Task TwoOpenRequestsForTheSameToolWithTheSameInputAreBothRefused()
-    {
-        var a = Request("r1");
-        var b = Request("r2");
-
-        foreach (var request in new[] { a, b })
-        {
-            var (result, pane) = await Refused(new Pane(Full()), request, [a, b]);
-            Assert.Equal(AskKeyAnswer.Ambiguous, result.Why);
-            Assert.Empty(pane.Keys);
-        }
-    }
-
-    [Fact]
-    public async Task TwoOpenRequestsForTheSameToolWithDifferentInputAreToldApart()
-    {
-        var mine = Request("r1");
-        var theirs = Request("r2", input: "text: zzz");
-        var otherTool = Request("r3", "mcp__echo__whisper");
-
-        Assert.True((await AskKeyAnswer.AllowAsync(Status, mine, [mine, theirs, otherTool], new Pane(Full()).Seams())).Taken);
-        Assert.Equal(AskKeyAnswer.InputNotShown, (await AskKeyAnswer.AllowAsync(Status, theirs, [mine, theirs], new Pane(Full()).Seams())).Why);
-    }
-
-    // ---- the dialog moves between the two captures ----
 
     [Fact]
     public async Task ADialogThatChangesBetweenTheTwoCapturesIsRefusedAndEnterIsNeverPressed()
     {
-        var pane = new Pane(OnNo(Full()));
-        pane.CaptureOverride = n => n == 1 ? null : Full().Replace("Do you want to proceed?", "Do you want to go ahead?");
+        var pane = new Pane(Full()) { CaptureOverride = n => n == 2 ? Full().Replace("Do you want to proceed?", "Do you want to go ahead?") : null };
 
-        var (result, _) = await Refused(pane);
-
-        Assert.Equal(AskKeyAnswer.DialogChanged, result.Why);
-        Assert.Equal(["Up"], pane.Keys);
+        Assert.Equal(AskKeyAnswer.DialogChanged, (await Refused(pane, Request())).Why);
     }
 
     [Fact]
-    public async Task ADialogReplacedByAnotherToolBetweenTheCapturesIsRefused()
+    public async Task ADialogThatLosesItsHighlightOrIsReplacedBetweenTheCapturesIsRefused()
     {
-        var pane = new Pane(OnNo(Full()));
-        pane.CaptureOverride = n => n == 1 ? null : Full().Replace("echo — Shout Tool:", "echo — Drop Table:");
+        var lost = new Pane(Full()) { CaptureOverride = n => n == 2 ? OnNo(Full()) : null };
+        var replaced = new Pane(Full()) { CaptureOverride = n => n == 2 ? Synth("echo — Drop Table: (MCP)", ["text: \"abc\""]) : null };
 
-        var (result, _) = await Refused(pane);
-
-        Assert.Equal(AskKeyAnswer.ToolNotShown, result.Why);
+        Assert.Equal(AskKeyAnswer.NotOnYes, (await Refused(lost, Request())).Why);
+        Assert.Contains((await Refused(replaced, Request())).Why, new[] { AskKeyAnswer.ToolNotShown, AskKeyAnswer.DialogChanged });
     }
 
     [Fact]
-    public async Task AHighlightThatDidNotMoveOntoYesIsRefused()
+    public async Task AFailedSecondCaptureRefuses()
     {
-        var pane = new Pane(OnNo(Full()));
-        pane.CaptureOverride = n => n == 1 ? null : OnNo(Full());   // the keys had no effect
-
-        var (result, _) = await Refused(pane);
-
-        Assert.Equal(AskKeyAnswer.NotOnYes, result.Why);
-        Assert.Equal(["Up"], pane.Keys);
+        Assert.Equal(AskKeyAnswer.NoCapture, (await Refused(new Pane(Full()) { CaptureOverride = n => n == 2 ? "" : null }, Request())).Why);
     }
 
     [Fact]
-    public async Task AFailedCaptureAfterTheMoveRefuses()
+    public async Task AFailedOrThrowingEnterIsReportedAsPressFailed()
     {
-        var pane = new Pane(OnNo(Full()));
-        pane.CaptureOverride = n => n == 1 ? null : "";
-
-        var (result, _) = await Refused(pane);
-
-        Assert.Equal(AskKeyAnswer.NoCapture, result.Why);
-    }
-
-    [Fact]
-    public async Task AFailedMoveKeyRefusesAndAFailedOrThrowingEnterIsReportedAsPressFailed()
-    {
-        Assert.Equal(AskKeyAnswer.PressFailed, (await Refused(new Pane(OnNo(Full())) { PressFails = true })).Result.Why);
-
         foreach (var pane in new[] { new Pane(Full()) { PressFails = true }, new Pane(Full()) { PressThrows = true } })
         {
-            var result = await AskKeyAnswer.AllowAsync(Status, Request(), [], pane.Seams());
+            var result = await Allow(pane, Request());
             Assert.Equal((false, AskKeyAnswer.PressFailed), (result.Pressed, result.Why));
             Assert.Equal(["Enter"], pane.Keys);
         }
@@ -415,14 +493,11 @@ public class AskKeyAnswerTests
     [Fact]
     public async Task AFailedCaptureAfterEnterIsNotGoneAndAnotherDialogOrThePromptIs()
     {
-        var failed = new Pane(Full()) { AfterEnter = Full() };
-        failed.CaptureOverride = n => n >= 3 && n < 6 ? "" : null;   // the dialog stays, and three reads fail in a row
-        failed.Press(Status, "noop");
-        var next = new Pane(Full());
-        next.AfterEnter = Full().Replace("echo — Shout Tool:", "echo — Drop Table:");   // the next call's dialog
+        var failed = new Pane(Full()) { AfterEnter = Full(), CaptureOverride = n => n >= 3 ? "" : null };
+        var next = new Pane(Full()) { AfterEnter = Synth("echo — Shout Tool: (MCP)", ["text: \"next\""]) };   // the next call's dialog
 
-        var stillUp = await AskKeyAnswer.AllowAsync(Status, Request(), [], failed.Seams());
-        var gone = await AskKeyAnswer.AllowAsync(Status, Request(), [], next.Seams());
+        var stillUp = await Allow(failed, Request());
+        var gone = await Allow(next, Request());
 
         Assert.Equal((true, false, AskKeyAnswer.DidNotTake), (stillUp.Pressed, stillUp.Taken, stillUp.Why));
         Assert.Equal(AskKeyAnswer.Window, TimeSpan.FromTicks(failed.Delays.Sum(d => d.Ticks)));
@@ -432,9 +507,7 @@ public class AskKeyAnswerTests
     [Fact]
     public async Task AnEnterThatNeverReachedTheDialogLeavesTheCardAndSaysItDidNotTake()
     {
-        var pane = new Pane(Full()) { EnterIgnored = true };
-
-        var result = await AskKeyAnswer.AllowAsync(Status, Request(), [], pane.Seams());
+        var result = await Allow(new Pane(Full()) { EnterIgnored = true }, Request());
 
         Assert.Equal((true, false, AskKeyAnswer.DidNotTake), (result.Pressed, result.Taken, result.Why));
     }
@@ -442,12 +515,11 @@ public class AskKeyAnswerTests
     [Fact]
     public async Task AnAnswerTheDialogTakesAfterAFewPollsIsStillReportedTaken()
     {
-        var pane = new Pane(Full());
-        pane.AfterEnter = Full();
+        var pane = new Pane(Full()) { AfterEnter = Full() };
         var polls = 0;
         pane.CaptureOverride = n => n > 2 && ++polls == 3 ? Idle : null;
 
-        var result = await AskKeyAnswer.AllowAsync(Status, Request(), [], pane.Seams());
+        var result = await Allow(pane, Request());
 
         Assert.True(result.Taken);
         Assert.Equal(2, pane.Delays.Count);
@@ -457,10 +529,29 @@ public class AskKeyAnswerTests
     public async Task WithNoDelaySeamThePollsRunBackToBackAndStillEnd()
     {
         var pane = new Pane(Full()) { EnterIgnored = true };
+        var request = Request();
 
-        var result = await AskKeyAnswer.AllowAsync(Status, Request(), [], new AskKeyAnswer.Seams(pane.Capture, pane.Press));
+        var result = await AskKeyAnswer.AllowAsync(Status, request, StoreWith(request), new AskKeyAnswer.Seams(pane.Capture, pane.Press, Pane.Free));
 
         Assert.Equal(AskKeyAnswer.DidNotTake, result.Why);
+    }
+
+    [Fact]
+    public async Task AStoreThatThrowsOnRefreshRefusesAsClosed()
+    {
+        var request = Request();
+
+        var result = await AskKeyAnswer.AllowAsync(Status, request, new ThrowingStore(), new Pane(Full()).Seams());
+
+        Assert.Equal(AskKeyAnswer.Closed, result.Why);
+    }
+
+    private sealed class ThrowingStore : IAskRequests
+    {
+        public AskRequest? OpenFor(string sessionId) => null;
+        public event Action<string>? Changed { add { } remove { } }
+        public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer) => Task.FromResult(AskOutcome.Refused);
+        public void Refresh() => throw new IOException("folder unreadable");
     }
 }
 

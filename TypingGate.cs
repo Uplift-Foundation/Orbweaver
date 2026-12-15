@@ -170,6 +170,7 @@ namespace Orbweaver
             // CB-560: the app's one store, when the caller named none. Every typed path
             // reaches this method, so a path added later cannot forget to ask it.
             ask ??= AskRequests.Shared;
+            if (IsAnswering(status)) return (false, AnsweringWhy, null);
             try
             {
                 // CB-560: an open request refuses even a route with neither read wired.
@@ -359,6 +360,28 @@ namespace Orbweaver
         // has awaited Release.
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> PaneLocks = new();
 
+        // CB-560: a key press answering an always-ask dialog (AskKeyAnswer) holds this pane from its first
+        // capture to the restore. The pane's lock above is not taken by an ordinary typed message, so the
+        // hold is also recorded here, and a message to a held pane is refused and kept.
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> Answering = new();
+        private static string PaneKey(SessionStatus status) => (status.TmuxSocket ?? "") + "|" + status.TmuxPane;
+        internal static bool IsAnswering(SessionStatus status) => Answering.ContainsKey(PaneKey(status));
+        internal static string AnsweringWhy => DialogWhy("an answer is being sent to this pane");
+
+        // Takes the pane's lock (the one the zoom takes) and marks the pane. Null when it is busy past `wait`.
+        internal static async Task<Func<Task>?> HoldForAnswerAsync(SessionStatus status, TimeSpan wait)
+        {
+            var gate = PaneLock(status);
+            if (!await gate.WaitAsync(wait).ConfigureAwait(false)) return null;
+            if (!Answering.TryAdd(PaneKey(status), true)) { gate.Release(); return null; }
+            var released = 0;
+            return () =>
+            {
+                if (Interlocked.Exchange(ref released, 1) == 0) { Answering.TryRemove(PaneKey(status), out _); gate.Release(); }
+                return Task.CompletedTask;
+            };
+        }
+
         internal static SemaphoreSlim PaneLock(SessionStatus status) =>
             PaneLocks.GetOrAdd((status.TmuxSocket ?? "") + "|" + status.TmuxPane, _ => new SemaphoreSlim(1, 1));
 
@@ -516,6 +539,9 @@ namespace Orbweaver
             IAskRequests? ask = null)
         {
             ask ??= AskRequests.Shared;
+
+            // CB-560: a key press answering a dialog holds this pane; nothing is typed into it meanwhile.
+            if (IsAnswering(status)) return new TypingVerdict(false, AnsweringWhy) { FromWaitingRecord = true };
 
             // CB-560: a question or approval the hook reported is a dialog, and it is
             // known without reading the pane at any size. It needs a person, so the wait
