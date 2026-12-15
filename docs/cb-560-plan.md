@@ -161,6 +161,16 @@ is not used.
   - the transcript holds the matching tool call **and** a result for it; or
   - the session has ended: its process is dead or its status file is gone.
 
+  A subagent's calls are not in the session's transcript. Measured from logs
+  on one Mac: across 12 subagents, 140 of 141 tool calls were absent from
+  the main file and were in `<session>/subagents/agent-<agent_id>.jsonl`,
+  the file name matching the agent id every time. The payload carries
+  `agent_id` and only the main `transcript_path`, so for a request with an
+  `agent_id` the store builds that path and reads it. Identical requests are
+  told apart by `agent_id` as well. A missing file is "unknown". Not
+  checked: agents started by a workflow or by another subagent, which may be
+  stored deeper.
+
   A result only counts if its transcript row is newer than the request's
   `at`. An identical call made earlier in the session (the same command run
   twice, the same MCP call repeated) has a result that predates the request
@@ -463,12 +473,14 @@ role the shared screen plays today.
     the panel, the mirror and the phone pipeline all call. Fixtures are real
     captures. The numbered form with Yes preselected is captured. The
     unnumbered form with No first and preselected appeared on a live session
-    for a permanent delete, and QA has not reproduced it. **Until it is
-    captured and its keys measured, the procedure recognises that layout and
-    refuses**; the card stays and the dialog is answered in the terminal. No
-    key is pressed on a layout nobody has measured. If QA captures it, the
-    refusal comes out and those captures become the fixtures; if not, the PR
-    names it as a layout that must be answered in the terminal.
+    for a permanent delete. It comes from a Claude Code flag, `defaultToNo`,
+    whose own description (read in the 2.1.348 binary) says the ask must not
+    be approvable by a single stray keystroke, that the prompt opens on its
+    decline option and takes no digit, and that a host should not preselect
+    approve. **So refusing that layout is final for this ticket, not a
+    stopgap**: the procedure recognises it and presses nothing. The card
+    still offers `No`, through the hook, and says that `Yes` has to be
+    answered at the terminal. What sets the flag is not known.
 
 - A gain: answering no longer needs a route that can press keys, so sessions
   that went out "Open on desk" because `CanPress` was false can be answered.
@@ -702,6 +714,17 @@ still shows the bare "AskUserQuestion".
 | In-process teammate mode | Whether the table in decision 2 holds there. |
 | The always-ask MCP approval, and the keys that choose `Yes` | Which of the three outcomes in decision 5 applies, and so whether B builds the reader rule. |
 | The parent of the `.ps1` helper under WSL | Whether the parent-gone exit can be turned on there. |
+
+Measured on Windows (2.1.346, `claude -p`, the real `.ps1` and a stand-in for
+the app, one trial each): the hook fires and the helper writes the request
+with the payload inside; an allow ran the command; a deny stopped it and its
+message reached Claude; the helper's parent is Git Bash, which lives as long
+as the hook, so the parent check is safe there; when `claude.exe` was killed
+the helper was gone within a second.
+
+Not verified, for the PR: on Windows, the interactive dialog, Esc, plans and
+always-ask tools; WSL altogether, since the Windows PC has no WSL setup with
+Claude in it.
 | Whether running sessions load a new hook | Only what the release notes say; `seen` already handles both. |
 | Whether `Notification(permission_prompt)` still fires while the hook waits | If not, the orb's `waiting` colour must come from an open request instead of the status file (B). |
 | Windows and WSL | Slice A's `.ps1`, and PowerShell's start-up delay. |
