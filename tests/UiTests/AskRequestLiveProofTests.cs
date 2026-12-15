@@ -33,7 +33,7 @@ namespace Orbweaver.Tests;
 [Collection("Settings")]
 public class AskRequestLiveProofTests : IDisposable
 {
-    private static readonly bool Enabled = Environment.GetEnvironmentVariable("ORBWEAVER_ASK_LIVE") == "1";
+    private static readonly bool Enabled = BrandEnv.Get(BrandEnv.AskLive) == "1";
     private const string SkipReason = "a live proof against a real Claude Code in tmux; set ORBWEAVER_ASK_LIVE=1 (see the comment at the top of this file)";
     private const string Tmux = "/opt/homebrew/bin/tmux";
     private const int Columns = 12;
@@ -72,7 +72,7 @@ public class AskRequestLiveProofTests : IDisposable
         OrbweaverSettings.ClaudeCodeReplyEnabled = _reply;
         var path = Path.Combine(Path.GetTempPath(), "cb560-ask-live-transcript.txt");
         try { File.WriteAllLines(path, _log); } catch { }
-        try { if (Environment.GetEnvironmentVariable("ORBWEAVER_ASK_LIVE_KEEP") != "1") Directory.Delete(_scratch, recursive: true); else Console.WriteLine("kept " + _scratch); } catch { }
+        try { if (BrandEnv.Get(BrandEnv.AskLiveKeep) != "1") Directory.Delete(_scratch, recursive: true); else Console.WriteLine("kept " + _scratch); } catch { }
     }
 
     private void Say(string line)

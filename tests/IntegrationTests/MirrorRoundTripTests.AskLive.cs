@@ -166,7 +166,7 @@ public partial class MirrorRoundTripTests
             try { Sh("kill-server"); } catch { }
             Environment.SetEnvironmentVariable("ORBWEAVER_STATUS_ROOT", _oldRoot);
             try { File.WriteAllLines(Path.Combine(Path.GetTempPath(), "cb560-mirror-live-transcript.txt"), Log); } catch { }
-            if (Environment.GetEnvironmentVariable("ORBWEAVER_ASK_LIVE_KEEP") != "1") { try { Directory.Delete(Scratch, recursive: true); } catch { } }
+            if (BrandEnv.Get(BrandEnv.AskLiveKeep) != "1") { try { Directory.Delete(Scratch, recursive: true); } catch { } }
         }
     }
 
@@ -258,7 +258,7 @@ public sealed class AskLiveFactAttribute : FactAttribute
 {
     public AskLiveFactAttribute()
     {
-        if (Environment.GetEnvironmentVariable("ORBWEAVER_ASK_LIVE") != "1")
+        if (BrandEnv.Get(BrandEnv.AskLive) != "1")
             Skip = "a live proof against a real Claude Code in tmux; set ORBWEAVER_ASK_LIVE=1 (see the comment at the top of MirrorRoundTripTests.AskLive.cs)";
         else if (!File.Exists("/opt/homebrew/bin/tmux"))
             Skip = "tmux is not at /opt/homebrew/bin/tmux";

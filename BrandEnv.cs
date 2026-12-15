@@ -113,6 +113,13 @@ namespace Orbweaver
         // never sit in an environment. CI must never set it.
         internal const string PaperclipLive = "PAPERCLIP_LIVE";
 
+        // CB-560: opt-in gates on the live proofs that a real Claude Code session is
+        // answered from the chat panel and from a peer (AskRequestLiveProofTests,
+        // MirrorRoundTripTests.AskLive). ASK_LIVE=1 runs them; ASK_LIVE_KEEP=1 keeps
+        // the scratch folder for reading afterwards. CI must never set either.
+        internal const string AskLive = "ASK_LIVE";
+        internal const string AskLiveKeep = "ASK_LIVE_KEEP";
+
         // CB-552: opt-in gate on the live proof of CLI chat pictures
         // (CliPicturesLiveProofTests): a real transcript drawn by the real
         // session and panel on this machine. PICTURES_LIVE is the transcript and
@@ -161,7 +168,7 @@ namespace Orbweaver
             Personas, TeamBuiltinRoles, TeamLiveNames, TeamWindowsUsers,
             ProbeScopes, ProbeCaps, ProbeAllowResolve,
             UpdateFeedUrl, UpdateCurrentVersion, NetworkTests, KeychainTests, RelayUrl, RelayTestHooks, OrbTestHooks, ActivityLog,
-            HookLookupTimeoutDs, PaperclipLive,
+            HookLookupTimeoutDs, PaperclipLive, AskLive, AskLiveKeep,
             PicturesLive, PicturesLiveCwd, PicturesLiveCli, PicturesLiveExpect, PicturesLiveExpectFirst, PicturesLiveOut,
             InstallPing, InternalInstall, InstallPingUrl,
             AskCheckSeconds, AskFrozenSeconds, AskFastSeconds, AskGraceSeconds,
