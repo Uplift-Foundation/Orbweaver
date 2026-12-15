@@ -85,13 +85,19 @@ Line 2 shapes, all built by the app in C#:
 - `ExitPlanMode`: its plan is `tool_input.plan` and it has no suggestions.
   A hook allow lands the session in default mode (measured), where the
   terminal lets the person pick the mode. Someone who runs in bypass would be
-  asked about every edit after approving a plan from a phone. Whether
-  `updatedPermissions` with a `setMode` on the same allow sets the mode is
-  being measured **(Ines)**. If it does, the request offers the terminal's own
-  choices. If it does not, **plan approvals are not answered through the
-  hook**: the store withdraws an `ExitPlanMode` request as soon as it reads
-  it, so the helper exits, no request is open, and today's reader handles the
-  plan. The PR names that.
+  asked about every edit after approving a plan from a phone. A `setMode` in
+  `updatedPermissions` on the same allow does set the mode (measured). Even
+  so, **plan approvals are not answered through the hook in this ticket**:
+  the terminal's choices depend on the mode the session was in before plan
+  mode, and the payload does not carry it, so Orbweaver would offer fewer
+  choices or land in a different mode. The store withdraws an `ExitPlanMode`
+  request as soon as it reads it, so the helper exits, no request is open,
+  and today's reader handles the plan. The follow-up is CB-563.
+
+  The PR's named gaps are three: teammates' questions and approvals
+  (CB-562), plan approvals (CB-563), and always-ask approvals, which reach
+  the panel and phone through the hook and still need a readable dialog for
+  Yes.
 
 ### What the helper does
 
@@ -187,7 +193,15 @@ internal interface IAskRequests
 // Kind is "question" or "permission". Form is non-null for a question and has the
 // same shape AskFormTranscript.ReadForm gives today, option keys "1".."n".
 internal sealed record AskRequest(string Id, string SessionId, string Tool, string Kind,
-    AskForm? Form, ChatPrompt Prompt, IReadOnlyList<string> Preview, string StepHash, string? Plan);
+    AskForm? Form, ChatPrompt Prompt, IReadOnlyList<string> Preview, string StepHash, string? Plan)
+{
+    // An always-ask tool: Yes can only be given by the verified key press.
+    public bool TerminalOnly { get; init; }
+    // The MCP server's name from the payload, and the tool's input as sent, for the
+    // key procedure to compare with the dialog. Never compared through Preview.
+    public string? McpServer { get; init; }
+    public JsonElement? ToolInput { get; init; }
+}
 
 // Exactly one of: Key (an option; on a multi-select step it toggles that box and the
 // step stays), Keys (a multi-select's whole selection, set at once), Commit (a
@@ -384,7 +398,15 @@ role the shared screen plays today.
     One more refusal closes the hole this leaves: a dialog whose heading
     says it is from another agent is a teammate's, which never becomes a
     request (CB-562), and could show the same server and values for a
-    different tool. It is refused.
+    different tool. It is refused. The heading must be readable whole and
+    end in `(MCP)`: the "from the … agent" text has only been seen on a Bash
+    approval so far, and a heading that is cut could hide it.
+  - Just before Enter the store re-reads its folder, and the press is
+    refused if this request has closed or another has opened for the
+    session.
+  - One shared class holds the per-pane lock and can zoom under it; the
+    typing gate and this procedure both go through it, so neither can act
+    on a pane without the lock.
   - Refuse, and keep the card, if any step fails or if the dialog could
     belong to more than one open request. Two calls to the same tool in one
     turn is a real case (two permanent deletes asked for together), and a Yes
