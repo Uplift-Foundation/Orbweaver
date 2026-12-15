@@ -28,7 +28,6 @@ here was re-measured. Anything marked **(Ines)** waits on QA's measurements.
 | `<id>.req.json` | helper, once | One open request. |
 | `<id>.ans` | app, once | The verdict for that request, and only that one. |
 | `seen/<session_id>` | helper `hello`, touched each time | Empty. Its mtime is when this session last ran the hook. |
-| `interrupted/<session_id>` | helper `interrupt`, touched each time | Empty. Its mtime is when an interrupt last ended this session's main turn. |
 
 `<id>` is 32 lowercase hex characters from the OS random source, made by the
 helper per invocation. Every file is written to `.<name>.tmp` in the same
@@ -116,8 +115,10 @@ Line 2 shapes, all built by the app in C#:
    update or a relaunch never loses an open question.
    At the same check, exit at once if the helper's parent process is gone:
    Claude Code has ended and nobody is left to read an answer. No grace
-   applies to that. What the parent of the `.ps1` is under WSL is unmeasured
-   **(Ines)**; until it is, the check is unverified there.
+   applies to that. Under WSL this check is switched off by a flag in the
+   WSL snippet's command: what the parent of `powershell.exe` is there has
+   not been measured, and a short-lived one would end every question in
+   seconds. WSL is listed as not verified in the PR.
 6. Exit at `deadline` (`at` + `<seconds>`). The installer passes `86400`
    (24 hours) and sets the hook's `timeout` to `86430`, so a question asked
    in the evening is still answerable in the morning. That Claude Code accepts
@@ -133,11 +134,11 @@ no decision (measured: the terminal form stays and works).
 `session_id` from stdin, and if it matches `^[A-Za-z0-9_-]+$`, touch
 `seen/<session_id>`. Print nothing, exit 0. It does not check `.app`.
 
-`OrbweaverAsk.sh interrupt` (on Claude Code's `Interrupt` hook, which the docs
-say runs when an interrupt such as Esc ends the main conversation's turn,
-2.1.335 or later, and not while exiting or on Ctrl+Enter): the same, touching
-`interrupted/<session_id>`. That its payload carries `session_id` is
-**assumed** **(Ines, case 6)**.
+Esc needs no mode of its own. Claude Code signals the waiting helper when the
+person presses Esc (QA's case 6, as relayed by the lead; I have not seen the
+capture), the helper's exit path deletes its request file, and the app drops
+the request on the missing file. An `Interrupt` hook was planned for this and
+is not used.
 
 ### What the app does (`AskRequests`)
 
@@ -151,19 +152,21 @@ say runs when an interrupt such as Esc ends the main conversation's turn,
 - Withdraws a request (writes `kind: withdrawn`) only on a signal that means
   this question is over:
   - the transcript holds the matching tool call **and** a result for it; or
-  - the session has ended: its process is dead or its status file is gone; or
-  - `interrupted/<session_id>` is newer than the request's `at`, and the
-    request's payload has no `agent_id`. An interrupt ends the main turn, so
-    it closes the main session's requests and never a background subagent's.
+  - the session has ended: its process is dead or its status file is gone.
+
+  A result only counts if its transcript row is newer than the request's
+  `at`. An identical call made earlier in the session (the same command run
+  twice, the same MCP call repeated) has a result that predates the request
+  and says nothing about it.
 
   A tool call that is not in the transcript means "unknown", never "over":
   an MCP approval was seen waiting for minutes with no row for its call.
   The status file saying `idle` is **not** a signal: a teammate or background
-  subagent can need an approval while the main session is idle. On a Claude
-  Code without the `Interrupt` hook, a request dismissed with Esc that has no
-  transcript row stays open until the session ends or the deadline; answering
-  it is ignored by Claude Code, which is wrong but approves nothing. That gap
-  is named in the PR with the version it applies to.
+  subagent can need an approval while the main session is idle. The
+  transcript rule is what closes a request answered in the terminal, which
+  leaves its helper running (measured). The call's row may be written late
+  (seen with an MCP approval), so the transcript is read again on every check
+  and the request is matched whenever its row and result appear.
 - Drops a request when its file is gone or its helper pid is dead.
 - Writes `withdrawn` for a request it reads and will not present (too large,
   unparseable, or a tool it does not show), so the helper does not wait out
@@ -231,7 +234,7 @@ when we say.
 | --- | --- |
 | Answered from Orbweaver | The `answer` verdict. |
 | Answered at the desk | The app sees the matched tool call get a result in the transcript and writes `withdrawn`. |
-| Esc | The `Interrupt` hook's marker, for a main-session request; the transcript result where there is one. Neither on a Claude Code older than 2.1.335 with no transcript row: named gap. **(Ines, case 6)** |
+| Esc | Claude Code signals the helper, which deletes its request file on exit; the app drops the request. |
 | Session ended | The app sees the session's process or status file gone and writes `withdrawn`. |
 | App not running | `.app` missing or its pid dead: exit before writing anything. |
 | App quits or crashes mid-question | `.app` not live for 10 minutes. The terminal form is untouched throughout. |
@@ -257,11 +260,10 @@ teammate mode not measured):
 So a teammate's question can only come from the screen reader, on the lead's
 session, and stays there. A teammate's approval arrives as the lead's own and
 is shown under the lead; its tool call is in the teammate's transcript, so it
-never gets a transcript match and stays "unknown". Because it has no
-`agent_id`, an interrupt in the lead withdraws it. That fails safe (the helper
-exits, the dialog stays on the terminal, the reader takes over), approves
-nothing, and is accepted; the PR names it. Whether Esc in the lead really
-dismisses a teammate's approval is unmeasured **(Ines, case 6)**.
+never gets a transcript match and stays "unknown". If it is answered in the
+lead's terminal, nothing withdraws it until the session ends or the deadline:
+a named gap. Answering the stale request from Orbweaver is ignored by Claude
+Code and approves nothing.
 
 Teammates' questions are a named gap in this ticket: they stay on the screen
 reader, so a small lead pane can still hide one. A `PreToolUse` hook held open
@@ -424,7 +426,7 @@ hook is unmeasured **(Ines)**; `seen` makes the design correct either way.
 
 - New installs: the three snippets and both installers gain a
   `PermissionRequest` entry (`ask`, matcher `*`, `timeout` T), the `hello`
-  entries and an `Interrupt` entry (`interrupt`), and copy the helper beside `OrbweaverHook.*`. `tools/Orbweaver.iss`
+  entries, and copy the helper beside `OrbweaverHook.*`. `tools/Orbweaver.iss`
   and `build-macos-app.sh`'s Resources copy ship it. T is 86430 (24 hours plus 30 s), pending the check that Claude Code accepts
   it **(Ines)**.
 - Windows and WSL upgrades: `Orbweaver.iss` runs `install-windows-hooks.ps1`
@@ -553,7 +555,7 @@ still shows the bare "AskUserQuestion".
 | While a teammate's form is in the lead's pane: the lead's status file and Claude Code's own record | Whether the blind typing rule is safe for a session that leads a team. |
 | In-process teammate mode | Whether the table in decision 2 holds there. |
 | The always-ask MCP approval, and the keys that choose `Yes` | Which of the three outcomes in decision 5 applies, and so whether B builds the reader rule. |
-| Case 6: the `Interrupt` hook fires on Esc, and its payload | Whether Esc withdraws a main-session request. |
+| The parent of the `.ps1` helper under WSL | Whether the parent-gone exit can be turned on there. |
 | Whether running sessions load a new hook | Only what the release notes say; `seen` already handles both. |
 | Whether `Notification(permission_prompt)` still fires while the hook waits | If not, the orb's `waiting` colour must come from an open request instead of the status file (B). |
 | Windows and WSL | Slice A's `.ps1`, and PowerShell's start-up delay. |
