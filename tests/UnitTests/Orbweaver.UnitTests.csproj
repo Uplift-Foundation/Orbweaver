@@ -39,6 +39,7 @@
     <Content Include="Fixtures\muse\*" Link="MuseFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\pages\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\ask\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\ask-dialog\*.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-308: the real GitHub releases API responses and SHA256SUMS.txt, captured 2026-11-06. -->
     <Content Include="Fixtures\update\*" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-512: a real Claude Code transcript tail after an Escape interrupt. -->
