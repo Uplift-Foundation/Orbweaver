@@ -267,7 +267,7 @@ the follow-up: `PreToolUse` fires in the teammate's own session with the full
 input and the `tool_use_id` before the form, and `Notification` fires in the
 lead about a second after. A `PreToolUse` hook held open
 for them was considered and rejected: it would keep the form off the terminal
-while it waited. The lead files the follow-up.
+while it waited. The follow-up is CB-562.
 
 **3. One answer, one request.** The helper reads only `<its own id>.ans` and
 checks the id inside it. The id is random per invocation, so two sessions, a
