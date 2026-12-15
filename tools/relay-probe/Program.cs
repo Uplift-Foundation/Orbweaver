@@ -105,12 +105,23 @@ if (args.Contains("--prompt-desktop"))
     })).ToList();
     foreach (var (sid, st) in sessions)
         Console.WriteLine($"{sid}: route {TerminalFocuser.RouteFor(st)}; presses silently: {TerminalFocuser.CanPressSilently(st)}");
+    // CB-560: --asks runs the app's real question/approval store (AskRequests) beside the pipeline, so a
+    // Claude Code session whose hook helper writes into ORBWEAVER_STATUS_ROOT's ask folder goes out to the
+    // phone from the hook's own payload, with no screen read. Set ORBWEAVER_STATUS_ROOT to a scratch folder
+    // first, and name the session with --sid-prefix <its session id>. Identity stays on PlainSecretStore.
+    var withAsks = args.Contains("--asks");
+    if (withAsks)
+    {
+        AskRequests.StartShared();
+        Console.WriteLine(AskRequests.Shared is null ? "asks: store NOT started (ask folder could not be made)" : "asks: store started");
+    }
     var oneShotResolved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var oneShot = args.Contains("--one-shot");
     var seams = new PromptPipeline.Seams(
         s => ScreenReaders.For(s)?.ReadAsync(s) ?? Task.FromResult<string?>(null), TerminalFocuser.PressKey, TerminalFocuser.TypeQuietly,
         () => DateTimeOffset.UtcNow, Task.Delay, l => { Console.WriteLine($"{DateTimeOffset.UtcNow:HH:mm:ss.fff} {l}"); if (l.StartsWith("resolved ")) oneShotResolved.TrySetResult(); },
-        TerminalFocuser.CanPressSilently, TerminalFocuser.CaptureAndPress);
+        TerminalFocuser.CanPressSilently, TerminalFocuser.CaptureAndPress,
+        withAsks ? AskRequests.Shared : null, withAsks ? AskKeyAnswerSeams.Real() : null);
     var pd = new RelayClient(identity, new RelayClient.Options(baseUrl, OperatingSystem.IsWindows() ? "win" : "mac", "probe",
         Arg("--name", OperatingSystem.IsWindows() ? "Relay Probe PC" : "Relay Probe Mac")), new WebSocketRelayTransport(), promptSeams: seams);
     // Gate (a)'s timing, as the desktop sees it: the relay's push reply (with
