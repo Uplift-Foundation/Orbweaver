@@ -149,3 +149,188 @@ and the mirror's `fp`. The desktop near side only stores and echoes `fp`
 (read in `RemoteControlChatSession.Prompts.cs`). That the phones only echo
 `screen_hash` is **assumed** from the frame's design and was not read in the
 mobile code: slice B checks it before relying on it.
+
+## 2. Decisions
+
+**1. Channel: files, with a separate helper.** An http hook to a loopback port
+was the alternative. Files win on four counts: a question survives an app
+restart (the helper is still waiting and the new instance adopts its file);
+there is no port to choose, collide on or discover; WSL works unchanged through
+`powershell.exe`; and "who may answer" becomes directory ownership rather than
+whoever bound the port first. An http hook also leaves "does Claude Code drop
+the request when the terminal answers" unmeasured, where a helper we wrote ends
+when we say.
+
+**2. How the helper learns its question is over.** Claude Code does not stop it
+(measured), so every case has an owner:
+
+| Case | What ends the helper |
+| --- | --- |
+| Answered from Orbweaver | The `answer` verdict. |
+| Answered at the desk, or Esc | The app sees the tool call resolved in the transcript, or the status file leave the turn, and writes `withdrawn`. |
+| Session ended | The app sees the session's process or status file gone and writes `withdrawn`. |
+| App not running | `.app` missing or its pid dead: exit before writing anything. |
+| App quits or crashes mid-question | `.app`'s pid dead, or unchanged for 30 s. The terminal form is untouched. |
+| App restarted mid-question | Nothing, if it is back inside 30 s: the new instance adopts the request. Past that the helper exits and the screen reader is the fallback. |
+| Hook timeout | The helper's own `deadline`, 30 s earlier. If Claude Code kills it first, the app drops the request on the dead pid. How Claude Code kills at timeout is unmeasured **(Ines)**. |
+
+The payload has no `tool_use_id`, so the app finds the call in the transcript by
+`tool_name` and an equal `tool_input`, taking the newest call with no result,
+and remembers its id. Until a match is found only the status-file and process
+rules apply. Whether the transcript already holds the call when the hook fires
+is known for `AskUserQuestion` (CB-327's reader relies on it) and **assumed**
+for the rest, and for teammates and subagents **(Ines)**.
+
+**3. One answer, one request.** The helper reads only `<its own id>.ans` and
+checks the id inside it. The id is random per invocation, so two sessions, a
+teammate, or the same question asked twice can never share one. On the wire,
+each step's `StepHash` includes the request id, so a panel or phone holding an
+older identical question is refused `prompt-changed` / `stale_prompt`, which is
+stricter than today's screen hash. A leftover helper cannot take the next
+question's verdict, which is the fault the spike showed.
+
+**4. Who may write a verdict.** Only this OS user. On macOS the directory is
+under the per-user temp dir, which is mode 700 (checked on this Mac mini only;
+`orbweaver/` inside it is 755, so `ask/` sets its own 700). Under the `/tmp` fallback the
+helper requires `ask/` and its parent to be real directories it owns, mode 700,
+and requires the verdict to be a regular file it owns: another user cannot make
+a file owned by us. If any check fails the helper exits silently and never
+falls back to a looser place. On Windows and WSL the directory is in the user's
+profile and its ACL is the control; the ownership test means nothing on a WSL
+`/mnt/c` mount, so it is not relied on there. A process already running as the
+same user is out of scope: it can type into the terminal today. Nothing is ever
+allowed by absence, by timeout, or by a file that fails a check.
+
+**5. Feeding the panel, peers and phones. No frame changes.** `AskRequests`
+holds one form state per request and is the single source all three read, the
+role the shared screen plays today.
+
+- A question becomes the same `AskForm` the screen reader produces, one
+  question per step, so a multi-question form still goes out as one prompt per
+  question and, with more than one question, ends on the same review step.
+  Keys, `multi`, `text`, tabs and `commit` keep their meanings. The answers are
+  collected in memory and written as one verdict at the end.
+- An approval becomes a `permission` prompt with options the app writes:
+  `1. Yes`, `2. No`, `3. No, and tell Claude what to do differently`, which
+  `OptionKinds.Classify` already reads as approve, deny and tell. The preview
+  is the tool and its command, path or plan from `tool_input`.
+- Relay: `PromptFrames.Prompt`, `resolved`, the refusal codes and the sealed
+  push are unchanged. `AnswerGate` rules 1 to 5, 7 and 8 are unchanged; rule 6
+  ("a fresh capture hashes to the pending one") becomes "the request is still
+  open at this `StepHash`" for hook-fed prompts.
+- Mirror: `PROMPT` returns the same `WirePrompt`, built from the form with
+  `fp` = `StepHash`; `ANSWER` carries the same `fp`, `key`, `act` and text.
+- **One loss, named:** "always allow" is not offered through the hook in this
+  ticket. The payload's `permission_suggestions` would carry it, but answering
+  with one is unmeasured and the phone signs a scope it must be able to trust.
+  It stays available at the terminal. File it as a follow-up `Feature` once
+  measured **(Ines, if cheap)**.
+- A gain: answering no longer needs a route that can press keys, so sessions
+  that went out "Open on desk" because `CanPress` was false can be answered.
+
+For a session with an open request, the screen is never read for prompts.
+With no open request, every consumer runs exactly today's code.
+
+**6. The typing check.** `TypingGate.JudgeAsync` takes two new facts from
+`IAskRequests`: an open request, and `Answers(session)`.
+
+- A request is open: refuse with `DialogWhy(title)`, before any screen read.
+- `Answers` is true, none is open, and the screen read as neither prompt nor
+  dialog: go to `JudgeBlind` at any pane size, not only a too-short one.
+  `JudgeBlind` gets one new rule after its hook-waiting rule: a session that
+  answers through the hook is allowed and never zoomed. The record, dialog-mark
+  and latch rules above it still apply, and the blind-send receipt still
+  confirms the message arrived.
+- `Answers` is false: today's code, unchanged.
+
+There is a gap of one helper start (tens of ms in bash, up to about a second
+in PowerShell) between a dialog appearing and its request file existing; the
+existing retry window and the `waiting` record cover it.
+
+The reader stays for what the hook never sees: the trust-folder and other
+first-run screens, `/login`, `/exit` and other slash-command menus, overlays
+such as `/mobile`, the teammate view, MCP elicitation dialogs (unmeasured
+**(Ines)**), and everything Codex and Grok show.
+
+**7. Sessions without the hook, and upgrades.** No hook means no request and no
+`seen` marker, so those sessions run today's code untouched. That covers Codex,
+Grok, a Claude Code too old for `PermissionRequest`, and a session that has not
+loaded the new settings. Whether a running session picks up a newly installed
+hook is unmeasured **(Ines)**; `seen` makes the design correct either way.
+
+- New installs: the three snippets and both installers gain a
+  `PermissionRequest` entry (`ask`, matcher `*`, `timeout` T) and the `hello`
+  entries, and copy the helper beside `OrbweaverHook.*`. `tools/Orbweaver.iss`
+  and `build-macos-app.sh`'s Resources copy ship it. T is 3600 until a longer
+  wait is measured **(Ines)**; a question may sit for hours, so longer is better.
+- Windows and WSL upgrades: `Orbweaver.iss` runs `install-windows-hooks.ps1`
+  after install when `wirehooks` is selected (read at its `ssPostInstall`
+  step). That an update run keeps that task selected is Inno's default and is
+  **assumed**; slice A confirms it on the Windows PC, and if it does not hold
+  the app-side upgrade below covers Windows too.
+- macOS upgrades: nothing re-runs the installer, so the app does, at startup,
+  beside `HookFreshness`: if a settings file already invokes `OrbweaverHook`
+  and has no `OrbweaverAsk` entry, run the bundled installer in a new
+  `--upgrade` mode that only adds the missing entries to files already wired
+  and copies the helper. It never wires an unwired machine. This is a
+  deliberate exception to `HookFreshness`'s "never touches settings.json": the
+  alternative is asking every DMG user to re-run "Install Hooks.command".
+- An unknown hook event in settings on an older Claude Code is **assumed**
+  harmless and not measured.
+
+**8. What screen-reading code goes.** Nothing is deleted in this ticket: every
+reader still serves a session with no hook. Record it as three lists.
+
+- Becomes fallback-only now: `AskFormTranscript` (footer, form and transcript
+  pairing), `FormAnswer`'s typed read-back, the tick-and-commit presses in
+  `PromptPipeline`, `TypingGate.JudgeZoomedAsync` and `BlindCall.Zoom`.
+- Deletable once hook-fed sessions are the only supported Claude Code (a
+  later ticket, with a floor version named): that same list.
+- Stays: `ChatTranscript.ParseDialog` for Codex and Grok, `FirstRunDialogs`,
+  `LoginScreen` and `LoginAnswer`, `OverlayScreen`, the teammate-view check.
+
+## 3. Slices
+
+Three engineers, different files, started together. B commits the interface
+from section 1 first (`IAskRequests.cs`); C builds against a fake of it.
+
+**A. Helper and install.** New `OrbweaverAsk.sh`, `OrbweaverAsk.ps1`. Edits:
+`claude-hooks-snippet-{macos,windows,wsl}.json`, `tools/install-macos-hooks.sh`
+(entries, copy, `--upgrade`), `tools/install-windows-hooks.ps1`,
+`tools/Orbweaver.iss`, `tools/build-macos-app.sh`, `HookFreshness.cs` (refresh
+the helper; trigger the macOS upgrade), README install section. Tests: the
+helper as a real subprocess beside `HookScriptShTests` / `HookScriptPs1Tests`:
+no `.app` prints nothing and writes nothing; a matching verdict prints line 2
+only; `withdrawn`, a wrong id, a symlinked or foreign verdict print nothing;
+a stale `.app` ends it; the request file is gone after every exit; exit code 0
+and empty stderr always. `OrbweaverHook.*` is not edited.
+
+**B. Store, model and phones.** New `IAskRequests.cs`, `AskRequests.cs` (the
+directory, `.app`, adoption, withdrawal, acknowledgement), `AskPrompt.cs`
+(pure: payload to `AskForm` / `ChatPrompt` / `StepHash`, the step function,
+the verdict JSON). Edits: `PromptPipeline.cs`, `AnswerGate.cs`, the startup
+wiring. Fixtures: the spike's seven payloads with home paths scrubbed. The
+`adrienne-*.txt` captures are never committed.
+
+**C. Panel, peers and typing.** Edits: `LocalCliChatSession.cs`,
+`RemoteMirrorServer.cs` (`PROMPT`/`ANSWER`, and `DialogSessionAsync` must not
+refuse `no-pane` while a request is open), `MirrorProtocol.cs` (build a
+`WirePrompt` from a form with a given `fp`), `TypingGate.cs`. UI tests through
+a fake `IAskRequests`; `TranscriptTests` console suite if a parser is touched.
+
+Real-machine proof (QA): a question in a 24x23 pane and in a 12-column pane
+answered from the panel, a peer and the phone with no capture and no key in the
+logs, paired with the control that the same session with the hook removed
+still shows the bare "AskUserQuestion".
+
+## 4. Waiting on Ines
+
+| Measurement | What it changes |
+| --- | --- |
+| `ExitPlanMode`, Edit/Write, MCP approvals through the hook | Which tools B presents; any that fail are named in the PR and left to the reader. |
+| Teammate and subagent questions | Whether the transcript match in decision 2 works for them. |
+| Multi-select answer string | The verdict in section 1. |
+| A wait past a few seconds, and the timeout kill | T, and whether exit-on-deadline is ever reached. |
+| Whether running sessions load a new hook | Only what the release notes say; `seen` already handles both. |
+| Whether `Notification(permission_prompt)` still fires while the hook waits | If not, the orb's `waiting` colour must come from an open request instead of the status file (B). |
+| Windows and WSL | Slice A's `.ps1`, and PowerShell's start-up delay. |
