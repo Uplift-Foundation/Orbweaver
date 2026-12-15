@@ -1,0 +1,51 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+
+namespace Orbweaver
+{
+    // CB-560: the shapes questions and approvals take when they arrive through
+    // Claude Code's PermissionRequest hook instead of being read off the
+    // terminal screen. docs/cb-560-plan.md section 1 is the contract; the
+    // desktop panel, the peer panel and the phone all see a request only
+    // through IAskRequests, so none of them knows whether it came from a file
+    // the helper wrote or from a test.
+    internal interface IAskRequests
+    {
+        // The oldest open request for the session, at its current step, or null.
+        AskRequest? OpenFor(string sessionId);
+
+        // seen/<session_id> exists: the session has the hook loaded, so a
+        // missing request means "nothing is asking", not "the hook may be absent".
+        bool Answers(string sessionId);
+
+        // Session id: a request opened, moved a step, or closed.
+        event Action<string>? Changed;
+
+        // Binds the answer to one request and the step it was drawn for. See
+        // AskOutcome for what comes back.
+        Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer);
+    }
+
+    // Kind is "question" or "permission". Form is non-null for a question and
+    // has the shape AskFormTranscript.ReadForm gives off the screen, option keys
+    // "1".."n". Preview is the tool's input as lines a person can read before
+    // approving, because some of these are permanent actions.
+    internal sealed record AskRequest(string Id, string SessionId, string Tool, string Kind,
+        AskForm? Form, ChatPrompt Prompt, IReadOnlyList<string> Preview, string StepHash, string? Plan)
+    {
+        internal const string QuestionKind = "question", PermissionKind = "permission";
+    }
+
+    // Exactly one of: Key (an option), Keys (a multi-select's whole selection),
+    // Commit, Text (typed into FreeTextKey), or Key + Note (deny with a reason).
+    internal sealed record AskAnswer(string? Key = null, IReadOnlyList<string>? Keys = null,
+        bool Commit = false, string? Text = null, string? Note = null);
+
+    // Took: verdict written and the helper acknowledged within 2 s. Advanced: a
+    // multi-question form moved to its next question, nothing written yet.
+    // Changed: the step hash is not the current step, or the request is gone.
+    // NoEffect: verdict written, no acknowledgement. Refused: not an option of
+    // this step.
+    internal enum AskOutcome { Took, Advanced, Changed, NoEffect, Refused }
+}

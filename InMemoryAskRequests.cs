@@ -1,0 +1,80 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+
+namespace Orbweaver
+{
+    // An IAskRequests with no directory behind it, for the panel, peer and phone
+    // tests that need a request open without a helper process. Tests open and
+    // close requests directly and read back what was answered.
+    internal sealed class InMemoryAskRequests : IAskRequests
+    {
+        private readonly object _gate = new();
+        private readonly List<AskRequest> _open = new();
+        private readonly HashSet<string> _hooked = new();
+
+        // What AnswerAsync returns, unless the request is gone or the step stale.
+        internal AskOutcome NextOutcome { get; set; } = AskOutcome.Took;
+
+        // Every answer AnswerAsync was given, in order.
+        internal List<(string RequestId, string StepHash, AskAnswer Answer)> Answered { get; } = new();
+
+        public event Action<string>? Changed;
+
+        internal void Open(AskRequest request)
+        {
+            lock (_gate)
+            {
+                _open.Add(request);
+                _hooked.Add(request.SessionId);
+            }
+            Changed?.Invoke(request.SessionId);
+        }
+
+        // Replaces a request in place, as a form moving to its next step does.
+        internal void Step(AskRequest request)
+        {
+            lock (_gate)
+            {
+                var i = _open.FindIndex(r => r.Id == request.Id);
+                if (i >= 0) _open[i] = request;
+            }
+            Changed?.Invoke(request.SessionId);
+        }
+
+        internal void Close(string requestId)
+        {
+            string? session;
+            lock (_gate)
+            {
+                session = _open.FirstOrDefault(r => r.Id == requestId)?.SessionId;
+                _open.RemoveAll(r => r.Id == requestId);
+            }
+            if (session is not null) Changed?.Invoke(session);
+        }
+
+        internal void MarkHooked(string sessionId) { lock (_gate) _hooked.Add(sessionId); }
+
+        public AskRequest? OpenFor(string sessionId)
+        {
+            lock (_gate) return _open.FirstOrDefault(r => r.SessionId == sessionId);
+        }
+
+        public bool Answers(string sessionId)
+        {
+            lock (_gate) return _hooked.Contains(sessionId);
+        }
+
+        public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer)
+        {
+            lock (_gate)
+            {
+                var current = _open.FirstOrDefault(r => r.Id == requestId);
+                if (current is null || current.StepHash != stepHash) return Task.FromResult(AskOutcome.Changed);
+                Answered.Add((requestId, stepHash, answer));
+            }
+            return Task.FromResult(NextOutcome);
+        }
+    }
+}
