@@ -179,8 +179,10 @@ internal interface IAskRequests
 internal sealed record AskRequest(string Id, string SessionId, string Tool, string Kind,
     AskForm? Form, ChatPrompt Prompt, IReadOnlyList<string> Preview, string StepHash, string? Plan);
 
-// Exactly one of: Key (an option), Keys (a multi-select's whole selection),
-// Commit, Text (typed into FreeTextKey), or Key + Note (deny with a reason).
+// Exactly one of: Key (an option; on a multi-select step it toggles that box and the
+// step stays), Keys (a multi-select's whole selection, set at once), Commit (a
+// multi-select step moves on with its ticks), Text (typed into FreeTextKey), or
+// Key + Note (deny with a reason). The phone sends Keys; the mirror sends Key then Commit.
 internal sealed record AskAnswer(string? Key = null, IReadOnlyList<string>? Keys = null,
     bool Commit = false, string? Text = null, string? Note = null);
 
@@ -321,6 +323,9 @@ role the shared screen plays today.
   absent. The preview is the tool name and its whole input (command, path and
   content, the plan from `tool_input.plan`, or an MCP tool's arguments). No
   option is ever preselected: `CursorKey` is null on every approval.
+  A surface with a length limit (the mirror cuts a label at 200 characters)
+  never shows a "don't ask again" label cut: if it would be cut there, that
+  option is left out on that surface. Tool input that is cut says it was cut.
 - Relay: `PromptFrames.Prompt`, `resolved`, the refusal codes and the sealed
   push are unchanged. `AnswerGate` rules 1 to 5, 7 and 8 are unchanged; rule 6
   ("a fresh capture hashes to the pending one") becomes "the request is still
@@ -502,7 +507,9 @@ builds against a fake of it.
 
 **C. Panel, peers and typing (celeste-ngata).**
 
-- Edits: `LocalCliChatSession.cs`, `SessionManager.cs` (passes the store to
+- New: `AskPromptView.cs` (a request as the prompt a panel draws).
+- Edits: `FormAnswer.cs` (the store-backed answer beside the screen one),
+  `LocalCliChatSession.cs`, `SessionManager.cs` (passes the store to
   the session; the orb's `waiting` colour if section 4 needs it),
   `RemoteMirrorServer.cs` (`PROMPT`/`ANSWER`; `DialogSessionAsync` must not
   refuse `no-pane` while a request is open), `PeerMirrorHost.cs` (seams),
