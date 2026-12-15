@@ -171,10 +171,25 @@ is not used.
   checked: agents started by a workflow or by another subagent, which may be
   stored deeper.
 
+  Identical requests. Among open requests with the same session,
+  `agent_id`, tool and input, only the newest can be live, so only the
+  newest is offered, and when it closes the older ones are withdrawn with
+  it so their helpers exit. The reason, measured on 2.1.348 with one trial
+  each for an MCP tool and Bash: two identical 30-second calls in one turn
+  raised the second hook only when the first call had finished (0.14 s
+  later for Bash). So a first call's result always predates the second
+  request, the "newer than the request" rule cannot close the second card
+  on the first call's result, and no count of earlier requests is needed.
+  Not tested: a different tool overlapping, which the input comparison
+  tells apart, and a subagent's call overlapping the main session's, which
+  `agent_id` does. If hooks ever do overlap for identical calls, the older
+  one is answerable only at the terminal and nothing wrong is approved.
+
   A result only counts if its transcript row is newer than the request's
   `at`. An identical call made earlier in the session (the same command run
   twice, the same MCP call repeated) has a result that predates the request
-  and says nothing about it.
+  and says nothing about it. The request's time is whole seconds, so a
+  result counts only from the following second on.
 
   A tool call that is not in the transcript means "unknown", never "over":
   an MCP approval was seen waiting for minutes with no row for its call.
