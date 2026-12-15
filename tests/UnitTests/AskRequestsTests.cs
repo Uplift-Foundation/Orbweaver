@@ -1,0 +1,763 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Orbweaver;
+using Xunit;
+
+namespace Orbweaver.Tests;
+
+// CB-560: the store, over a temp folder with a fake clock, process table and transcript.
+public sealed class AskRequestsTests : IDisposable
+{
+    private readonly AskHarness _h = new();
+    public void Dispose() => _h.Dispose();
+
+    private const string Colour = "in-1797372478-41197", Two = "in-1797372452-40565", Bash = "in-1797372600-47491",
+        Planet = "in-1797372583-46677", City = "in-1797372592-47319";
+
+    private static AskAnswer Key(string k) => new(Key: k);
+
+    // ---- start, the heartbeat and the directory
+
+    [Fact]
+    public void Start_makes_a_private_directory_and_writes_the_app_file()
+    {
+        using var s = _h.Store();
+        Assert.True(s.Enabled);
+        using var d = JsonDocument.Parse(File.ReadAllText(Path.Combine(_h.AskDir, ".app")));
+        Assert.Equal(1, d.RootElement.GetProperty("v").GetInt32());
+        Assert.Equal(4242, d.RootElement.GetProperty("pid").GetInt32());
+        Assert.Equal(0, d.RootElement.GetProperty("beat").GetInt32());
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(_h.AskDir));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(_h.AskDir, ".app")));
+        }
+        Assert.Empty(Directory.GetFiles(_h.AskDir, ".*.tmp"));
+    }
+
+    [Fact]
+    public void A_beat_rewrites_the_app_file_with_the_next_count()
+    {
+        using var s = _h.Store();
+        s.Beat(); s.Beat();
+        Assert.Contains("\"beat\":2", File.ReadAllText(Path.Combine(_h.AskDir, ".app")));
+    }
+
+    [Fact]
+    public void Pump_scans_beats_and_checks_on_their_own_clocks_and_not_before()
+    {
+        using var s = _h.Store();
+        var app = Path.Combine(_h.AskDir, ".app");
+        _h.Request(Colour, out var id);
+        s.Pump();
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+        Assert.Contains("\"beat\":0", File.ReadAllText(app));
+        _h.Now += AskRequests.HeartbeatEvery;
+        s.Pump();
+        Assert.Contains("\"beat\":1", File.ReadAllText(app));
+        // The over-check ran at 2 s and found nothing: no transcript, no facts.
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void Pump_does_nothing_when_the_channel_is_not_enabled()
+    {
+        var s = _h.Store(start: false);
+        s.Pump();
+        Assert.False(File.Exists(Path.Combine(_h.AskDir, ".app")));
+    }
+
+    [Fact]
+    public void A_failure_inside_a_pump_is_logged_and_the_next_pump_runs()
+    {
+        var calls = 0;
+        var s = new AskRequests(_h.Root, _h.Seams() with { Now = () => ++calls == 3 ? throw new InvalidOperationException() : _h.Now });
+        Assert.True(s.Start(timer: false));
+        calls = 2;
+        s.Pump();
+        Assert.Contains(_h.Log, l => l.Contains("ask-pump-failed"));
+        s.Pump();
+    }
+
+    [Fact]
+    public void Start_with_a_real_timer_adopts_requests_as_they_appear_and_dispose_removes_the_app_file()
+    {
+        var s = _h.Store(start: false);
+        Assert.True(s.Start());
+        _h.Request(Colour, out _);
+        var until = DateTime.UtcNow.AddSeconds(5);
+        while (s.OpenFor(AskHarness.Session1) is null && DateTime.UtcNow < until) System.Threading.Thread.Sleep(20);
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+        s.Dispose();
+        Assert.False(File.Exists(Path.Combine(_h.AskDir, ".app")));
+        Assert.False(s.Enabled);
+        s.Dispose();
+    }
+
+    [Fact]
+    public void A_symlinked_ask_directory_refuses_the_channel_and_writes_no_app_file()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var target = Path.Combine(_h.Root, "elsewhere");
+        Directory.CreateDirectory(target);
+        Directory.CreateSymbolicLink(_h.AskDir, target);
+        var s = _h.Store(start: false);
+        Assert.False(s.Start(timer: false));
+        Assert.False(s.Enabled);
+        Assert.False(File.Exists(Path.Combine(target, ".app")));
+        Assert.Contains("ask-channel-refused symlink", _h.Log);
+    }
+
+    [Fact]
+    public void A_symlinked_status_directory_refuses_the_channel()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var real = Path.Combine(_h.Root, "real"); Directory.CreateDirectory(real);
+        var link = Path.Combine(_h.Root, "link"); Directory.CreateSymbolicLink(link, real);
+        var s = new AskRequests(link, _h.Seams());
+        Assert.False(s.Start(timer: false));
+    }
+
+    [Fact]
+    public void A_symlinked_seen_directory_refuses_the_channel()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var target = Path.Combine(_h.Root, "elsewhere"); Directory.CreateDirectory(target);
+        Directory.CreateDirectory(_h.AskDir);
+        Directory.CreateSymbolicLink(Path.Combine(_h.AskDir, "seen"), target);
+        Assert.False(_h.Store(start: false).Start(timer: false));
+    }
+
+    [Fact]
+    public void A_directory_that_cannot_be_made_refuses_the_channel()
+    {
+        // The "status directory" is a file, so the ask folder cannot be created under it.
+        var file = Path.Combine(_h.Root, "afile"); File.WriteAllText(file, "x");
+        var s = new AskRequests(file, _h.Seams());
+        Assert.False(s.Start(timer: false));
+        Assert.Contains(_h.Log, l => l.StartsWith("ask-channel-refused"));
+    }
+
+    // ---- adopting
+
+    [Fact]
+    public void A_whole_request_is_adopted_and_shows_as_its_prompt()
+    {
+        using var s = _h.Store();
+        var changed = new List<string>(); s.Changed += changed.Add;
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var r = s.OpenFor(AskHarness.Session1)!;
+        Assert.Equal(id, r.Id);
+        Assert.Equal("Which colour?", r.Prompt.Title);
+        Assert.Equal(new[] { AskHarness.Session1 }, changed);
+        s.Scan();
+        Assert.Single(changed);
+    }
+
+    [Fact]
+    public void Nothing_open_for_another_session_or_before_a_scan()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out _);
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session2));
+    }
+
+    [Fact]
+    public void Two_sessions_asking_at_once_each_see_only_their_own_request()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var a);
+        _h.Request(Planet, out var b, pid: 46677);
+        s.Scan();
+        Assert.Equal(a, s.OpenFor(AskHarness.Session1)!.Id);
+        Assert.Equal(b, s.OpenFor(AskHarness.Session2)!.Id);
+        Assert.Equal("Which planet?", s.OpenFor(AskHarness.Session2)!.Prompt.Title);
+    }
+
+    [Fact]
+    public async Task Answering_one_sessions_request_leaves_the_other_alone()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var a);
+        _h.Request(Planet, out var b, pid: 46677);
+        s.Scan();
+        _h.OnDelay = _ => _h.HelperEnds(a);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(a, s.OpenFor(AskHarness.Session1)!.StepHash, Key("1")));
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Assert.Equal(b, s.OpenFor(AskHarness.Session2)!.Id);
+        Assert.False(File.Exists(_h.AnsPath(b)));
+    }
+
+    [Fact]
+    public void The_oldest_request_of_a_session_is_the_one_shown_and_the_next_shows_when_it_closes()
+    {
+        using var s = _h.Store();
+        var now = _h.Now.ToUnixTimeSeconds();
+        _h.Request(City, out var late, pid: 47319, at: now + 10);
+        _h.Request(Colour, out var early, at: now);
+        _h.Request(Colour, out var tie, at: now);
+        s.Scan();
+        var sid = AskHarness.Session1;
+        // City is session 60c9, Colour is 4a9c; use Colour twice for the same session.
+        Assert.Equal(early, s.OpenFor(sid)!.Id);
+        _h.HelperEnds(early);
+        s.Scan();
+        Assert.Equal(tie, s.OpenFor(sid)!.Id);
+        Assert.NotEqual(late, tie);
+    }
+
+    [Fact]
+    public void Requests_the_store_must_not_trust_are_never_adopted()
+    {
+        using var s = _h.Store();
+        var changed = new List<string>(); s.Changed += changed.Add;
+        _h.Request(Colour, out _, pid: 99999);                               // helper not alive
+        _h.Request(Colour, out _, deadline: _h.Now.ToUnixTimeSeconds());     // already past its deadline
+        _h.Request(Colour, out var mismatch);
+        File.WriteAllText(_h.ReqPath(mismatch), File.ReadAllText(_h.ReqPath(mismatch)).Replace(mismatch, new string('a', 32)));
+        _h.Request(Colour, out var big);
+        File.AppendAllText(_h.ReqPath(big), new string(' ', (int)AskRequestFile.MaxBytes));
+        _h.Request(Colour, out var noOptions, edit: p => p.Replace("\"options\":[{\"label\":\"Red\",\"description\":\"A warm, bold red that stands out clearly against most backgrounds.\"},{\"label\":\"Blue\",\"description\":\"A cool, calm blue that reads as steady and dependable.\"}]", "\"options\":[]"));
+        File.WriteAllText(Path.Combine(_h.AskDir, "readme.req.json"), "{}");
+        File.WriteAllText(Path.Combine(_h.AskDir, ".00000000000000000000000000000009.req.json.tmp"), "{}");
+        File.WriteAllText(Path.Combine(_h.AskDir, new string('b', 32) + ".req.json"), "not json");
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Assert.Empty(changed);
+    }
+
+    [Fact]
+    public void A_symlinked_request_file_is_never_adopted()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        var real = Path.Combine(_h.Root, "real.json");
+        File.Move(_h.ReqPath(id), real);
+        File.CreateSymbolicLink(_h.ReqPath(id), real);
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void A_request_file_that_vanishes_between_listing_and_reading_is_skipped()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        // Replace the file with a directory of the same name: listing finds nothing to read as a file.
+        File.Delete(_h.ReqPath(id));
+        Directory.CreateDirectory(_h.ReqPath(id));
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+    }
+
+    // ---- dropping
+
+    [Fact]
+    public void A_request_whose_file_is_gone_is_dropped_and_the_session_told()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var changed = new List<string>(); s.Changed += changed.Add;
+        _h.HelperEnds(id);
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Assert.Equal(new[] { AskHarness.Session1 }, changed);
+        Assert.Contains(_h.Log, l => l.StartsWith("ask-dropped"));
+    }
+
+    [Fact]
+    public void A_request_whose_helper_died_is_dropped()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out _);
+        s.Scan();
+        _h.Alive.Remove(41197);
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void A_request_past_its_deadline_is_dropped()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out _, deadline: _h.Now.ToUnixTimeSeconds() + 100);
+        s.Scan();
+        _h.Now += TimeSpan.FromSeconds(101);
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void A_dropped_request_whose_file_lingers_is_not_adopted_again_until_the_file_goes()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        _h.Alive.Remove(41197);
+        s.Scan();
+        _h.Alive.Add(41197);   // pid reused
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        _h.HelperEnds(id);
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+    }
+
+    // ---- a restart with a question open
+
+    [Fact]
+    public void A_new_app_instance_picks_up_a_question_still_waiting_from_its_first_step()
+    {
+        var first = _h.Store();
+        _h.Request(Two, out var id, pid: 40565);
+        first.Scan();
+        Assert.Equal("Question 1 of 2", first.OpenFor(AskHarness.Session1)!.Prompt.Progress);
+        // The app dies without ceremony (no Dispose): its .app file is left behind, the request too.
+        var second = _h.Store();
+        Assert.Equal(id, second.OpenFor(AskHarness.Session1)!.Id);
+        Assert.Equal("Question 1 of 2", second.OpenFor(AskHarness.Session1)!.Prompt.Progress);
+    }
+
+    [Fact]
+    public async Task A_restarted_app_answers_a_request_the_old_one_adopted()
+    {
+        _h.Request(Colour, out var id);
+        var s = _h.Store();
+        _h.OnDelay = _ => _h.HelperEnds(id);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, s.OpenFor(AskHarness.Session1)!.StepHash, Key("2")));
+        Assert.Contains("\"Which colour?\":\"Blue\"", File.ReadAllText(_h.AnsPath(id)));
+    }
+
+    // ---- seen
+
+    [Fact]
+    public void A_session_that_has_said_hello_answers_and_one_that_has_not_does_not()
+    {
+        using var s = _h.Store();
+        Assert.False(s.Answers(AskHarness.Session1));
+        File.WriteAllText(Path.Combine(_h.AskDir, "seen", AskHarness.Session1), "");
+        Assert.True(s.Answers(AskHarness.Session1));
+        Assert.False(s.Answers(AskHarness.Session2));
+        Assert.False(s.Answers("../.app"));
+        Assert.False(s.Answers(""));
+    }
+
+    // ---- answering
+
+    [Fact]
+    public async Task An_answer_writes_one_verdict_for_that_request_and_is_Took_once_the_helper_acknowledges()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var changed = new List<string>(); s.Changed += changed.Add;
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        var seenAns = "";
+        _h.OnDelay = _ => { seenAns = File.ReadAllText(_h.AnsPath(id)); _h.HelperEnds(id); };
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, step, Key("2")));
+        var lines = seenAns.Split('\n');
+        Assert.Equal(2, lines.Length);
+        Assert.Equal($"{{\"v\":1,\"id\":\"{id}\",\"kind\":\"answer\"}}", lines[0]);
+        Assert.Contains("\"answers\":{\"Which colour?\":\"Blue\"}", lines[1]);
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Assert.Equal(new[] { AskHarness.Session1 }, changed);
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(_h.AnsPath(id)));
+        Assert.Empty(Directory.GetFiles(_h.AskDir, ".*.tmp"));
+    }
+
+    [Fact]
+    public async Task A_helper_that_has_already_taken_it_acknowledges_without_a_wait()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        File.Delete(_h.ReqPath(id));   // the helper exits as soon as the verdict lands; model it as before the first look
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, step, Key("1")));
+        Assert.Equal(0, _h.Delays);
+    }
+
+    [Fact]
+    public async Task A_verdict_nobody_acknowledges_is_NoEffect_and_a_second_answer_does_not_write_again()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        Assert.Equal(AskOutcome.NoEffect, await s.AnswerAsync(id, step, Key("1")));
+        Assert.Equal(40, _h.Delays);
+        var written = File.ReadAllText(_h.AnsPath(id));
+        Assert.Equal(AskOutcome.NoEffect, await s.AnswerAsync(id, step, Key("2")));
+        Assert.Equal(written, File.ReadAllText(_h.AnsPath(id)));
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public async Task A_helper_that_acknowledges_on_the_last_look_still_counts()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var n = 0;
+        _h.OnDelay = _ => { if (++n == 40) _h.HelperEnds(id); };
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, s.OpenFor(AskHarness.Session1)!.StepHash, Key("1")));
+    }
+
+    [Fact]
+    public async Task An_answer_for_a_step_that_is_not_the_current_one_changes_nothing()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        Assert.Equal(AskOutcome.Changed, await s.AnswerAsync(id, "stale-hash", Key("1")));
+        Assert.False(File.Exists(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public async Task An_answer_for_a_request_that_is_not_open_is_Changed()
+    {
+        using var s = _h.Store();
+        Assert.Equal(AskOutcome.Changed, await s.AnswerAsync(new string('c', 32), "h", Key("1")));
+    }
+
+    [Fact]
+    public async Task An_answer_that_arrives_after_the_question_closed_is_Changed_and_writes_nothing()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        _h.HelperEnds(id);        // answered in the terminal; the helper ended and took its file with it
+        s.Scan();
+        Assert.Equal(AskOutcome.Changed, await s.AnswerAsync(id, step, Key("1")));
+        Assert.False(File.Exists(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public async Task An_answer_that_arrives_after_the_request_was_withdrawn_is_Changed()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        s.CheckOver();
+        Assert.Equal(AskOutcome.Changed, await s.AnswerAsync(id, step, Key("1")));
+        Assert.Single(Directory.GetFiles(_h.AskDir, "*.ans"));
+        Assert.DoesNotContain("answers", File.ReadAllText(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public async Task An_answer_that_is_not_an_option_is_Refused_and_writes_nothing()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        Assert.Equal(AskOutcome.Refused, await s.AnswerAsync(id, step, Key("7")));
+        Assert.Equal(AskOutcome.Refused, await s.AnswerAsync(id, step, new AskAnswer(Keys: new[] { "1" })));
+        Assert.False(File.Exists(_h.AnsPath(id)));
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+        // and the request is still answerable afterwards
+        _h.OnDelay = _ => _h.HelperEnds(id);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, step, Key("1")));
+    }
+
+    [Fact]
+    public async Task A_typed_answer_goes_out_as_typed()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        _h.OnDelay = _ => _h.HelperEnds(id);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, s.OpenFor(AskHarness.Session1)!.StepHash, new AskAnswer(Text: "Green \"mint\"")));
+        Assert.Contains("\"Which colour?\":\"Green \\\"mint\\\"\"", File.ReadAllText(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public async Task A_multi_question_form_advances_a_step_at_a_time_and_writes_only_after_the_last()
+    {
+        using var s = _h.Store();
+        _h.Request(Two, out var id, pid: 40565);
+        s.Scan();
+        var changed = new List<string>(); s.Changed += changed.Add;
+        var first = s.OpenFor(AskHarness.Session1)!;
+        Assert.Equal(AskOutcome.Advanced, await s.AnswerAsync(id, first.StepHash, Key("2")));
+        Assert.False(File.Exists(_h.AnsPath(id)));
+        Assert.Equal(new[] { AskHarness.Session1 }, changed);
+        var second = s.OpenFor(AskHarness.Session1)!;
+        Assert.Equal("Which tools?", second.Prompt.Title);
+        Assert.NotEqual(first.StepHash, second.StepHash);
+        // The first step's hash no longer answers anything.
+        Assert.Equal(AskOutcome.Changed, await s.AnswerAsync(id, first.StepHash, Key("1")));
+        _h.OnDelay = _ => _h.HelperEnds(id);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, second.StepHash, new AskAnswer(Keys: new[] { "3", "1" })));
+        var v = File.ReadAllText(_h.AnsPath(id));
+        Assert.Contains("\"Which fruit should I pack?\":\"Pear\"", v);
+        Assert.Contains("\"Which tools?\":\"Saw, Tape\"", v);
+    }
+
+    [Fact]
+    public async Task A_refused_step_in_a_multi_question_form_does_not_advance()
+    {
+        using var s = _h.Store();
+        _h.Request(Two, out var id, pid: 40565);
+        s.Scan();
+        Assert.Equal(AskOutcome.Refused, await s.AnswerAsync(id, s.OpenFor(AskHarness.Session1)!.StepHash, Key("9")));
+        Assert.Equal("Which fruit should I pack?", s.OpenFor(AskHarness.Session1)!.Prompt.Title);
+    }
+
+    [Fact]
+    public async Task A_verdict_that_cannot_be_written_is_NoEffect_and_the_question_can_be_answered_again()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        Directory.CreateDirectory(_h.AnsPath(id));   // something is in the way of the verdict
+        Assert.Equal(AskOutcome.NoEffect, await s.AnswerAsync(id, step, Key("1")));
+        Assert.Equal(AskOutcome.NoEffect, await s.AnswerAsync(id, step, Key("1")));
+        Directory.Delete(_h.AnsPath(id));
+        _h.OnDelay = _ => _h.HelperEnds(id);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, step, Key("1")));
+        Assert.Contains("\"Red\"", File.ReadAllText(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public async Task A_verdict_that_cannot_be_written_leaves_a_multi_question_form_to_be_answered_again_cleanly()
+    {
+        using var s = _h.Store();
+        _h.Request(Two, out var id, pid: 40565);
+        s.Scan();
+        await s.AnswerAsync(id, s.OpenFor(AskHarness.Session1)!.StepHash, Key("1"));
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        Directory.CreateDirectory(_h.AnsPath(id));
+        Assert.Equal(AskOutcome.NoEffect, await s.AnswerAsync(id, step, new AskAnswer(Keys: new[] { "1" })));
+        Directory.Delete(_h.AnsPath(id));
+        _h.OnDelay = _ => _h.HelperEnds(id);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, step, new AskAnswer(Keys: new[] { "2" })));
+        var v = File.ReadAllText(_h.AnsPath(id));
+        Assert.Contains("\"Which fruit should I pack?\":\"Apple\"", v);
+        Assert.Contains("\"Which tools?\":\"Drill\"", v);
+    }
+
+    [Fact]
+    public async Task Identical_repeated_questions_are_two_requests_and_each_answer_lands_on_its_own()
+    {
+        using var s = _h.Store();
+        var now = _h.Now.ToUnixTimeSeconds();
+        _h.Request(Colour, out var a, at: now);
+        _h.Request(Colour, out var b, at: now + 1);
+        s.Scan();
+        var first = s.OpenFor(AskHarness.Session1)!;
+        Assert.Equal(a, first.Id);
+        _h.OnDelay = _ => _h.HelperEnds(a);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(a, first.StepHash, Key("1")));
+        var second = s.OpenFor(AskHarness.Session1)!;
+        Assert.Equal(b, second.Id);
+        Assert.NotEqual(first.StepHash, second.StepHash);
+        // The first request's step hash cannot answer the second.
+        Assert.Equal(AskOutcome.Changed, await s.AnswerAsync(b, first.StepHash, Key("2")));
+        Assert.False(File.Exists(_h.AnsPath(b)));
+        _h.OnDelay = _ => _h.HelperEnds(b);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(b, second.StepHash, Key("2")));
+        Assert.Contains("\"Blue\"", File.ReadAllText(_h.AnsPath(b)));
+        Assert.Contains("\"Red\"", File.ReadAllText(_h.AnsPath(a)));
+    }
+
+    // ---- approvals
+
+    [Fact]
+    public async Task Allow_is_answered_with_a_bare_allow()
+    {
+        using var s = _h.Store();
+        _h.Request(Bash, out var id, pid: 47491);
+        s.Scan();
+        var r = s.OpenFor(BashSession)!;
+        _h.OnDelay = _ => _h.HelperEnds(id);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, r.StepHash, Key("1")));
+        Assert.EndsWith("\n{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}", File.ReadAllText(_h.AnsPath(id)));
+    }
+
+    private static string BashSession => JsonDocument.Parse(AskHarness.Fixture(Bash)).RootElement.GetProperty("session_id").GetString()!;
+
+    [Fact]
+    public async Task Dont_ask_again_and_a_deny_with_a_reason_write_their_verdicts()
+    {
+        using var s = _h.Store();
+        _h.Request(Bash, out var a, pid: 47491);
+        s.Scan();
+        _h.OnDelay = _ => _h.HelperEnds(a);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(a, s.OpenFor(BashSession)!.StepHash, Key("2")));
+        Assert.Contains("\"updatedPermissions\":[{\"type\":\"addDirectories\"", File.ReadAllText(_h.AnsPath(a)));
+
+        _h.Request(Bash, out var b, pid: 47491);
+        s.Scan();
+        _h.OnDelay = _ => _h.HelperEnds(b);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(b, s.OpenFor(BashSession)!.StepHash, new AskAnswer(Key: "4", Note: "use a different name")));
+        Assert.Contains("\"behavior\":\"deny\",\"message\":\"use a different name\"", File.ReadAllText(_h.AnsPath(b)));
+    }
+
+    [Fact]
+    public async Task An_approval_answer_that_is_not_an_option_is_Refused()
+    {
+        using var s = _h.Store();
+        _h.Request(Bash, out var id, pid: 47491);
+        s.Scan();
+        Assert.Equal(AskOutcome.Refused, await s.AnswerAsync(id, s.OpenFor(BashSession)!.StepHash, Key("9")));
+        Assert.Equal(AskOutcome.Refused, await s.AnswerAsync(id, s.OpenFor(BashSession)!.StepHash, new AskAnswer(Text: "yes")));
+        Assert.False(File.Exists(_h.AnsPath(id)));
+    }
+
+    // ---- ending: withdrawing
+
+    private string Rows(string id, string tool, string input, bool result) =>
+        $"{{\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"{tool}\",\"input\":{input}}}]}}}}"
+        + (result ? $"\n{{\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\"}}]}}}}" : "");
+
+    private static string InputOf(string fixture) =>
+        JsonDocument.Parse(AskHarness.Fixture(fixture)).RootElement.GetProperty("tool_input").GetRawText();
+
+    private static string PathOf(string fixture) =>
+        JsonDocument.Parse(AskHarness.Fixture(fixture)).RootElement.GetProperty("transcript_path").GetString()!;
+
+    private void Withdrawn(string id)
+    {
+        var ans = File.ReadAllText(_h.AnsPath(id));
+        Assert.Equal($"{{\"v\":1,\"id\":\"{id}\",\"kind\":\"withdrawn\"}}", ans);
+    }
+
+    [Fact]
+    public void A_request_whose_call_has_a_result_in_the_transcript_is_withdrawn()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var changed = new List<string>(); s.Changed += changed.Add;
+        _h.Transcripts[PathOf(Colour)] = Rows("t1", "AskUserQuestion", InputOf(Colour), true).Split('\n').ToList();
+        s.CheckOver();
+        Withdrawn(id);
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Assert.Equal(new[] { AskHarness.Session1 }, changed);
+        // Not adopted again while its file lingers.
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void A_call_still_pending_in_the_transcript_keeps_the_request()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        _h.Transcripts[PathOf(Colour)] = Rows("t1", "AskUserQuestion", InputOf(Colour), false).Split('\n').ToList();
+        s.CheckOver();
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+        Assert.False(File.Exists(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public void A_call_missing_from_the_transcript_is_unknown_and_never_withdraws()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        s.CheckOver();                                           // no transcript at all
+        _h.Transcripts[PathOf(Colour)] = new List<string>();     // an empty one
+        s.CheckOver();
+        _h.Transcripts[PathOf(Colour)] = Rows("t9", "Bash", "{\"command\":\"ls\"}", true).Split('\n').ToList();   // other calls only
+        s.CheckOver();
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+        Assert.False(File.Exists(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public void An_idle_session_alone_does_not_withdraw_a_request_because_a_subagent_may_be_asking()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(false, Idle: true, false, null);
+        s.CheckOver();
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+        Assert.False(File.Exists(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public void A_session_whose_status_is_gone_or_whose_process_died_withdraws_its_requests()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var a);
+        _h.Request(Planet, out var b, pid: 46677);
+        s.Scan();
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        _h.Facts[AskHarness.Session2] = new AskOverRule.Facts(false, false, ProcessDead: true, null);
+        s.CheckOver();
+        Withdrawn(a); Withdrawn(b);
+        Assert.Null(s.OpenFor(AskHarness.Session1)); Assert.Null(s.OpenFor(AskHarness.Session2));
+    }
+
+    [Fact]
+    public void The_facts_transcript_path_is_preferred_and_the_payloads_is_the_fallback()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var other = "/elsewhere/t.jsonl";
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(false, false, false, other);
+        _h.Transcripts[other] = Rows("t1", "AskUserQuestion", InputOf(Colour), true).Split('\n').ToList();
+        s.CheckOver();
+        Withdrawn(id);
+    }
+
+    [Fact]
+    public void Identical_open_requests_are_withdrawn_only_for_the_calls_that_resulted()
+    {
+        using var s = _h.Store();
+        var now = _h.Now.ToUnixTimeSeconds();
+        _h.Request(Colour, out var a, at: now);
+        _h.Request(Colour, out var b, at: now + 1);
+        s.Scan();
+        var input = InputOf(Colour);
+        _h.Transcripts[PathOf(Colour)] = (Rows("t1", "AskUserQuestion", input, true) + "\n" + Rows("t2", "AskUserQuestion", input, false)).Split('\n').ToList();
+        s.CheckOver();
+        Withdrawn(a);
+        Assert.False(File.Exists(_h.AnsPath(b)));
+        Assert.Equal(b, s.OpenFor(AskHarness.Session1)!.Id);
+    }
+
+    [Fact]
+    public async Task A_request_with_a_verdict_already_written_is_not_withdrawn_over_it()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        await s.AnswerAsync(id, s.OpenFor(AskHarness.Session1)!.StepHash, Key("1"));   // NoEffect: no ack
+        var before = File.ReadAllText(_h.AnsPath(id));
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        s.CheckOver();
+        Assert.Equal(before, File.ReadAllText(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public void Withdrawing_when_a_verdict_cannot_be_written_still_closes_the_request_in_the_app()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        Directory.CreateDirectory(_h.AnsPath(id));
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        s.CheckOver();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+    }
+}
