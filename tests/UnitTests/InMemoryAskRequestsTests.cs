@@ -15,9 +15,9 @@ namespace Orbweaver.Tests
         {
             var s = new InMemoryAskRequests(); var fired = new List<string>();
             s.Changed += fired.Add;
-            Assert.Null(s.OpenFor("a")); Assert.False(s.Answers("a"));
+            Assert.Null(s.OpenFor("a")); Assert.False(s.Answers("a", System.DateTimeOffset.UtcNow));
             s.Open(Req("1", "a"));
-            Assert.Equal("1", s.OpenFor("a")!.Id); Assert.True(s.Answers("a")); Assert.Equal(new[] { "a" }, fired);
+            Assert.Equal("1", s.OpenFor("a")!.Id); Assert.True(s.Answers("a", System.DateTimeOffset.UtcNow)); Assert.Equal(new[] { "a" }, fired);
             Assert.Null(s.OpenFor("b"));
             await Task.CompletedTask;
         }
@@ -62,7 +62,7 @@ namespace Orbweaver.Tests
         {
             var s = new InMemoryAskRequests();
             s.MarkHooked("q");
-            Assert.True(s.Answers("q"));
+            Assert.True(s.Answers("q", System.DateTimeOffset.UtcNow));
         }
 
         [Fact]
@@ -78,7 +78,6 @@ namespace Orbweaver.Tests
             s.MarkHooked("any");
             Assert.True(s.Answers("any", now));
             Assert.False(((IAskRequests)new NoHooks()).Answers("x", now));
-            Assert.False(((IAskRequests)new NoHooks()).Answers("x"));
         }
 
         private sealed class NoHooks : IAskRequests

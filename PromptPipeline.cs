@@ -328,6 +328,8 @@ namespace Orbweaver
             var cli = MirrorProtocol.CliFor(status.Source);
             var form = request.Form;
             var options = form is not null ? QuestionOptions(form) : AnswerGate.ClassifiedOptions(request);
+            if (form is null && options.Count < request.Prompt.Options.Count)
+                _seams.Log($"ask-option-left-out {request.Id[..Math.Min(8, request.Id.Length)]} too long for the phone to show whole");
             // A plan approval names no tool and shows its question, then the plan being approved.
             var tool = form is not null || request.Plan is not null ? "" : request.Tool;
             var preview = request.Plan is not null ? request.Prompt.Title + "\n\n" + request.Plan : string.Join("\n", request.Preview);

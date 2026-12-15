@@ -364,14 +364,6 @@ public sealed class AskRequestsTests : IDisposable
     }
 
     [Fact]
-    public void A_caller_that_cannot_name_the_process_start_gets_false()
-    {
-        using var s = _h.Store();
-        File.WriteAllText(Path.Combine(_h.AskDir, "seen", AskHarness.Session1), "");
-        Assert.False(((IAskRequests)s).Answers(AskHarness.Session1));
-    }
-
-    [Fact]
     public void A_marker_that_cannot_be_read_is_not_a_hook()
     {
         using var s = _h.Store();

@@ -77,13 +77,6 @@ namespace Orbweaver
             lock (_gate) return _hooked.TryGetValue(sessionId, out var touched) && touched > processStart;
         }
 
-        // The fake knows every hooked session regardless of process start, so the tests that
-        // predate the start time keep their meaning; the real store answers false here.
-        public bool Answers(string sessionId)
-        {
-            lock (_gate) return _hooked.ContainsKey(sessionId);
-        }
-
         public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer)
         {
             lock (_gate)

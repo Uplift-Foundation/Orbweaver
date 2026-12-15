@@ -133,6 +133,23 @@ public class AskPipelineTests
     }
 
     [Fact]
+    public async Task A_dont_ask_again_the_phone_would_have_to_cut_is_left_out_and_cannot_be_answered()
+    {
+        var longLabel = "Yes, and don't ask again for " + new string('c', 200) + " in this project, from now on";
+        var req = Approval();
+        req = req with { Prompt = req.Prompt with { Options = [new("1", "Yes"), new("2", longLabel), new("3", "No"), new("4", "No, and tell Claude what to do differently", FreeText: true)] } };
+        _asks.Open(req);
+        await _p.OnScannedAsync(Snap());
+        Assert.Equal(new[] { "approve", "deny", "tell" }, Wire().GetProperty("options").EnumerateArray().Select(o => o.GetProperty("kind").GetString()));
+        Assert.DoesNotContain(longLabel, _sent.Prompts[0].Prompt);
+        Assert.Contains(_log, l => l.StartsWith("ask-option-left-out"));
+        // A hand-made answer that names the omitted option's whole label as its scope is refused.
+        await Send(AnswerTo(action: "always", scope: longLabel));
+        Assert.Empty(_asks.Answered);
+        Assert.Equal(AnswerGate.ForbiddenOption, Assert.Single(_sent.Refusals).Code);
+    }
+
+    [Fact]
     public async Task A_plan_approval_names_no_tool_and_shows_the_plan_after_its_question()
     {
         _asks.Open(Approval(plan: "Step one\nStep two"));

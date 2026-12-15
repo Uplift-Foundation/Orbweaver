@@ -254,13 +254,17 @@ namespace Orbweaver
             return Rule7(pending, answer, ClassifiedOptions(current), typeRow);
         }
 
-        // A request's options as the gate weighs them: classified for its kind.
+        // A request's options as the phone is shown them and the gate weighs them: classified for
+        // its kind, and without a "don't ask again" option whose label (which is also its signed
+        // scope) the phone's push copy would have to cut. The prompt frame itself states no cap;
+        // the push cuts labels past PromptFrames.MaxLabelAfterCut, and a rule that is granted for
+        // good is never shown partly. The option is still there on surfaces that can show it whole.
         internal static IReadOnlyList<PromptOption> ClassifiedOptions(AskRequest request) =>
             request.Prompt.Options.Select(o =>
             {
                 var c = OptionKinds.Classify(request.Kind, o.Label, o.Mode);
                 return new PromptOption(o.Key, o.Label, c.Kind, c.Scope, o.ScopeTruncated);
-            }).ToList();
+            }).Where(o => !(o.Kind == OptionKinds.Always && o.Label.Length > PromptFrames.MaxLabelAfterCut)).ToList();
 
         internal static Decision Decide(PendingPrompt? pending, PhoneAnswer answer, string? freshCapture,
             string phoneId, byte[] phoneIdPublic, DateTimeOffset now, NonceWindow nonces, byte[]? watchPublic = null,

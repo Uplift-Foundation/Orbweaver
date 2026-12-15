@@ -106,7 +106,9 @@ namespace Orbweaver
         private static AskRequest BuildPermission(AskRequestFile f)
         {
             var plan = f.IsPlan && Str(f.ToolInput, "plan") is { Length: > 0 } p ? Clean(p, keepNewlines: true) : null;
-            var options = PermissionOptions(f).Select(o => new ChatPromptOption(o.Key, o.Label)).ToList();
+            // "No, and tell Claude what to do differently" takes the person's words, so it is free text
+            // wherever an option can be (the panel and the peer mirror send a reason only for one).
+            var options = PermissionOptions(f).Select(o => new ChatPromptOption(o.Key, o.Label, FreeText: o.Kind == OptionKinds.Tell)).ToList();
             var title = f.IsPlan ? PlanTitle : $"Allow {f.Tool}?";
             var preview = PreviewOf(f.Tool, f.ToolInput);
             // No option is preselected: CursorKey stays null, so a person picks.
@@ -156,22 +158,31 @@ namespace Orbweaver
             return list;
         }
 
+        // The words for a "don't ask again" rule, never shortened: the phone signs the whole label as
+        // its scope, so a person must be able to read all of what is being allowed for good.
+        //   Bash, with a command:        "...for <the exact command> in this project, from now on"
+        //   another tool with content:   "...for <Tool>(<content>) in this project, from now on"
+        //   a rule with no content:      "...for any use of <Tool> in this project, from now on"
+        // (a rule with no ruleContent covers every use of the tool, whatever the input, so the
+        // current input is never shown as if it limited the rule). Only the project's local settings
+        // are offered: any other destination has not been measured. A value a control character would
+        // have to be rewritten to show is not offered, since what is shown would differ from what is
+        // granted.
         private static string? RulesLabel(JsonElement e)
         {
-            var where = Str(e, "destination") switch
-            {
-                "localSettings" => "this project's settings",
-                "session" => "this session",
-                _ => null,
-            };
-            if (where is null || (Str(e, "behavior") is { } b && b != "allow")) return null;
+            if (Str(e, "destination") != "localSettings" || (Str(e, "behavior") is { } b && b != "allow")) return null;
             if (!e.TryGetProperty("rules", out var rules) || rules.ValueKind != JsonValueKind.Array) return null;
-            var parts = rules.EnumerateArray().Where(r => r.ValueKind == JsonValueKind.Object && Str(r, "toolName") is { Length: > 0 })
-                .Select(r => Str(r, "ruleContent") is { Length: > 0 } c ? c : Str(r, "toolName")!).ToList();
-            if (parts.Count == 0) return null;
-            var what = Clean(string.Join(", ", parts));
-            if (what.Length > 160) what = what[..159] + "…";
-            return $"Yes, and don't ask again for {what} (saved to {where})";
+            var phrases = new List<string>();
+            foreach (var r in rules.EnumerateArray())
+            {
+                if (r.ValueKind != JsonValueKind.Object || Str(r, "toolName") is not { Length: > 0 } tool) return null;
+                var content = Str(r, "ruleContent");
+                if (Clean(tool) != tool || (content is not null && Clean(content) != content)) return null;
+                phrases.Add(string.IsNullOrEmpty(content) ? $"any use of {tool}"
+                    : tool == "Bash" ? content : $"{tool}({content})");
+            }
+            if (phrases.Count == 0) return null;
+            return $"Yes, and don't ask again for {string.Join(", ", phrases)} in this project, from now on";
         }
 
         // The tool's name, then its input, so a person sees what they are allowing before
@@ -180,9 +191,16 @@ namespace Orbweaver
         internal static IReadOnlyList<string> PreviewOf(string tool, JsonElement input)
         {
             var lines = new List<string> { Clean(tool) };
-            foreach (var p in input.EnumerateObject())
+            var all = input.EnumerateObject().ToList();
+            foreach (var p in all)
             {
-                if (lines.Count >= MaxPreviewLines) { lines.Add("…"); break; }
+                if (lines.Count >= MaxPreviewLines)
+                {
+                    // Says how many lines were left out, not just that some were.
+                    var hidden = all.Count - (lines.Count - 1);
+                    lines.Add($"… ({hidden} more line{(hidden == 1 ? "" : "s")} not shown)");
+                    break;
+                }
                 var value = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString()! : p.Value.GetRawText();
                 value = Clean(value, keepNewlines: true);
                 if (value.Length > MaxValueChars) value = value[..MaxValueChars] + $"… (cut, {value.Length} characters in all)";

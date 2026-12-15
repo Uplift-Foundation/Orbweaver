@@ -219,8 +219,12 @@ public class AskPromptsTests
 
         var many = string.Join(",", Enumerable.Range(0, 30).Select(i => $"\"k{i}\":\"v\""));
         var r2 = AskPrompts.Build(File(Bash, edit: p => System.Text.RegularExpressions.Regex.Replace(p, "\"tool_input\":\\{[^}]*\\}", "\"tool_input\":{" + many + "}")), 0)!;
-        Assert.Equal("…", r2.Preview[^1]);
+        // 30 properties, MaxPreviewLines - 1 shown after the tool name: the rest are counted.
+        Assert.Equal($"… ({30 - (AskPrompts.MaxPreviewLines - 1)} more lines not shown)", r2.Preview[^1]);
         Assert.Equal(AskPrompts.MaxPreviewLines + 1, r2.Preview.Count);
+        var one = string.Join(",", Enumerable.Range(0, AskPrompts.MaxPreviewLines).Select(i => $"\"k{i}\":\"v\""));
+        var r3 = AskPrompts.Build(File(Bash, edit: p => System.Text.RegularExpressions.Regex.Replace(p, "\"tool_input\":\\{[^}]*\\}", "\"tool_input\":{" + one + "}")), 0)!;
+        Assert.Equal("… (1 more line not shown)", r3.Preview[^1]);
     }
 
     [Fact]
@@ -263,9 +267,11 @@ public class AskPromptsTests
     public void A_saved_rule_says_it_is_saved_and_where_and_is_signed_as_its_whole_label()
     {
         var o = AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion()));
-        Assert.Equal("Yes, and don't ask again for touch spike-allowed.txt (saved to this project's settings)", o[1].Label);
+        Assert.Equal("Yes, and don't ask again for touch spike-allowed.txt in this project, from now on", o[1].Label);
         Assert.Equal(o[1].Label, o[1].Scope);
-        Assert.Contains("this session", AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion("session")))[1].Label);
+        // Only the project's local settings are offered: any other destination is unmeasured.
+        Assert.DoesNotContain(AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion("session"))), x => x.Kind == OptionKinds.Always);
+        Assert.DoesNotContain(AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion("userSettings"))), x => x.Kind == OptionKinds.Always);
     }
 
     [Fact]
@@ -310,12 +316,48 @@ public class AskPromptsTests
     }
 
     [Fact]
-    public void A_rule_with_a_tool_name_only_is_described_by_the_tool_and_a_long_one_is_cut()
+    public void A_rule_names_what_it_grants_and_is_never_shortened()
     {
-        var bare = "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"mcp__x__y\"},{\"toolName\":\"Read\",\"ruleContent\":\"a\"}],\"destination\":\"session\"}]";
-        Assert.Equal("Yes, and don't ask again for mcp__x__y, a (saved to this session)", AskPrompts.PermissionOptions(WithSuggestions(bare))[1].Label);
-        var longRule = AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(rule: new string('r', 300))))[1].Label;
-        Assert.Contains("\u2026 (saved to", longRule);
+        string Label(string json) => AskPrompts.PermissionOptions(WithSuggestions(json))[1].Label;
+        const string Tail = " in this project, from now on";
+        // No content: every use of the tool, whatever its input, and the current input is not mentioned.
+        var any = "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"mcp__echo__shout\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]";
+        Assert.Equal("Yes, and don't ask again for any use of mcp__echo__shout" + Tail, Label(any));
+        // Content on a tool other than Bash: the tool name too, since a bare path does not say read or write.
+        var read = "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Read\",\"ruleContent\":\"/tmp/a\"}],\"destination\":\"localSettings\"}]";
+        Assert.Equal("Yes, and don't ask again for Read(/tmp/a)" + Tail, Label(read));
+        // A long command is whole in the label, and in the scope the phone signs.
+        var longCmd = new string('r', 300);
+        var o = AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(rule: longCmd)))[1];
+        Assert.Equal("Yes, and don't ask again for " + longCmd + Tail, o.Label);
+        Assert.Equal(o.Label, o.Scope);
+        // Two rules in one suggestion are both named.
+        var two = "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls\"},{\"toolName\":\"Read\"}],\"destination\":\"localSettings\"}]";
+        Assert.Equal("Yes, and don't ask again for ls, any use of Read" + Tail, Label(two));
+    }
+
+    [Theory]
+    [InlineData("a\\nb")]    // a newline would be shown as a space: what is shown would differ from what is granted
+    [InlineData("a\\u001bb")]
+    public void A_rule_a_control_character_would_have_to_rewrite_is_not_offered(string rule)
+    {
+        var f = WithSuggestions(RulesSuggestion(rule: rule));
+        Assert.DoesNotContain(AskPrompts.PermissionOptions(f), x => x.Kind == OptionKinds.Always);
+    }
+
+    [Fact]
+    public void A_rule_with_no_tool_name_or_no_rules_or_a_bad_shape_is_not_offered()
+    {
+        foreach (var json in new[]
+        {
+            "[{\"type\":\"addRules\",\"rules\":[],\"destination\":\"localSettings\"}]",
+            "[{\"type\":\"addRules\",\"rules\":[{\"ruleContent\":\"ls\"}],\"destination\":\"localSettings\"}]",
+            "[{\"type\":\"addRules\",\"rules\":[5],\"destination\":\"localSettings\"}]",
+            "[{\"type\":\"addRules\",\"rules\":\"x\",\"destination\":\"localSettings\"}]",
+            "[{\"type\":\"addRules\",\"destination\":\"localSettings\"}]",
+            "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls\"}],\"behavior\":\"deny\",\"destination\":\"localSettings\"}]",
+        })
+            Assert.DoesNotContain(AskPrompts.PermissionOptions(WithSuggestions(json)), x => x.Kind == OptionKinds.Always);
     }
 
     [Fact]
@@ -333,7 +375,10 @@ public class AskPromptsTests
         var r = AskPrompts.Build(File(Bash), 0)!;
         Assert.Null(r.Form);
         Assert.Null(r.Prompt.ElsewhereLabel);
-        Assert.All(r.Prompt.Options, o => { Assert.False(o.FreeText); Assert.False(o.Mode); });
+        Assert.All(r.Prompt.Options, o => { Assert.False(o.Mode); Assert.Equal(o.Label.StartsWith("No, and tell"), o.FreeText); });
+        // The one free-text row is the person's reason for declining: the panel and the mirror send a
+        // reason only for an option marked so.
+        Assert.Single(r.Prompt.Options, o => o.FreeText);
     }
 
     [Fact]
