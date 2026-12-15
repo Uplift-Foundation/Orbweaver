@@ -27,7 +27,7 @@ namespace Orbweaver
         // Always-ask MCP tools (TerminalOnly) are withdrawn on read until AskKeyAnswer has passed
         // review: off, the prompt stays on today's screen path; on, the card comes from the request
         // and Yes calls AskKeyAnswer. One switch, like plans.
-        bool AlwaysAskThroughHook = false);
+        bool AlwaysAskTools = false);
 
     // CB-560: the app's end of the PermissionRequest hook. Owns <status dir>/ask: writes
     // .app, adopts the helpers' requests, drops and withdraws them, writes each verdict
@@ -82,8 +82,8 @@ namespace Orbweaver
         // Startup: the real store over <status dir>/ask, shared by everything that reads
         // requests. Needs no window, so it runs with the relay's early start. Quitting the
         // app removes .app, so a helper sees it gone at once rather than at its next check.
-        // Off until AskKeyAnswer has passed review; see AskSeams.AlwaysAskThroughHook.
-        internal const bool AlwaysAskThroughHookOn = false;
+        // Off until AskKeyAnswer has passed review; see AskSeams.AlwaysAskTools.
+        internal const bool AlwaysAskToolsOn = false;
 
         [ExcludeFromCodeCoverage]
         internal static void StartShared()
@@ -92,7 +92,7 @@ namespace Orbweaver
             var dirs = new[] { StatusDirectory.Path(), StatusDirectory.LegacyPath() };
             var seams = new AskSeams(() => DateTimeOffset.UtcNow, ClaudeDesktopManager.ProcessAlive, Task.Delay,
                 id => AskSessionFacts.Read(dirs, id, ClaudeDesktopManager.ProcessAlive), TranscriptReader.TailLines,
-                Environment.ProcessId, line => MirrorLog.Say("ask", line), AlwaysAskThroughHook: AlwaysAskThroughHookOn);
+                Environment.ProcessId, line => MirrorLog.Say("ask", line), AlwaysAskTools: AlwaysAskToolsOn);
             var store = new AskRequests(dirs[0], seams);
             if (!store.Start()) return;
             Shared = store;
@@ -352,7 +352,7 @@ namespace Orbweaver
                 if (!_seams.PidAlive(file.Pid) || _seams.Now().ToUnixTimeSeconds() >= file.Deadline) return null;
                 // A request that cannot be shown whole, or a plan while plans are held on the
                 // screen reader's path, is never offered.
-                if ((file.Tool == "ExitPlanMode" && !_seams.PlansThroughHook) || (file.TerminalOnly && !_seams.AlwaysAskThroughHook)
+                if ((file.Tool == "ExitPlanMode" && !_seams.PlansThroughHook) || (file.TerminalOnly && !_seams.AlwaysAskTools)
                     || AskPrompts.Build(file, 0) is null)
                 {
                     result = AdoptResult.Withdraw;

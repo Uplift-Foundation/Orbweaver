@@ -306,7 +306,8 @@ public class AskPromptsTests
     public void A_rule_that_would_be_denied_is_not_offered_as_dont_ask_again()
     {
         Assert.Equal(3, AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(behavior: "deny"))).Count);
-        Assert.Equal(4, AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(behavior: null))).Count);
+        Assert.Equal(3, AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(behavior: null))).Count);   // absent is not allow
+        Assert.Equal(4, AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(behavior: "allow"))).Count);
     }
 
     [Fact]
@@ -324,7 +325,7 @@ public class AskPromptsTests
         var any = "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"mcp__echo__shout\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]";
         Assert.Equal("Yes, and don't ask again for any use of mcp__echo__shout" + Tail, Label(any));
         // Content on a tool other than Bash: the tool name too, since a bare path does not say read or write.
-        var read = "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Read\",\"ruleContent\":\"/tmp/a\"}],\"destination\":\"localSettings\"}]";
+        var read = "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Read\",\"ruleContent\":\"/tmp/a\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]";
         Assert.Equal("Yes, and don't ask again for Read(/tmp/a)" + Tail, Label(read));
         // A long command is whole in the label, and in the scope the phone signs.
         var longCmd = new string('r', 300);
@@ -332,8 +333,45 @@ public class AskPromptsTests
         Assert.Equal("Yes, and don't ask again for " + longCmd + Tail, o.Label);
         Assert.Equal(o.Label, o.Scope);
         // Two rules in one suggestion are both named.
-        var two = "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls\"},{\"toolName\":\"Read\"}],\"destination\":\"localSettings\"}]";
+        var two = "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls\"},{\"toolName\":\"Read\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]";
         Assert.Equal("Yes, and don't ask again for ls, any use of Read" + Tail, Label(two));
+    }
+
+    [Theory]
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\",\"extra\":1}]")]   // an unknown key
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls\",\"x\":1}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]")]   // an unknown key in a rule
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls\"}],\"destination\":\"localSettings\"}]")]   // no behavior
+    [InlineData("[{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\",\"extra\":1}]")]
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"l\\u200bs\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]")]   // zero-width space
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls \\u202ecod\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]")]   // right-to-left override
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\\u200b\",\"ruleContent\":\"ls\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]")]   // in the tool name
+    public void A_suggestion_with_an_unknown_key_no_behavior_or_a_format_character_is_not_offered(string json)
+    {
+        Assert.DoesNotContain(AskPrompts.PermissionOptions(WithSuggestions(json)), x => x.Kind == OptionKinds.Always || x.Label.Contains("allow all edits"));
+    }
+
+    [Fact]
+    public void The_measured_shapes_are_still_offered()
+    {
+        var f = WithSuggestions("[{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}]");
+        Assert.Contains(AskPrompts.PermissionOptions(f), x => x.Label == "Yes, allow all edits during this session");
+        Assert.Equal(4, AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion())).Count);
+    }
+
+    [Fact]
+    public void A_line_break_inside_a_value_indents_the_next_line_so_it_cannot_pass_for_a_field()
+    {
+        var input = JsonDocument.Parse("{\"command\":\"ls\\nfile_path: /etc/passwd\"}").RootElement;
+        var lines = AskPrompts.PreviewOf("Bash", input);
+        Assert.Equal("command: ls\n    file_path: /etc/passwd", lines[1]);
+    }
+
+    [Fact]
+    public void A_form_with_two_questions_of_the_same_text_is_not_presented()
+    {
+        string Q(string t) => "{\"question\":\"" + t + "\",\"header\":\"h\",\"options\":[{\"label\":\"a\",\"description\":\"d\"}]}";
+        Assert.Null(AskPrompts.QuestionsOf(JsonDocument.Parse("{\"questions\":[" + Q("Colour?") + "," + Q("Colour?") + "]}").RootElement));
+        Assert.NotNull(AskPrompts.QuestionsOf(JsonDocument.Parse("{\"questions\":[" + Q("Colour?") + "," + Q("Size?") + "]}").RootElement));
     }
 
     [Theory]

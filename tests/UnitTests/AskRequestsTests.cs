@@ -517,7 +517,7 @@ public sealed class AskRequestsTests : IDisposable
 
     private AskRequests AlwaysAskStore(bool on)
     {
-        var s = new AskRequests(_h.Root, _h.Seams() with { AlwaysAskThroughHook = on });
+        var s = new AskRequests(_h.Root, _h.Seams() with { AlwaysAskTools = on });
         Assert.True(s.Start(timer: false));
         return s;
     }
@@ -739,6 +739,7 @@ public sealed class AskRequestsTests : IDisposable
     [Theory]
     [InlineData("../../x")]
     [InlineData("a b")]
+    [InlineData("abc\n")]    // $ would match before a trailing line break; \z does not
     public void A_bad_agent_id_reads_no_transcript(string agent)
     {
         using var s = _h.Store();

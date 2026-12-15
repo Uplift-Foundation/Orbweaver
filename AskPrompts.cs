@@ -41,6 +41,9 @@ namespace Orbweaver
                 var multi = q.TryGetProperty("multiSelect", out var m) && m.ValueKind == JsonValueKind.True;
                 list.Add(new Question(Clean(text), Clean(Str(q, "header") ?? ""), multi, options));
             }
+            // Answers are keyed by question text, so two questions with the same text would overwrite
+            // each other: such a form is not presented.
+            if (list.Select(x => x.Text).Distinct().Count() != list.Count) return null;
             return list;
         }
 
@@ -148,10 +151,12 @@ namespace Orbweaver
             foreach (var e in arr.EnumerateArray())
             {
                 if (e.ValueKind != JsonValueKind.Object) continue;
+                // Only the shapes measured are offered: an entry with any other key would be forwarded
+                // with something in it the person was never shown.
                 var label = Str(e, "type") switch
                 {
-                    "addRules" => RulesLabel(e),
-                    "setMode" when Str(e, "mode") == "acceptEdits" && Str(e, "destination") == "session" => "Yes, allow all edits during this session",
+                    "addRules" when Keys(e, "type", "rules", "behavior", "destination") => RulesLabel(e),
+                    "setMode" when Keys(e, "type", "mode", "destination") && Str(e, "mode") == "acceptEdits" && Str(e, "destination") == "session" => "Yes, allow all edits during this session",
                     _ => null,
                 };
                 // A label that `start with` would make ScopeOf read as a prefix is not offered:
@@ -160,6 +165,13 @@ namespace Orbweaver
             }
             return list;
         }
+
+        private static bool Keys(JsonElement e, params string[] names) =>
+            e.ValueKind == JsonValueKind.Object && e.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal)
+                .SequenceEqual(names.OrderBy(n => n, StringComparer.Ordinal), StringComparer.Ordinal);
+
+        private static bool HasFormatChar(string s) =>
+            s.Any(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format);
 
         // The words for a "don't ask again" rule, never shortened: the phone signs the whole label as
         // its scope, so a person must be able to read all of what is being allowed for good.
@@ -173,14 +185,17 @@ namespace Orbweaver
         // granted.
         private static string? RulesLabel(JsonElement e)
         {
-            if (Str(e, "destination") != "localSettings" || (Str(e, "behavior") is { } b && b != "allow")) return null;
+            if (Str(e, "destination") != "localSettings" || Str(e, "behavior") != "allow") return null;
             if (!e.TryGetProperty("rules", out var rules) || rules.ValueKind != JsonValueKind.Array) return null;
             var phrases = new List<string>();
             foreach (var r in rules.EnumerateArray())
             {
                 if (r.ValueKind != JsonValueKind.Object || Str(r, "toolName") is not { Length: > 0 } tool) return null;
+                if (!(Keys(r, "toolName") || Keys(r, "toolName", "ruleContent"))) return null;
                 var content = Str(r, "ruleContent");
                 if (Clean(tool) != tool || (content is not null && Clean(content) != content)) return null;
+                // Format characters (zero-width, right-to-left override) read differently from what they are.
+                if (HasFormatChar(tool) || (content is not null && HasFormatChar(content))) return null;
                 phrases.Add(string.IsNullOrEmpty(content) ? $"any use of {tool}"
                     : tool == "Bash" ? content : $"{tool}({content})");
             }
@@ -206,6 +221,8 @@ namespace Orbweaver
                 }
                 var value = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString()! : p.Value.GetRawText();
                 value = Clean(value, keepNewlines: true);
+                // A line inside a value is indented, so it cannot pass for another "name: value" field.
+                if (value.Contains('\n')) value = value.Replace("\n", "\n    ");
                 if (value.Length > MaxValueChars) value = value[..MaxValueChars] + $"… (cut, {value.Length} characters in all)";
                 lines.Add($"{Clean(p.Name)}: {value}");
             }

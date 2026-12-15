@@ -69,7 +69,7 @@ namespace Orbweaver
         // A subagent's tool calls are written to its own transcript, not the main one (measured:
         // 140 of 141 calls of 12 subagents are absent from the main file). The id goes into a path,
         // so only this shape is accepted.
-        internal static readonly Regex AgentShape = new("^[A-Za-z0-9_-]{1,64}$", RegexOptions.CultureInvariant);
+        internal static readonly Regex AgentShape = new("^[A-Za-z0-9_-]{1,64}\\z", RegexOptions.CultureInvariant);
 
         // The transcript this request's call appears in, given the session's main transcript path:
         // the main one, or for a subagent's request its own file beside it. Null (unknown) when the
