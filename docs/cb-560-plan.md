@@ -498,6 +498,19 @@ hook is unmeasured **(Ines)**; `seen` makes the design correct either way.
   - once per settings file, recorded in Orbweaver's own data directory by the
     file's path. A user who later removes the entry is not overruled at the
     next launch.
+  - a file wired under the old `ClaudeBuddyHook` name counts as wired;
+  - a settings file that is a symbolic link is followed and the real file is
+    written, so the link survives;
+  - the file is read again just before the rename, and the upgrade is
+    abandoned if it changed meanwhile;
+  - nothing is done when `ORBWEAVER_SETTINGS_DIR` is set, so a test instance
+    never edits a real settings file.
+
+  **The app-side upgrade on Windows has the same limits** (lead's ruling):
+  they protect a person's settings file, and the platform does not change
+  that. The installer a person runs on purpose still re-wires in full. The
+  existing Mac installer replaces a linked `settings.json` with a plain
+  file; that is older behaviour, out of this ticket, filed separately.
 - An unknown hook event in settings on an older Claude Code is **assumed**
   harmless and not measured.
 
