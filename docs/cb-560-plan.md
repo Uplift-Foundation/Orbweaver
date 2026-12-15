@@ -350,31 +350,38 @@ role the shared screen plays today.
   so that `Classify` gives `always`, and must avoid the phrase `start with`,
   which `ScopeOf` would read as a prefix when the rule is the exact command.
 - A tool that always asks (an MCP tool marked
-  `anthropic/requiresUserInteraction`). Measured on 2.1.348 in bypass mode:
-  the hook fires, with an `mcp_server` key and empty `permission_suggestions`,
-  and **neither a bare allow nor an allow with `updatedInput` is honoured**:
-  the dialog stays and the tool does not run. So the hook informs and cannot
-  approve, and the terminal dialog is what gets answered:
-  - The request is shown from the payload: tool name, server name, the whole
-    input, `Yes` and `No`, nothing preselected, no "don't ask again".
-  - `Yes` writes no verdict. The app reads the screen, confirms the dialog
-    there is for that tool, presses the key, sees the dialog go, and then
-    withdraws the request so its helper ends. No match on screen: nothing is
-    pressed and the answer is refused `prompt-changed`.
-  - `No` goes the same way unless a hook deny is found to work **(Ines)**, in
-    which case it is the ordinary deny verdict.
-  - The dialog has at least two forms: numbered `1. Yes / 2. No` with Yes
-    preselected (this build), which today's parser reads, and unnumbered
-    `No` / `Yes` with No preselected (the one a live session was stuck on),
-    which the fallback reader must learn. Keys for each are unmeasured
-    **(Ines)**.
-  - How the store knows a request is of this kind is the open point. The
-    payload has no flag for it. One sign is measured: in bypass mode nothing
-    else but a question or a plan reaches the hook. For other modes there is
-    no measured sign yet **(Ines)**; until there is, an MCP approval outside
-    bypass mode is answered by an ordinary allow, and if its dialog is still
-    there after the helper took the verdict the app falls back to the key
-    press above rather than reporting it answered.
+  `anthropic/requiresUserInteraction`). Measured on 2.1.348: the hook fires,
+  and **a hook allow is ignored**, bare or with `updatedInput`; the dialog
+  stays and the tool does not run. Deny is not measured yet **(Ines)**.
+  - Recognised as: an `mcp__` tool whose `permission_suggestions` is empty or
+    absent. In QA's recordings an ordinary MCP approval carries one
+    suggestion and an always-ask one carries none; `mcp_server` is on both
+    and tells nothing. A wrong guess is harmless: the path below also works
+    on an ordinary MCP dialog.
+  - Shown from the payload like any approval (tool, whole input, `Yes` and
+    `No`, nothing preselected, no "don't ask again"). **An allow verdict is
+    never written for one.**
+  - Allow is a key sequence, in this order: capture the pane; confirm the
+    dialog names this request's tool and shows this request's input values;
+    find `Yes` wherever it is (numbered or not, first or second); move the
+    highlight to it; capture again and confirm the same dialog with `Yes`
+    highlighted; only then press Enter. The request stays in the store, no
+    longer offered, until the transcript shows its result.
+  - Refuse, and keep the card, if any step fails, if an input value is cut
+    off on screen, or if the dialog could belong to more than one open
+    request. Two calls to the same tool in one turn is a real case (two
+    permanent deletes asked for together), and a Yes on the wrong one cannot
+    be undone.
+  - A pane too small to show the dialog whole is zoomed for the read and the
+    key press and then restored, reusing the typing gate's zoom and its
+    per-pane lock. The lock is held from the first capture to the restore, so
+    a typed message and this sequence can never interleave.
+  - Deny goes through the hook if it is found to be honoured **(Ines)**,
+    otherwise by the same verified key path.
+  - The dialog reader and the key sequence are **one shared procedure** that
+    the panel, the mirror and the phone pipeline all call. Fixtures are real
+    captures of both known forms (numbered with Yes preselected, unnumbered
+    with No preselected).
 
 - A gain: answering no longer needs a route that can press keys, so sessions
   that went out "Open on desk" because `CanPress` was false can be answered.
@@ -513,6 +520,10 @@ builds against a fake of it.
 - Edits: `PromptPipeline.cs`, `AnswerGate.cs`, `RelayClient.cs` (hands the
   store to the pipeline and scans on `Changed`), `Program.cs` (creates the
   store), and the existing `PromptPipelineTests.cs`, `AnswerGateTests.cs`.
+- New: `AskKeyAnswer.cs`, the shared read-confirm-highlight-confirm-Enter
+  procedure for an always-ask tool, with capture, key and zoom as seams. The
+  zoom itself is lifted out of `TypingGate.JudgeZoomedAsync` by slice C into
+  something both can call; B does not edit `TypingGate.cs`.
 - The unnumbered `No` / `Yes` dialog in the fallback reader (`ChatTranscript`'s
   dialog parser, which B owns for this), with real captures as fixtures.
   Likely needed: the hooks docs say, for `PreToolUse`, that a hook cannot
