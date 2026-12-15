@@ -375,6 +375,16 @@ role the shared screen plays today.
     Enter or `1` is Yes, Down moves to No, `y` and typed text do nothing,
     Esc cancels. The procedure still moves the highlight and re-reads; it
     never relies on what is preselected.
+  - What ties the dialog to the request. The dialog's heading shows the
+    tool's display title, not its name, so a name check alone would refuse
+    real connector tools. The rule: the dialog names the same server, this
+    is the session's only open request, and every field of the input
+    matches whole, compared exactly (case kept, a whole value, not a
+    substring) and only against the dialog's own rows, never text above it.
+    One more refusal closes the hole this leaves: a dialog whose heading
+    says it is from another agent is a teammate's, which never becomes a
+    request (CB-562), and could show the same server and values for a
+    different tool. It is refused.
   - Refuse, and keep the card, if any step fails or if the dialog could
     belong to more than one open request. Two calls to the same tool in one
     turn is a real case (two permanent deletes asked for together), and a Yes
@@ -457,7 +467,8 @@ replaces the zoom and the final refusal below them. Two things this needs:
   captures **(Ines)**. `PaneScreen.cs` belongs to slice C.
 
 Measured: while a teammate's question or approval is open in the lead's
-pane, Claude Code's own record for the lead reads `waiting`, and goes back to
+pane, Claude Code's own record for the lead (the per-pid file the gate reads
+through `SessionPark`, confirmed by the lead) reads `waiting`, and goes back to
 `busy` after Esc. So the first rule in `JudgeBlind`'s order catches it at any
 pane size, and the blind allow is not withheld from a session that leads a
 team. A background subagent's approval leaves the record at `busy`, but it
