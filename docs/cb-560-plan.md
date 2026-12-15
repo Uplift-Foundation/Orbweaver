@@ -216,10 +216,25 @@ The payload has no `tool_use_id`, so the app finds the call in the transcript by
 and remembers its id. Until a match is found the request is "unknown" and only
 the session-ended rule can withdraw it. Whether the transcript already holds the call when the hook fires
 is known for `AskUserQuestion` (CB-327, CB-557) and known to be **false** for
-at least one MCP approval. Subagents cannot ask questions at all (measured,
-2.1.348: `AskUserQuestion` is refused at spawn); their tool payloads carry
-`agent_id` and `agent_type` on `PostToolUse`, and whether `PermissionRequest`
-does too is being measured **(Ines)**. If it does, the label names the agent.
+at least one MCP approval.
+
+Who can reach the hook, measured on 2.1.348 (tmux teammate mode; in-process
+teammate mode not measured):
+
+| Asker | Question | Approval |
+| --- | --- | --- |
+| Main session | Hook fires. | Hook fires. |
+| Subagent | Cannot ask (refused at spawn). | Hook fires with the parent's `session_id` plus `agent_id` and `agent_type`. |
+| Agent-team teammate | **No hook fires anywhere.** The form is drawn in the lead's pane. | Hook fires in the lead's process, with the lead's `session_id` and no agent field. |
+
+So a teammate's question can only come from the screen reader, on the lead's
+session, and stays there. A teammate's approval arrives as the lead's own and
+is shown under the lead; its tool call is in the teammate's transcript, so it
+never gets a transcript match and stays "unknown". Because it has no
+`agent_id`, an interrupt in the lead withdraws it. That fails safe (the helper
+exits, the dialog stays on the terminal, the reader takes over) and whether
+Esc in the lead really dismisses a teammate's approval is unmeasured
+**(Ines, case 6)**.
 
 **3. One answer, one request.** The helper reads only `<its own id>.ans` and
 checks the id inside it. The id is random per invocation, so two sessions, a
@@ -314,6 +329,13 @@ With no open request, every consumer runs exactly today's code.
   and latch rules above it still apply, and the blind-send receipt still
   confirms the message arrived.
 - `Answers` is false: today's code, unchanged.
+
+A teammate's question is the case this rule must not miss: the lead's session
+answers through the hook, no request is open, and a form is on its screen. In
+a pane too small to read, only the `waiting` record or the status hook stands
+between that form and a typed message. Whether either says `waiting` while a
+teammate's form is up is unmeasured **(Ines)**; if neither does, the blind
+allow is withheld from a session that leads a team.
 
 There is a gap of one helper start (tens of ms in bash, up to about a second
 in PowerShell) between a dialog appearing and its request file existing; the
@@ -444,7 +466,8 @@ still shows the bare "AskUserQuestion".
 | Teammate and subagent questions | Whether the transcript match in decision 2 works for them. |
 | A 24-hour timeout accepted, a long wait, and the timeout kill | T, and whether exit-on-deadline is ever reached. |
 | Case 3: `allow` with `updatedPermissions` | Whether "don't ask again" is offered. |
-| Case 1: a teammate's or subagent's approval, and whether its payload has `agent_id` | Whether an interrupt can tell a subagent's request from the main session's. If it cannot, an interrupt withdraws nothing. |
+| While a teammate's form is in the lead's pane: the lead's status file and Claude Code's own record | Whether the blind typing rule is safe for a session that leads a team. |
+| In-process teammate mode | Whether the table in decision 2 holds there. |
 | The always-ask MCP approval, and the keys that choose `Yes` | Which of the three outcomes in decision 5 applies, and so whether B builds the reader rule. |
 | Case 6: the `Interrupt` hook fires on Esc, and its payload | Whether Esc withdraws a main-session request. |
 | Whether running sessions load a new hook | Only what the release notes say; `seen` already handles both. |
