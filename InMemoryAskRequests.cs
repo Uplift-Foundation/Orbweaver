@@ -22,28 +22,30 @@ namespace Orbweaver
 
         public event Action<string>? Changed;
 
-        internal void Open(AskRequest request)
+        internal void Open(AskRequest request, bool notify = true)
         {
             lock (_gate)
             {
                 _open.Add(request);
                 _hooked[request.SessionId] = DateTimeOffset.MaxValue;
             }
-            Changed?.Invoke(request.SessionId);
+            if (notify) Changed?.Invoke(request.SessionId);
         }
 
-        // Replaces a request in place, as a form moving to its next step does.
-        internal void Step(AskRequest request)
+        // Replaces a request in place, as a form moving to its next step does. notify false
+        // moves it without telling anyone, the instant between a store moving and its
+        // listeners hearing of it.
+        internal void Step(AskRequest request, bool notify = true)
         {
             lock (_gate)
             {
                 var i = _open.FindIndex(r => r.Id == request.Id);
                 if (i >= 0) _open[i] = request;
             }
-            Changed?.Invoke(request.SessionId);
+            if (notify) Changed?.Invoke(request.SessionId);
         }
 
-        internal void Close(string requestId)
+        internal void Close(string requestId, bool notify = true)
         {
             string? session;
             lock (_gate)
@@ -51,7 +53,7 @@ namespace Orbweaver
                 session = _open.FirstOrDefault(r => r.Id == requestId)?.SessionId;
                 _open.RemoveAll(r => r.Id == requestId);
             }
-            if (session is not null) Changed?.Invoke(session);
+            if (session is not null && notify) Changed?.Invoke(session);
         }
 
         // The session ran the hook at `touched` (default: always newer than any process).

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -68,6 +69,23 @@ namespace Orbweaver
 
         // The store the app runs, null until startup sets it; a test sets its own.
         internal static IAskRequests? Shared { get; set; }
+
+        // Startup: the real store over <status dir>/ask, shared by everything that reads
+        // requests. Needs no window, so it runs with the relay's early start. Quitting the
+        // app removes .app, so a helper sees it gone at once rather than at its next check.
+        [ExcludeFromCodeCoverage]
+        internal static void StartShared()
+        {
+            if (Shared is not null) return;
+            var dirs = new[] { StatusDirectory.Path(), StatusDirectory.LegacyPath() };
+            var seams = new AskSeams(() => DateTimeOffset.UtcNow, ClaudeDesktopManager.ProcessAlive, Task.Delay,
+                id => AskSessionFacts.Read(dirs, id, ClaudeDesktopManager.ProcessAlive), TranscriptReader.TailLines,
+                Environment.ProcessId, line => MirrorLog.Say("ask", line));
+            var store = new AskRequests(dirs[0], seams);
+            if (!store.Start()) return;
+            Shared = store;
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => store.Dispose();
+        }
 
         internal string Directory => _dir;
 

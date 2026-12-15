@@ -200,6 +200,9 @@ namespace Orbweaver
                     // restarted locked (1.0.7's auto-update on the mini) was
                     // invisible to the phone until it was unlocked. Does
                     // nothing unless relayEnabled is on. See ServeEarly.
+                    // CB-560: the store of hook-reported questions and approvals, before the
+                    // relay so its prompt pipeline finds it. A directory, a timer and no window.
+                    AskRequests.StartShared();
                     RelayService.ServeEarly();
                 },
 

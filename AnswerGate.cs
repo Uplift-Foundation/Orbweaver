@@ -13,8 +13,9 @@ namespace Orbweaver
     internal sealed class PendingPrompt
     {
         internal PendingPrompt(string requestId, string sessionId, string kind, string screenHash, long expiresAt, bool deskOnly = false,
-            IReadOnlyList<string>? keys = null, bool multi = false, bool text = false, bool code = false)
+            IReadOnlyList<string>? keys = null, bool multi = false, bool text = false, bool code = false, string? askId = null)
         {
+            AskId = askId;
             Code = code;
             DeskOnly = deskOnly;
             Keys = keys;
@@ -26,6 +27,10 @@ namespace Orbweaver
             ScreenHash = screenHash;
             ExpiresAt = expiresAt;
         }
+
+        // CB-560: the hook request this prompt was minted from, or null for a prompt read off
+        // the screen. An answer to one goes through the ask store, never to a key press.
+        internal string? AskId { get; }
 
         internal string RequestId { get; }
         internal string SessionId { get; }
@@ -233,6 +238,29 @@ namespace Orbweaver
             if (!stillPending) return Refuse(6, StalePrompt);
             return Rule7(pending!, answer, offered, null);
         }
+
+        // CB-560: the same gate for a prompt minted from a hook request. Rules 1 to 5 are
+        // unchanged. Rule 6, "a fresh capture hashes to the pending one", is "the request
+        // is still open at this step": its StepHash includes the request id and the step, so
+        // an answer drawn for an earlier identical question, or an earlier step, is refused
+        // stale_prompt. Rule 7 weighs the answer against the request's own options,
+        // classified exactly as a screen's are. Nothing is read off a screen.
+        internal static Decision DecideAsk(PendingPrompt? pending, PhoneAnswer answer, AskRequest? current,
+            string phoneId, byte[] phoneIdPublic, DateTimeOffset now, NonceWindow nonces, byte[]? watchPublic = null)
+        {
+            if (Early(pending, answer, phoneId, phoneIdPublic, now, nonces, watchPublic) is { } refused) return refused;
+            if (current is null || current.StepHash != pending!.ScreenHash) return Refuse(6, StalePrompt);
+            var typeRow = current.Form is { MultiSelect: false } form ? form.FreeTextKey : null;
+            return Rule7(pending, answer, ClassifiedOptions(current), typeRow);
+        }
+
+        // A request's options as the gate weighs them: classified for its kind.
+        internal static IReadOnlyList<PromptOption> ClassifiedOptions(AskRequest request) =>
+            request.Prompt.Options.Select(o =>
+            {
+                var c = OptionKinds.Classify(request.Kind, o.Label, o.Mode);
+                return new PromptOption(o.Key, o.Label, c.Kind, c.Scope, o.ScopeTruncated);
+            }).ToList();
 
         internal static Decision Decide(PendingPrompt? pending, PhoneAnswer answer, string? freshCapture,
             string phoneId, byte[] phoneIdPublic, DateTimeOffset now, NonceWindow nonces, byte[]? watchPublic = null,
