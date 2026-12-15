@@ -393,7 +393,10 @@ role the shared screen plays today.
     does not, a cut value is refused.
   - A small pane drops the dialog's footer line while the options stay
     visible (measured at 55x11 and 24x23), so the reader must not require
-    the footer.
+    the footer. The title is cut there too. The tool name is still
+    required: a pane that does not show it whole is zoomed, and refused if
+    the zoomed read does not show it either.
+  - Every measurement in this section is one trial on 2.1.348.
   - A pane too small to show the dialog whole is zoomed for the read and the
     key press and then restored, reusing the typing gate's zoom and its
     per-pane lock. The lock is held from the first capture to the restore, so
