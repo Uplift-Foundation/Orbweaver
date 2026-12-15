@@ -241,6 +241,14 @@ namespace Orbweaver
         // `idle` and `generating`. `waiting` already says it, and a record that
         // does not say `waiting` decides nothing (its `busy` was measured two days
         // stale on a session at its prompt).
+        // What the orb is drawn as (CB-560): while a hook request is open for the
+        // session it is waiting, because Claude Code fires no Notification for an
+        // approval a background subagent asks and the session record stays `busy`
+        // the whole time. Display only: nothing that decides (typing, the
+        // transcript, the prompt pipeline) is handed this.
+        internal static string DisplayedState(string state, bool askOpen) =>
+            askOpen && (state is "idle" or "generating") ? "waiting" : state;
+
         internal static string EffectiveState(string fileState, bool recordWaiting) =>
             recordWaiting && fileState is "idle" or "generating" ? "waiting" : fileState;
 

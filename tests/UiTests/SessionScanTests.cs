@@ -4110,6 +4110,119 @@ public class SessionScanTests
         Assert.Equal(OrbPresence.Parked, manager.StatusFor("dialog")!.Presence);
     }
 
+    // ---- CB-560: an open hook request draws the orb waiting ----------------------------------------
+
+    private static string OrbState(SessionManager manager, string id) =>
+        ((IOrbDragHost)manager).WindowOf(id)!.State;
+
+    private static SessionManager WithAsks(Scratch scratch, InMemoryAskRequests asks)
+    {
+        OrbweaverSettings.ClaudeCodeEnabled = true;
+        return new SessionManager(scratch.Dir) { RecordStatusOf = (_, _) => "busy", AskStore = () => asks };
+    }
+
+    // The measured case: a background subagent asks for approval, Claude Code fires
+    // no Notification, and the session record says busy the whole time. The orb must
+    // say waiting while the request is open, and the session's real state must not.
+    [AvaloniaFact]
+    public void ABusySessionWithAnOpenRequestIsDrawnWaiting_ButItsRealStateIsUntouched()
+    {
+        using var scratch = new Scratch();
+        scratch.Write("s1", state: "generating", title: "the build");
+        var asks = new InMemoryAskRequests();
+        asks.Open(Orbweaver.UiTests.AskSliceCFixtures.Approval(session: "s1"), notify: false);
+        var manager = WithAsks(scratch, asks);
+
+        manager.ScanAndUpdate();
+
+        Assert.Equal("waiting", OrbState(manager, "s1"));
+        // What the typing check, the transcript code and the pipeline read.
+        Assert.Equal("generating", manager.StatusFor("s1")!.State);
+    }
+
+    // Paired control: the same session, the same scan, nothing open.
+    [AvaloniaFact]
+    public void TheSameSessionWithNoOpenRequestIsDrawnAsItReallyIs()
+    {
+        using var scratch = new Scratch();
+        scratch.Write("s1", state: "generating", title: "the build");
+        var manager = WithAsks(scratch, new InMemoryAskRequests());
+
+        manager.ScanAndUpdate();
+
+        Assert.Equal("generating", OrbState(manager, "s1"));
+        Assert.Equal("generating", manager.StatusFor("s1")!.State);
+    }
+
+    [AvaloniaFact]
+    public void ARequestForAnotherSessionLeavesThisOrbAlone()
+    {
+        using var scratch = new Scratch();
+        scratch.Write("s1", state: "generating", title: "the build");
+        // Its own process: two status files for one pid are one session.
+        using var other = Process.Start(OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("ping", "-n 60 127.0.0.1") { UseShellExecute = false, RedirectStandardOutput = true }
+            : new ProcessStartInfo("sleep", "60") { UseShellExecute = false })!;
+        try
+        {
+            scratch.Write("s2", state: "generating", title: "the other", pid: other.Id);
+            var asks = new InMemoryAskRequests();
+            asks.Open(Orbweaver.UiTests.AskSliceCFixtures.Approval(session: "s2"), notify: false);
+            var manager = WithAsks(scratch, asks);
+
+            manager.ScanAndUpdate();
+
+            Assert.Equal("generating", OrbState(manager, "s1"));
+            Assert.Equal("waiting", OrbState(manager, "s2"));
+        }
+        finally { try { other.Kill(); } catch { } }
+    }
+
+    [AvaloniaFact]
+    public void TheOrbGoesBackToTheSessionsRealStateWhenTheRequestCloses()
+    {
+        using var scratch = new Scratch();
+        scratch.Write("s1", state: "generating", title: "the build");
+        var asks = new InMemoryAskRequests();
+        asks.Open(Orbweaver.UiTests.AskSliceCFixtures.Approval(id: "r1", session: "s1"), notify: false);
+        var manager = WithAsks(scratch, asks);
+        manager.ScanAndUpdate();
+        Assert.Equal("waiting", OrbState(manager, "s1"));
+
+        asks.Close("r1", notify: false);
+        manager.ScanAndUpdate();
+
+        Assert.Equal("generating", OrbState(manager, "s1"));
+    }
+
+    // Prompt, not on the next 2 s tick: the store's Changed asks for a scan, through
+    // the debounce, on the UI thread.
+    [AvaloniaFact]
+    public void AStoreChangeAsksForAScanRightAway()
+    {
+        using var scratch = new Scratch();
+        scratch.Write("s1", state: "generating", title: "the build");
+        var asks = new InMemoryAskRequests();
+        var manager = WithAsks(scratch, asks);
+        manager.ScanAndUpdate();   // the scan is what subscribes, once
+
+        var debounce = (DispatcherTimer)typeof(SessionManager)
+            .GetField("_debounce", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(manager)!;
+        Assert.False(debounce.IsEnabled);
+
+        asks.Open(Orbweaver.UiTests.AskSliceCFixtures.Approval(session: "s1"));
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.True(debounce.IsEnabled, "a request opening must ask for a scan now");
+        debounce.Stop();
+
+        // Scanning again does not subscribe a second time: one change, one request.
+        manager.ScanAndUpdate();
+        asks.Close("r1");
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(debounce.IsEnabled);
+    }
+
     // ---- CB-512: an interrupted turn fires no hook -------------------------------------------------
 
     private static string InterruptRows(DateTime interruptedAt) =>

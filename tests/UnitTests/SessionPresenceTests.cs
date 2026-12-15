@@ -1306,4 +1306,32 @@ public class SessionPresenceTests
             OrbPresence.Present,
             SessionPresence.WithQuiet(OrbPresence.Present, LocalSessionShape.Terminal, state, Yesterday, Now));
     }
+
+    // CB-560: an open hook request draws the orb waiting.
+    [Theory]
+    [InlineData("generating", true, "waiting")]
+    [InlineData("idle", true, "waiting")]
+    [InlineData("generating", false, "generating")]
+    [InlineData("idle", false, "idle")]
+    [InlineData("waiting", true, "waiting")]
+    // A finished session stays finished however the store is feeling.
+    [InlineData("ended", true, "ended")]
+    public void DisplayedState_PromotesOnlyBusyOrIdleSessionsWithAnOpenRequest(string state, bool askOpen, string expected) =>
+        Assert.Equal(expected, SessionPresence.DisplayedState(state, askOpen));
+
+    [Fact]
+    public void ForDisplay_HandsBackACopyWithoutTouchingTheOriginal_OrTheSameObjectWhenNothingChanges()
+    {
+        var real = new SessionStatus { State = "generating", Title = "t" };
+
+        var shown = SessionManager.ForDisplay(real, askOpen: true);
+
+        Assert.Equal("waiting", shown.State);
+        Assert.Equal("t", shown.Title);
+        Assert.Equal("generating", real.State);
+        Assert.NotSame(real, shown);
+        Assert.Same(real, SessionManager.ForDisplay(real, askOpen: false));
+        var ended = new SessionStatus { State = "ended" };
+        Assert.Same(ended, SessionManager.ForDisplay(ended, askOpen: true));
+    }
 }
