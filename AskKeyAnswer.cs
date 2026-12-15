@@ -31,8 +31,10 @@ namespace Orbweaver
     //     same dialog after the window is "did not take", and the card stays.
     //
     // Never accepted: a cut value (no clear cut mark has been measured), the unnumbered No-first
-    // layout (seen once, never captured), an arrow key (Up was never measured), a digit (it
-    // answers before the second read).
+    // layout (Claude Code's `defaultToNo`: an ask that must not be approvable by a single stray
+    // keystroke, so it opens on No and takes no digit shortcut; refusing it is the final behaviour,
+    // and the person is told to answer at the terminal), an arrow key (Up was never measured), a
+    // digit (it answers before the second read).
     internal static class AskKeyAnswer
     {
         internal const string NoCapture = "no-capture", Unreadable = "dialog-unreadable", ToolNotShown = "tool-not-shown",
@@ -59,6 +61,14 @@ namespace Orbweaver
             internal static Result Refused(string why) => new(false, false, why);
             internal static readonly Result Done = new(true, true, "");
         }
+
+        // What to tell the person when the answer was not taken: the card stays, and the terminal is where to answer.
+        internal static string Explain(string why) => why switch
+        {
+            UnmeasuredLayout => "This approval opens on No on purpose, so it can only be answered at the terminal.",
+            DidNotTake => "The terminal did not take the answer. Check it there.",
+            _ => "This could not be answered safely from here (" + why + "). Answer it at the terminal.",
+        };
 
         internal sealed record Field(string Name, string Value);
 

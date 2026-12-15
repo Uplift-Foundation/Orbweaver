@@ -9,7 +9,8 @@ namespace Orbweaver.UnitTests;
 // captures of Claude Code 2.1.348 (80x23, 55x11, 24x23; see Fixtures/ask-dialog/README.md), paired with the
 // payload they were taken for. Variants that need a different heading or field set (a teammate's heading,
 // `id: 12`, a title without the tool's name) are SYNTHETIC, built in Synth() on the real structure: nobody
-// has captured them. The unnumbered No-first layout has no capture and appears only as a refusal control.
+// has captured them. The unnumbered No-first layout (Claude Code's defaultToNo) has no capture, is always
+// refused, and appears only as a refusal control in text written for the test.
 [Collection("AskShared")]
 public class AskKeyAnswerTests
 {
@@ -431,14 +432,21 @@ public class AskKeyAnswerTests
         Assert.Equal(AskKeyAnswer.Unreadable, (await Refused(new Pane(noSecondRule), Request())).Why);
     }
 
-    // The unnumbered No-first layout appeared once, on a permanent delete, and nobody captured it or
-    // measured its keys. These lines are written for the test, not copied from a terminal.
+    // defaultToNo: opens on No and takes no digit; always refused. Text written for the test, not captured.
     [Fact]
     public async Task TheUnnumberedNoFirstLayoutIsRecognisedAndRefusedWithNoKeyPressed()
     {
         var screen = Full().Replace(" ❯ 1. Yes", " ❯ No").Replace("   2. No", "   Yes");
 
         Assert.Equal(AskKeyAnswer.UnmeasuredLayout, (await Refused(new Pane(screen), Request())).Why);
+    }
+
+    [Fact]
+    public void EveryRefusalTellsThePersonToAnswerAtTheTerminal()
+    {
+        Assert.Contains("opens on No on purpose", AskKeyAnswer.Explain(AskKeyAnswer.UnmeasuredLayout));
+        Assert.Contains("did not take", AskKeyAnswer.Explain(AskKeyAnswer.DidNotTake));
+        Assert.Contains("Answer it at the terminal", AskKeyAnswer.Explain(AskKeyAnswer.InputNotShown));
     }
 
     [Fact]
