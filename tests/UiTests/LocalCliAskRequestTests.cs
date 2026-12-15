@@ -67,13 +67,14 @@ public class LocalCliAskRequestTests : IDisposable
         s.History.Where(t => t.Role == ChatRole.System).Select(t => t.Text).ToArray();
 
     private (LocalCliChatSession Session, InMemoryAskRequests Store, Pane Pane) Make(string state = "waiting", bool open = true,
-        AskRequest? request = null, string? screen = null)
+        AskRequest? request = null, string? screen = null, AskKeyAnswer.Seams? keySeams = null)
     {
         var store = new InMemoryAskRequests();
         var pane = new Pane { Screen = screen };
         var session = new LocalCliChatSession("s1", Status("idle"))
         {
             Ask = store,
+            KeySeams = keySeams,
             Capture = pane.Capture,
             PressKey = pane.Press,
             TypeLiteral = pane.Type,
@@ -321,5 +322,95 @@ public class LocalCliAskRequestTests : IDisposable
             Assert.Equal(0, pane.Captures);
         }
         finally { System.IO.File.Delete(transcript); }
+    }
+
+    // ---- an approval a hook allow cannot answer (always-ask MCP tool) ----
+
+    // A dialog in the structure of QA's real 2.1.348 capture (see tests/UnitTests/Fixtures/ask-dialog); the
+    // value is a parameter so a test can show a dialog that is not this request's.
+    private static string AlwaysAskDialog(string value) =>
+        new string('─', 40) + "\n Tool use\n echo — Shout Tool: (MCP)\n" + new string('╌', 40) + $"\n text: \"{value}\"\n" + new string('╌', 40)
+        + "\n About the echo — Shout Tool:\n │ Upper-cases text\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n";
+
+    private static AskRequest AlwaysAsk() => AskSliceCFixtures.Approval(preview: new[] { "mcp__echo__shout", "text: abc" }) with
+    {
+        Tool = "mcp__echo__shout", TerminalOnly = true, McpServer = "echo",
+        ToolInput = System.Text.Json.JsonDocument.Parse("{\"text\":\"abc\"}").RootElement.Clone(),
+    };
+
+    private sealed class KeyPane(string dialog)
+    {
+        public string Screen = dialog;
+        public readonly List<string> Keys = new();
+        public AskKeyAnswer.Seams Seams => new(
+            _ => Task.FromResult<string?>(Screen),
+            (_, k) => { Keys.Add(k); if (k == "Enter") Screen = "\n❯ \n"; return Task.FromResult(true); },
+            _ => Task.FromResult<Func<Task>?>(() => Task.CompletedTask),
+            Delay: _ => Task.CompletedTask);
+    }
+
+    [AvaloniaFact]
+    public async Task YesOnAnAlwaysAskApprovalPressesEnterAtTheDialogAndWithdrawsTheRequest()
+    {
+        var keys = new KeyPane(AlwaysAskDialog("abc"));
+        var (session, store, pane) = Make(request: AlwaysAsk(), keySeams: keys.Seams);
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+
+        Click(panel, Button(panel, "Yes"));
+        await PumpUntil(() => store.Withdrawn.Count > 0);
+
+        Assert.Equal(["Enter"], keys.Keys);
+        Assert.Equal(["r1"], store.Withdrawn);
+        Assert.Empty(store.Answered);                       // never written as an allow verdict
+        Assert.Equal((0, 0, 0), (pane.Captures, pane.Presses, pane.Typed));   // not the screen path
+    }
+
+    [AvaloniaFact]
+    public async Task YesOnADialogThatIsNotThisRequestsKeepsTheCardAndSaysToAnswerAtTheTerminal()
+    {
+        var keys = new KeyPane(AlwaysAskDialog("something else"));
+        var (session, store, _) = Make(request: AlwaysAsk(), keySeams: keys.Seams);
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+
+        Click(panel, Button(panel, "Yes"));
+        await PumpUntil(() => Notes(session).Any(n => n.Contains("terminal")));
+
+        Assert.Empty(keys.Keys);
+        Assert.Empty(store.Withdrawn);
+        Assert.NotNull(store.OpenFor("s1"));
+        Assert.Contains(Notes(session), n => n.Contains("Answer it at the terminal"));
+    }
+
+    [AvaloniaFact]
+    public async Task NoOnAnAlwaysAskApprovalIsTheOrdinaryDenyThroughTheStoreWithNoKeyPressed()
+    {
+        var keys = new KeyPane(AlwaysAskDialog("abc"));
+        var (session, store, _) = Make(request: AlwaysAsk(), keySeams: keys.Seams);
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+
+        Click(panel, Button(panel, "No"));
+        await PumpUntil(() => store.Answered.Count > 0);
+
+        Assert.Equal(new AskAnswer(Key: "2"), store.Answered.Single().Item3);
+        Assert.Empty(keys.Keys);
+        Assert.Empty(store.Withdrawn);
+    }
+
+    [AvaloniaFact]
+    public async Task ControlYesOnAnOrdinaryApprovalStillAnswersTheStoreAndPressesNothing()
+    {
+        var keys = new KeyPane(AlwaysAskDialog("abc"));
+        var (session, store, _) = Make(request: AskSliceCFixtures.Approval(), keySeams: keys.Seams);
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+
+        Click(panel, Button(panel, "Yes"));
+        await PumpUntil(() => store.Answered.Count > 0);
+
+        Assert.Equal(new AskAnswer(Key: "1"), store.Answered.Single().Item3);
+        Assert.Empty(keys.Keys);
     }
 }

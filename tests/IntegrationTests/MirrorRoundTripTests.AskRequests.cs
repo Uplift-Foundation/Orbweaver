@@ -157,6 +157,64 @@ public partial class MirrorRoundTripTests
         Assert.Single(store.Answered);
     }
 
+    // ---- an always-ask approval answered from a peer's panel ----
+
+    private static AskRequest AlwaysAsk() => Approval() with
+    {
+        Tool = "mcp__echo__shout", TerminalOnly = true, McpServer = "echo",
+        ToolInput = System.Text.Json.JsonDocument.Parse("{\"text\":\"abc\"}").RootElement.Clone(),
+    };
+
+    // The structure of QA's real 2.1.348 capture, with the value as a parameter.
+    private static string AlwaysAskDialog(string value) =>
+        new string('─', 40) + "\n Tool use\n echo — Shout Tool: (MCP)\n" + new string('╌', 40) + $"\n text: \"{value}\"\n" + new string('╌', 40)
+        + "\n About the echo — Shout Tool:\n │ Upper-cases text\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n";
+
+    [Fact]
+    public async Task AYesFromAPeerOnAnAlwaysAskApprovalIsEnterAtTheDialogThenWithdrawnAndADenyIsTheStoresVerdict()
+    {
+        var (harness, store, log) = await AskHarness();
+        var screen = AlwaysAskDialog("abc");
+        var keys = new List<string>();
+        harness.Server.AskKeySeams = new AskKeyAnswer.Seams(_ => Task.FromResult<string?>(screen),
+            (_, k) => { keys.Add(k); if (k == "Enter") screen = "\n❯ \n"; return Task.FromResult(true); },
+            _ => Task.FromResult<Func<Task>?>(() => Task.CompletedTask), Delay: _ => Task.CompletedTask);
+        store.Open(AlwaysAsk());
+        var prompt = (await harness.Client.FetchPromptAsync("ask")).Prompt!;
+
+        Assert.Null(await harness.Client.AnswerPromptAsync("ask", "1", prompt.Fingerprint));
+
+        Assert.Equal(["Enter"], keys);
+        Assert.Equal(["r2"], store.Withdrawn);
+        Assert.Empty(store.Answered);
+        Assert.Empty(harness.Pressed);   // not the mirror's own screen path
+
+        store.Open(AlwaysAsk() with { Id = "r3" });
+        var again = (await harness.Client.FetchPromptAsync("ask")).Prompt!;
+        Assert.Null(await harness.Client.AnswerPromptAsync("ask", "2", again.Fingerprint));
+        Assert.Equal("r3", store.Answered.Single().RequestId);
+        Assert.Equal(["Enter"], keys);   // a deny presses nothing
+    }
+
+    [Fact]
+    public async Task AYesFromAPeerOnADialogThatIsNotThisRequestsIsRefusedAndTheCardStays()
+    {
+        var (harness, store, log) = await AskHarness();
+        var keys = new List<string>();
+        harness.Server.AskKeySeams = new AskKeyAnswer.Seams(_ => Task.FromResult<string?>(AlwaysAskDialog("other")),
+            (_, k) => { keys.Add(k); return Task.FromResult(true); },
+            _ => Task.FromResult<Func<Task>?>(() => Task.CompletedTask), Delay: _ => Task.CompletedTask);
+        store.Open(AlwaysAsk());
+        var prompt = (await harness.Client.FetchPromptAsync("ask")).Prompt!;
+
+        Assert.Equal(MirrorProtocol.ErrTypeFailed, await harness.Client.AnswerPromptAsync("ask", "1", prompt.Fingerprint));
+
+        Assert.Empty(keys);
+        Assert.Empty(store.Withdrawn);
+        Assert.NotNull(store.OpenFor(AskSid));
+        Assert.Contains(log, l => l.Contains("always-ask input-not-shown"));
+    }
+
     // ---- the controls: a far build without the store, and a store with nothing open ----
 
     [Fact]

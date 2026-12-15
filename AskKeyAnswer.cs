@@ -62,6 +62,10 @@ namespace Orbweaver
             internal static readonly Result Done = new(true, true, "");
         }
 
+        // "Yes, and don't ask again ..." in either apostrophe: never the Allow this procedure answers.
+        internal static bool IsStandingGrant(string label) =>
+            label.Replace('\u2019', '\'').Contains("don't ask again", StringComparison.OrdinalIgnoreCase);
+
         // What to tell the person when the answer was not taken: the card stays, and the terminal is where to answer.
         internal static string Explain(string why) => why switch
         {

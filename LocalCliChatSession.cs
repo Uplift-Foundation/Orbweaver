@@ -1888,6 +1888,9 @@ namespace Orbweaver
         // screen-reading code below, which is also what a session without the hook gets.
         internal IAskRequests? Ask { get; init; } = AskRequests.Shared;
 
+        // The seams the always-ask key press uses; null is the real terminal's.
+        internal AskKeyAnswer.Seams? KeySeams { get; init; }
+
         private readonly object _askLock = new();
         private bool _askSubscribed;
 
@@ -1937,11 +1940,12 @@ namespace Orbweaver
         private async Task AnswerAskAsync(AskRequest request, ChatPromptOption option, string? text)
         {
             var commit = option.Key == AskFormView.CommitKey;
+            string? why = null;
             var code = await FormAnswer.AnswerAskAsync(
                 Ask!, request, request.StepHash,
                 key: commit ? null : option.Key,
                 action: commit ? MirrorProtocol.ActionCommit : null,
-                text: text);
+                text: text, _status, KeySeams, w => why = w);
 
             if (code is null)
             {
@@ -1951,7 +1955,8 @@ namespace Orbweaver
                 return;
             }
 
-            Note(FormRefusalNote(code));
+            // An always-ask approval the terminal would not take: say why, and that it is answered there.
+            Note(why is not null ? AskKeyAnswer.Explain(why) : FormRefusalNote(code));
             ShowAsk();
         }
 

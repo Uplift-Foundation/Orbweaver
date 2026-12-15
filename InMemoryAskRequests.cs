@@ -69,6 +69,20 @@ namespace Orbweaver
             lock (_gate) return _open.Where(r => r.SessionId == sessionId).ToList();
         }
 
+        internal readonly List<string> Withdrawn = new();
+
+        public void Withdraw(string requestId)
+        {
+            string? session;
+            lock (_gate)
+            {
+                session = _open.FirstOrDefault(r => r.Id == requestId)?.SessionId;
+                _open.RemoveAll(r => r.Id == requestId);
+                Withdrawn.Add(requestId);
+            }
+            if (session is not null) Changed?.Invoke(session);
+        }
+
         internal int Refreshes;
         public void Refresh() { lock (_gate) Refreshes++; }
 

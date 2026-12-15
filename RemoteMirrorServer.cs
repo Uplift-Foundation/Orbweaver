@@ -1254,6 +1254,9 @@ namespace Orbweaver
         // CB-560: the app's store of questions and approvals the hook reported. Set by the
         // host that owns one; null (a harness, or a build without it) means every session
         // is read off its screen exactly as before.
+        // The seams the always-ask key press uses; null is the real terminal's.
+        internal AskKeyAnswer.Seams? AskKeySeams { get; set; }
+
         internal IAskRequests? Ask { get => _ask ?? AskRequests.Shared; set => _ask = value; }
         private IAskRequests? _ask;
 
@@ -1330,7 +1333,8 @@ namespace Orbweaver
 
             string? code;
             if (OpenAsk(status) is { } open)
-                code = await FormAnswer.AnswerAskAsync(Ask!, open, wanted, key, action, text).ConfigureAwait(false);
+                code = await FormAnswer.AnswerAskAsync(Ask!, open, wanted, key, action, text, status, AskKeySeams,
+                    why => AnswerLog("answer", $"n={name} always-ask {why}")).ConfigureAwait(false);
             else
                 code = _seams.PressKey is not { } press
                     ? MirrorProtocol.ErrUnsupported

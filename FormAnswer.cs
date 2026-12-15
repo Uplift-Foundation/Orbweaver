@@ -88,7 +88,8 @@ namespace Orbweaver
         // frame and the panel's click already have) into an AskAnswer, refusing here what
         // FreeTextAsync above refuses on a screen, and returns the same codes.
         internal static async Task<string?> AnswerAskAsync(
-            IAskRequests ask, AskRequest request, string stepHash, string? key, string? action, string? text)
+            IAskRequests ask, AskRequest request, string stepHash, string? key, string? action, string? text,
+            SessionStatus? status = null, AskKeyAnswer.Seams? keySeams = null, Action<string>? onWhy = null)
         {
             AskAnswer answer;
             if (action == MirrorProtocol.ActionCommit) answer = new AskAnswer(Commit: true);
@@ -105,6 +106,11 @@ namespace Orbweaver
             else if (typed.MultiSelect) return MirrorProtocol.ErrUnsupported;
             else answer = new AskAnswer(Text: text);
 
+            // An approval a hook allow cannot answer: Allow is the dialog's own Enter, pressed by AskKeyAnswer
+            // after it has read the screen; a denial, with or without a note, is the ordinary verdict.
+            if (request.TerminalOnly && request.Kind == AskRequest.PermissionKind && answer.Note is null && IsAllow(request, answer.Key))
+                return await AllowAtTerminalAsync(ask, request, status, keySeams, onWhy).ConfigureAwait(false);
+
             AskOutcome outcome;
             try { outcome = await ask.AnswerAsync(request.Id, stepHash, answer).ConfigureAwait(false); }
             catch { return MirrorProtocol.ErrTypeFailed; }
@@ -116,6 +122,26 @@ namespace Orbweaver
                 AskOutcome.Refused => MirrorProtocol.ErrBadKey,
                 _ => MirrorProtocol.ErrTypeFailed,
             };
+        }
+
+        private static bool IsAllow(AskRequest request, string? key) =>
+            key is not null && request.Prompt.Options.FirstOrDefault(o => o.Key == key) is { } o
+            && o.Label.StartsWith("Yes", StringComparison.Ordinal) && !AskKeyAnswer.IsStandingGrant(o.Label);
+
+        private static async Task<string?> AllowAtTerminalAsync(
+            IAskRequests ask, AskRequest request, SessionStatus? status, AskKeyAnswer.Seams? keySeams, Action<string>? onWhy)
+        {
+            if (status is null) { onWhy?.Invoke(AskKeyAnswer.NoCapture); return MirrorProtocol.ErrTypeFailed; }
+
+            AskKeyAnswer.Result result;
+            try { result = await AskKeyAnswer.AllowAsync(status, request, ask, keySeams ?? AskKeyAnswerSeams.Real()).ConfigureAwait(false); }
+            catch (Exception) { onWhy?.Invoke(AskKeyAnswer.PressFailed); return MirrorProtocol.ErrTypeFailed; }
+
+            if (!result.Taken) { onWhy?.Invoke(result.Why); return MirrorProtocol.ErrTypeFailed; }
+
+            try { ask.Withdraw(request.Id); }
+            catch (Exception) { /* the dialog is gone; the store's own scan drops the request */ }
+            return null;
         }
 
         // Whether the cursor is on a multi-select form's commit row: "❯    Submit" or "❯    Next".
