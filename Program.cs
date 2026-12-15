@@ -127,7 +127,7 @@ namespace Orbweaver
                 // bundle on that machine while every session kept running
                 // the 26 Oct script (CB-306). On a pool thread; never creates
                 // a hook copy. One exception to "never touches settings.json"
-                // (CB-560): the installers' bounded --upgrade / -Upgrade adds the
+                // (CB-560): the macOS installer's bounded --upgrade adds the
                 // answer helper's three entries to a settings file that already
                 // invokes the hook, once per file, with a backup (UpgradeAsk).
                 refreshHooks: HookFreshness.StartInBackground,

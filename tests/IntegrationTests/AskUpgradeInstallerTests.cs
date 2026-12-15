@@ -476,4 +476,133 @@ public class AskUpgradeInstallerTests
         AssertUpgraded(path, Wired() + "\n");
         Assert.Contains(path, h.Recorded());
     }
+
+    private static string FakeBin(Home h, string name, string script)
+    {
+        var bin = Path.Combine(h.Root, "fakebin");
+        Directory.CreateDirectory(bin);
+        var path = Path.Combine(bin, name);
+        File.WriteAllText(path, script.Replace("\r", ""));
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return bin;
+    }
+
+    // The window the first version left open: a write after the file was compared but
+    // before the backup was taken. A fake cp, first on PATH, changes the file right
+    // before it copies the backup. The newer content must survive, with no backup and
+    // no temp file left, nothing recorded, and a clean retry must then upgrade it.
+    [MacInstallerFact]
+    public void Upgrade_AFileThatChangesJustBeforeTheBackupIsCopied_KeepsTheNewerContent_AndLeavesNothingBehind()
+    {
+        using var h = new Home();
+        var path = h.Write(".claude", Wired());
+        var bin = FakeBin(h, "cp", """
+            #!/bin/bash
+            first=""; last=""
+            for a in "$@"; do
+              case "$a" in -*) ;; *) [ -z "$first" ] && first="$a"; last="$a" ;; esac
+            done
+            case "$last" in *orbweaver-pre-ask-backup*) printf '\n' >> "$first" ;; esac
+            exec /bin/cp "$@"
+            """);
+
+        var r = RunInstaller(h, Installer, new[] { "--upgrade" }, pathPrefix: bin);
+
+        Assert.True(r.Exit == 0, r.Out + r.Err);
+        Assert.Contains("changed while it was being upgraded", r.Err);
+        Assert.Equal(Wired() + "\n", File.ReadAllText(path));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*orbweaver-pre-ask-backup*"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.orbweaver-upgrade.*"));
+        Assert.Empty(h.Recorded());
+
+        var again = Upgrade(h);
+        Assert.True(again.Exit == 0, again.Out + again.Err);
+        AssertUpgraded(path, Wired() + "\n");
+        Assert.Contains(path, h.Recorded());
+    }
+
+    // An earlier backup is not lost to a run that then backs out.
+    [MacInstallerFact]
+    public void Upgrade_ABackedOutRun_LeavesAnEarlierBackupAsItWas()
+    {
+        using var h = new Home();
+        var path = h.Write(".claude", Wired());
+        File.WriteAllText(path + ".orbweaver-pre-ask-backup", "an earlier backup");
+        var bin = FakeBin(h, "cp", """
+            #!/bin/bash
+            first=""; last=""
+            for a in "$@"; do
+              case "$a" in -*) ;; *) [ -z "$first" ] && first="$a"; last="$a" ;; esac
+            done
+            case "$last" in *orbweaver-pre-ask-backup*) printf '\n' >> "$first" ;; esac
+            exec /bin/cp "$@"
+            """);
+
+        Assert.Equal(0, RunInstaller(h, Installer, new[] { "--upgrade" }, pathPrefix: bin).Exit);
+
+        Assert.Equal("an earlier backup", File.ReadAllText(path + ".orbweaver-pre-ask-backup"));
+    }
+
+    [MacInstallerFact]
+    public void Upgrade_AMessageForALinkedFile_NamesTheBackupBesideTheTarget()
+    {
+        using var h = new Home();
+        var real = Path.Combine(h.Root, "dotfiles", "s.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(real)!);
+        File.WriteAllText(real, Wired());
+        var link = h.Settings(".claude");
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        File.CreateSymbolicLink(link, real);
+
+        var r = Upgrade(h);
+
+        // readlink resolves /var to /private/var on a Mac, so compare the tail.
+        Assert.Contains("/dotfiles/s.json.orbweaver-pre-ask-backup)", r.Out);
+        Assert.DoesNotContain(link + ".orbweaver-pre-ask-backup", r.Out);
+    }
+
+    // A stop part-way leaves no temp file: a fake osascript stalls the "add", and the
+    // installer is terminated while it is stuck there.
+    [MacInstallerFact]
+    public void Upgrade_StoppedPartWay_LeavesNoTemporaryFile()
+    {
+        using var h = new Home();
+        var path = h.Write(".claude", Wired());
+        var gate = Path.Combine(h.Root, "stalled");
+        var bin = FakeBin(h, "osascript", $$"""
+            #!/bin/bash
+            for a in "$@"; do
+              if [ "$a" = add ]; then : > "{{gate}}"; exec sleep 30; fi
+            done
+            exec /usr/bin/osascript "$@"
+            """);
+        var psi = new ProcessStartInfo("/bin/bash") { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true };
+        psi.ArgumentList.Add(Installer);
+        psi.ArgumentList.Add("--upgrade");
+        psi.Environment["HOME"] = h.Root;
+        psi.Environment["PATH"] = bin + ":" + Environment.GetEnvironmentVariable("PATH");
+        foreach (var k in new[] { "CODEX_HOME", "GROK_HOME", "CLAUDE_CONFIG_DIR",
+                     BrandEnv.Name(BrandEnv.SettingsDir), BrandEnv.LegacyPrefix + BrandEnv.SettingsDir })
+            psi.Environment.Remove(k);
+        using var p = Process.Start(psi)!;
+        var o = p.StandardOutput.ReadToEndAsync();
+        var e = p.StandardError.ReadToEndAsync();
+        var until = DateTime.UtcNow.AddSeconds(30);
+        while (!File.Exists(gate) && DateTime.UtcNow < until) Thread.Sleep(50);
+        Assert.True(File.Exists(gate), "the installer never reached the stalled step");
+        // The temp file exists while it is stalled: the control for the assertion below.
+        Assert.Single(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.orbweaver-upgrade.*"));
+
+        // bash runs its trap when the foreground child ends, so end the stalled child
+        // too (in real life it is a quick osascript).
+        using var kill = Process.Start("kill", new[] { "-TERM", p.Id.ToString() })!;
+        kill.WaitForExit();
+        using var child = Process.Start("pkill", new[] { "-TERM", "-P", p.Id.ToString() })!;
+        child.WaitForExit();
+        Assert.True(p.WaitForExit(20_000), "the installer did not stop");
+
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.orbweaver-upgrade.*"));
+        Assert.Equal(Wired(), File.ReadAllText(path));
+        Assert.Empty(h.Recorded());
+    }
 }

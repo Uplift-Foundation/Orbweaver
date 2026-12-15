@@ -299,32 +299,52 @@ JAVASCRIPT
       HELPER_COPIED=1
     fi
 
-    local tmp mode
-    tmp="$(mktemp "$real.orbweaver-upgrade.XXXXXX")" || { echo "warning: could not write beside $file." >&2; return 0; }
-    if ! osascript -l JavaScript -e "$UPGRADE_JXA" "$real" add "$ASK_SECONDS" "$ASK_TIMEOUT" > "$tmp" 2>/dev/null \
-       || ! osascript -l JavaScript -e "$UPGRADE_JXA" "$tmp" inspect "$ASK_SECONDS" "$ASK_TIMEOUT" >/dev/null 2>&1 \
-       || [[ "$(osascript -l JavaScript -e "$UPGRADE_JXA" "$tmp" inspect "$ASK_SECONDS" "$ASK_TIMEOUT" 2>/dev/null)" != "has" ]]; then
-      rm -f "$tmp"
+    local mode bak
+    bak="$real.orbweaver-pre-ask-backup"
+    UPGRADE_TMP="$(mktemp "$real.orbweaver-upgrade.XXXXXX")" || { echo "warning: could not write beside $file." >&2; return 0; }
+    UPGRADE_BAK_TMP=""
+    if ! osascript -l JavaScript -e "$UPGRADE_JXA" "$real" add "$ASK_SECONDS" "$ASK_TIMEOUT" > "$UPGRADE_TMP" 2>/dev/null \
+       || ! osascript -l JavaScript -e "$UPGRADE_JXA" "$UPGRADE_TMP" inspect "$ASK_SECONDS" "$ASK_TIMEOUT" >/dev/null 2>&1 \
+       || [[ "$(osascript -l JavaScript -e "$UPGRADE_JXA" "$UPGRADE_TMP" inspect "$ASK_SECONDS" "$ASK_TIMEOUT" 2>/dev/null)" != "has" ]]; then
+      rm -f "$UPGRADE_TMP"
       echo "warning: the upgraded $file did not check out; left as it is." >&2
       return 0
     fi
 
-    # Claude Code writes this file too. If it changed since it was read, what was
-    # built is stale: leave the file, and do not record it, so the next start
-    # tries again from what is there now.
-    if [[ "$(cksum < "$real")" != "$before" ]]; then
-      rm -f "$tmp"
+    # Claude Code writes this file too. The backup is taken first and both it and
+    # the file are compared with what was read at the start: a write between the
+    # read and the backup shows in the backup, a write after the backup shows in
+    # the file, and either way what was built is stale. Leave the file, remove the
+    # new backup and the temp file, record nothing, and the next start tries again
+    # from what is there now. The rename comes straight after the comparison.
+    UPGRADE_BAK_TMP="$(mktemp "$bak.XXXXXX")" || { rm -f "$UPGRADE_TMP"; echo "warning: could not write beside $file." >&2; return 0; }
+    cp -p "$real" "$UPGRADE_BAK_TMP"
+    mode="$(stat -f %Lp "$real" 2>/dev/null || echo 600)"
+    chmod "$mode" "$UPGRADE_TMP"
+    if [[ "$(cksum < "$UPGRADE_BAK_TMP")" != "$before" || "$(cksum < "$real")" != "$before" ]]; then
+      rm -f "$UPGRADE_TMP" "$UPGRADE_BAK_TMP"
+      UPGRADE_TMP=""; UPGRADE_BAK_TMP=""
       echo "warning: $file changed while it was being upgraded; left as it is, will retry." >&2
       return 0
     fi
 
-    cp -p "$real" "$real.orbweaver-pre-ask-backup"
-    mode="$(stat -f %Lp "$real" 2>/dev/null || echo 600)"
-    chmod "$mode" "$tmp"
-    mv "$tmp" "$real"
+    mv "$UPGRADE_BAK_TMP" "$bak" && mv "$UPGRADE_TMP" "$real" || {
+      rm -f "$UPGRADE_TMP" "$UPGRADE_BAK_TMP"
+      UPGRADE_TMP=""; UPGRADE_BAK_TMP=""
+      echo "warning: could not replace $file; left as it is." >&2
+      return 0
+    }
+    UPGRADE_TMP=""; UPGRADE_BAK_TMP=""
     record_file "$file"
-    echo "Added the answer helper's hooks to $file (backup: $file.orbweaver-pre-ask-backup)."
+    echo "Added the answer helper's hooks to $file (backup: $bak)."
   }
+
+  # A stop part-way (a signal, an error) leaves no temp file or half-made backup.
+  UPGRADE_TMP=""
+  UPGRADE_BAK_TMP=""
+  trap 'rm -f ${UPGRADE_TMP:+"$UPGRADE_TMP"} ${UPGRADE_BAK_TMP:+"$UPGRADE_BAK_TMP"}' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT HUP
 
   upgrade_one "$SETTINGS"
 
