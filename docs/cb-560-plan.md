@@ -770,6 +770,17 @@ still shows the bare "AskUserQuestion".
 | In-process teammate mode | Whether the table in decision 2 holds there. |
 | The always-ask MCP approval, and the keys that choose `Yes` | Which of the three outcomes in decision 5 applies, and so whether B builds the reader rule. |
 | The parent of the `.ps1` helper under WSL | Whether the parent-gone exit can be turned on there. |
+| Whether running sessions load a new hook | Only what the release notes say; `seen` already handles both. |
+| Whether `Notification(permission_prompt)` still fires while the hook waits | If not, the orb's `waiting` colour must come from an open request instead of the status file (B). |
+| Windows and WSL | Slice A's `.ps1`, and PowerShell's start-up delay. |
+
+Measured on the mini, Ines's second run (a real Claude session in a
+12-column pane, the real store in a test copy of the app): a question, a
+two-question form, and Allow, No and No with a note each reached Claude as
+answered. The store was killed and restarted and picked the same open
+request up again. With the hook entries taken out, both of the old screen
+readers found nothing in that same pane. Not part of that run: the panel
+and the phone as a person sees them.
 
 Measured on Windows (2.1.346, `claude -p`, the real `.ps1` and a stand-in for
 the app, one trial each): the hook fires and the helper writes the request
@@ -781,6 +792,3 @@ the helper was gone within a second.
 Not verified, for the PR: on Windows, the interactive dialog, Esc, plans and
 always-ask tools; WSL altogether, since the Windows PC has no WSL setup with
 Claude in it.
-| Whether running sessions load a new hook | Only what the release notes say; `seen` already handles both. |
-| Whether `Notification(permission_prompt)` still fires while the hook waits | If not, the orb's `waiting` colour must come from an open request instead of the status file (B). |
-| Windows and WSL | Slice A's `.ps1`, and PowerShell's start-up delay. |
