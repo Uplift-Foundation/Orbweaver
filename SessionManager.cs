@@ -872,6 +872,7 @@ namespace Orbweaver
         // through generating → idle must not have that transition also
         // observed by some other test's tracker running in the same process.
         private readonly TurnSignalTracker _turnSignals = new();
+        private readonly AskTurnSounds _askSounds = new();
 
         private TrayController? _tray;
 
@@ -3651,8 +3652,11 @@ namespace Orbweaver
                 // CB-560: what the orb shows, and so what the chime is for, while a
                 // request is open; `status` itself stays the session's real state.
                 EnsureAskSubscribed();
-                var shown = ForDisplay(status, AskStore()?.OpenFor(sessionId) is not null);
-                var turnSignal = _turnSignals.Observe(sessionId, shown.State);
+                var askOpen = AskStore()?.OpenFor(sessionId) is not null;
+                var shown = ForDisplay(status, askOpen);
+                // The way out of a request for a session that was idle all along is
+                // not a finished turn: settle to the real state, silently.
+                var turnSignal = _askSounds.Observe(_turnSignals, sessionId, status.State, shown.State, askOpen);
                 if (turnSignal != TurnSignal.None)
                 {
                     turnSoundEvents.Add(new TurnSoundEvent(
@@ -3759,6 +3763,7 @@ namespace Orbweaver
             // than before it, though the two do not actually interact: this
             // just keeps every "after the loop, once" step grouped together.
             _turnSignals.Prune(seen);
+            _askSounds.Prune(seen);
 
             // QA (CB-167): a deferred signal still waiting out the rate
             // limit for a session that has just dropped out of `seen` — a
