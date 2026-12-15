@@ -852,15 +852,37 @@ public sealed class AskRequestsTests : IDisposable
     }
 
     [Fact]
-    public void An_over_rule_closing_the_newest_closes_the_older_identical_one()
+    public void An_over_rule_closing_only_the_newest_closes_the_older_identical_one_with_it()
     {
         using var s = _h.Store();
         _h.Request(Colour, out var a, at: _h.Now.ToUnixTimeSeconds());
         _h.Request(Colour, out var b, at: _h.Now.ToUnixTimeSeconds() + 5);
         s.Scan();
-        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
-        s.CheckOver(); s.CheckOver();
-        Withdrawn(a); Withdrawn(b);
+        // Two calls in the transcript; only the second, the newest request's, has a result. The older
+        // one's own evidence is "still pending", so only retiring it with the newest can close it.
+        var input = InputOf(Colour);
+        var two = Rows("t1", "AskUserQuestion", input, false) + "\n" + Rows("t2", "AskUserQuestion", input, true);
+        _h.Transcripts[PathOf(Colour)] = two.Split('\n').ToList();
+        s.CheckOver();   // one pass: a second would re-read the older one alone, and then it would match the second call
+        Withdrawn(b);
+        Withdrawn(a);
+        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public async Task While_the_newer_identical_verdict_is_written_and_not_taken_the_older_stays_hidden_and_the_newer_returns_after_the_take_back()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var a, at: _h.Now.ToUnixTimeSeconds());
+        _h.Request(Colour, out var b, at: _h.Now.ToUnixTimeSeconds() + 5);
+        s.Scan();
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        var shownWhileWritten = new List<string?>();
+        _h.OnDelay = _ => { if (shownWhileWritten.Count == 0) shownWhileWritten.Add(s.OpenFor(AskHarness.Session1)?.Id); };
+        Assert.Equal(AskOutcome.NoEffect, await s.AnswerAsync(b, step, Key("1")));   // nobody took it: taken back
+        Assert.Equal(new string?[] { null }, shownWhileWritten);                      // neither a nor b shown meanwhile
+        Assert.Equal(b, s.OpenFor(AskHarness.Session1)!.Id);                           // b answerable again, a still hidden
+        Assert.False(File.Exists(_h.AnsPath(a)));
     }
 
     [Fact]
@@ -1279,7 +1301,7 @@ public sealed class AskRequestsTests : IDisposable
     }
 
     [Fact]
-    public void A_session_whose_status_is_gone_or_whose_process_died_withdraws_its_requests()
+    public void A_dead_process_closes_on_one_check_and_a_gone_status_file_needs_two()
     {
         using var s = _h.Store();
         _h.Request(Colour, out var a);
@@ -1287,9 +1309,14 @@ public sealed class AskRequestsTests : IDisposable
         s.Scan();
         _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
         _h.Facts[AskHarness.Session2] = new AskOverRule.Facts(false, false, ProcessDead: true, null);
-        Check(s);
-        Withdrawn(a); Withdrawn(b);
-        Assert.Null(s.OpenFor(AskHarness.Session1)); Assert.Null(s.OpenFor(AskHarness.Session2));
+        s.CheckOver();                                           // one check
+        Withdrawn(b);
+        Assert.Null(s.OpenFor(AskHarness.Session2));             // dead process: closed
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));          // status gone: still open
+        Assert.False(File.Exists(_h.AnsPath(a)));
+        s.CheckOver();                                           // two in a row
+        Withdrawn(a);
+        Assert.Null(s.OpenFor(AskHarness.Session1));
     }
 
     [Fact]
