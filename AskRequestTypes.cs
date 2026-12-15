@@ -27,10 +27,6 @@ namespace Orbweaver
         // A stand-in that only knows one gives that one.
         IReadOnlyList<AskRequest> AllOpenFor(string sessionId) => OpenFor(sessionId) is { } r ? new[] { r } : Array.Empty<AskRequest>();
 
-        // The request was answered somewhere the store cannot see (a key pressed at the terminal): close it
-        // and tell its helper it is withdrawn, so nothing keeps asking. A stand-in that has nothing to close does nothing.
-        void Withdraw(string requestId) { }
-
         // Re-read whatever the store reads (the real one rescans its folder), so what is asked
         // next reflects the moment it is asked and not the last time something was heard.
         void Refresh() { }

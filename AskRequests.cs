@@ -202,27 +202,6 @@ namespace Orbweaver
 
         public void Refresh() => Scan();
 
-        // Same ownership rule as the over-rule withdrawal: an entry already Written was claimed by an answer.
-        public void Withdraw(string requestId)
-        {
-            string? session = null;
-            bool claimed = false;
-            lock (_gate)
-            {
-                if (_open.Remove(requestId, out var e))
-                {
-                    _closed.Add(requestId);
-                    claimed = !e.Written;
-                    e.Written = true;
-                    session = e.File.SessionId;
-                }
-            }
-            if (session is null) return;
-            if (claimed) TryWriteVerdict(requestId, AskPrompts.Envelope(requestId, "withdrawn"));
-            _seams.Log($"ask-withdrawn-after-key {requestId[..Math.Min(8, requestId.Length)]}");
-            Changed?.Invoke(session);
-        }
-
         // Callers hold _gate: an entry's step, ticks and answers change only under it.
         private static AskRequest? Show(Entry e) => AskPrompts.Build(e.File, e.Step, e.Ticks, e.Answers);
 

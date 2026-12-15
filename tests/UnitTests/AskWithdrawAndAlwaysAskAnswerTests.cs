@@ -114,9 +114,9 @@ public class AskWithdrawAndAlwaysAskAnswerTests : IDisposable
         var session = BashSession;
         Assert.Single(store.AllOpenFor(session));
 
-        store.Withdraw(id);
-        store.Withdraw(id);   // already gone: nothing more
-        store.Withdraw("no-such-request");
+        Assert.True(store.Withdraw(id));
+        Assert.False(store.Withdraw(id));   // already gone: nothing more
+        Assert.False(store.Withdraw("no-such-request"));
 
         Assert.Empty(store.AllOpenFor(session));
         Assert.Contains("\"withdrawn\"", File.ReadAllText(_h.AnsPath(id)));
@@ -134,7 +134,7 @@ public class AskWithdrawAndAlwaysAskAnswerTests : IDisposable
         Assert.Equal(AskOutcome.Took, await store.AnswerAsync(id, open.StepHash, new AskAnswer(Key: "2")));
         var before = File.Exists(_h.AnsPath(id)) ? File.ReadAllText(_h.AnsPath(id)) : "";
 
-        store.Withdraw(id);
+        Assert.False(store.Withdraw(id));
 
         Assert.Equal(before, File.Exists(_h.AnsPath(id)) ? File.ReadAllText(_h.AnsPath(id)) : "");
     }
