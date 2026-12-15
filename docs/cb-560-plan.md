@@ -67,12 +67,14 @@ Line 2 shapes, all built by the app in C#:
   A typed answer is the typed string (measured). A multi-select answer is its
   labels joined with `, ` (measured: the spike sent `Saw, Tape` and Claude
   read back both).
-- Approval, allow: `{"behavior":"allow","updatedInput":<tool_input, echoed>}`.
-  **Every allow carries `updatedInput`.** A bare `allow` ran a Bash command
-  but did not approve `ExitPlanMode` (measured: the form stayed and the tool
-  never ran; with the echo it ran and the session left plan mode). The echo
-  on a Bash allow is **assumed** to behave as the bare one did **(Ines)**.
-- Approval, "don't ask again": the same, plus `"updatedPermissions":[<the one
+- Approval, allow: the bare `{"behavior":"allow"}` (measured for Bash).
+  `updatedInput` is sent only where it is needed: a question's answers, and
+  `ExitPlanMode`, which a bare allow does not approve (measured: the form
+  stayed and the tool never ran; with its input echoed it ran). It is not
+  echoed for other tools: the hooks docs say a modified input is checked
+  again against deny and ask rules, which is an untested path that could
+  prompt twice, and for a Write it would copy the whole file content.
+- Approval, "don't ask again": that allow plus `"updatedPermissions":[<the one
   entry of permission_suggestions the person picked, verbatim>]`. Measured:
   a Bash `addRules` entry is written to `.claude/settings.local.json`, for
   that exact command, and persists; a Write's `setMode acceptEdits` entry
@@ -524,7 +526,7 @@ still shows the bare "AskUserQuestion".
 
 | Measurement | What it changes |
 | --- | --- |
-| The Edit tool itself, MCP approvals, and a Bash allow carrying `updatedInput` | Which tools B presents; any that fail are named in the PR and left to the reader. `ExitPlanMode`, Write and Bash are measured. |
+| The Edit tool itself and MCP approvals | Which tools B presents; any that fail are named in the PR and left to the reader. `ExitPlanMode`, Write and Bash are measured. |
 | Teammate and subagent questions | Whether the transcript match in decision 2 works for them. |
 | A 24-hour timeout accepted, a long wait, and the timeout kill | T, and whether exit-on-deadline is ever reached. |
 | While a teammate's form is in the lead's pane: the lead's status file and Claude Code's own record | Whether the blind typing rule is safe for a session that leads a team. |
