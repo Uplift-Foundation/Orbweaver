@@ -339,6 +339,9 @@ public class AskPipelineTests
     private sealed class Throwing : IAskRequests
     {
         public AskRequest? OpenFor(string sessionId) => sessionId == "boom" ? throw new InvalidOperationException() : throw new InvalidOperationException();
+        public IReadOnlyList<AskRequest> AllOpenFor(string sessionId) => Array.Empty<AskRequest>();
+        public void Withdraw(string requestId) { }
+        public void Refresh() { }
         public event Action<string>? Changed { add { } remove { } }
         public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer) => throw new InvalidOperationException();
     }

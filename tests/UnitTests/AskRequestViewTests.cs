@@ -261,7 +261,9 @@ public class AskRequestViewTests
     private sealed class Throwing : IAskRequests
     {
         public AskRequest? OpenFor(string sessionId) => null;
-        public bool Answers(string sessionId) => false;
+        public IReadOnlyList<AskRequest> AllOpenFor(string sessionId) => Array.Empty<AskRequest>();
+        public void Withdraw(string requestId) { }
+        public void Refresh() { }
         public event Action<string>? Changed { add { } remove { } }
         public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer) =>
             throw new IOException("the verdict file could not be written");

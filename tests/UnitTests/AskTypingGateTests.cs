@@ -261,6 +261,8 @@ public class AskTypingGateTests
         public AskRequest? OpenFor(string sessionId) => null;
         public IReadOnlyList<AskRequest> AllOpenFor(string sessionId) => new[] { AskSliceCFixtures.Approval() };
         public bool Answers(string sessionId, DateTimeOffset processStart) => true;
+        public void Withdraw(string requestId) { }
+        public void Refresh() { }
         public event Action<string>? Changed { add { } remove { } }
         public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer) => Task.FromResult(AskOutcome.Refused);
     }
