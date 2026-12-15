@@ -350,6 +350,24 @@ public class AskPromptsTests
         Assert.DoesNotContain(AskPrompts.PermissionOptions(WithSuggestions(json)), x => x.Kind == OptionKinds.Always || x.Label.Contains("allow all edits"));
     }
 
+    [Theory]
+    [InlineData("a\\udb40\\udc72b")]    // U+E0072, an invisible tag letter (two UTF-16 units)
+    [InlineData("a\\udb40\\udc6db")]    // U+E006D
+    [InlineData("a\\u2028b")]            // line separator
+    [InlineData("a\\u2029b")]            // paragraph separator
+    public void Characters_that_take_two_units_or_separate_lines_are_not_offered(string rule)
+    {
+        Assert.DoesNotContain(AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(rule: rule))), x => x.Kind == OptionKinds.Always);
+    }
+
+    [Theory]
+    [InlineData("git status")]
+    [InlineData("echo \\ud83d\\ude00 caf\\u00e9")]   // an emoji and an accent are ordinary
+    public void Ordinary_text_with_an_emoji_or_an_accent_is_still_offered(string rule)
+    {
+        Assert.Contains(AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(rule: rule))), x => x.Kind == OptionKinds.Always);
+    }
+
     [Fact]
     public void The_measured_shapes_are_still_offered()
     {

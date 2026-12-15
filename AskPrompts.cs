@@ -171,7 +171,8 @@ namespace Orbweaver
                 .SequenceEqual(names.OrderBy(n => n, StringComparer.Ordinal), StringComparer.Ordinal);
 
         private static bool HasFormatChar(string s) =>
-            s.Any(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format);
+            s.EnumerateRunes().Any(r => Rune.GetUnicodeCategory(r) is System.Globalization.UnicodeCategory.Format
+                or System.Globalization.UnicodeCategory.LineSeparator or System.Globalization.UnicodeCategory.ParagraphSeparator);
 
         // The words for a "don't ask again" rule, never shortened: the phone signs the whole label as
         // its scope, so a person must be able to read all of what is being allowed for good.
