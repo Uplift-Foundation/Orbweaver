@@ -136,10 +136,23 @@ public class AskOverRuleTests
     [InlineData(null)]
     [InlineData("not a time")]
     [InlineData("2026-12-15T09:00:00.000Z")]   // the same second is not after
+    [InlineData("2026-12-15T09:00:00.200Z")]
+    [InlineData("2026-12-15T09:00:00.999Z")]
     public void A_result_with_no_usable_timestamp_or_not_later_is_unknown(string? stamp)
     {
         var rows = new[] { Use("a", "AskUserQuestion", Q), ResultAt("a", stamp) };
         Assert.Equal(T.Unknown, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), askedAt: Asked));
+    }
+
+    [Fact]
+    public void The_first_of_two_identical_calls_resulting_in_the_second_ones_second_does_not_close_the_second()
+    {
+        // The second hook starts 0.14 s after the first call's result, and has no row yet.
+        var rows = new[] { Use("first", "AskUserQuestion", Q), ResultAt("first", "2026-12-15T09:00:00.100Z") };
+        Assert.Equal(T.Unknown, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), askedAt: Asked));
+        // A result a whole second later does close it.
+        var later = new[] { Use("first", "AskUserQuestion", Q), ResultAt("first", "2026-12-15T09:00:01.000Z") };
+        Assert.Equal(T.Resulted, AskOverRule.Read(later, "AskUserQuestion", Input(Q), askedAt: Asked));
     }
 
     [Fact]

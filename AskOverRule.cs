@@ -89,13 +89,15 @@ namespace Orbweaver
             return call.Fresh ? Transcript.Resulted : Transcript.Unknown;
         }
 
-        // The row's `timestamp` is strictly after the request was asked. The request's time is
-        // whole seconds, so a result in the same second is not taken as newer.
+        // The row's `timestamp` is in a later whole second than the request was asked. The request's
+        // time is whole seconds, so anything in the same second is not taken as newer: the second of
+        // two identical calls in a turn has its hook start about 0.14 s after the first call's result,
+        // usually in the same second, and that first result must not close the second card.
         private static bool RowAfter(JsonElement row, long askedAt) =>
             Str(row, "timestamp") is { } text
             && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.AssumeUniversal, out var when)
-            && when.ToUnixTimeMilliseconds() > askedAt * 1000;
+            && when.ToUnixTimeSeconds() > askedAt;
 
         // A JSON value with its object properties in a fixed order, so two inputs that
         // differ only in the order a writer chose compare equal.
