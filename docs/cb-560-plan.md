@@ -426,9 +426,26 @@ role the shared screen plays today.
     One more refusal closes the hole this leaves: a dialog whose heading
     says it is from another agent is a teammate's, which never becomes a
     request (CB-562), and could show the same server and values for a
-    different tool. It is refused. The heading must be readable whole and
+    different tool. It is refused, and the "from the … agent" text is
+    looked for on every row of the dialog's block, since where it sits on
+    an MCP dialog is not yet captured. The heading must be readable whole and
     end in `(MCP)`: the "from the … agent" text has only been seen on a Bash
     approval so far, and a heading that is cut could hide it.
+  - Values are compared row by row, exactly, with whitespace optional only
+    where a long value wraps onto the next row. Ignoring whitespace
+    everywhere would let `a b` pass for `ab`.
+  - Two limits, named in the PR if this procedure ships:
+    - A value containing a quote, a backslash or a line break cannot be
+      approved from Orbweaver. How Claude Code draws such a value has not
+      been captured, so it never matches and the press is refused. A long
+      email body is the usual case.
+    - After a request is answered at the desk it stays open for up to two
+      seconds, and the next call's dialog can be up before that call's own
+      request file exists. If the new call is identical in every detail, a
+      Yes given on the first card in that moment approves the new call.
+      Accepted (lead's ruling): it is the same call the person agreed to.
+  - After Enter, the dialog counts as gone only on two captures in a row
+    that do not show it.
   - Just before Enter the store re-reads its folder, and the press is
     refused if this request has closed or another has opened for the
     session.
@@ -578,7 +595,12 @@ hook is unmeasured **(Ines)**; `seen` makes the design correct either way.
     file's path. A user who later removes the entry is not overruled at the
     next launch.
   - a settings file that is a symbolic link is followed and the real file is
-    written, so the link survives;
+    written, so the link survives. On macOS before 12.3 there is no
+    `readlink -f`; there the link is skipped with a warning and that person
+    is upgraded when they next run the installer;
+  - the backup is taken first and compared with the checksum taken at the
+    start, and the real file is compared again right before the rename, so
+    the backup is exactly what the new file was built from;
   - the file is read again just before the rename, and the upgrade is
     abandoned if it changed meanwhile;
   - nothing is done when `ORBWEAVER_SETTINGS_DIR` is set, so a test instance
