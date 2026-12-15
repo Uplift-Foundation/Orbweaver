@@ -27,7 +27,7 @@ here was re-measured. Anything marked **(Ines)** waits on QA's measurements.
 | `.app` | app, rewritten every 5 s | `{"v":1,"pid":<app pid>,"beat":<counter>}`. The app is running and speaks this contract. |
 | `<id>.req.json` | helper, once | One open request. |
 | `<id>.ans` | app, once | The verdict for that request, and only that one. |
-| `seen/<session_id>` | helper `hello` | Empty. This session has the hook loaded. |
+| `seen/<session_id>` | helper `hello`, touched each time | Empty. Its mtime is when this session last ran the hook. |
 
 `<id>` is 32 lowercase hex characters from the OS random source, made by the
 helper per invocation. Every file is written to `.<name>.tmp` in the same
@@ -81,14 +81,20 @@ Line 2 shapes, all built by the app in C#:
 
 1. Resolve `<status dir>/ask`. Create it mode 700. If it or its parent is a
    symlink, is not owned by this user, or cannot be set to 700: exit 0.
-2. Read `.app`. If it is missing or its `pid` is not alive: exit 0. This is the
-   "Orbweaver is not running" case and the terminal form carries on as today.
+2. Read `.app`. If it is missing or its `pid` is not alive: exit 0, writing
+   nothing. This is the "Orbweaver is not running" case and the terminal form
+   carries on as today. The grace period in step 5 is for a request already
+   open, never for this first check.
 3. Write `<id>.req.json` (umask 077), then poll every 250 ms for `<id>.ans`.
 4. A verdict counts only if it is a regular file, not a symlink, owned by this
    user, and line 1 holds this `id`. `answer`: print line 2. `withdrawn`: print
    nothing. Anything else: print nothing.
-5. Every 10 s, re-read `.app`. Exit when its pid is gone, or its content has
-   not changed for 30 s (a crashed app whose pid was reused).
+5. Every 10 s, re-read `.app`. It is live when its pid is alive and its
+   content has changed in the last 30 s (an unchanged beat is a crashed app
+   whose pid was reused). The first check that finds it not live starts one
+   grace period of 10 minutes. A live `.app` inside that time, from the same
+   app or a new one, cancels it. Exit only when the grace period runs out. An
+   update or a relaunch never loses an open question.
 6. Exit at `deadline` (`at` + `<seconds>`). The installer passes `86400`
    (24 hours) and sets the hook's `timeout` to `86430`, so a question asked
    in the evening is still answerable in the morning. That Claude Code accepts
@@ -134,7 +140,7 @@ no decision (measured: the terminal form stays and works).
 internal interface IAskRequests
 {
     AskRequest? OpenFor(string sessionId);   // the oldest open request, at its current step
-    bool Answers(string sessionId);          // seen/<session_id> exists
+    bool Answers(string sessionId, DateTimeOffset processStart); // seen/<session_id> is newer than the session's process
     event Action<string>? Changed;           // session id: a request opened, moved a step, or closed
     Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer);
 }
@@ -156,6 +162,11 @@ internal enum AskOutcome { Took, Advanced, Changed, NoEffect, Refused }
 multi-question form moved to its next question, nothing written yet. `Changed`:
 `stepHash` is not the current step, or the request is gone. `NoEffect`: verdict
 written, no acknowledgement. `Refused`: not an option of this step.
+
+`Answers` is true only when `seen/<session_id>` was touched after the session's
+process started. A marker left by an earlier run of the same session id (a
+session resumed without the hook) does not count, so that session is never
+typed into blind. A caller that cannot name the process start gets false.
 
 `StepHash` is base64url SHA-256 over `ask`, the request id, the step index and
 the step's title, options and ticks. It goes out as the relay's `screen_hash`
@@ -184,8 +195,8 @@ when we say.
 | Answered at the desk, or Esc | The app sees the matched tool call get a result in the transcript and writes `withdrawn`. With no matched call this is not yet covered **(Ines, cases 1 and 6)**. |
 | Session ended | The app sees the session's process or status file gone and writes `withdrawn`. |
 | App not running | `.app` missing or its pid dead: exit before writing anything. |
-| App quits or crashes mid-question | `.app`'s pid dead, or unchanged for 30 s. The terminal form is untouched. |
-| App restarted mid-question | Nothing, if it is back inside 30 s: the new instance adopts the request. Past that the helper exits and the screen reader is the fallback. |
+| App quits or crashes mid-question | `.app` not live for 10 minutes. The terminal form is untouched throughout. |
+| App restarted or updated mid-question | Nothing: a live `.app` inside the 10 minutes cancels the grace period and the new instance adopts the request from its first step. |
 | Hook timeout | The helper's own `deadline`, 30 s earlier. If Claude Code kills it first, the app drops the request on the dead pid. How Claude Code kills at timeout is unmeasured **(Ines)**. |
 
 The payload has no `tool_use_id`, so the app finds the call in the transcript by
@@ -244,8 +255,16 @@ role the shared screen plays today.
   open at this `StepHash`" for hook-fed prompts.
 - Mirror: `PROMPT` returns the same `WirePrompt`, built from the form with
   `fp` = `StepHash`; `ANSWER` carries the same `fp`, `key`, `act` and text.
-- "Don't ask again" depends on case 3 **(Ines)**: if `updatedPermissions` is
-  not honoured, the option is left out and that loss is named in the PR.
+- "Don't ask again" is in this ticket and ships if case 3 confirms
+  `updatedPermissions` **(Ines)**; if it does not work, the option is left out
+  and the loss is named in the PR. It uses today's always-allow path
+  unchanged (read in `AnswerGate.Classified` and `Rule7`): the option's label
+  is classified by `OptionKinds.Classify`, which gives kind `always` and the
+  scope; the phone signs that scope; and rule 7 compares it with a fresh
+  classification of the request's own options. So the label must be written
+  in the phrases `ScopeOf` already reads: `…commands that start with
+  <prefix>` and `…always allow access to <dir> from this project`. For any
+  other suggestion the whole label is the scope, as it is today.
 - A tool that always asks (an MCP tool with `requiresUserInteraction`, whose
   terminal dialog is an unnumbered `No` / `Yes` the reader cannot see)
   **(Ines)**. If the hook fires and `allow` is honoured, it is one more
@@ -301,9 +320,17 @@ hook is unmeasured **(Ines)**; `seen` makes the design correct either way.
   beside `HookFreshness`: if a settings file already invokes `OrbweaverHook`
   and has no `OrbweaverAsk` entry, run the bundled installer in a new
   `--upgrade` mode that only adds the missing entries to files already wired
-  and copies the helper. It never wires an unwired machine. This is a
-  deliberate exception to `HookFreshness`'s "never touches settings.json": the
-  alternative is asking every DMG user to re-run "Install Hooks.command".
+  and copies the helper. This is a deliberate exception to `HookFreshness`'s
+  "never touches settings.json"; the alternative is asking every DMG user to
+  re-run "Install Hooks.command". Its limits:
+  - only a settings file that already invokes `OrbweaverHook`, never an
+    unwired machine or profile;
+  - only our own entries are added, and everything else in the file is kept;
+  - a backup copy is written first, and the new file is written atomically;
+  - a file that does not parse is left exactly as it is;
+  - once per settings file, recorded in Orbweaver's own data directory by the
+    file's path. A user who later removes the entry is not overruled at the
+    next launch.
 - An unknown hook event in settings on an older Claude Code is **assumed**
   harmless and not measured.
 
