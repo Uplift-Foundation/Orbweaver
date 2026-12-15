@@ -14,7 +14,7 @@ public class AskOverRuleTests
     private static string Use(string id, string tool, string input) =>
         $"{{\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"{tool}\",\"input\":{input}}}]}}}}";
     private static string Result(string id) =>
-        $"{{\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\",\"content\":\"ok\"}}]}}}}";
+        $"{{\"timestamp\":\"2026-12-15T10:00:00.000Z\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\",\"content\":\"ok\"}}]}}}}";
 
     private const string Q = "{\"questions\":[{\"question\":\"Which?\"}]}";
 
@@ -80,7 +80,7 @@ public class AskOverRuleTests
     {
         var rows = new[] { Use("a", "AskUserQuestion", Q) };
         Assert.Equal(T.Unknown, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), rank: 0, of: 2));
-        Assert.Equal(T.Pending, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), rank: 1, of: 2));
+        Assert.Equal(T.Unknown, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), rank: 1, of: 2));
         Assert.Equal(T.Unknown, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), rank: 2, of: 1));
     }
 
@@ -104,17 +104,50 @@ public class AskOverRuleTests
         Assert.False(AskOverRule.IdleEndsRequest);
     }
 
+    // ---- a result counts only when it is newer than the request
+
+    private static readonly long Asked = DateTimeOffset.Parse("2026-12-15T09:00:00Z").ToUnixTimeSeconds();
+    private static string ResultAt(string id, string? stamp) =>
+        "{" + (stamp is null ? "" : $"\"timestamp\":\"{stamp}\",") + $"\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\"}}]}}}}";
+
     [Fact]
-    public void An_interrupt_ends_a_main_sessions_request_asked_before_it_and_nothing_else()
+    public void An_older_identical_call_with_a_result_and_no_row_of_its_own_is_unknown()
     {
-        var at = DateTimeOffset.FromUnixTimeSeconds(1000);
-        Assert.True(AskOverRule.Interrupts(1000, null, at.AddSeconds(1)));
-        Assert.True(AskOverRule.Interrupts(1000, null, at.AddMilliseconds(1)));
-        Assert.False(AskOverRule.Interrupts(1000, null, at));                 // the same instant is not after
-        Assert.False(AskOverRule.Interrupts(1000, null, at.AddSeconds(-1)));
-        Assert.False(AskOverRule.Interrupts(1000, "sub", at.AddSeconds(1)));  // a subagent's request is not the main turn's
-        Assert.False(AskOverRule.Interrupts(1000, null, null));               // no marker
-        Assert.True(AskOverRule.IsOver(T.Unknown, F(), interrupted: true));
-        Assert.False(AskOverRule.IsOver(T.Unknown, F(), interrupted: false));
+        var rows = new[] { Use("old", "AskUserQuestion", Q), ResultAt("old", "2026-12-15T08:00:00.000Z") };
+        Assert.Equal(T.Unknown, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), askedAt: Asked));
+    }
+
+    [Fact]
+    public void Its_own_row_and_result_appearing_later_close_it()
+    {
+        var rows = new[] { Use("old", "AskUserQuestion", Q), ResultAt("old", "2026-12-15T08:00:00.000Z"),
+            Use("mine", "AskUserQuestion", Q), ResultAt("mine", "2026-12-15T09:00:05.000Z") };
+        Assert.Equal(T.Resulted, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), askedAt: Asked));
+    }
+
+    [Fact]
+    public void An_older_identical_call_with_its_own_pending_row_beside_it_is_pending()
+    {
+        var rows = new[] { Use("old", "AskUserQuestion", Q), ResultAt("old", "2026-12-15T08:00:00.000Z"), Use("mine", "AskUserQuestion", Q) };
+        Assert.Equal(T.Pending, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), askedAt: Asked));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not a time")]
+    [InlineData("2026-12-15T09:00:00.000Z")]   // the same second is not after
+    public void A_result_with_no_usable_timestamp_or_not_later_is_unknown(string? stamp)
+    {
+        var rows = new[] { Use("a", "AskUserQuestion", Q), ResultAt("a", stamp) };
+        Assert.Equal(T.Unknown, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), askedAt: Asked));
+    }
+
+    [Fact]
+    public void Fewer_matching_calls_than_open_twins_is_unknown_for_every_twin()
+    {
+        var rows = new[] { Use("a", "AskUserQuestion", Q), Result("a") };
+        Assert.Equal(T.Unknown, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), rank: 0, of: 2));
+        Assert.Equal(T.Unknown, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), rank: 1, of: 2));
+        Assert.Equal(T.Unknown, AskOverRule.Read(rows, "AskUserQuestion", Input(Q), rank: 0, of: 0));
     }
 }

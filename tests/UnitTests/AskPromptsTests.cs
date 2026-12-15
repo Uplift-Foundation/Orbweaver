@@ -532,11 +532,12 @@ public class AskPromptsTests
     private static AskPrompts.Decision Allow => new(AskPrompts.Choice.Allow, null);
 
     [Fact]
-    public void An_allow_always_echoes_the_tools_input_as_updatedInput()
+    public void An_ordinary_allow_is_the_bare_allow_and_only_a_plan_echoes_its_input()
     {
         var f = File(Bash);
-        Assert.Equal("{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":" + f.ToolInput.GetRawText() + "}}}",
+        Assert.Equal("{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}",
             AskPrompts.PermissionVerdict(f, Allow));
+        Assert.DoesNotContain("updatedInput", AskPrompts.PermissionVerdict(f, AskPrompts.Decide(f, new AskAnswer(Key: "2")) ?? Allow));
     }
 
     [Fact]

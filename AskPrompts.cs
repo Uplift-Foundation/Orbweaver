@@ -308,8 +308,13 @@ namespace Orbweaver
                 return;
             }
             w.WriteString("behavior", "allow");
-            w.WritePropertyName("updatedInput");
-            f.ToolInput.WriteTo(w);
+            // Measured: a plan approval is ignored unless its input is echoed; every other
+            // tool takes a bare allow (the lead's ruling, 2026-12-15).
+            if (f.Tool == "ExitPlanMode")
+            {
+                w.WritePropertyName("updatedInput");
+                f.ToolInput.WriteTo(w);
+            }
             if (d.Choice == Choice.Always && d.Entry is { } entry)
             {
                 w.WritePropertyName("updatedPermissions");

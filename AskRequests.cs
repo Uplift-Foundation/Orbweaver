@@ -20,7 +20,10 @@ namespace Orbweaver
         Func<string, AskOverRule.Facts> Facts,
         Func<string, IReadOnlyList<string>> TailLines,
         int AppPid,
-        Action<string> Log);
+        Action<string> Log,
+        // ExitPlanMode is withdrawn on read until QA reports that a hook allow can carry the
+        // plan's mode with it (a plain allow drops the session into default mode). One switch.
+        bool PlansThroughHook = false);
 
     // CB-560: the app's end of the PermissionRequest hook. Owns <status dir>/ask: writes
     // .app, adopts the helpers' requests, drops and withdraws them, writes each verdict
@@ -180,8 +183,11 @@ namespace Orbweaver
         // Callers hold _gate: an entry's step, ticks and answers change only under it.
         private static AskRequest? Show(Entry e) => AskPrompts.Build(e.File, e.Step, e.Ticks, e.Answers);
 
+        // An entry whose verdict is written is no longer asking: it waits only for its helper to
+        // take it (or for the scan to drop it), and must not hide a later request for the same
+        // session behind it.
         private Entry? Oldest(string sessionId) =>
-            _open.Values.Where(e => e.File.SessionId == sessionId).OrderBy(e => e.File.At).ThenBy(e => e.Seq).FirstOrDefault();
+            _open.Values.Where(e => e.File.SessionId == sessionId && !e.Written).OrderBy(e => e.File.At).ThenBy(e => e.Seq).FirstOrDefault();
 
         public bool Answers(string sessionId, DateTimeOffset processStart) =>
             Touched("seen", sessionId) is { } at && at > processStart;
@@ -212,8 +218,19 @@ namespace Orbweaver
                     if (AskRequestFile.IdOfName(name) is not { } id) continue;
                     onDisk.Add(id);
                     if (_open.ContainsKey(id) || _closed.Contains(id)) continue;
-                    if (Adopt(id) is { } entry) { _open[id] = entry; changed.Add(entry.File.SessionId); }
-                    else _closed.Add(id);
+                    var entry = Adopt(id, out var result);
+                    // A read that failed in passing (the file is being written, a permission
+                    // flicker) is tried again next scan; it never closes the id.
+                    if (result == AdoptResult.Retry) continue;
+                    if (entry is not null) { _open[id] = entry; changed.Add(entry.File.SessionId); continue; }
+                    _closed.Add(id);
+                    // A request that was read and will not be presented is withdrawn, so its
+                    // helper ends and the terminal carries on, instead of polling for a day.
+                    if (result == AdoptResult.Withdraw)
+                    {
+                        TryWriteVerdict(id, AskPrompts.Envelope(id, "withdrawn"));
+                        _seams.Log($"ask-withdrawn-on-read {id[..8]}");
+                    }
                 }
                 _closed.RemoveWhere(id => !onDisk.Contains(id));
                 foreach (var (id, e) in _open.ToList())
@@ -228,20 +245,37 @@ namespace Orbweaver
             foreach (var s in changed.Distinct()) Changed?.Invoke(s);
         }
 
-        private Entry? Adopt(string id)
+        private enum AdoptResult { Adopted, Retry, Skip, Withdraw }
+
+        // Skip: not ours to answer or already over, nothing to tell the helper (a link or a
+        // dead helper). Withdraw: read, and will not be presented.
+        private Entry? Adopt(string id, out AdoptResult result)
         {
             var path = Path.Combine(_dir, id + ".req.json");
+            result = AdoptResult.Skip;
             try
             {
                 var info = new FileInfo(path);
-                if (info.LinkTarget is not null || info.Length > AskRequestFile.MaxBytes) return null;
+                if (info.LinkTarget is not null) return null;
+                if (info.Length > AskRequestFile.MaxBytes) { result = AdoptResult.Withdraw; return null; }
                 var file = AskRequestFile.Parse(File.ReadAllText(path), id);
-                if (file is null || !_seams.PidAlive(file.Pid) || _seams.Now().ToUnixTimeSeconds() >= file.Deadline) return null;
-                // A request that cannot be shown whole is never offered: the terminal form carries on.
-                if (AskPrompts.Build(file, 0) is null) return null;
+                if (file is null) { result = AdoptResult.Withdraw; return null; }
+                if (!_seams.PidAlive(file.Pid) || _seams.Now().ToUnixTimeSeconds() >= file.Deadline) return null;
+                // A request that cannot be shown whole, or a plan while plans are held on the
+                // screen reader's path, is never offered.
+                if ((file.Tool == "ExitPlanMode" && !_seams.PlansThroughHook) || AskPrompts.Build(file, 0) is null)
+                {
+                    result = AdoptResult.Withdraw;
+                    return null;
+                }
+                result = AdoptResult.Adopted;
                 return new Entry { File = file, Seq = ++_seq };
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                result = AdoptResult.Retry;
+                return null;
+            }
         }
 
         // ---------------------------------------------------------------- ending
@@ -251,7 +285,9 @@ namespace Orbweaver
         internal void CheckOver()
         {
             List<Entry> all;
-            lock (_gate) all = _open.Values.Where(e => !e.Written).ToList();
+            // Written entries too: one whose verdict nobody took is still over when its session
+            // ends or its call has a result. They are never written to again, below.
+            lock (_gate) all = _open.Values.ToList();
             var changed = new List<string>();
             foreach (var e in all)
             {
@@ -263,16 +299,20 @@ namespace Orbweaver
                     var twins = all.Where(o => o.File.SessionId == e.File.SessionId && o.File.Tool == e.File.Tool
                         && AskOverRule.Canonical(o.File.ToolInput) == AskOverRule.Canonical(e.File.ToolInput))
                         .OrderBy(o => o.File.At).ThenBy(o => o.Seq).ToList();
-                    transcript = AskOverRule.Read(_seams.TailLines(path), e.File.Tool, e.File.ToolInput, twins.IndexOf(e), twins.Count);
+                    transcript = AskOverRule.Read(_seams.TailLines(path), e.File.Tool, e.File.ToolInput, twins.IndexOf(e), twins.Count, e.File.At);
                 }
-                var interrupted = AskOverRule.Interrupts(e.File.At, e.File.AgentId, Touched("interrupted", e.File.SessionId));
-                if (!AskOverRule.IsOver(transcript, facts, interrupted)) continue;
+                if (!AskOverRule.IsOver(transcript, facts)) continue;
+                bool claimed;
                 lock (_gate)
                 {
                     if (!_open.Remove(e.File.Id)) continue;
                     _closed.Add(e.File.Id);
+                    // Whichever of an answer and a withdrawal claims the verdict first owns it:
+                    // an entry already Written was claimed by an answer, which is never replaced.
+                    claimed = !e.Written;
+                    e.Written = true;
                 }
-                TryWriteVerdict(e.File.Id, AskPrompts.Envelope(e.File.Id, "withdrawn"));
+                if (claimed) TryWriteVerdict(e.File.Id, AskPrompts.Envelope(e.File.Id, "withdrawn"));
                 _seams.Log($"ask-withdrawn {e.File.Id[..8]}");
                 changed.Add(e.File.SessionId);
             }
@@ -368,12 +408,14 @@ namespace Orbweaver
         // ---------------------------------------------------------------- files
 
         // The verdict is written once: an existing one is never replaced, because it may
-        // already have been read.
+        // already have been read. The claim that decides who writes is the entry's Written
+        // flag, taken under the lock; this is the second guard, a rename that refuses to
+        // overwrite, so an answer that lost is reported as lost and never as taken.
         private bool TryWriteVerdict(string id, string content)
         {
             var path = Path.Combine(_dir, id + ".ans");
             if (File.Exists(path)) return false;
-            try { WriteAtomic(path, content); return true; }
+            try { WriteAtomic(path, content, overwrite: false); return true; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _seams.Log($"warning ask-verdict-failed {ex.GetType().Name}");
@@ -382,13 +424,22 @@ namespace Orbweaver
         }
 
         // Written to a hidden temp file beside it and renamed into place, so a reader never
-        // sees half a file; readable by this user alone.
-        private static void WriteAtomic(string path, string content)
+        // sees half a file; readable by this user alone. The temp name is unique, so two
+        // writers never share one.
+        private static void WriteAtomic(string path, string content, bool overwrite = true)
         {
-            var tmp = Path.Combine(Path.GetDirectoryName(path)!, "." + Path.GetFileName(path) + ".tmp");
-            File.WriteAllText(tmp, content, new UTF8Encoding(false));
-            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            File.Move(tmp, path, overwrite: true);
+            var tmp = Path.Combine(Path.GetDirectoryName(path)!, "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp");
+            try
+            {
+                File.WriteAllText(tmp, content, new UTF8Encoding(false));
+                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                File.Move(tmp, path, overwrite);
+            }
+            catch
+            {
+                TryDelete(tmp);
+                throw;
+            }
         }
 
         private static void TryDelete(string path)

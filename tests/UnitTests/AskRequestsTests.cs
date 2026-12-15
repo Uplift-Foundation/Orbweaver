@@ -435,7 +435,150 @@ public sealed class AskRequestsTests : IDisposable
         var written = File.ReadAllText(_h.AnsPath(id));
         Assert.Equal(AskOutcome.NoEffect, await s.AnswerAsync(id, step, Key("2")));
         Assert.Equal(written, File.ReadAllText(_h.AnsPath(id)));
-        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+        // No longer asking: it waits only for its helper, and hides nothing behind it.
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public async Task A_verdict_nobody_took_does_not_hide_a_later_request_for_the_same_session()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var first);
+        s.Scan();
+        Assert.Equal(AskOutcome.NoEffect, await s.AnswerAsync(first, s.OpenFor(AskHarness.Session1)!.StepHash, Key("1")));
+        _h.Request(Two, out var second, pid: 40565);
+        s.Scan();
+        Assert.Equal(second, s.OpenFor(AskHarness.Session1)!.Id);
+    }
+
+    [Fact]
+    public async Task A_verdict_nobody_took_is_still_ended_when_the_session_ends_and_never_rewritten()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        await s.AnswerAsync(id, s.OpenFor(AskHarness.Session1)!.StepHash, Key("1"));
+        var answer = File.ReadAllText(_h.AnsPath(id));
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        s.CheckOver();
+        Assert.Equal(answer, File.ReadAllText(_h.AnsPath(id)));   // the withdrawal did not replace the answer
+        Assert.Contains("\"kind\":\"answer\"", answer);
+        Assert.Equal(AskOutcome.Changed, await s.AnswerAsync(id, "x", Key("1")));
+    }
+
+    [Fact]
+    public async Task An_answer_that_arrives_after_the_withdrawal_claimed_the_verdict_is_not_taken()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        s.CheckOver();
+        Assert.Equal(AskOutcome.Changed, await s.AnswerAsync(id, step, Key("1")));
+        Withdrawn(id);
+    }
+
+    // ---- what the store reads and will not present is withdrawn, at once
+
+    private static string MakePlan(string payload)
+    {
+        var n = System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
+        n["tool_name"] = "ExitPlanMode";
+        n["tool_input"] = System.Text.Json.Nodes.JsonNode.Parse("{\"plan\":\"Do the thing\"}");
+        return n.ToJsonString();
+    }
+
+    [Fact]
+    public void A_plan_approval_is_withdrawn_on_read_while_plans_are_held_on_the_screen_readers_path()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id, edit: MakePlan);
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Withdrawn(id);
+        Assert.Contains(_h.Log, l => l.StartsWith("ask-withdrawn-on-read"));
+    }
+
+    [Fact]
+    public void A_plan_approval_is_presented_when_the_switch_is_on()
+    {
+        using var s = new AskRequests(_h.Root, _h.Seams() with { PlansThroughHook = true });
+        Assert.True(s.Start(timer: false));
+        _h.Request(Colour, out var id, edit: MakePlan);
+        s.Scan();
+        Assert.Equal("ExitPlanMode", s.OpenFor(AskHarness.Session1)!.Tool);
+        Assert.False(File.Exists(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public void A_request_that_will_not_parse_is_withdrawn_so_its_helper_ends()
+    {
+        using var s = _h.Store();
+        var id = new string('b', 32);
+        File.WriteAllText(Path.Combine(_h.AskDir, id + ".req.json"), "not json");
+        s.Scan();
+        Withdrawn(id);
+        s.Scan();   // and not again
+        Withdrawn(id);
+    }
+
+    [Fact]
+    public void A_request_larger_than_the_cap_is_withdrawn()
+    {
+        using var s = _h.Store();
+        var id = new string('c', 32);
+        File.WriteAllText(Path.Combine(_h.AskDir, id + ".req.json"), new string((char)120, (int)AskRequestFile.MaxBytes + 1));
+        s.Scan();
+        Withdrawn(id);
+    }
+
+    [Fact]
+    public void A_question_form_that_cannot_be_shown_is_withdrawn()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id, edit: p =>
+        {
+            var n = System.Text.Json.Nodes.JsonNode.Parse(p)!.AsObject();
+            n["tool_input"] = System.Text.Json.Nodes.JsonNode.Parse("{\"questions\":[]}");
+            return n.ToJsonString();
+        });
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Withdrawn(id);
+    }
+
+    [Fact]
+    public void A_symlinked_request_and_a_dead_helpers_request_are_left_without_a_verdict()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var s = _h.Store();
+        _h.Request(Colour, out var linked);
+        var real = Path.Combine(_h.Root, "real2.json");
+        File.Move(_h.ReqPath(linked), real);
+        File.CreateSymbolicLink(_h.ReqPath(linked), real);
+        _h.Request(Two, out var dead, pid: 1);   // 1 is not in the harness's process table
+        s.Scan();
+        Assert.False(File.Exists(_h.AnsPath(linked)));
+        Assert.False(File.Exists(_h.AnsPath(dead)));
+    }
+
+    [Fact]
+    public void A_read_that_fails_in_passing_is_tried_again_and_never_closes_the_request()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        File.SetUnixFileMode(_h.ReqPath(id), UnixFileMode.None);
+        try
+        {
+            s.Scan();
+            Assert.Null(s.OpenFor(AskHarness.Session1));
+            Assert.False(File.Exists(_h.AnsPath(id)));
+        }
+        finally { File.SetUnixFileMode(_h.ReqPath(id), UnixFileMode.UserRead | UnixFileMode.UserWrite); }
+        s.Scan();
+        Assert.Equal(id, s.OpenFor(AskHarness.Session1)!.Id);
     }
 
     [Fact]
@@ -676,7 +819,7 @@ public sealed class AskRequestsTests : IDisposable
     private static string BashSession => JsonDocument.Parse(AskHarness.Fixture(Bash)).RootElement.GetProperty("session_id").GetString()!;
 
     [Fact]
-    public async Task Allow_is_answered_with_allow_and_the_tools_input_echoed()
+    public async Task Allow_is_answered_with_the_bare_allow()
     {
         using var s = _h.Store();
         _h.Request(Bash, out var id, pid: 47491);
@@ -684,8 +827,7 @@ public sealed class AskRequestsTests : IDisposable
         var r = s.OpenFor(BashSession)!;
         _h.OnDelay = _ => _h.HelperEnds(id);
         Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, r.StepHash, Key("1")));
-        var input = JsonDocument.Parse(AskHarness.Fixture(Bash)).RootElement.GetProperty("tool_input").GetRawText();
-        Assert.EndsWith("\n{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":" + input + "}}}", File.ReadAllText(_h.AnsPath(id)));
+        Assert.EndsWith("\n{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}", File.ReadAllText(_h.AnsPath(id)));
     }
 
     [Fact]
@@ -722,7 +864,7 @@ public sealed class AskRequestsTests : IDisposable
 
     private string Rows(string id, string tool, string input, bool result) =>
         $"{{\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"{tool}\",\"input\":{input}}}]}}}}"
-        + (result ? $"\n{{\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\"}}]}}}}" : "");
+        + (result ? $"\n{{\"timestamp\":\"{_h.Now.AddSeconds(10):o}\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\"}}]}}}}" : "");
 
     private static string InputOf(string fixture) =>
         JsonDocument.Parse(AskHarness.Fixture(fixture)).RootElement.GetProperty("tool_input").GetRawText();
@@ -860,61 +1002,4 @@ public sealed class AskRequestsTests : IDisposable
         Assert.Null(s.OpenFor(AskHarness.Session1));
     }
 
-    // ---- ending: an interrupt
-
-    private void Marker(string session, DateTime at)
-    {
-        var dir = Path.Combine(_h.AskDir, "interrupted");
-        Directory.CreateDirectory(dir);
-        var path = Path.Combine(dir, session);
-        File.WriteAllText(path, "");
-        File.SetLastWriteTimeUtc(path, at);
-    }
-
-    [Fact]
-    public void An_interrupt_after_the_request_withdraws_a_main_sessions_request()
-    {
-        using var s = _h.Store();
-        _h.Request(Colour, out var id);
-        s.Scan();
-        Marker(AskHarness.Session1, _h.Now.UtcDateTime.AddSeconds(5));
-        s.CheckOver();
-        Withdrawn(id);
-        Assert.Null(s.OpenFor(AskHarness.Session1));
-    }
-
-    [Fact]
-    public void An_interrupt_before_the_request_was_asked_does_not_withdraw_it()
-    {
-        using var s = _h.Store();
-        _h.Request(Colour, out var id);
-        s.Scan();
-        Marker(AskHarness.Session1, _h.Now.UtcDateTime.AddSeconds(-5));
-        s.CheckOver();
-        Assert.NotNull(s.OpenFor(AskHarness.Session1));
-        Assert.False(File.Exists(_h.AnsPath(id)));
-    }
-
-    [Fact]
-    public void An_interrupt_never_withdraws_a_subagents_request()
-    {
-        using var s = _h.Store();
-        _h.Request(Bash, out var id, pid: 47491, edit: p => p.Replace("\"tool_name\":", "\"agent_id\":\"sub1\",\"tool_name\":"));
-        s.Scan();
-        Marker(BashSession, _h.Now.UtcDateTime.AddSeconds(5));
-        s.CheckOver();
-        Assert.NotNull(s.OpenFor(BashSession));
-        Assert.False(File.Exists(_h.AnsPath(id)));
-    }
-
-    [Fact]
-    public void An_interrupt_in_another_session_leaves_this_one_alone()
-    {
-        using var s = _h.Store();
-        _h.Request(Colour, out _);
-        s.Scan();
-        Marker(AskHarness.Session2, _h.Now.UtcDateTime.AddSeconds(5));
-        s.CheckOver();
-        Assert.NotNull(s.OpenFor(AskHarness.Session1));
-    }
 }

@@ -29,22 +29,13 @@ namespace Orbweaver
         // this one constant if QA's measurement says it should.
         internal const bool IdleEndsRequest = false;
 
-        // interrupted: Interrupts(...) for this request.
-        internal static bool IsOver(Transcript transcript, Facts facts, bool interrupted = false) =>
+        // No interrupt rule: Esc signals the helper, which deletes its own request file, so
+        // "file gone" and "helper dead" already cover it (measured by QA).
+        internal static bool IsOver(Transcript transcript, Facts facts) =>
             transcript == Transcript.Resulted
             || facts.StatusGone
             || facts.ProcessDead
-            || interrupted
             || (IdleEndsRequest && facts.Idle);
-
-        // An interrupt (Esc) ends the main conversation's turn, so it closes the main
-        // session's requests asked before it, and never a background subagent's: a
-        // request whose payload carries an agent_id was asked by one. A teammate's approval
-        // arrives as the lead's own, with no agent field, so an interrupt in the lead also
-        // closes it. That fails safe: the helper ends, the dialog stays at the terminal and
-        // the screen reader takes over; nothing is approved.
-        internal static bool Interrupts(long askedAtUnixSeconds, string? agentId, DateTimeOffset? markerTouched) =>
-            agentId is null && markerTouched is { } m && m.ToUnixTimeMilliseconds() > askedAtUnixSeconds * 1000;
 
         // Finds the call the request stands for among transcript rows: the latest tool_use
         // with the request's tool name and an input equal to the request's (the payload has
@@ -52,11 +43,17 @@ namespace Orbweaver
         // questions asked one after the other are told apart by order: of the `of` open
         // requests with this tool and input (oldest first), this one is number `rank`
         // (from 0), and the calls they stand for are the transcript's last `of` matches
-        // in the same order. A transcript with fewer matches than that says nothing
-        // about the extra requests: Unknown.
-        internal static Transcript Read(IEnumerable<string> lines, string tool, JsonElement input, int rank = 0, int of = 1)
+        // in the same order. A transcript with fewer matches than that says nothing about
+        // any of them: Unknown for all (measured: the second of two calls in one turn has no
+        // tool_use row while its dialog is up).
+        //
+        // A result counts only when its row is newer than the request (`askedAt`, unix
+        // seconds; the row's own `timestamp`, measured ISO 8601 at the root of a row). An
+        // earlier identical call that already has a result must never close a request whose
+        // own row is not written yet. A result row without a usable timestamp is Unknown.
+        internal static Transcript Read(IEnumerable<string> lines, string tool, JsonElement input, int rank = 0, int of = 1, long askedAt = 0)
         {
-            var calls = new List<(string Id, bool Done)>();
+            var calls = new List<(string Id, bool Done, bool Fresh)>();
             var wanted = Canonical(input);
             foreach (var line in lines)
             {
@@ -75,19 +72,30 @@ namespace Orbweaver
                         var type = Str(block, "type");
                         if (type == "tool_use" && Str(block, "name") == tool && Str(block, "id") is { } id
                             && block.TryGetProperty("input", out var got) && Canonical(got) == wanted)
-                            calls.Add((id, false));
+                            calls.Add((id, false, false));
                         else if (type == "tool_result" && Str(block, "tool_use_id") is { } used)
                         {
                             var i = calls.FindIndex(c => c.Id == used);
-                            if (i >= 0) calls[i] = (used, true);
+                            if (i >= 0) calls[i] = (used, true, RowAfter(root, askedAt));
                         }
                     }
                 }
             }
+            if (of < 1 || calls.Count < of) return Transcript.Unknown;
             var at = calls.Count - of + rank;
             if (at < 0 || at >= calls.Count) return Transcript.Unknown;
-            return calls[at].Done ? Transcript.Resulted : Transcript.Pending;
+            var call = calls[at];
+            if (!call.Done) return Transcript.Pending;
+            return call.Fresh ? Transcript.Resulted : Transcript.Unknown;
         }
+
+        // The row's `timestamp` is strictly after the request was asked. The request's time is
+        // whole seconds, so a result in the same second is not taken as newer.
+        private static bool RowAfter(JsonElement row, long askedAt) =>
+            Str(row, "timestamp") is { } text
+            && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var when)
+            && when.ToUnixTimeMilliseconds() > askedAt * 1000;
 
         // A JSON value with its object properties in a fixed order, so two inputs that
         // differ only in the order a writer chose compare equal.
