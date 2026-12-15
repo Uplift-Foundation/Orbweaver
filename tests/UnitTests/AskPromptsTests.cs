@@ -290,11 +290,11 @@ public class AskPromptsTests
     [InlineData("[{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"userSettings\"}]")]
     [InlineData("[{\"type\":\"addDirectories\",\"directories\":[\"/a\"],\"destination\":\"session\"}]")]
     [InlineData("[{\"type\":\"somethingNew\"}]")]
-    [InlineData("[{\"type\":\"addRules\"}]")]
-    [InlineData("[{\"type\":\"addRules\",\"rules\":[],\"destination\":\"session\"}]")]
-    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"x\":1}],\"destination\":\"session\"}]")]
-    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\"}],\"destination\":\"userSettings\"}]")]
-    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\"}]}]")]
+    [InlineData("[{\"type\":\"addRules\",\"behavior\":\"allow\"}]")]
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]")]
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"x\":1}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]")]
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\"}],\"behavior\":\"allow\",\"destination\":\"userSettings\"}]")]
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\"}],\"behavior\":\"allow\"}]")]
     [InlineData("[1,\"x\",{\"noType\":1}]")]
     public void A_suggestion_nothing_has_measured_is_never_offered(string suggestions)
     {
@@ -406,11 +406,11 @@ public class AskPromptsTests
     {
         foreach (var json in new[]
         {
-            "[{\"type\":\"addRules\",\"rules\":[],\"destination\":\"localSettings\"}]",
-            "[{\"type\":\"addRules\",\"rules\":[{\"ruleContent\":\"ls\"}],\"destination\":\"localSettings\"}]",
-            "[{\"type\":\"addRules\",\"rules\":[5],\"destination\":\"localSettings\"}]",
-            "[{\"type\":\"addRules\",\"rules\":\"x\",\"destination\":\"localSettings\"}]",
-            "[{\"type\":\"addRules\",\"destination\":\"localSettings\"}]",
+            "[{\"type\":\"addRules\",\"rules\":[],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]",
+            "[{\"type\":\"addRules\",\"rules\":[{\"ruleContent\":\"ls\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]",
+            "[{\"type\":\"addRules\",\"rules\":[5],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]",
+            "[{\"type\":\"addRules\",\"rules\":\"x\",\"behavior\":\"allow\",\"destination\":\"localSettings\"}]",
+            "[{\"type\":\"addRules\",\"behavior\":\"allow\",\"destination\":\"localSettings\"}]",
             "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls\"}],\"behavior\":\"deny\",\"destination\":\"localSettings\"}]",
         })
             Assert.DoesNotContain(AskPrompts.PermissionOptions(WithSuggestions(json)), x => x.Kind == OptionKinds.Always);
@@ -633,12 +633,15 @@ public class AskPromptsTests
     private static AskPrompts.Decision Allow => new(AskPrompts.Choice.Allow, null);
 
     [Fact]
-    public void An_ordinary_allow_is_the_bare_allow_and_only_a_plan_echoes_its_input()
+    public void An_ordinary_allow_is_the_bare_allow()
     {
         var f = File(Bash);
         Assert.Equal("{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}",
             AskPrompts.PermissionVerdict(f, Allow));
-        Assert.DoesNotContain("updatedInput", AskPrompts.PermissionVerdict(f, AskPrompts.Decide(f, new AskAnswer(Key: "2")) ?? Allow));
+        var yes = AskPrompts.Decide(f, new AskAnswer(Key: "1"));
+        Assert.NotNull(yes);
+        Assert.Equal(AskPrompts.Choice.Allow, yes!.Choice);
+        Assert.DoesNotContain("updatedInput", AskPrompts.PermissionVerdict(f, yes));
     }
 
     [Fact]

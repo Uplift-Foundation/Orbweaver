@@ -217,7 +217,9 @@ public sealed class AskRequestsTests : IDisposable
         _h.HelperEnds(early);
         s.Scan();
         Assert.Equal(tie, s.OpenFor(sid)!.Id);
-        Assert.NotEqual(late, tie);
+        Assert.Equal(AskHarness.Session1, s.OpenFor(sid)!.SessionId);   // the other session's request is not this one's
+        var citySession = JsonDocument.Parse(AskHarness.Fixture(City)).RootElement.GetProperty("session_id").GetString()!;
+        Assert.Equal(late, s.OpenFor(citySession)!.Id);                  // each session shows its own
     }
 
     [Fact]
@@ -285,22 +287,24 @@ public sealed class AskRequestsTests : IDisposable
     public void A_request_whose_helper_died_is_dropped()
     {
         using var s = _h.Store();
-        _h.Request(Colour, out _);
+        _h.Request(Colour, out var id);
         s.Scan();
         _h.Alive.Remove(41197);
         s.Scan();
         Assert.Null(s.OpenFor(AskHarness.Session1));
+        Assert.False(File.Exists(_h.AnsPath(id)));      // nothing is decided by default
     }
 
     [Fact]
     public void A_request_past_its_deadline_is_dropped()
     {
         using var s = _h.Store();
-        _h.Request(Colour, out _, deadline: _h.Now.ToUnixTimeSeconds() + 100);
+        _h.Request(Colour, out var id, deadline: _h.Now.ToUnixTimeSeconds() + 100);
         s.Scan();
         _h.Now += TimeSpan.FromSeconds(101);
         s.Scan();
         Assert.Null(s.OpenFor(AskHarness.Session1));
+        Assert.False(File.Exists(_h.AnsPath(id)));      // nothing is decided by default
     }
 
     [Fact]
@@ -868,6 +872,23 @@ public sealed class AskRequestsTests : IDisposable
         s.Scan();
         Assert.Equal(a, s.OpenFor(AskHarness.Session1)!.Id);
         Assert.Equal(2, s.AllOpenFor(AskHarness.Session1).Count);
+    }
+
+    [Fact]
+    public void A_subagent_file_that_does_not_exist_is_unknown_with_the_real_TranscriptReader_and_the_request_stays_open()
+    {
+        var seams = _h.Seams() with { TailLines = TranscriptReader.TailLines };
+        using var s = new AskRequests(_h.Root, seams);
+        Assert.True(s.Start(timer: false));
+        _h.Request(Colour, out var id, edit: p => AsAgent(p, "a1b2c3d4e5f6a7b8c"));
+        s.Scan();
+        var main = Path.Combine(_h.Root, "main.jsonl");
+        File.WriteAllText(main, Rows("t1", "AskUserQuestion", InputOf(Colour), true));   // the main file holds a result; it must not count
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(false, false, false, main);
+        Check(s);
+        Assert.False(File.Exists(Path.Combine(_h.Root, "main/subagents/agent-a1b2c3d4e5f6a7b8c.jsonl")));
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+        Assert.False(File.Exists(_h.AnsPath(id)));
     }
 
     // ---- one missed read never ends a session
