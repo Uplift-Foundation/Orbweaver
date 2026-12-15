@@ -352,7 +352,8 @@ role the shared screen plays today.
 - A tool that always asks (an MCP tool marked
   `anthropic/requiresUserInteraction`). Measured on 2.1.348: the hook fires,
   and **a hook allow is ignored**, bare or with `updatedInput`; the dialog
-  stays and the tool does not run. Deny is not measured yet **(Ines)**.
+  stays and the tool does not run. A hook deny with a message **is** honoured
+  (measured: the model got the message).
   - Recognised as: an `mcp__` tool whose `permission_suggestions` is empty or
     absent. In QA's recordings an ordinary MCP approval carries one
     suggestion and an always-ask one carries none; `mcp_server` is on both
@@ -365,23 +366,46 @@ role the shared screen plays today.
     dialog names this request's tool and shows this request's input values;
     find `Yes` wherever it is (numbered or not, first or second); move the
     highlight to it; capture again and confirm the same dialog with `Yes`
-    highlighted; only then press Enter. The request stays in the store, no
-    longer offered, until the transcript shows its result.
-  - Refuse, and keep the card, if any step fails, if an input value is cut
-    off on screen, or if the dialog could belong to more than one open
-    request. Two calls to the same tool in one turn is a real case (two
-    permanent deletes asked for together), and a Yes on the wrong one cannot
-    be undone.
+    highlighted; only then press Enter. Then withdraw the request as soon
+    as a successful capture no longer shows that dialog, or the transcript
+    shows the result, whichever is first: an open request blocks typing, and
+    a tool can run for minutes. A failed capture is not "gone". If the same
+    dialog is still up after the retry window, the card stays and the answer
+    is reported as not taken.
+  - Measured keys on the numbered form (`1. Yes` preselected, `2. No`):
+    Enter or `1` is Yes, Down moves to No, `y` and typed text do nothing,
+    Esc cancels. The procedure still moves the highlight and re-reads; it
+    never relies on what is preselected.
+  - Refuse, and keep the card, if any step fails or if the dialog could
+    belong to more than one open request. Two calls to the same tool in one
+    turn is a real case (two permanent deletes asked for together), and a Yes
+    on the wrong one cannot be undone. Two identical calls cannot be told
+    apart and are both refused. Measured: Claude Code shows such calls one
+    dialog and one hook at a time, the second hook starting only after the
+    first is resolved, so two open always-ask requests for one session is
+    not expected; the refusal stays as the guard.
+  - An input value cut off on screen is accepted only when all of these
+    hold: this is the session's only open request, the tool name matches,
+    every visible part of each value matches the payload, and the dialog
+    itself marks the cut. The terminal shows a person no more than that.
+    Otherwise refuse. The card always says when it hides part of the input.
+    Whether the dialog marks a cut clearly is unmeasured **(Ines)**; if it
+    does not, a cut value is refused.
+  - A small pane drops the dialog's footer line while the options stay
+    visible (measured at 55x11 and 24x23), so the reader must not require
+    the footer.
   - A pane too small to show the dialog whole is zoomed for the read and the
     key press and then restored, reusing the typing gate's zoom and its
     per-pane lock. The lock is held from the first capture to the restore, so
     a typed message and this sequence can never interleave.
-  - Deny goes through the hook if it is found to be honoured **(Ines)**,
-    otherwise by the same verified key path.
+  - Deny is the ordinary hook deny verdict, with the note if one was given.
+    No screen is read for it.
   - The dialog reader and the key sequence are **one shared procedure** that
     the panel, the mirror and the phone pipeline all call. Fixtures are real
-    captures of both known forms (numbered with Yes preselected, unnumbered
-    with No preselected).
+    captures. The numbered form with Yes preselected is captured. The
+    unnumbered form with No preselected, seen on a live session, could not
+    be reproduced by QA: the reader finds `Yes` by its text in either
+    layout, and the PR says that form is untested against a real capture.
 
 - A gain: answering no longer needs a route that can press keys, so sessions
   that went out "Open on desk" because `CanPress` was false can be answered.
