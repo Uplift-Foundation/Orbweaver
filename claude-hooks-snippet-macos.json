@@ -100,11 +100,23 @@
     ],
     "PermissionRequest": [
       {
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",
             "command": "bash \"$HOME/.claude/orbweaver/OrbweaverAsk.sh\" ask 86400",
             "timeout": 86430
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/orbweaver/OrbweaverAsk.sh\" interrupt",
+            "timeout": 10
           }
         ]
       }

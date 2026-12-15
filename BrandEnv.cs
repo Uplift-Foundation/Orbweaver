@@ -143,12 +143,14 @@ namespace Orbweaver
         internal const string WatchdogReport = "WATCHDOG_REPORT";
 
         // OrbweaverAsk.sh/.ps1's polling intervals (CB-560): how often it looks at
-        // the app, how long a frozen heartbeat is tolerated, how long it polls fast.
+        // the app, how long a frozen heartbeat is tolerated, how long it polls fast, and how long an
+        // absent app gets before the question is given up.
         // Read only by those two scripts, and only so a test need not wait out 30 s
         // per case. New in CB-560, so no older spelling.
         internal const string AskCheckSeconds = "ASK_CHECK_SECONDS";
         internal const string AskFrozenSeconds = "ASK_FROZEN_SECONDS";
         internal const string AskFastSeconds = "ASK_FAST_SECONDS";
+        internal const string AskGraceSeconds = "ASK_GRACE_SECONDS";
 
         internal static readonly IReadOnlyList<string> All =
         [
@@ -162,7 +164,7 @@ namespace Orbweaver
             HookLookupTimeoutDs, PaperclipLive,
             PicturesLive, PicturesLiveCwd, PicturesLiveCli, PicturesLiveExpect, PicturesLiveExpectFirst, PicturesLiveOut,
             InstallPing, InternalInstall, InstallPingUrl,
-            AskCheckSeconds, AskFrozenSeconds, AskFastSeconds,
+            AskCheckSeconds, AskFrozenSeconds, AskFastSeconds, AskGraceSeconds,
             TestStallSeconds, WatchdogSelftestHang, WatchdogReport,
         ];
 

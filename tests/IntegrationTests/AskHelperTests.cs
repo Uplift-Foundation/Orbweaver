@@ -101,6 +101,7 @@ public class AskHelperTests
             ["ORBWEAVER_ASK_CHECK_SECONDS"] = "1",
             ["ORBWEAVER_ASK_FROZEN_SECONDS"] = "30",
             ["ORBWEAVER_ASK_FAST_SECONDS"] = "60",
+            ["ORBWEAVER_ASK_GRACE_SECONDS"] = "600",
         };
 
         public World(bool app = true)
@@ -401,9 +402,10 @@ public class AskHelperTests
         AssertSilent(w.Start(how, "ask", "30", Payload).Finish());
         Assert.Empty(Directory.GetFiles(real, "*.req.json"));
 
-        var hello = w.Start(how, "hello", null, "{\"session_id\":\"abc\"}").Finish();
-        AssertSilent(hello);
+        foreach (var mode in new[] { "hello", "interrupt" })
+            AssertSilent(w.Start(how, mode, null, "{\"session_id\":\"abc\"}").Finish());
         Assert.False(Directory.Exists(Path.Combine(real, "seen")));
+        Assert.False(Directory.Exists(Path.Combine(real, "interrupted")));
     }
 
     private static void NoAskDirectoryMeansNothingToDo(Launcher how)
@@ -439,34 +441,120 @@ public class AskHelperTests
         Assert.Empty(w.LeftOver());
     }
 
-    private static void TheAppDyingWhileWaitingEndsTheHelper(Launcher how)
+    // The app being gone for longer than the grace period ends the helper. Dead
+    // pid, frozen heartbeat and a vanished file are three ways to be gone.
+    private static void TheAppStayingDeadPastTheGracePeriodEndsTheHelper(Launcher how)
     {
         using var w = new World(app: false);
+        w.Env["ORBWEAVER_ASK_GRACE_SECONDS"] = "4";
         var app = w.SpawnSleeper(how);
         w.WriteApp(app.Id, 1);
         var (run, req, _) = Ask(w, how);
+        var watch = Stopwatch.StartNew();
         app.Kill(); app.WaitForExit();
-        AssertSilent(run.Finish(15));
+        // Control: not gone yet, the grace period is still running.
+        Assert.False(run.Process.WaitForExit(2000), "the helper must wait out the grace period");
+        AssertSilent(run.Finish(20));
+        Assert.True(watch.Elapsed.TotalSeconds >= 3.5, "ended before the grace period ran out: " + watch.Elapsed);
         Assert.False(File.Exists(req));
     }
 
-    private static void AFrozenHeartbeatEndsTheHelper(Launcher how)
+    private static void ANewAppWithinTheGracePeriodKeepsTheQuestionOpen(Launcher how)
+    {
+        using var w = new World(app: false);
+        w.Env["ORBWEAVER_ASK_GRACE_SECONDS"] = "6";
+        var app = w.SpawnSleeper(how);
+        w.WriteApp(app.Id, 1);
+        var (run, _, id) = Ask(w, how);
+        app.Kill(); app.WaitForExit();
+        // Longer than a check, shorter than the grace: the helper is in its grace
+        // period and must not have given up.
+        Thread.Sleep(3000);
+        Assert.False(run.Process.HasExited);
+
+        // A restarted app: a new pid, a new beat, and the same question still open.
+        var restarted = w.SpawnSleeper(how);
+        w.WriteApp(restarted.Id, 1);
+
+        // Past where the original grace period would have ended, with beats.
+        for (var beat = 2; beat < 16; beat++)
+        {
+            w.WriteApp(restarted.Id, beat);
+            Thread.Sleep(500);
+        }
+        Assert.False(run.Process.HasExited, "a live app inside the grace period must cancel it");
+        w.Answer(id, Answer(id), Allow);
+        Assert.Equal(Allow + "\n", run.Finish().Out.Replace("\r\n", "\n"));
+    }
+
+    private static void AFrozenHeartbeatThatResumesWithinTheGracePeriodKeepsTheQuestionOpen(Launcher how)
     {
         using var w = new World();
-        w.Env["ORBWEAVER_ASK_FROZEN_SECONDS"] = "3";
+        w.Env["ORBWEAVER_ASK_FROZEN_SECONDS"] = "2";
+        w.Env["ORBWEAVER_ASK_GRACE_SECONDS"] = "8";
+        var (run, _, id) = Ask(w, how);
+        // Frozen long enough to start a grace period (about 3 s) ...
+        Thread.Sleep(4500);
+        Assert.False(run.Process.HasExited);
+        // ... then the app beats again, well before it would end (about 11 s).
+        for (var beat = 2; beat < 22; beat++)
+        {
+            w.WriteApp(Environment.ProcessId, beat);
+            Thread.Sleep(500);
+        }
+        Assert.False(run.Process.HasExited, "a resumed heartbeat must cancel the grace period");
+        w.Answer(id, Answer(id), Allow);
+        Assert.Equal(Allow + "\n", run.Finish().Out.Replace("\r\n", "\n"));
+    }
+
+    private static void AFrozenHeartbeatThatNeverResumesEndsTheHelperAfterTheGracePeriod(Launcher how)
+    {
+        using var w = new World();
+        w.Env["ORBWEAVER_ASK_FROZEN_SECONDS"] = "2";
+        w.Env["ORBWEAVER_ASK_GRACE_SECONDS"] = "3";
         var (run, req, _) = Ask(w, how);
+        var watch = Stopwatch.StartNew();
         // The pid is alive and the file never changes: a reused pid.
-        AssertSilent(run.Finish(20));
+        AssertSilent(run.Finish(25));
+        Assert.True(watch.Elapsed.TotalSeconds >= 4, "a frozen heartbeat must still get its grace period: " + watch.Elapsed);
         Assert.False(File.Exists(req));
+    }
+
+    private static void AVanishedAppFileGetsTheGracePeriodToo(Launcher how)
+    {
+        using var w = new World();
+        w.Env["ORBWEAVER_ASK_GRACE_SECONDS"] = "6";
+        var (run, _, id) = Ask(w, how);
+        File.Delete(Path.Combine(w.Ask, ".app"));
+        Thread.Sleep(3000);
+        Assert.False(run.Process.HasExited);
+        w.WriteApp(Environment.ProcessId, 99);
+        Thread.Sleep(4000);
+        Assert.False(run.Process.HasExited, "the file coming back must cancel the grace period");
+        w.Answer(id, Answer(id), Allow);
+        Assert.Equal(Allow + "\n", run.Finish().Out.Replace("\r\n", "\n"));
+    }
+
+    // At the start there is no grace: no live app means exit at once, writing
+    // nothing (the cases NoAppFile / DeadAppPid above are the paired controls).
+    private static void AGracePeriodSettingNeverLetsAStartWithoutAnAppWaitAtAll(Launcher how)
+    {
+        using var w = new World(app: false);
+        w.Env["ORBWEAVER_ASK_GRACE_SECONDS"] = "600";
+        var watch = Stopwatch.StartNew();
+        AssertSilent(w.Start(how, "ask", "30", Payload).Finish(10));
+        Assert.True(watch.Elapsed.TotalSeconds < 8);
+        Assert.Empty(w.LeftOver());
     }
 
     private static void ABeatingHeartbeatKeepsTheHelperWaiting(Launcher how)
     {
         using var w = new World();
         w.Env["ORBWEAVER_ASK_FROZEN_SECONDS"] = "3";
+        w.Env["ORBWEAVER_ASK_GRACE_SECONDS"] = "3";
         var (run, _, id) = Ask(w, how);
-        // Same setup as the frozen case, plus a beat every half second, for
-        // longer than the frozen window.
+        // Frozen window and grace period are both shorter than this loop, so only
+        // the beats keep the helper alive.
         for (var beat = 2; beat < 16; beat++)
         {
             w.WriteApp(Environment.ProcessId, beat);
@@ -545,34 +633,56 @@ public class AskHelperTests
         }
     }
 
-    private static void HelloRecordsTheSessionWithoutNeedingTheApp(Launcher how)
+    // hello and interrupt are the same routine writing into different folders, so
+    // every case is run for both, and each checks the *other* folder stayed empty.
+    private static string Other(string folder) => folder == "seen" ? "interrupted" : "seen";
+
+    private static void MarkerRecordsTheSessionWithoutNeedingTheApp(Launcher how, string mode, string folder)
     {
         using var w = new World(app: false);
-        var r = w.Start(how, "hello", null,
-            "{\"session_id\":\"4a9c4185-5f5d-4718-bdac-fdefe3f177cc\",\"hook_event_name\":\"SessionStart\"}").Finish();
+        var id = "4a9c4185-5f5d-4718-bdac-fdefe3f177cc";
+        var r = w.Start(how, mode, null, "{\"session_id\":\"" + id + "\",\"hook_event_name\":\"X\"}").Finish();
         AssertSilent(r);
-        Assert.True(File.Exists(Path.Combine(w.Ask, "seen", "4a9c4185-5f5d-4718-bdac-fdefe3f177cc")));
-        Assert.Equal(0, new FileInfo(Path.Combine(w.Ask, "seen", "4a9c4185-5f5d-4718-bdac-fdefe3f177cc")).Length);
+        var file = Path.Combine(w.Ask, folder, id);
+        Assert.True(File.Exists(file));
+        Assert.Equal(0, new FileInfo(file).Length);
+        Assert.False(Directory.Exists(Path.Combine(w.Ask, Other(folder))));
         if (!OperatingSystem.IsWindows())
         {
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
-                File.GetUnixFileMode(Path.Combine(w.Ask, "seen")));
+                File.GetUnixFileMode(Path.Combine(w.Ask, folder)));
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
                 File.GetUnixFileMode(w.Ask));
         }
     }
 
-    private static void HelloCreatesTheFoldersWhenNoneExist(Launcher how)
+    private static void MarkerIsTouchedEveryTime(Launcher how, string mode, string folder)
+    {
+        using var w = new World(app: false);
+        var payload = "{\"session_id\":\"again\"}";
+        AssertSilent(w.Start(how, mode, null, payload).Finish());
+        var file = Path.Combine(w.Ask, folder, "again");
+        // The app compares this mtime with a process start, so a second run has
+        // to move it, not just find the file already there.
+        var old = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(file, old);
+        Assert.Equal(old, File.GetLastWriteTimeUtc(file));
+
+        AssertSilent(w.Start(how, mode, null, payload).Finish());
+        Assert.True(File.GetLastWriteTimeUtc(file) > old.AddYears(1), "the second run must refresh the mtime");
+    }
+
+    private static void MarkerCreatesTheFoldersWhenNoneExist(Launcher how, string mode, string folder)
     {
         using var w = new World(app: false);
         Directory.Delete(w.Status, recursive: true);
-        AssertSilent(w.Start(how, "hello", null, "{\"session_id\":\"fresh\"}").Finish());
-        Assert.True(File.Exists(Path.Combine(w.Ask, "seen", "fresh")));
+        AssertSilent(w.Start(how, mode, null, "{\"session_id\":\"fresh\"}").Finish());
+        Assert.True(File.Exists(Path.Combine(w.Ask, folder, "fresh")));
     }
 
-    private static void HelloRefusesAnythingThatIsNotAPlainSessionId(Launcher how)
+    private static void MarkerRefusesAnythingThatIsNotAPlainSessionId(Launcher how, string mode, string folder)
     {
-        // Controls first in each pair: "ok-1_2" is recorded, the rest are not.
+        // Control first: "ok-1_2" is recorded, the rest are not.
         using var w = new World(app: false);
         foreach (var payload in new[]
         {
@@ -585,11 +695,12 @@ public class AskHelperTests
             "{\"prompt\":\"\\\"session_id\\\":\\\"sneaky\\\"\"}",
             "",
         })
-            AssertSilent(w.Start(how, "hello", null, payload).Finish());
+            AssertSilent(w.Start(how, mode, null, payload).Finish());
 
-        var seen = Directory.GetFiles(Path.Combine(w.Ask, "seen")).Select(Path.GetFileName).ToArray();
+        var seen = Directory.GetFiles(Path.Combine(w.Ask, folder)).Select(Path.GetFileName).ToArray();
         Assert.Equal(new[] { "ok-1_2" }, seen);
         Assert.False(File.Exists(Path.Combine(w.Root, "escape")));
+        Assert.False(Directory.Exists(Path.Combine(w.Ask, Other(folder))));
     }
 
     // ---- shell: facts -------------------------------------------------------
@@ -610,8 +721,6 @@ public class AskHelperTests
     [UnixFact] public void Sh_NoAppFile_MeansOrbweaverIsNotRunning() => NoAppFileMeansOrbweaverIsNotRunning(Sh());
     [UnixFact] public void Sh_ADeadAppPid_MeansOrbweaverIsNotRunning() => AnAppFileNamingADeadPidMeansOrbweaverIsNotRunning(Sh());
     [UnixFact] public void Sh_AnAppFileWithNoPid_MeansOrbweaverIsNotRunning() => AnAppFileWithNoPidMeansOrbweaverIsNotRunning(Sh());
-    [UnixFact] public void Sh_TheAppDyingWhileWaiting_EndsTheHelper() => TheAppDyingWhileWaitingEndsTheHelper(Sh());
-    [UnixFact] public void Sh_AFrozenHeartbeat_EndsTheHelper() => AFrozenHeartbeatEndsTheHelper(Sh());
     [UnixFact] public void Sh_ABeatingHeartbeat_KeepsTheHelperWaiting() => ABeatingHeartbeatKeepsTheHelperWaiting(Sh());
     [UnixFact] public void Sh_TheDeadline_EndsTheHelperWithoutOutput() => TheDeadlineEndsTheHelperWithoutOutput(Sh());
     [UnixFact] public void Sh_AnAnswerAfterTheFastPollingWindow_IsStillPrinted() => AnAnswerArrivingAfterTheFastPollingWindowIsStillPrinted(Sh());
@@ -619,9 +728,22 @@ public class AskHelperTests
     [UnixFact] public void Sh_ArgumentsThatAreNotASaneDeadline_AreRefused() => ArgumentsThatAreNotASaneDeadlineAreRefused(Sh());
     [UnixFact] public void Sh_APayloadThatIsNotAJsonObject_IsRefused() => APayloadThatIsNotAJsonObjectIsRefused(Sh());
     [UnixFact] public void Sh_AnUnknownMode_DoesNothing() => AnUnknownModeDoesNothing(Sh());
-    [UnixFact] public void Sh_Hello_RecordsTheSessionWithoutNeedingTheApp() => HelloRecordsTheSessionWithoutNeedingTheApp(Sh());
-    [UnixFact] public void Sh_Hello_CreatesTheFoldersWhenNoneExist() => HelloCreatesTheFoldersWhenNoneExist(Sh());
-    [UnixFact] public void Sh_Hello_RefusesAnythingThatIsNotAPlainSessionId() => HelloRefusesAnythingThatIsNotAPlainSessionId(Sh());
+
+    [UnixFact] public void Sh_Hello_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Sh(), "hello", "seen");
+    [UnixFact] public void Sh_Hello_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Sh(), "hello", "seen");
+    [UnixFact] public void Sh_Hello_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Sh(), "hello", "seen");
+    [UnixFact] public void Sh_Hello_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Sh(), "hello", "seen");
+    [UnixFact] public void Sh_Interrupt_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Sh(), "interrupt", "interrupted");
+    [UnixFact] public void Sh_Interrupt_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Sh(), "interrupt", "interrupted");
+    [UnixFact] public void Sh_Interrupt_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Sh(), "interrupt", "interrupted");
+    [UnixFact] public void Sh_Interrupt_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Sh(), "interrupt", "interrupted");
+
+    [UnixFact] public void Sh_TheAppStayingDeadPastTheGracePeriod_EndsTheHelper() => TheAppStayingDeadPastTheGracePeriodEndsTheHelper(Sh());
+    [UnixFact] public void Sh_ANewAppWithinTheGracePeriod_KeepsTheQuestionOpen() => ANewAppWithinTheGracePeriodKeepsTheQuestionOpen(Sh());
+    [UnixFact] public void Sh_AFrozenHeartbeatThatResumes_KeepsTheQuestionOpen() => AFrozenHeartbeatThatResumesWithinTheGracePeriodKeepsTheQuestionOpen(Sh());
+    [UnixFact] public void Sh_AFrozenHeartbeatThatNeverResumes_EndsTheHelperAfterTheGracePeriod() => AFrozenHeartbeatThatNeverResumesEndsTheHelperAfterTheGracePeriod(Sh());
+    [UnixFact] public void Sh_AVanishedAppFile_GetsTheGracePeriodToo() => AVanishedAppFileGetsTheGracePeriodToo(Sh());
+    [UnixFact] public void Sh_AStartWithoutAnApp_GetsNoGracePeriod() => AGracePeriodSettingNeverLetsAStartWithoutAnAppWaitAtAll(Sh());
 
     // The two the PowerShell twin cannot have (see the header).
 
@@ -710,10 +832,6 @@ public class AskHelperTests
     [PwshFact] public void Pwsh_ADeadAppPid_MeansOrbweaverIsNotRunning() => AnAppFileNamingADeadPidMeansOrbweaverIsNotRunning(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AnAppFileWithNoPid_MeansOrbweaverIsNotRunning() => AnAppFileWithNoPidMeansOrbweaverIsNotRunning(Ps(W51));
     [PwshFact] public void Pwsh_AnAppFileWithNoPid_MeansOrbweaverIsNotRunning() => AnAppFileWithNoPidMeansOrbweaverIsNotRunning(Ps("pwsh"));
-    [WindowsPowerShellFact] public void Ps51_TheAppDyingWhileWaiting_EndsTheHelper() => TheAppDyingWhileWaitingEndsTheHelper(Ps(W51));
-    [PwshFact] public void Pwsh_TheAppDyingWhileWaiting_EndsTheHelper() => TheAppDyingWhileWaitingEndsTheHelper(Ps("pwsh"));
-    [WindowsPowerShellFact] public void Ps51_AFrozenHeartbeat_EndsTheHelper() => AFrozenHeartbeatEndsTheHelper(Ps(W51));
-    [PwshFact] public void Pwsh_AFrozenHeartbeat_EndsTheHelper() => AFrozenHeartbeatEndsTheHelper(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_ABeatingHeartbeat_KeepsTheHelperWaiting() => ABeatingHeartbeatKeepsTheHelperWaiting(Ps(W51));
     [PwshFact] public void Pwsh_ABeatingHeartbeat_KeepsTheHelperWaiting() => ABeatingHeartbeatKeepsTheHelperWaiting(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_TheDeadline_EndsTheHelperWithoutOutput() => TheDeadlineEndsTheHelperWithoutOutput(Ps(W51));
@@ -728,12 +846,36 @@ public class AskHelperTests
     [PwshFact] public void Pwsh_APayloadThatIsNotAJsonObject_IsRefused() => APayloadThatIsNotAJsonObjectIsRefused(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AnUnknownMode_DoesNothing() => AnUnknownModeDoesNothing(Ps(W51));
     [PwshFact] public void Pwsh_AnUnknownMode_DoesNothing() => AnUnknownModeDoesNothing(Ps("pwsh"));
-    [WindowsPowerShellFact] public void Ps51_Hello_RecordsTheSessionWithoutNeedingTheApp() => HelloRecordsTheSessionWithoutNeedingTheApp(Ps(W51));
-    [PwshFact] public void Pwsh_Hello_RecordsTheSessionWithoutNeedingTheApp() => HelloRecordsTheSessionWithoutNeedingTheApp(Ps("pwsh"));
-    [WindowsPowerShellFact] public void Ps51_Hello_CreatesTheFoldersWhenNoneExist() => HelloCreatesTheFoldersWhenNoneExist(Ps(W51));
-    [PwshFact] public void Pwsh_Hello_CreatesTheFoldersWhenNoneExist() => HelloCreatesTheFoldersWhenNoneExist(Ps("pwsh"));
-    [WindowsPowerShellFact] public void Ps51_Hello_RefusesAnythingThatIsNotAPlainSessionId() => HelloRefusesAnythingThatIsNotAPlainSessionId(Ps(W51));
-    [PwshFact] public void Pwsh_Hello_RefusesAnythingThatIsNotAPlainSessionId() => HelloRefusesAnythingThatIsNotAPlainSessionId(Ps("pwsh"));
+
+    [WindowsPowerShellFact] public void Ps51_Hello_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Ps(W51), "hello", "seen");
+    [PwshFact] public void Pwsh_Hello_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Ps("pwsh"), "hello", "seen");
+    [WindowsPowerShellFact] public void Ps51_Hello_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Ps(W51), "hello", "seen");
+    [PwshFact] public void Pwsh_Hello_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Ps("pwsh"), "hello", "seen");
+    [WindowsPowerShellFact] public void Ps51_Hello_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Ps(W51), "hello", "seen");
+    [PwshFact] public void Pwsh_Hello_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Ps("pwsh"), "hello", "seen");
+    [WindowsPowerShellFact] public void Ps51_Hello_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Ps(W51), "hello", "seen");
+    [PwshFact] public void Pwsh_Hello_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Ps("pwsh"), "hello", "seen");
+    [WindowsPowerShellFact] public void Ps51_Interrupt_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Ps(W51), "interrupt", "interrupted");
+    [PwshFact] public void Pwsh_Interrupt_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Ps("pwsh"), "interrupt", "interrupted");
+    [WindowsPowerShellFact] public void Ps51_Interrupt_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Ps(W51), "interrupt", "interrupted");
+    [PwshFact] public void Pwsh_Interrupt_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Ps("pwsh"), "interrupt", "interrupted");
+    [WindowsPowerShellFact] public void Ps51_Interrupt_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Ps(W51), "interrupt", "interrupted");
+    [PwshFact] public void Pwsh_Interrupt_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Ps("pwsh"), "interrupt", "interrupted");
+    [WindowsPowerShellFact] public void Ps51_Interrupt_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Ps(W51), "interrupt", "interrupted");
+    [PwshFact] public void Pwsh_Interrupt_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Ps("pwsh"), "interrupt", "interrupted");
+
+    [WindowsPowerShellFact] public void Ps51_TheAppStayingDeadPastTheGracePeriod_EndsTheHelper() => TheAppStayingDeadPastTheGracePeriodEndsTheHelper(Ps(W51));
+    [PwshFact] public void Pwsh_TheAppStayingDeadPastTheGracePeriod_EndsTheHelper() => TheAppStayingDeadPastTheGracePeriodEndsTheHelper(Ps("pwsh"));
+    [WindowsPowerShellFact] public void Ps51_ANewAppWithinTheGracePeriod_KeepsTheQuestionOpen() => ANewAppWithinTheGracePeriodKeepsTheQuestionOpen(Ps(W51));
+    [PwshFact] public void Pwsh_ANewAppWithinTheGracePeriod_KeepsTheQuestionOpen() => ANewAppWithinTheGracePeriodKeepsTheQuestionOpen(Ps("pwsh"));
+    [WindowsPowerShellFact] public void Ps51_AFrozenHeartbeatThatResumes_KeepsTheQuestionOpen() => AFrozenHeartbeatThatResumesWithinTheGracePeriodKeepsTheQuestionOpen(Ps(W51));
+    [PwshFact] public void Pwsh_AFrozenHeartbeatThatResumes_KeepsTheQuestionOpen() => AFrozenHeartbeatThatResumesWithinTheGracePeriodKeepsTheQuestionOpen(Ps("pwsh"));
+    [WindowsPowerShellFact] public void Ps51_AFrozenHeartbeatThatNeverResumes_EndsTheHelperAfterTheGracePeriod() => AFrozenHeartbeatThatNeverResumesEndsTheHelperAfterTheGracePeriod(Ps(W51));
+    [PwshFact] public void Pwsh_AFrozenHeartbeatThatNeverResumes_EndsTheHelperAfterTheGracePeriod() => AFrozenHeartbeatThatNeverResumesEndsTheHelperAfterTheGracePeriod(Ps("pwsh"));
+    [WindowsPowerShellFact] public void Ps51_AVanishedAppFile_GetsTheGracePeriodToo() => AVanishedAppFileGetsTheGracePeriodToo(Ps(W51));
+    [PwshFact] public void Pwsh_AVanishedAppFile_GetsTheGracePeriodToo() => AVanishedAppFileGetsTheGracePeriodToo(Ps("pwsh"));
+    [WindowsPowerShellFact] public void Ps51_AStartWithoutAnApp_GetsNoGracePeriod() => AGracePeriodSettingNeverLetsAStartWithoutAnAppWaitAtAll(Ps(W51));
+    [PwshFact] public void Pwsh_AStartWithoutAnApp_GetsNoGracePeriod() => AGracePeriodSettingNeverLetsAStartWithoutAnAppWaitAtAll(Ps("pwsh"));
 
     // Reparse points need a machine that will make them; skip where it will not.
     [AskPs51SymlinkFact] public void Ps51_ASymlinkedVerdict_IsNotPrinted() => ASymlinkedVerdictIsNotPrinted(Ps(W51));

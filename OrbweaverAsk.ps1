@@ -5,6 +5,7 @@
 #
 #   OrbweaverAsk.ps1 -Mode ask -Seconds <n> [-TempDir <dir>]    PermissionRequest
 #   OrbweaverAsk.ps1 -Mode hello [-TempDir <dir>]               SessionStart / UserPromptSubmit
+#   OrbweaverAsk.ps1 -Mode interrupt [-TempDir <dir>]           Interrupt
 #
 # The reasoning is the bash twin's header, in short: stdout on a
 # PermissionRequest hook is a decision, so this prints exactly one line, and only
@@ -115,7 +116,10 @@ function Write-Verdict([string]$Line) {
     $out.Flush()
 }
 
-function Invoke-Hello([string]$Ask) {
+# hello and interrupt are both "this happened to this session": an empty file
+# named for the session, touched every time so its mtime says when. hello goes in
+# seen\ (the session has this helper), interrupt in interrupted\.
+function Invoke-Marker([string]$Ask, [string]$MarkerDir) {
     $payload = Read-Payload
     if ($payload -notmatch '"session_id"\s*:\s*"([A-Za-z0-9_-]{1,128})"') { return }
     $sid = $Matches[1]
@@ -125,7 +129,7 @@ function Invoke-Hello([string]$Ask) {
     if (-not (Test-SafeDir $status)) { return }
     if (-not [System.IO.Directory]::Exists($Ask)) { [void][System.IO.Directory]::CreateDirectory($Ask) }
     if (-not (Test-SafeDir $Ask)) { return }
-    $seen = Join-Path $Ask 'seen'
+    $seen = Join-Path $Ask $MarkerDir
     if (-not [System.IO.Directory]::Exists($seen)) { [void][System.IO.Directory]::CreateDirectory($seen) }
     if (-not (Test-SafeDir $seen)) { return }
     $file = Join-Path $seen $sid
@@ -166,6 +170,8 @@ function Invoke-Ask([string]$Ask, [int]$Allowed) {
     # heartbeat is tolerated (30 s), how long to poll fast (60 s). Test seams: a
     # test cannot wait out 30 s per case. Anything but a small positive integer is
     # ignored.
+    $graceFor = Get-Timing $env:ORBWEAVER_ASK_GRACE_SECONDS 600
+    $graceStart = -1.0
     $checkEvery = Get-Timing $env:ORBWEAVER_ASK_CHECK_SECONDS 10
     $frozenAfter = Get-Timing $env:ORBWEAVER_ASK_FROZEN_SECONDS 30
     $fastFor = Get-Timing $env:ORBWEAVER_ASK_FAST_SECONDS 60
@@ -205,19 +211,31 @@ function Invoke-Ask([string]$Ask, [int]$Allowed) {
             if ($elapsed -ge $nextCheck) {
                 $nextCheck = $elapsed + $checkEvery
                 if ($parentId -and -not (Test-Alive $parentId)) { return }
+                # A live app right now: its pid is alive AND its heartbeat changed
+                # lately (an unchanged one with a live pid is a reused pid).
+                # Missing, dead and frozen are the same here, and all three are
+                # what an update or a relaunch looks like for a moment.
+                $live = $false
                 $now = Read-AppLine $Ask
-                if (-not $now) { return }
-                $nowPid = ([regex]::Match($now, '"pid"\s*:\s*([0-9]+)')).Groups[1].Value
-                if (-not (Test-Alive $nowPid)) { return }
-                if ($now -cne $lastApp) {
-                    $lastApp = $now
-                    $lastChange = $elapsed
+                if ($now) {
+                    $nowPid = ([regex]::Match($now, '"pid"\s*:\s*([0-9]+)')).Groups[1].Value
+                    if (Test-Alive $nowPid) {
+                        if ($now -cne $lastApp) {
+                            $lastApp = $now
+                            $lastChange = $elapsed
+                            $live = $true
+                        }
+                        elseif (($elapsed - $lastChange) -lt $frozenAfter) { $live = $true }
+                    }
                 }
-                elseif (($elapsed - $lastChange) -ge $frozenAfter) {
-                    # Frozen heartbeat, live pid: a pid something else has reused.
-                    return
-                }
+                if ($live) { $graceStart = -1.0 }
+                elseif ($graceStart -lt 0) { $graceStart = $elapsed }
             }
+
+            # One grace period per absence, cancelled by any live app. Only an
+            # open request gets it: the first check above, before anything is
+            # written, has none.
+            if ($graceStart -ge 0 -and ($elapsed - $graceStart) -ge $graceFor) { return }
 
             if ($elapsed -lt $fastFor) { Start-Sleep -Milliseconds 250 } else { Start-Sleep -Seconds 1 }
         }
@@ -236,7 +254,10 @@ try {
     $ask = Join-Path (Join-Path $root 'orbweaver') 'ask'
 
     if ($Mode -ceq 'hello') {
-        Invoke-Hello $ask
+        Invoke-Marker $ask 'seen'
+    }
+    elseif ($Mode -ceq 'interrupt') {
+        Invoke-Marker $ask 'interrupted'
     }
     elseif ($Mode -ceq 'ask') {
         # 1 s to 2 days; the installer passes the hook's timeout less 30 s.

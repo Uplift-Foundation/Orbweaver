@@ -82,8 +82,15 @@ namespace Orbweaver
         // helper is not installed beside it, and this build has a helper to give.
         // Once the installer has copied it, the second condition is false, so
         // this runs once per machine and not on every start.
-        internal static bool NeedsAskWiring(bool hookInstalled, bool askInstalled, bool askBundled) =>
-            hookInstalled && !askInstalled && askBundled;
+        //
+        // On a Mac the installer's own --upgrade does the once-per-file
+        // bookkeeping (it records each settings file it has handled), so it is
+        // asked every start and a person who removed the entries is not
+        // overruled. Windows has no such mode: its installer re-wires wholesale,
+        // so there the helper's absence is what says "not done yet".
+        internal static bool NeedsAskWiring(
+            bool hookInstalled, bool askInstalled, bool askBundled, bool onWindows = true) =>
+            hookInstalled && askBundled && (!onWindows || !askInstalled);
 
         // The upgrade for people who already have the hook: refresh the helper
         // copies that exist, and re-wire once if they do not. `reapply` is the
@@ -91,13 +98,14 @@ namespace Orbweaver
         // so a test can see whether and how often it was called. Never throws.
         internal static bool UpgradeAsk(
             string? bundledAskPath, string currentHookCopy, IReadOnlyList<string> askCandidates,
-            Func<HookInstallResult> reapply, Action<string>? log = null)
+            Func<HookInstallResult> reapply, Action<string>? log = null, bool onWindows = true)
         {
             try
             {
                 Refresh(bundledAskPath, askCandidates, log);
                 var needs = NeedsAskWiring(
-                    File.Exists(currentHookCopy), askCandidates.Any(File.Exists), bundledAskPath is not null);
+                    File.Exists(currentHookCopy), askCandidates.Any(File.Exists), bundledAskPath is not null,
+                    onWindows);
                 if (!needs) return false;
 
                 var result = reapply();
@@ -240,7 +248,8 @@ namespace Orbweaver
                         NewChatHookState.HookCopyCandidates(
                             NewChatCli.ClaudeCode, onWindows, userProfile, localAppData, _ => null)[0],
                         AskInstalledCandidates(onWindows, userProfile, localAppData),
-                        HookInstaller.ReapplyClaudeCode, log);
+                        onWindows ? HookInstaller.ReapplyClaudeCode : HookInstaller.UpgradeClaudeCodeAsk,
+                        log, onWindows);
                 }
                 catch
                 {

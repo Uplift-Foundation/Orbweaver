@@ -30,6 +30,12 @@ public class AskInstallerTests
         throw new InvalidOperationException("Could not find the repo root from " + AppContext.BaseDirectory);
     }
 
+    // The answer helper's one pair of numbers: its deadline and the hook timeout
+    // 30 s above it. Every writer of them is held to this pair, so changing one
+    // place and forgetting another fails here, not in somebody's session.
+    private const int AskSeconds = 86400;
+    private const int AskTimeout = AskSeconds + 30;
+
     private sealed record Handler(string Event, string? Matcher, string Command, int? Timeout);
 
     private static List<Handler> Handlers(string settingsPath)
@@ -94,12 +100,17 @@ public class AskInstallerTests
     {
         var all = Handlers(settingsPath);
         var ask = all.Where(h => h.Command.Contains("OrbweaverAsk.")).ToList();
-        Assert.Equal(3, ask.Count);
+        Assert.Equal(4, ask.Count);
 
         var permission = Assert.Single(ask, h => h.Event == "PermissionRequest");
-        Assert.Equal($"bash {HelperSh} ask 86400", permission.Command);
+        Assert.Equal($"bash {HelperSh} ask {AskSeconds}", permission.Command);
         // 30 s above the helper's own deadline, so the helper always ends first.
-        Assert.Equal(86430, permission.Timeout);
+        Assert.Equal(AskTimeout, permission.Timeout);
+        Assert.Equal("*", permission.Matcher);
+
+        var interrupt = Assert.Single(ask, h => h.Event == "Interrupt");
+        Assert.Equal($"bash {HelperSh} interrupt", interrupt.Command);
+        Assert.Equal(10, interrupt.Timeout);
 
         foreach (var ev in new[] { "SessionStart", "UserPromptSubmit" })
         {
@@ -212,11 +223,13 @@ public class AskInstallerTests
             Assert.True(r.Exit == 0, r.Out + r.Err);
             var all = Handlers(Settings(h));
             var ask = all.Where(x => x.Command.Contains("OrbweaverAsk.ps1")).ToList();
-            Assert.Equal(3, ask.Count);
+            Assert.Equal(4, ask.Count);
             var permission = Assert.Single(ask, x => x.Event == "PermissionRequest");
-            Assert.Contains("-Mode ask -Seconds 86400", permission.Command);
-            Assert.Equal(86430, permission.Timeout);
-            Assert.All(ask.Where(x => x.Event != "PermissionRequest"), x =>
+            Assert.Contains($"-Mode ask -Seconds {AskSeconds}", permission.Command);
+            Assert.Equal(AskTimeout, permission.Timeout);
+            Assert.Equal("*", permission.Matcher);
+            Assert.Contains("-Mode interrupt", Assert.Single(ask, x => x.Event == "Interrupt").Command);
+            Assert.All(ask.Where(x => x.Event is "SessionStart" or "UserPromptSubmit"), x =>
             {
                 Assert.Contains("-Mode hello", x.Command);
                 Assert.Equal(10, x.Timeout);
@@ -241,8 +254,13 @@ public class AskInstallerTests
             var all = Handlers(path);
             var permission = Assert.Single(all, x => x.Event == "PermissionRequest");
             Assert.Contains("OrbweaverAsk.", permission.Command);
-            Assert.Equal(86430, permission.Timeout);
-            Assert.Contains(name == "macos" ? " ask 86400" : "-Mode ask -Seconds 86400", permission.Command);
+            Assert.Equal(AskTimeout, permission.Timeout);
+            Assert.Equal("*", permission.Matcher);
+            Assert.Contains(name == "macos" ? $" ask {AskSeconds}" : $"-Mode ask -Seconds {AskSeconds}", permission.Command);
+
+            var interrupt = Assert.Single(all, x => x.Event == "Interrupt");
+            Assert.Contains(name == "macos" ? " interrupt" : "-Mode interrupt", interrupt.Command);
+            Assert.Contains("OrbweaverAsk.", interrupt.Command);
 
             foreach (var ev in new[] { "SessionStart", "UserPromptSubmit" })
             {
@@ -253,6 +271,25 @@ public class AskInstallerTests
             // The state hook is still all there.
             Assert.Equal(8, all.Count(x => x.Command.Contains("OrbweaverHook.")));
         }
+    }
+
+    [Fact]
+    public void EveryPlaceThatWritesTheDeadlineAndTimeoutAgrees()
+    {
+        var mac = File.ReadAllText(Path.Combine(RepoRoot, "tools", "install-macos-hooks.sh"));
+        Assert.Contains($"ASK_SECONDS={AskSeconds}", mac);
+        Assert.Contains("ASK_TIMEOUT=$((ASK_SECONDS + 30))", mac);
+
+        var win = File.ReadAllText(Path.Combine(RepoRoot, "tools", "install-windows-hooks.ps1"));
+        Assert.Contains($"$script:AskSeconds = {AskSeconds}", win);
+        Assert.Contains("$script:AskTimeout = $script:AskSeconds + 30", win);
+
+        // No second copy of either number hiding in an installer's JXA or command
+        // builder: they read the variables above.
+        Assert.DoesNotContain("86430", mac);
+        Assert.DoesNotContain("86430", win);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(mac, "86400"));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(win, "86400"));
     }
 
     [Fact]

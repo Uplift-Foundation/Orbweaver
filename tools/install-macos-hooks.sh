@@ -38,6 +38,7 @@
 set -euo pipefail
 
 UNINSTALL=0
+UPGRADE=0
 NO_PROFILES=0
 EXTRA_PROFILES=()
 HOOK_DIR="$HOME/.claude/orbweaver"
@@ -46,6 +47,10 @@ SETTINGS="$HOME/.claude/settings.json"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --uninstall) UNINSTALL=1; shift ;;
+    # Add only the answer helper's entries (CB-560) to a settings file that
+    # already invokes OrbweaverHook. What the app runs after an update; see the
+    # block below the profile functions for its limits.
+    --upgrade) UPGRADE=1; shift ;;
     --settings) SETTINGS="$2"; shift 2 ;;
     # One extra profile, explicitly. The saved list is used when this is absent.
     --profile-dir) EXTRA_PROFILES+=("$2"); shift 2 ;;
@@ -70,6 +75,14 @@ else
   SOURCE=""
 fi
 
+# The answer helper's one pair of numbers (CB-560). The helper's own deadline, in
+# seconds, and the hook timeout Claude Code is given, 30 s above it so the
+# helper always ends first. 24 hours, so a question asked in the evening is
+# still answerable in the morning. Every other place that writes them (the
+# Windows installer, the three snippets) is held to this pair by a test.
+ASK_SECONDS=86400
+ASK_TIMEOUT=$((ASK_SECONDS + 30))
+
 # The answer helper (CB-560) travels with the hook, from the same place.
 if [[ -f "$HERE/OrbweaverAsk.sh" ]]; then
   ASK_SOURCE="$HERE/OrbweaverAsk.sh"
@@ -84,6 +97,234 @@ ASK_INSTALLED="$HOOK_DIR/OrbweaverAsk.sh"
 # Where every install before the rename put the script: the sibling named
 # claude-buddy, so a custom --hook-dir finds its own legacy twin.
 LEGACY_HOOK_DIR="$(dirname "$HOOK_DIR")/claude-buddy"
+
+# The app's environment overrides are ORBWEAVER_* since the rename, and the old
+# CLAUDE_BUDDY_* spelling still works for a shell that exports it. A copy per
+# script rather than a sourced file, because each script is installed on its own.
+# CB-256: ORBWEAVER_<name>, falling back to the pre-rename CLAUDE_BUDDY_<name>.
+brand_env() { local n="ORBWEAVER_$1" l="CLAUDE_BUDDY_$1"; printf '%s' "${!n:-${!l:-}}"; }
+
+# The directory names saved in the app's own settings, one per line.
+#
+# Read with JXA for the reason the merge above uses it: a clean Mac has no jq,
+# and /usr/bin/python3 is a stub that prompts to install the Command Line Tools.
+# A missing or unreadable file is not an error — it just means no extra
+# profiles, which is the common case.
+#
+# The path is the app's own settings directory, so ORBWEAVER_SETTINGS_DIR —
+# which the app and install-hooks.sh both honour — moves it here too; without
+# that a test instance pointed at a scratch directory wired the *real* saved
+# list instead (CB-258). It does follow HOME when the variable is unset, which
+# is why a scratch HOME needs its own copy of the file.
+#
+# A read that fails says so on stderr and carries on with no extra profiles,
+# rather than the old `2>/dev/null`, which made "osascript could not read the
+# list" indistinguishable from "nobody added a profile".
+# With no override, Orbweaver's folder first, then the pre-rename ClaudeBuddy
+# one: on upgrade day this runs before the new app has started and moved the
+# folder, and reading only the new path then would quietly wire zero extra
+# profiles. When ORBWEAVER_SETTINGS_DIR (or its old spelling) is set it is the
+# only path read, so a test instance never falls through to the real list.
+saved_profiles() {
+  local settings override
+  override="$(brand_env SETTINGS_DIR)"
+  if [[ -n "$override" ]]; then
+    settings="$override/settings.json"
+  else
+    local support="$HOME/Library/Application Support"
+    settings="$support/Orbweaver/settings.json"
+    [[ -f "$settings" ]] || settings="$support/ClaudeBuddy/settings.json"
+  fi
+  [[ -f "$settings" ]] || return 0
+
+  osascript -l JavaScript -e '
+    ObjC.import("Foundation");
+    function run(a) {
+      const s = $.NSString.stringWithContentsOfFileEncodingError(a[0], $.NSUTF8StringEncoding, null);
+      if (s.isNil()) return "";
+      let parsed;
+      try { parsed = JSON.parse(ObjC.unwrap(s)); } catch (e) { throw new Error("settings.json is not valid JSON"); }
+      const dirs = parsed.claudeCodeProfileDirs;
+      if (!Array.isArray(dirs)) return "";
+      return dirs.filter(function (d) { return typeof d === "string" && d.length > 0; }).join("\n");
+    }' "$settings" || {
+    echo "warning: could not read the saved profile list from $settings (exit $?); no extra profiles were wired." >&2
+    return 1
+  }
+}
+
+
+# --- --upgrade ----------------------------------------------------------------
+#
+# What the app runs at startup so a person who already has OrbweaverHook gets the
+# answer helper (CB-560) without re-running "Install Hooks.command". A deliberate
+# exception to HookFreshness's "never touches settings.json", so it is narrow:
+#
+#   - only a settings.json that already invokes OrbweaverHook (the current name):
+#     never an unwired account, never a machine still on the pre-rename script;
+#   - only our own entries are added, and every other byte of meaning in the file
+#     is kept -- unlike an install, it does not strip and re-add the state hooks;
+#   - a backup copy first (settings.json.orbweaver-pre-ask-backup), and the new
+#     file is written to a temp file beside it and renamed over it;
+#   - a file that does not parse is left exactly as it is;
+#   - once per settings file, recorded by path in ask-upgraded.txt in Orbweaver's
+#     own data directory. A person who removes the entries is not overruled at
+#     the next launch, and a file that already has them is recorded too, so
+#     removing them later from a file we never touched is respected as well.
+if [[ $UPGRADE -eq 1 ]]; then
+  if [[ $UNINSTALL -eq 1 ]]; then
+    echo "--upgrade and --uninstall do not go together." >&2
+    exit 2
+  fi
+
+  override="$(brand_env SETTINGS_DIR)"
+  if [[ -n "$override" ]]; then
+    DATA_DIR="$override"
+  else
+    DATA_DIR="$HOME/Library/Application Support/Orbweaver"
+  fi
+  RECORD="$DATA_DIR/ask-upgraded.txt"
+
+  UPGRADE_JXA=$(cat <<'JAVASCRIPT'
+ObjC.import('Foundation');
+
+function readUtf8(path) {
+  const s = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
+  return s.isNil() ? '' : ObjC.unwrap(s);
+}
+
+function commands(settings) {
+  const out = [];
+  const hooks = (settings && settings.hooks && typeof settings.hooks === 'object') ? settings.hooks : {};
+  for (const name of Object.keys(hooks)) {
+    for (const group of [].concat(hooks[name] || [])) {
+      if (!group || typeof group !== 'object') continue;
+      for (const h of [].concat(group.hooks || [])) {
+        if (h && typeof h.command === 'string') out.push(h.command);
+      }
+    }
+  }
+  return out;
+}
+
+// argv: path, 'inspect' | 'add', askSeconds, askTimeout
+function run(argv) {
+  let settings;
+  try {
+    const raw = readUtf8(argv[0]).trim();
+    settings = raw === '' ? {} : JSON.parse(raw);
+  } catch (e) { return 'unparseable'; }
+  if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) return 'unparseable';
+
+  const cmds = commands(settings);
+  const wired = cmds.some(function (c) { return c.indexOf('OrbweaverHook.') !== -1; });
+  const hasAsk = cmds.some(function (c) { return c.indexOf('OrbweaverAsk.') !== -1; });
+  if (!wired) return 'unwired';
+  if (hasAsk) return 'has';
+  if (argv[1] === 'inspect') return 'add';
+
+  const askScript = '"$HOME/.claude/orbweaver/OrbweaverAsk.sh"';
+  const hooks = settings.hooks;
+  const add = function (event, command, timeout, matcher) {
+    const group = { hooks: [{ type: 'command', command: command, timeout: timeout }] };
+    if (matcher) { group.matcher = matcher; }
+    hooks[event] = [].concat(hooks[event] || []).concat([group]);
+  };
+  add('PermissionRequest', 'bash ' + askScript + ' ask ' + argv[2], Number(argv[3]), '*');
+  add('SessionStart', 'bash ' + askScript + ' hello', 10, null);
+  add('UserPromptSubmit', 'bash ' + askScript + ' hello', 10, null);
+  add('Interrupt', 'bash ' + askScript + ' interrupt', 10, null);
+  return JSON.stringify(settings, null, 2);
+}
+JAVASCRIPT
+)
+
+  record_file() {
+    mkdir -p "$DATA_DIR"
+    printf '%s\n' "$1" >> "$RECORD"
+  }
+
+  HELPER_COPIED=0
+  upgrade_one() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    if [[ -f "$RECORD" ]] && grep -Fxq -- "$file" "$RECORD"; then
+      echo "Skipping $file: already handled."
+      return 0
+    fi
+
+    local verdict
+    verdict=$(osascript -l JavaScript -e "$UPGRADE_JXA" "$file" inspect "$ASK_SECONDS" "$ASK_TIMEOUT" 2>/dev/null) || verdict="unparseable"
+    case "$verdict" in
+      unwired)
+        echo "Skipping $file: it does not invoke OrbweaverHook."
+        return 0 ;;
+      unparseable)
+        echo "warning: $file is not valid JSON; left exactly as it is." >&2
+        return 0 ;;
+      has)
+        echo "$file already has the answer helper."
+        record_file "$file"
+        return 0 ;;
+      add) ;;
+      *)
+        echo "warning: could not inspect $file; left as it is." >&2
+        return 0 ;;
+    esac
+
+    if [[ -z "$ASK_SOURCE" ]]; then
+      echo "warning: can't find OrbweaverAsk.sh next to $HERE; $file was not upgraded." >&2
+      return 0
+    fi
+    if [[ $HELPER_COPIED -eq 0 ]]; then
+      mkdir -p "$HOOK_DIR"
+      cp "$ASK_SOURCE" "$ASK_INSTALLED"
+      chmod +x "$ASK_INSTALLED"
+      HELPER_COPIED=1
+    fi
+
+    local tmp mode
+    tmp="$(mktemp "$file.orbweaver-upgrade.XXXXXX")" || { echo "warning: could not write beside $file." >&2; return 0; }
+    if ! osascript -l JavaScript -e "$UPGRADE_JXA" "$file" add "$ASK_SECONDS" "$ASK_TIMEOUT" > "$tmp" 2>/dev/null \
+       || ! osascript -l JavaScript -e "$UPGRADE_JXA" "$tmp" inspect "$ASK_SECONDS" "$ASK_TIMEOUT" >/dev/null 2>&1 \
+       || [[ "$(osascript -l JavaScript -e "$UPGRADE_JXA" "$tmp" inspect "$ASK_SECONDS" "$ASK_TIMEOUT" 2>/dev/null)" != "has" ]]; then
+      rm -f "$tmp"
+      echo "warning: the upgraded $file did not check out; left as it is." >&2
+      return 0
+    fi
+
+    cp -p "$file" "$file.orbweaver-pre-ask-backup"
+    mode="$(stat -f %Lp "$file" 2>/dev/null || echo 600)"
+    chmod "$mode" "$tmp"
+    mv "$tmp" "$file"
+    record_file "$file"
+    echo "Added the answer helper's hooks to $file (backup: $file.orbweaver-pre-ask-backup)."
+  }
+
+  upgrade_one "$SETTINGS"
+
+  if [[ $NO_PROFILES -eq 0 ]]; then
+    profiles=()
+    if [[ ${#EXTRA_PROFILES[@]} -gt 0 ]]; then
+      profiles=("${EXTRA_PROFILES[@]}")
+    else
+      saved=$(saved_profiles) || LIST_UNREADABLE=1
+      while IFS= read -r line; do
+        [[ -n "$line" ]] && profiles+=("$line")
+      done <<< "$saved"
+    fi
+    for profile in "${profiles[@]+"${profiles[@]}"}"; do
+      if [[ "$profile" == */* ]]; then
+        echo "Skipping profile '$profile': expected a directory name under \$HOME, not a path." >&2
+        continue
+      fi
+      upgrade_one "$HOME/$profile/settings.json"
+    done
+  fi
+
+  [[ ${LIST_UNREADABLE:-0} -eq 1 ]] && exit 3
+  exit 0
+fi
 
 if [[ $UNINSTALL -eq 0 ]]; then
   if [[ -z "$SOURCE" ]]; then
@@ -164,6 +405,8 @@ function run(argv) {
   const settingsPath = argv[0];
   const uninstall = argv[1] === 'uninstall';
   const wireAsk = argv[2] === 'ask';
+  const askSeconds = argv[3];
+  const askTimeout = Number(argv[4]);
   // The literal string $HOME, not this shell's expansion of it: hook commands
   // run through a shell, so keeping it unexpanded makes settings.json portable
   // across machines and usernames. This matches claude-hooks-snippet-macos.json.
@@ -222,17 +465,19 @@ function run(argv) {
   // The answer helper (CB-560), Claude Code only: this installer is the only
   // one that writes it, and the Codex and Grok installers never mention it.
   // PermissionRequest is the hook whose stdout is a decision, so it carries the
-  // deadline (24 h) and a hook timeout 30 s above it; the helper always ends
-  // itself first. The two "hello" entries tell the app this session has it.
+  // deadline and a hook timeout 30 s above it; the helper always ends itself
+  // first. The two "hello" entries tell the app this session has it, and
+  // "interrupt" that its turn was just interrupted.
   if (!uninstall && wireAsk) {
-    const add = function (event, command, timeout) {
-      hooks[event] = [].concat(hooks[event] || []).concat([
-        { hooks: [{ type: 'command', command: command, timeout: timeout }] }
-      ]);
+    const add = function (event, command, timeout, matcher) {
+      const group = { hooks: [{ type: 'command', command: command, timeout: timeout }] };
+      if (matcher) { group.matcher = matcher; }
+      hooks[event] = [].concat(hooks[event] || []).concat([group]);
     };
-    add('PermissionRequest', 'bash ' + askScript + ' ask 86400', 86430);
-    add('SessionStart', 'bash ' + askScript + ' hello', 10);
-    add('UserPromptSubmit', 'bash ' + askScript + ' hello', 10);
+    add('PermissionRequest', 'bash ' + askScript + ' ask ' + askSeconds, askTimeout, '*');
+    add('SessionStart', 'bash ' + askScript + ' hello', 10, null);
+    add('UserPromptSubmit', 'bash ' + askScript + ' hello', 10, null);
+    add('Interrupt', 'bash ' + askScript + ' interrupt', 10, null);
   }
 
   settings.hooks = hooks;
@@ -245,7 +490,7 @@ JAVASCRIPT
 )
 
 MODE=$([[ $UNINSTALL -eq 1 ]] && echo uninstall || echo install)
-# The third argument says whether to wire the answer helper (CB-560).
+# Whether to wire the answer helper (CB-560), then its deadline and hook timeout.
 WIRE_ASK=$([[ -f "$ASK_INSTALLED" ]] && echo ask || echo noask)
 
 # Write via a temp file and mv, so an interrupted run can't leave a truncated
@@ -256,7 +501,7 @@ trap 'rm -f "$TMP"' EXIT
 
 # No BOM and no trailing newline games: System.Text.Json, which both Claude Code
 # and this app use, rejects a leading BOM as an invalid start of value.
-osascript -l JavaScript -e "$JXA" "$SETTINGS" "$MODE" "$WIRE_ASK" > "$TMP"
+osascript -l JavaScript -e "$JXA" "$SETTINGS" "$MODE" "$WIRE_ASK" "$ASK_SECONDS" "$ASK_TIMEOUT" > "$TMP"
 
 # Refuse to install anything that isn't valid JSON — better to keep the old file.
 if ! osascript -l JavaScript -e 'ObjC.import("Foundation"); function run(a){ JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0], $.NSUTF8StringEncoding, null))); return "ok" }' "$TMP" >/dev/null 2>&1; then
@@ -273,7 +518,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
   echo "The installed hook script was left in place; delete $HOOK_DIR (and $LEGACY_HOOK_DIR, if present) if you want it gone."
 else
   if [[ "$WIRE_ASK" == ask ]]; then
-    echo "Wired 11 hook entries into $SETTINGS (8 state hooks, 3 answer-helper hooks)"
+    echo "Wired 12 hook entries into $SETTINGS (8 state hooks, 4 answer-helper hooks)"
   else
     echo "Wired 8 hook entries into $SETTINGS"
   fi
@@ -283,61 +528,6 @@ else
 fi
 
 # --- extra accounts -----------------------------------------------------------
-
-# The app's environment overrides are ORBWEAVER_* since the rename, and the old
-# CLAUDE_BUDDY_* spelling still works for a shell that exports it. A copy per
-# script rather than a sourced file, because each script is installed on its own.
-# CB-256: ORBWEAVER_<name>, falling back to the pre-rename CLAUDE_BUDDY_<name>.
-brand_env() { local n="ORBWEAVER_$1" l="CLAUDE_BUDDY_$1"; printf '%s' "${!n:-${!l:-}}"; }
-
-# The directory names saved in the app's own settings, one per line.
-#
-# Read with JXA for the reason the merge above uses it: a clean Mac has no jq,
-# and /usr/bin/python3 is a stub that prompts to install the Command Line Tools.
-# A missing or unreadable file is not an error — it just means no extra
-# profiles, which is the common case.
-#
-# The path is the app's own settings directory, so ORBWEAVER_SETTINGS_DIR —
-# which the app and install-hooks.sh both honour — moves it here too; without
-# that a test instance pointed at a scratch directory wired the *real* saved
-# list instead (CB-258). It does follow HOME when the variable is unset, which
-# is why a scratch HOME needs its own copy of the file.
-#
-# A read that fails says so on stderr and carries on with no extra profiles,
-# rather than the old `2>/dev/null`, which made "osascript could not read the
-# list" indistinguishable from "nobody added a profile".
-# With no override, Orbweaver's folder first, then the pre-rename ClaudeBuddy
-# one: on upgrade day this runs before the new app has started and moved the
-# folder, and reading only the new path then would quietly wire zero extra
-# profiles. When ORBWEAVER_SETTINGS_DIR (or its old spelling) is set it is the
-# only path read, so a test instance never falls through to the real list.
-saved_profiles() {
-  local settings override
-  override="$(brand_env SETTINGS_DIR)"
-  if [[ -n "$override" ]]; then
-    settings="$override/settings.json"
-  else
-    local support="$HOME/Library/Application Support"
-    settings="$support/Orbweaver/settings.json"
-    [[ -f "$settings" ]] || settings="$support/ClaudeBuddy/settings.json"
-  fi
-  [[ -f "$settings" ]] || return 0
-
-  osascript -l JavaScript -e '
-    ObjC.import("Foundation");
-    function run(a) {
-      const s = $.NSString.stringWithContentsOfFileEncodingError(a[0], $.NSUTF8StringEncoding, null);
-      if (s.isNil()) return "";
-      let parsed;
-      try { parsed = JSON.parse(ObjC.unwrap(s)); } catch (e) { throw new Error("settings.json is not valid JSON"); }
-      const dirs = parsed.claudeCodeProfileDirs;
-      if (!Array.isArray(dirs)) return "";
-      return dirs.filter(function (d) { return typeof d === "string" && d.length > 0; }).join("\n");
-    }' "$settings" || {
-    echo "warning: could not read the saved profile list from $settings (exit $?); no extra profiles were wired." >&2
-    return 1
-  }
-}
 
 LIST_UNREADABLE=0
 

@@ -3,6 +3,7 @@
 #
 #   OrbweaverAsk.sh ask <seconds>   PermissionRequest: ask the app, wait for it
 #   OrbweaverAsk.sh hello           SessionStart / UserPromptSubmit: "this session has me"
+#   OrbweaverAsk.sh interrupt       Interrupt: "this session was just interrupted"
 #
 # Why a second script and not a mode of OrbweaverHook.sh: that one must print
 # nothing, ever, because Codex reads its stdout as a permission verdict. This one
@@ -17,9 +18,9 @@
 # What it must never do: outlive its question, its app or its deadline, or cost
 # anything while it waits. A hook that is answered in the terminal is NOT
 # stopped by Claude Code (measured), so this process has to end itself -- the
-# app tells it so with a "withdrawn" verdict, and the other exits are the app's
-# pid going away, the app's heartbeat freezing, Claude Code going away, and the
-# deadline. The wait is built from builtins and a short sleep; nothing is forked
+# app tells it so with a "withdrawn" verdict, and the other exits are the app
+# staying gone (pid dead or heartbeat frozen) for a 10-minute grace period,
+# Claude Code going away, and the deadline. The wait is built from builtins and a short sleep; nothing is forked
 # per poll but the sleep itself, and after the first minute that is once a second.
 #
 # Stock macOS bash 3.2 only: no associative arrays, no ${var,,}, no read -N, no
@@ -103,8 +104,13 @@ read_app() {
     [ -n "$APP_PID" ]
 }
 
-# --------------------------------------------------------------------- hello --
-if [ "$MODE" = "hello" ]; then
+# ------------------------------------------------------- hello / interrupt --
+# Both are "this happened to this session": an empty file named for the session,
+# touched every time so its mtime says when. hello goes in seen/ (the session has
+# this helper), interrupt in interrupted/ (an interrupt just ended its turn).
+if [ "$MODE" = "hello" ] || [ "$MODE" = "interrupt" ]; then
+    MARKER_DIR=seen
+    [ "$MODE" = "interrupt" ] && MARKER_DIR=interrupted
     read_payload
     # The first "session_id":"..." only, and only if its value is plain: it goes
     # into a file name. An escaped copy inside a prompt reads \"session_id\" and
@@ -123,10 +129,10 @@ if [ "$MODE" = "hello" ]; then
     [ -d "$ASK" ] || mkdir -m 700 "$ASK" || exit 0
     safe_dir "$ASK" || exit 0
     chmod 700 "$ASK" || exit 0
-    [ -d "$ASK/seen" ] || mkdir -m 700 "$ASK/seen" || exit 0
-    safe_dir "$ASK/seen" || exit 0
-    [ -L "$ASK/seen/$SID" ] && exit 0
-    : > "$ASK/seen/$SID"
+    [ -d "$ASK/$MARKER_DIR" ] || mkdir -m 700 "$ASK/$MARKER_DIR" || exit 0
+    safe_dir "$ASK/$MARKER_DIR" || exit 0
+    [ -L "$ASK/$MARKER_DIR/$SID" ] && exit 0
+    : > "$ASK/$MARKER_DIR/$SID"
     exit 0
 fi
 
@@ -180,8 +186,9 @@ printf '{"v":1,"id":"%s","pid":%s,"at":%s,"deadline":%s,"payload":%s}\n' \
 mv "$TMP" "$REQ" || exit 0
 TMP=""
 
-# How often to look at the app and the parent (10 s), how long a frozen heartbeat
-# is tolerated (30 s), and how long to poll fast (60 s). Test seams, like
+# How often to look at the app and the parent (10 s), how long an unchanged
+# heartbeat is tolerated (30 s), how long to poll fast (60 s), and the grace
+# period an absent app gets before the question is given up (600 s). Test seams, like
 # ORBWEAVER_STATUS_ROOT: a test cannot wait out 30 s per case. Anything that is
 # not a small positive integer is ignored.
 timing() {
@@ -193,6 +200,8 @@ timing() {
 CHECK_EVERY=$(timing "${ORBWEAVER_ASK_CHECK_SECONDS:-}" 10)
 FROZEN_AFTER=$(timing "${ORBWEAVER_ASK_FROZEN_SECONDS:-}" 30)
 FAST_FOR=$(timing "${ORBWEAVER_ASK_FAST_SECONDS:-}" 60)
+GRACE_FOR=$(timing "${ORBWEAVER_ASK_GRACE_SECONDS:-}" 600)
+GRACE_START=""
 
 START=$SECONDS
 PARENT="$PPID"
@@ -228,16 +237,33 @@ while :; do
         NEXT_CHECK=$((SECONDS + CHECK_EVERY))
         # Claude Code went away: nobody is left to read an answer.
         alive "$PARENT" || exit 0
-        read_app || exit 0
-        alive "$APP_PID" || exit 0
-        if [ "$APP_LINE" != "$LAST_APP_LINE" ]; then
-            LAST_APP_LINE="$APP_LINE"
-            LAST_CHANGE=$SECONDS
-        elif [ $((SECONDS - LAST_CHANGE)) -ge "$FROZEN_AFTER" ]; then
-            # The app rewrites this every 5 s. Frozen for 30 s with a live pid is
-            # a pid that has been reused by something else.
-            exit 0
+        # Is there a live app right now? Its pid is alive AND its heartbeat has
+        # changed lately: the app rewrites .app every 5 s, so an unchanged one
+        # with a live pid is a pid something else has reused. Missing, dead and
+        # frozen are the same thing here, and all three are what an update or a
+        # relaunch looks like for a moment.
+        LIVE=0
+        if read_app && alive "$APP_PID"; then
+            if [ "$APP_LINE" != "$LAST_APP_LINE" ]; then
+                LAST_APP_LINE="$APP_LINE"
+                LAST_CHANGE=$SECONDS
+                LIVE=1
+            elif [ $((SECONDS - LAST_CHANGE)) -lt "$FROZEN_AFTER" ]; then
+                LIVE=1
+            fi
         fi
+        if [ "$LIVE" -eq 1 ]; then
+            GRACE_START=""
+        elif [ -z "$GRACE_START" ]; then
+            GRACE_START=$SECONDS
+        fi
+    fi
+
+    # One grace period per absence, cancelled by any live app, the same one or a
+    # new one. Only a request that is already open gets it: the first check
+    # above, before anything is written, has none.
+    if [ -n "$GRACE_START" ] && [ $((SECONDS - GRACE_START)) -ge "$GRACE_FOR" ]; then
+        exit 0
     fi
 
     # 250 ms for the first minute, when somebody is probably looking at the

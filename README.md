@@ -2627,14 +2627,25 @@ beside the hook script:
   one line, and only when Orbweaver answered that exact request. With no answer,
   a bad one, no running Orbweaver, or after 24 hours, it prints nothing and exits
   0, and the terminal form works as it always did. It ends itself when its
-  question is withdrawn (for instance because you answered in the terminal),
-  when Orbweaver exits or stops responding, or when Claude Code goes away.
+  question is withdrawn (for instance because you answered in the terminal), when
+  Claude Code goes away, or when Orbweaver has been gone (not running, or not
+  responding) for 10 minutes, so an update or a relaunch does not lose an open
+  question. If Orbweaver is not running when the question is asked, it exits at
+  once.
 - `SessionStart` and `UserPromptSubmit` run `OrbweaverAsk.sh hello`, which only
-  records that the session has the helper.
+  records that the session has the helper, and `Interrupt` runs
+  `OrbweaverAsk.sh interrupt`, which records that its turn was just interrupted.
 
 It is never wired into Codex or Grok Build, and `OrbweaverHook.*` is unchanged:
 it still prints nothing. The app refreshes an installed copy of the helper on
-startup, and re-wires an account that has the hook but not the helper. A running
+startup. On a Mac it also runs the bundled installer's `--upgrade` mode, which
+adds only the helper's entries to a `settings.json` that already invokes
+`OrbweaverHook.sh`, keeps everything else in the file, writes the previous file
+to `settings.json.orbweaver-pre-ask-backup` first and the new one atomically,
+leaves a file it cannot parse exactly as it is, and does each file once (recorded
+in `ask-upgraded.txt` in Orbweaver's data folder), so entries you remove are not
+put back. On Windows the setup re-runs the Windows installer, as it does for the
+hook itself. A running
 session reads its hooks at start, so it picks the helper up on its next restart
 (**not yet measured:** whether a session that is already running notices a newly
 wired hook).

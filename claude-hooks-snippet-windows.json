@@ -100,11 +100,23 @@
     ],
     "PermissionRequest": [
       {
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",
             "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Users\\<YOUR_USERNAME>\\AppData\\Local\\Orbweaver\\OrbweaverAsk.ps1\" -Mode ask -Seconds 86400",
             "timeout": 86430
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Users\\<YOUR_USERNAME>\\AppData\\Local\\Orbweaver\\OrbweaverAsk.ps1\" -Mode interrupt",
+            "timeout": 10
           }
         ]
       }

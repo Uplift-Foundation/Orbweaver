@@ -144,6 +144,12 @@ $installed = Join-Path $InstallDir 'OrbweaverHook.ps1'
 $askSource = Join-Path $repoRoot 'OrbweaverAsk.ps1'
 $askInstalled = Join-Path $InstallDir 'OrbweaverAsk.ps1'
 $wireAsk = $false
+# The answer helper's one pair of numbers (CB-560): its own deadline in seconds,
+# and the hook timeout Claude Code is given, 30 s above it so the helper always
+# ends first. 24 hours. install-macos-hooks.sh and the three snippets carry the
+# same pair; a test holds every copy to it.
+$script:AskSeconds = 86400
+$script:AskTimeout = $script:AskSeconds + 30
 # Where every install before the rename copied the script: the sibling named
 # ClaudeBuddy, so a custom -InstallDir finds its own legacy twin.
 $legacyInstallDir = Join-Path (Split-Path -Parent $InstallDir) 'ClaudeBuddy'
@@ -322,12 +328,14 @@ function Set-ClaudeBuddyHooks {
     # first. The two "hello" entries tell the app this session has the helper.
     if (-not $Uninstall -and $null -ne $AskCommandBuilder) {
         $askEntries = @(
-            @{ Event = 'PermissionRequest'; Kind = 'ask';   Timeout = 86430 },
-            @{ Event = 'SessionStart';      Kind = 'hello'; Timeout = 10 },
-            @{ Event = 'UserPromptSubmit';  Kind = 'hello'; Timeout = 10 }
+            @{ Event = 'PermissionRequest'; Kind = 'ask';       Timeout = $script:AskTimeout; Matcher = '*' },
+            @{ Event = 'SessionStart';      Kind = 'hello';     Timeout = 10; Matcher = $null },
+            @{ Event = 'UserPromptSubmit';  Kind = 'hello';     Timeout = 10; Matcher = $null },
+            @{ Event = 'Interrupt';         Kind = 'interrupt'; Timeout = 10; Matcher = $null }
         )
         foreach ($entry in $askEntries) {
             $group = @{ hooks = @(@{ type = 'command'; command = (& $AskCommandBuilder $entry.Kind); timeout = $entry.Timeout }) }
+            if ($entry.Matcher) { $group['matcher'] = $entry.Matcher }
             $existing = if ($hooks.ContainsKey($entry.Event)) { @($hooks[$entry.Event]) } else { @() }
             $hooks[$entry.Event] = @($existing) + @($group)
         }
@@ -347,7 +355,7 @@ function Set-ClaudeBuddyHooks {
     }
     else {
         $wired = $script:Wanted.Count
-        if ($null -ne $AskCommandBuilder) { $wired += 3 }
+        if ($null -ne $AskCommandBuilder) { $wired += 4 }
         Write-Host "Wired $wired hook entries into $SettingsPath"
     }
 }
@@ -438,7 +446,7 @@ if ($wireAsk) {
         param($Kind)
         $quoted = '"' + $askInstalled + '"'
         $tempQuoted = '"' + $resolvedTempDir + '"'
-        $modeArgs = if ($Kind -eq 'ask') { '-Mode ask -Seconds 86400' } else { '-Mode hello' }
+        $modeArgs = if ($Kind -eq 'ask') { "-Mode ask -Seconds $($script:AskSeconds)" } else { "-Mode $Kind" }
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $quoted $modeArgs -TempDir $tempQuoted"
     }.GetNewClosure()
 }
@@ -768,7 +776,7 @@ if ($Uninstall -or $Wsl -or $UninstallWsl) {
         if ((-not $removeWsl) -and (Test-Path -LiteralPath $askInstalled)) {
             $wslAskBuilder = {
                 param($Kind)
-                $modeArgs = if ($Kind -eq 'ask') { '-Mode ask -Seconds 86400' } else { '-Mode hello' }
+                $modeArgs = if ($Kind -eq 'ask') { "-Mode ask -Seconds $($script:AskSeconds)" } else { "-Mode $Kind" }
                 "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$askInstalled`" $modeArgs -TempDir `"$resolvedTempDir`""
             }.GetNewClosure()
         }

@@ -102,13 +102,61 @@ public class AskUpgradeTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true, false, true, true)]
-    [InlineData(false, false, true, false)]
-    [InlineData(true, true, true, false)]
-    [InlineData(true, false, false, false)]
-    public void NeedsAskWiring_IsTrueOnlyForAHookWithoutAHelperThatThisBuildCanGive(
-        bool hook, bool ask, bool bundled, bool expected) =>
-        Assert.Equal(expected, HookFreshness.NeedsAskWiring(hook, ask, bundled));
+    // Windows: the helper's absence is what says "not done yet".
+    [InlineData(true, false, true, true, true)]
+    [InlineData(true, true, true, true, false)]
+    [InlineData(true, false, false, true, false)]
+    [InlineData(false, false, true, true, false)]
+    // macOS: the installer's --upgrade keeps its own once-per-file record, so a
+    // helper already being there does not stop it (another account may still
+    // need it), and it is run whenever the hook is installed and there is a
+    // helper to give.
+    [InlineData(true, false, true, false, true)]
+    [InlineData(true, true, true, false, true)]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(false, true, true, false, false)]
+    public void NeedsAskWiring_RunsOnlyForAnInstalledHookThatThisBuildCanGiveAHelperTo(
+        bool hook, bool ask, bool bundled, bool onWindows, bool expected) =>
+        Assert.Equal(expected, HookFreshness.NeedsAskWiring(hook, ask, bundled, onWindows));
+
+    [Fact]
+    public void OnAMac_TheUpgradeRunsEvenWhenTheHelperIsAlreadyInstalled_AndTheHelperIsRefreshed()
+    {
+        var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
+        var hook = Write("home/.claude/orbweaver/OrbweaverHook.sh", "hook");
+        var ask = Write("home/.claude/orbweaver/OrbweaverAsk.sh", "old helper");
+        var calls = 0;
+
+        Assert.True(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, onWindows: false));
+
+        Assert.Equal(1, calls);
+        Assert.Equal("new helper", File.ReadAllText(ask));
+    }
+
+    [Fact]
+    public void OnAMac_NoInstalledHookMeansNoUpgradeRun()
+    {
+        var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
+        var hook = Path.Combine(_root, "home", ".claude", "orbweaver", "OrbweaverHook.sh");
+        var ask = Path.Combine(_root, "home", ".claude", "orbweaver", "OrbweaverAsk.sh");
+        var calls = 0;
+
+        Assert.False(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, onWindows: false));
+        Assert.Equal(0, calls);
+    }
+
+    [UnixFact]
+    public void RunScript_PassesExtraArgumentsAfterTheScript_AndNoneByDefault()
+    {
+        var baseDir = Path.Combine(_root, "app");
+        Write("app/tools/echo-args.sh", "#!/bin/bash\nprintf 'args=[%s]' \"$*\"\n");
+
+        var plain = HookInstaller.RunScript("echo-args.sh", baseDir);
+        var upgrade = HookInstaller.RunScript("echo-args.sh", baseDir, extraArguments: new[] { "--upgrade" });
+
+        Assert.Contains("args=[]", plain.Output);
+        Assert.Contains("args=[--upgrade]", upgrade.Output);
+    }
 
     [Fact]
     public void TheHelperCandidates_AreClaudeCodesOnly_BesideTheHook()
