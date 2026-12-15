@@ -273,4 +273,59 @@ public class AskTypingGateTests
 
         Assert.Equal((BlindCall.Refuse, TypingGate.LatchedWhy), (got, why));
     }
+
+    // ---- the marks read at every pane size, and the new ones (CB-560, from the code, not captures) ----
+
+    [Theory]
+    [InlineData("❯ No", "yesno")]
+    [InlineData("  ❯ Yes  ", "yesno")]
+    [InlineData("esc to cancel", "hint")]
+    [InlineData("Esc to cancel", "hint")]
+    [InlineData("Enter to confirm", "hint")]
+    [InlineData("Press enter to continue or esc to close.", null)]
+    [InlineData("❯ Not yet, thanks", null)]
+    [InlineData("❯ Yesterday", null)]
+    [InlineData("No", null)]
+    public void TheUnnumberedDialogAndAWrappedHintAreMarksAndTheirControlsAreNot(string line, string? mark) =>
+        Assert.Equal(mark, PaneScreen.ShortDialogEvidence([line]));
+
+    [Theory]
+    [InlineData("❯ No")]
+    [InlineData("esc to cancel")]
+    public async Task AHookSessionOnATallPaneShowingAWrappedDialogIsStillRefused(string row)
+    {
+        var pane = new Pane { Screen = "some text the reader cannot place\n" + row, Geometry = new PaneGeometry(30, 30, 1, false) };
+
+        var verdict = await pane.Judge(Hooked(), probe: true);
+
+        Assert.False(verdict.Allowed);
+        Assert.Equal(TypingGate.ShortDialogWhy, verdict.Why);
+        Assert.Equal(0, pane.Toggles);
+    }
+
+    [Fact]
+    public async Task AHookSessionWithNoProbeReadsTheMarksToo()
+    {
+        var verdict = await new Pane { Screen = "x\n❯ No" }.Judge(Hooked());
+
+        Assert.Equal(TypingGate.ShortDialogWhy, verdict.Why);
+    }
+
+    [Fact]
+    public async Task AHookSessionWithALatchedBlindSendIsRefusedAtAnySize()
+    {
+        var status = new SessionStatus
+        {
+            SessionId = "s1", Title = "t", State = "idle", Source = SessionSource.ClaudeCode,
+            TmuxPane = "%" + Guid.NewGuid().ToString("N")[..8], TmuxSocket = "/tmp/s",
+        };
+        var seams = new BlindSendReceipt.Seams(_ => 0, (_, _) => [], _ => Task.CompletedTask, () => DateTimeOffset.UnixEpoch);
+        Assert.False(await BlindSendReceipt.AwaitAsync(status, "never arrives", 0, seams));   // sets the latch
+        var probe = new PaneProbe(_ => Task.FromResult<PaneGeometry?>(new PaneGeometry(80, 30, 1, false)), _ => Task.FromResult(true)) { Receipt = seams };
+
+        var verdict = await TypingGate.JudgeAsync(status, _ => "idle", _ => Task.FromResult<string?>(ShortPaneFixtures.Rows3), true, probe, Hooked());
+
+        Assert.Equal(TypingGate.LatchedWhy, verdict.Why);
+        BlindSendReceipt.Clear(status);
+    }
 }

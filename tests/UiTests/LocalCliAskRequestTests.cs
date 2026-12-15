@@ -1,0 +1,325 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Orbweaver.Tests;
+using Xunit;
+
+namespace Orbweaver.UiTests;
+
+// CB-560 slice C: this machine's own chat panel answering a question or approval the hook
+// reported (IAskRequests), driven with real clicks through an in-memory store. The screen
+// reader and the key sender are counted: with a request open neither is ever called, and the
+// control beside it (no request open) is where they are.
+[Collection("Settings")]
+public class LocalCliAskRequestTests : IDisposable
+{
+    private readonly List<string> _toClean = new();
+    private readonly bool _reply = OrbweaverSettings.ClaudeCodeReplyEnabled;
+
+    public LocalCliAskRequestTests() => OrbweaverSettings.ClaudeCodeReplyEnabled = true;
+
+    public void Dispose()
+    {
+        foreach (var id in _toClean) ChatPanel.HideFor(id);
+        OrbweaverSettings.ClaudeCodeReplyEnabled = _reply;
+    }
+
+    private sealed class Pane
+    {
+        public int Captures, Presses, Typed;
+        public string? Screen;
+
+        public Task<string?> Capture(SessionStatus _) { Captures++; return Task.FromResult(Screen); }
+        public Task<bool> Press(SessionStatus _, string key) { Presses++; return Task.FromResult(true); }
+        public Task<bool> Type(SessionStatus _, string text) { Typed++; return Task.FromResult(true); }
+    }
+
+    private static SessionStatus Status(string state) => new()
+    {
+        SessionId = "s1", Source = SessionSource.ClaudeCode, State = state, Title = "", TmuxPane = "%1",
+    };
+
+    private static void Flush()
+    {
+        Dispatcher.UIThread.RunJobs();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private static async Task PumpUntil(Func<bool> done)
+    {
+        for (var i = 0; i < 300 && !done(); i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            await Task.Delay(5);
+        }
+    }
+
+    private static string[] Notes(LocalCliChatSession s) =>
+        s.History.Where(t => t.Role == ChatRole.System).Select(t => t.Text).ToArray();
+
+    private (LocalCliChatSession Session, InMemoryAskRequests Store, Pane Pane) Make(string state = "waiting", bool open = true,
+        AskRequest? request = null, string? screen = null)
+    {
+        var store = new InMemoryAskRequests();
+        var pane = new Pane { Screen = screen };
+        var session = new LocalCliChatSession("s1", Status("idle"))
+        {
+            Ask = store,
+            Capture = pane.Capture,
+            PressKey = pane.Press,
+            TypeLiteral = pane.Type,
+            ReadAnyRoute = pane.Capture,
+        };
+        _toClean.Add(session.SessionId);
+        if (open) store.Open(request ?? AskSliceCFixtures.Question());
+        session.UpdateStatus(Status(state));
+        return (session, store, pane);
+    }
+
+    private static ChatPanel Panel(LocalCliChatSession session)
+    {
+        ChatPanel.OpenFor(new OrbWindow(Guid.NewGuid().ToString()), session);
+        Flush();
+        return ChatPanelTestAccess.Instance!;
+    }
+
+    private static Border Button(ChatPanel panel, string label) =>
+        panel.FindControl<ItemsControl>("PromptOptions")!.ItemsPanelRoot!.Children.Cast<Control>()
+            .Single(c => c.GetVisualDescendants().OfType<TextBlock>().First().Text == label)
+            .GetVisualDescendants().OfType<Border>().First();
+
+    private static void Click(ChatPanel panel, Border button)
+    {
+        var at = button.TranslatePoint(new Point(2, 2), panel) ?? new Point(2, 2);
+        button.RaiseEvent(new PointerPressedEventArgs(
+            button, new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, isPrimary: true), panel, at, 0,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+            KeyModifiers.None, 1));
+    }
+
+    [AvaloniaFact]
+    public async Task AQuestionIsShownAndAClickAnswersTheStoreWithNoScreenAndNoKey()
+    {
+        var (session, store, pane) = Make();
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+
+        Assert.Equal("Which colour?", session.Prompt!.Title);
+        Click(panel, Button(panel, "Blue"));
+        await PumpUntil(() => store.Answered.Count > 0);
+
+        var (id, step, answer) = store.Answered.Single();
+        Assert.Equal(("r1", "h1", new AskAnswer(Key: "2")), (id, step, answer));
+        Assert.Equal((0, 0, 0), (pane.Captures, pane.Presses, pane.Typed));
+    }
+
+    [AvaloniaFact]
+    public async Task ControlWithNoRequestOpenTheScreenIsReadAndTheKeyIsPressed()
+    {
+        var (session, store, pane) = Make(open: false, screen: AskFormFixtures.SingleSelectQ1);
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+
+        Click(panel, Button(panel, "Blue"));
+        await PumpUntil(() => pane.Presses > 0);
+
+        Assert.True(pane.Captures > 0);
+        Assert.Equal(1, pane.Presses);
+        Assert.Empty(store.Answered);
+    }
+
+    [AvaloniaFact]
+    public async Task AnApprovalShowsWhatItWillRunAndYesAnswersWithItsKey()
+    {
+        var (session, store, pane) = Make(request: AskSliceCFixtures.Approval(preview: new[] { "rm -rf build" }));
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+
+        Assert.Equal("Bash\nrm -rf build", session.Prompt!.Title);
+        Assert.Equal(new[] { "Yes", "No", "No, and tell Claude what to do differently" },
+            session.Prompt.Options.Select(o => o.Label));
+        Click(panel, Button(panel, "Yes"));
+        await PumpUntil(() => store.Answered.Count > 0);
+
+        Assert.Equal(new AskAnswer(Key: "1"), store.Answered.Single().Answer);
+        Assert.Equal((0, 0), (pane.Captures, pane.Presses));
+    }
+
+    [AvaloniaFact]
+    public async Task ADenialWithAReasonCarriesItAsANote()
+    {
+        var (session, store, _) = Make(request: AskSliceCFixtures.Approval());
+        await PumpUntil(() => session.Prompt is not null);
+        var tell = session.Prompt!.Options.Single(o => o.FreeText);
+
+        await session.AnswerFreeTextAsync(tell, "use rm -i");
+
+        Assert.Equal(new AskAnswer(Key: "3", Note: "use rm -i"), store.Answered.Single().Answer);
+    }
+
+    [AvaloniaFact]
+    public async Task TypedTextAnswersAQuestionsFreeTextRowAndItsDigitIsRefusedWithANote()
+    {
+        var (session, store, _) = Make();
+        await PumpUntil(() => session.Prompt is not null);
+        var typeRow = session.Prompt!.Options.Single(o => o.FreeText);
+
+        await session.AnswerAsync(typeRow);
+        Assert.Empty(store.Answered);
+        Assert.Contains("Type your answer in the box, then send it.", Notes(session));
+
+        await session.AnswerFreeTextAsync(typeRow, "green");
+        Assert.Equal(new AskAnswer(Text: "green"), store.Answered.Single().Answer);
+    }
+
+    [AvaloniaFact]
+    public async Task TextOnANonFreeTextOptionIsIgnoredAndBlankTextIsRefused()
+    {
+        var (session, store, _) = Make();
+        await PumpUntil(() => session.Prompt is not null);
+
+        await session.AnswerFreeTextAsync(session.Prompt!.Options[0], "green");
+        await session.AnswerFreeTextAsync(session.Prompt.Options.Single(o => o.FreeText), "   ");
+
+        Assert.Empty(store.Answered);
+        Assert.Contains("That can't be answered that way. Nothing was pressed.", Notes(session));
+    }
+
+    [AvaloniaFact]
+    public async Task ACommitAnswersAMultiSelectsCommit()
+    {
+        var (session, store, _) = Make(request: AskSliceCFixtures.Question(multi: true));
+        await PumpUntil(() => session.Prompt is not null);
+
+        await session.AnswerAsync(new ChatPromptOption(AskFormView.CommitKey, "Next"));
+
+        Assert.Equal(new AskAnswer(Commit: true), store.Answered.Single().Answer);
+    }
+
+    [AvaloniaFact]
+    public async Task TheNextStepReplacesThePromptAndClosingTakesItDownAllWithoutReadingTheScreen()
+    {
+        var (session, store, pane) = Make();
+        await PumpUntil(() => session.Prompt is not null);
+        var prompts = 0;
+        session.PromptChanged += () => prompts++;
+
+        store.Step(AskSliceCFixtures.Question(step: "h2", title: "Which size?"));
+        await PumpUntil(() => session.Prompt?.Title == "Which size?");
+        var afterStep = prompts;
+        store.Step(AskSliceCFixtures.Question(step: "h2", title: "Which size?"));   // the same step again: nothing redrawn
+        Assert.Equal(afterStep, prompts);
+
+        store.Close("r1");
+        await PumpUntil(() => session.Prompt is null);
+
+        Assert.Null(session.Prompt);
+        Assert.Equal(0, pane.Captures);
+    }
+
+    [AvaloniaFact]
+    public async Task AnOtherSessionsRequestChangesNothingHere()
+    {
+        var (session, store, _) = Make(open: false, state: "idle");
+
+        store.Open(AskSliceCFixtures.Question(id: "x", session: "someone-else"));
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Null(session.Prompt);
+    }
+
+    [AvaloniaTheory]
+    [InlineData((int)AskOutcome.Changed, "That question had changed, so nothing was answered. Here is the current one.")]
+    [InlineData((int)AskOutcome.NoEffect, "Couldn't answer that in the terminal.")]
+    [InlineData((int)AskOutcome.Refused, "That can't be answered that way. Nothing was pressed.")]
+    public async Task AnAnswerTheStoreDidNotTakeSaysSoAndKeepsTheQuestionOnShow(int outcome, string note)
+    {
+        var (session, store, _) = Make();
+        store.NextOutcome = (AskOutcome)outcome;
+        await PumpUntil(() => session.Prompt is not null);
+
+        await session.AnswerAsync(session.Prompt!.Options[0]);
+
+        Assert.Contains(note, Notes(session));
+        Assert.Equal("Which colour?", session.Prompt!.Title);
+    }
+
+    [AvaloniaFact]
+    public async Task ARequestThatClosesWhileTheSessionIsStillWaitingHandsBackToTheScreen()
+    {
+        var (session, store, pane) = Make(screen: AskFormFixtures.SingleSelectQ1);
+        await PumpUntil(() => session.Prompt is not null);
+
+        store.Close("r1");
+        session.UpdateStatus(Status("waiting"));
+        await PumpUntil(() => pane.Captures > 0);
+
+        Assert.True(pane.Captures > 0);
+    }
+
+    [AvaloniaFact]
+    public async Task WithRepliesOffTheAnswerIsNotSent()
+    {
+        OrbweaverSettings.ClaudeCodeReplyEnabled = false;
+        var (session, store, _) = Make();
+        await PumpUntil(() => session.Prompt is not null);
+
+        await session.AnswerAsync(session.Prompt!.Options[0]);
+        await session.AnswerFreeTextAsync(session.Prompt.Options.Single(o => o.FreeText), "x");
+
+        Assert.Empty(store.Answered);
+        Assert.Contains("Replying is off, so this can only be answered in the terminal.", Notes(session));
+    }
+
+    [AvaloniaFact]
+    public async Task ADisposedSessionNoLongerListens()
+    {
+        var (session, store, _) = Make(open: false, state: "idle");
+        session.Start();
+        session.Dispose();
+
+        store.Open(AskSliceCFixtures.Question());
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Null(session.Prompt);
+        await Task.CompletedTask;
+    }
+
+    // A panel opened onto a session that is already waiting reads its prompt from the load, not
+    // from a scan: that read goes to the store too.
+    [AvaloniaFact]
+    public async Task APanelOpenedOnAWaitingSessionShowsTheOpenRequestFromItsFirstLoad()
+    {
+        var store = new InMemoryAskRequests();
+        var pane = new Pane();
+        var transcript = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".jsonl");
+        System.IO.File.WriteAllText(transcript, "");
+        try
+        {
+            var session = new LocalCliChatSession("s1", new SessionStatus
+            {
+                SessionId = "s1", Source = SessionSource.ClaudeCode, State = "waiting", Title = "", TmuxPane = "%1",
+                TranscriptPath = transcript,
+            })
+            { Ask = store, Capture = pane.Capture, PressKey = pane.Press, ReadAnyRoute = pane.Capture };
+            _toClean.Add("s1");
+            store.Open(AskSliceCFixtures.Question());
+
+            session.Start();
+            await PumpUntil(() => session.Prompt is not null);
+
+            Assert.Equal("Which colour?", session.Prompt!.Title);
+            Assert.Equal(0, pane.Captures);
+        }
+        finally { System.IO.File.Delete(transcript); }
+    }
+}

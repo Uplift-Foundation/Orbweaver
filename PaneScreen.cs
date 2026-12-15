@@ -334,6 +334,12 @@ namespace Orbweaver
                 if (line.Length >= 5 && line.Take(5).All(c => c == '▔')) return "rule";
                 if (IsSelectedOption(line)) return "option";
                 if (IsMoreLines(line)) return "more";
+                // CB-560: the unnumbered No / Yes dialog an always-ask tool's approval draws, which
+                // the numbered-option mark misses, and the key-hint when a narrow pane has wrapped
+                // it so the row *starts* with the hint and has lost its ` · `. Read from the
+                // code, not yet measured; the reply "Press enter to continue or esc to close."
+                // starts with neither, and stays clean.
+                if (IsSelectedYesNo(line) || StartsWithKeyHint(line)) return line.StartsWith('❯') ? "yesno" : "hint";
                 if (line.Contains(" · ", StringComparison.Ordinal)
                     && (line.Contains("esc to ", StringComparison.OrdinalIgnoreCase)
                         || line.Contains("enter to ", StringComparison.OrdinalIgnoreCase))) return "hint";
@@ -351,6 +357,15 @@ namespace Orbweaver
             while (digits < rest.Length && char.IsAsciiDigit(rest[digits])) digits++;
             return digits > 0 && rest.Length > digits + 1 && rest[digits] == '.' && rest[digits + 1] == ' ';
         }
+
+        // `❯ No`, `❯ Yes`: the cursor on an unnumbered choice. Exact words, so a sentence that
+        // starts with them is not one.
+        private static bool IsSelectedYesNo(string line) =>
+            line.StartsWith('❯') && line[1..].Trim() is "Yes" or "No";
+
+        private static bool StartsWithKeyHint(string line) =>
+            line.StartsWith("esc to ", StringComparison.OrdinalIgnoreCase)
+            || line.StartsWith("enter to ", StringComparison.OrdinalIgnoreCase);
 
         // `↑ 9 more lines`, `↓ 1 more line`: a dialog scrolled to fit.
         private static bool IsMoreLines(string line)
