@@ -129,12 +129,15 @@ namespace Orbweaver
 
         private static async Task<Result> AwaitGoneAsync(SessionStatus status, AskRequest request, Seams seams)
         {
+            var goneInARow = 0;
             for (var spent = TimeSpan.Zero; ; spent += Poll)
             {
                 var (block, why) = await ReadAsync(status, request, seams).ConfigureAwait(false);
-                // A failed capture is not "gone"; any successful one that no longer shows this request's
-                // dialog (the next call's, the prompt, anything else) is.
-                if (block is null && why != NoCapture) return Result.Done;
+                // A failed capture is not "gone", and one successful capture without this dialog could be a
+                // half-drawn frame: two in a row, neither showing it (the next call's dialog, the prompt,
+                // anything else), is.
+                goneInARow = block is null && why != NoCapture ? goneInARow + 1 : 0;
+                if (goneInARow >= 2) return Result.Done;
                 if (spent >= Window) return new Result(true, false, DidNotTake);
                 if (seams.Delay is not null) await seams.Delay(Poll).ConfigureAwait(false);
             }
@@ -209,6 +212,10 @@ namespace Orbweaver
             last--;
             if (options.Count != 2 || options[0].Label != "Yes" || options[1].Label != "No") return (null, Unreadable);
             if (options.Count(o => o.Mark) > 1) return (null, Unreadable);
+
+            // Only the footer may sit below the options: another rule or another highlighted row there means
+            // this block is quoted output with a different, live dialog under it.
+            if (lines.Skip(last + 1).Any(l => IsSolid(l) || l.TrimStart().StartsWith('❯'))) return (null, Unreadable);
 
             // The signature is the dialog's rows with the highlight marker off, so a clock or spinner
             // elsewhere on the screen can never read as "the dialog changed".

@@ -236,12 +236,16 @@ public partial class MirrorRoundTripTests
             RecordStatus: harness.ReadRecord, CapturePane: harness.CaptureScreen, CanReadPane: _ => true));
         harness.AddSession("ask", WriteTranscript("ask-slash.jsonl", Conversation(2)), s => s.SessionId = AskSid);
         await harness.HandshakeAsync("ask");
-        shared.Store.Open(Question());
 
+        var control = await harness.Client.SendInputDetailedAsync("ask", "/ship-it", slash: true);   // no request open: typed
+        Assert.NotEqual(MirrorProtocol.ViaRefused, control.Via);
+        Assert.Equal(["/ship-it"], typed);
+
+        shared.Store.Open(Question());
         var outcome = await harness.Client.SendInputDetailedAsync("ask", "/ship-it", slash: true);
 
         Assert.Equal(MirrorProtocol.ViaRefused, outcome.Via);
-        Assert.Empty(typed);
+        Assert.Equal(["/ship-it"], typed);   // still only the control's
     }
 
     [Fact]
@@ -250,14 +254,16 @@ public partial class MirrorRoundTripTests
         using var shared = new SharedStore();
         var typed = new List<string>();
         var status = new SessionStatus { SessionId = AskSid, Source = SessionSource.ClaudeCode, State = "idle", TmuxPane = "%1" };
-        shared.Store.Open(Question());
-
-        var (ok, refusal, _) = await TypingGate.GuardedTypeAsync(status, "/model x",
+        Task<(bool, string?, string?)> Send() => TypingGate.GuardedTypeAsync(status, "/model x",
             (_, line) => { typed.Add(line); return Task.FromResult(true); },
             _ => "idle", _ => Task.FromResult<string?>(PaneFixtures.MacPromptAfterEsc), _ => true);
 
+        Assert.True((await Send()).Item1);   // no request open: typed
+        shared.Store.Open(Question());
+        var (ok, refusal, _) = await Send();
+
         Assert.False(ok);
         Assert.StartsWith("it is showing a dialog", refusal);
-        Assert.Empty(typed);
+        Assert.Equal(["/model x"], typed);
     }
 }

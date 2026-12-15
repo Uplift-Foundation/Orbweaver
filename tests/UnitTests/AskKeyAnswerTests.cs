@@ -525,12 +525,32 @@ public class AskKeyAnswerTests
     {
         var pane = new Pane(Full()) { AfterEnter = Full() };
         var polls = 0;
-        pane.CaptureOverride = n => n > 2 && ++polls == 3 ? Idle : null;
+        pane.CaptureOverride = n => n > 2 && ++polls >= 3 ? Idle : null;
 
         var result = await Allow(pane, Request());
 
         Assert.True(result.Taken);
-        Assert.Equal(2, pane.Delays.Count);
+        Assert.Equal(3, pane.Delays.Count);   // two reads still showing it, then the first without it, then the second
+    }
+
+    [Fact]
+    public async Task OneHalfDrawnFrameRightAfterEnterIsNotGone()
+    {
+        var pane = new Pane(Full()) { AfterEnter = Full() };
+        pane.CaptureOverride = n => n == 3 ? "garbled" : null;   // one frame that parses as nothing, then the dialog again
+
+        var result = await Allow(pane, Request());
+
+        Assert.Equal((true, false, AskKeyAnswer.DidNotTake), (result.Pressed, result.Taken, result.Why));
+    }
+
+    [Fact]
+    public async Task ADialogQuotedInEarlierOutputWithADifferentLiveDialogUnderItNeverMatches()
+    {
+        var quoted = Full();   // matches the request; a rule and a ❯ row (live input) sit below its options
+        var screen = quoted + "\n" + new string('─', 40) + "\n❯ something the user typed\n";
+
+        Assert.Equal(AskKeyAnswer.Unreadable, (await Refused(new Pane(screen), Request())).Why);
     }
 
     [Fact]
