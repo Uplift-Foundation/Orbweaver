@@ -12,6 +12,7 @@
   <ItemGroup>
     <!-- CB-397: the CB-327 Claude Code folder-trust capture, shared with tests/UnitTests. -->
     <Content Include="..\UnitTests\Fixtures\trust\*" Link="TrustFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\UnitTests\Fixtures\ask\*" Link="AskFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="coverlet.collector" Version="10.0.1">

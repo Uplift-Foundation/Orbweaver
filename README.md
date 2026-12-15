@@ -2631,10 +2631,12 @@ beside the hook script:
   Claude Code goes away, or when Orbweaver has been gone (not running, or not
   responding) for 10 minutes, so an update or a relaunch does not lose an open
   question. If Orbweaver is not running when the question is asked, it exits at
-  once.
+  once. It also ends when the process that started it
+  is gone, except under WSL, where that process is a short-lived interop shim and
+  the WSL snippet passes `-NoParentCheck` (not yet measured there).
 - `SessionStart` and `UserPromptSubmit` run `OrbweaverAsk.sh hello`, which only
-  records that the session has the helper, and `Interrupt` runs
-  `OrbweaverAsk.sh interrupt`, which records that its turn was just interrupted.
+  records that the session has the helper. They are `async`, so they never slow a
+  prompt.
 
 It is never wired into Codex or Grok Build, and `OrbweaverHook.*` is unchanged:
 it still prints nothing. The app refreshes an installed copy of the helper on

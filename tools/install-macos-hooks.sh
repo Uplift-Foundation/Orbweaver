@@ -217,7 +217,11 @@ function run(argv) {
   if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) return 'unparseable';
 
   const cmds = commands(settings);
-  const wired = cmds.some(function (c) { return c.indexOf('OrbweaverHook.') !== -1; });
+  // Either name: a file still on the pre-rename hook is wired too, and gets the
+  // same four-less set of new entries; the rest of it is not migrated here.
+  const wired = cmds.some(function (c) {
+    return c.indexOf('OrbweaverHook.') !== -1 || c.indexOf('ClaudeBuddyHook.') !== -1;
+  });
   const hasAsk = cmds.some(function (c) { return c.indexOf('OrbweaverAsk.') !== -1; });
   if (!wired) return 'unwired';
   if (hasAsk) return 'has';
@@ -225,16 +229,16 @@ function run(argv) {
 
   const askScript = '"$HOME/.claude/orbweaver/OrbweaverAsk.sh"';
   const hooks = settings.hooks;
-  const add = function (event, command, timeout, matcher) {
+  const add = function (event, command, timeout, matcher, async) {
     const group = { hooks: [{ type: 'command', command: command, timeout: timeout }] };
+    if (async) { group.hooks[0].async = true; }
     if (matcher) { group.matcher = matcher; }
     hooks[event] = [].concat(hooks[event] || []).concat([group]);
   };
   add('PermissionRequest', 'bash ' + askScript + ' ask ' + argv[2], Number(argv[3]), '*');
-  add('SessionStart', 'bash ' + askScript + ' hello', 10, null);
-  add('UserPromptSubmit', 'bash ' + askScript + ' hello', 10, null);
-  add('Interrupt', 'bash ' + askScript + ' interrupt', 10, null);
-  return JSON.stringify(settings, null, 2);
+  add('SessionStart', 'bash ' + askScript + ' hello', 10, null, true);
+  add('UserPromptSubmit', 'bash ' + askScript + ' hello', 10, null, true);
+    return JSON.stringify(settings, null, 2);
 }
 JAVASCRIPT
 )
@@ -466,19 +470,19 @@ function run(argv) {
   // one that writes it, and the Codex and Grok installers never mention it.
   // PermissionRequest is the hook whose stdout is a decision, so it carries the
   // deadline and a hook timeout 30 s above it; the helper always ends itself
-  // first. The two "hello" entries tell the app this session has it, and
-  // "interrupt" that its turn was just interrupted.
+  // first. The two "hello" entries tell the app this session has it; they are
+  // async so they never slow a prompt.
   if (!uninstall && wireAsk) {
-    const add = function (event, command, timeout, matcher) {
+    const add = function (event, command, timeout, matcher, async) {
       const group = { hooks: [{ type: 'command', command: command, timeout: timeout }] };
+      if (async) { group.hooks[0].async = true; }
       if (matcher) { group.matcher = matcher; }
       hooks[event] = [].concat(hooks[event] || []).concat([group]);
     };
     add('PermissionRequest', 'bash ' + askScript + ' ask ' + askSeconds, askTimeout, '*');
-    add('SessionStart', 'bash ' + askScript + ' hello', 10, null);
-    add('UserPromptSubmit', 'bash ' + askScript + ' hello', 10, null);
-    add('Interrupt', 'bash ' + askScript + ' interrupt', 10, null);
-  }
+    add('SessionStart', 'bash ' + askScript + ' hello', 10, null, true);
+    add('UserPromptSubmit', 'bash ' + askScript + ' hello', 10, null, true);
+      }
 
   settings.hooks = hooks;
   // An empty hooks object is noise in a settings file; drop the key entirely.
@@ -518,7 +522,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
   echo "The installed hook script was left in place; delete $HOOK_DIR (and $LEGACY_HOOK_DIR, if present) if you want it gone."
 else
   if [[ "$WIRE_ASK" == ask ]]; then
-    echo "Wired 12 hook entries into $SETTINGS (8 state hooks, 4 answer-helper hooks)"
+    echo "Wired 11 hook entries into $SETTINGS (8 state hooks, 3 answer-helper hooks)"
   else
     echo "Wired 8 hook entries into $SETTINGS"
   fi

@@ -3,7 +3,6 @@
 #
 #   OrbweaverAsk.sh ask <seconds>   PermissionRequest: ask the app, wait for it
 #   OrbweaverAsk.sh hello           SessionStart / UserPromptSubmit: "this session has me"
-#   OrbweaverAsk.sh interrupt       Interrupt: "this session was just interrupted"
 #
 # Why a second script and not a mode of OrbweaverHook.sh: that one must print
 # nothing, ever, because Codex reads its stdout as a permission verdict. This one
@@ -104,13 +103,11 @@ read_app() {
     [ -n "$APP_PID" ]
 }
 
-# ------------------------------------------------------- hello / interrupt --
-# Both are "this happened to this session": an empty file named for the session,
-# touched every time so its mtime says when. hello goes in seen/ (the session has
-# this helper), interrupt in interrupted/ (an interrupt just ended its turn).
-if [ "$MODE" = "hello" ] || [ "$MODE" = "interrupt" ]; then
+# ------------------------------------------------------------------- hello --
+# An empty file named for the session in seen/ (the session has this helper),
+# touched every time so its mtime says when.
+if [ "$MODE" = "hello" ]; then
     MARKER_DIR=seen
-    [ "$MODE" = "interrupt" ] && MARKER_DIR=interrupted
     read_payload
     # The first "session_id":"..." only, and only if its value is plain: it goes
     # into a file name. An escaped copy inside a prompt reads \"session_id\" and

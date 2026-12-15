@@ -107,12 +107,12 @@ public class AskUpgradeInstallerTests
             ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = "/usr/local/bin/their-permission" }),
         });
         if (withAsk)
-            hooks["Interrupt"] = new JsonArray(new JsonObject
+            hooks["SessionStart"]!.AsArray().Add(new JsonObject
             {
                 ["hooks"] = new JsonArray(new JsonObject
                 {
                     ["type"] = "command",
-                    ["command"] = "bash \"$HOME/.claude/orbweaver/OrbweaverAsk.sh\" interrupt",
+                    ["command"] = "bash \"$HOME/.claude/orbweaver/OrbweaverAsk.sh\" hello",
                 }),
             });
 
@@ -169,16 +169,24 @@ public class AskUpgradeInstallerTests
         var after = Entries(path);
         var before = Entries(path + ".orbweaver-pre-ask-backup");
 
-        // Exactly four entries are new, and they are the helper's.
+        // Exactly three entries are new, and they are the helper's.
         var added = after.Where(e => e.Command.Contains("OrbweaverAsk.")).ToList();
-        Assert.Equal(4, added.Count);
+        Assert.Equal(3, added.Count);
         var permission = Assert.Single(added, e => e.Event == "PermissionRequest");
         Assert.Equal("bash \"$HOME/.claude/orbweaver/OrbweaverAsk.sh\" ask 86400", permission.Command);
         Assert.Equal(86430, permission.Timeout);
         Assert.Equal("*", permission.Matcher);
         Assert.Contains(added, e => e.Event == "SessionStart" && e.Command.EndsWith(" hello"));
         Assert.Contains(added, e => e.Event == "UserPromptSubmit" && e.Command.EndsWith(" hello"));
-        Assert.Contains(added, e => e.Event == "Interrupt" && e.Command.EndsWith(" interrupt"));
+        Assert.DoesNotContain(added, e => e.Event == "Interrupt");
+
+        // The two "hello" entries are async; the permission one is not.
+        var raw = JsonNode.Parse(File.ReadAllText(path))!["hooks"]!;
+        foreach (var ev in new[] { "SessionStart", "UserPromptSubmit" })
+            Assert.Contains(raw[ev]!.AsArray().SelectMany(g => g!["hooks"]!.AsArray()),
+                hk => hk!["command"]!.GetValue<string>().EndsWith(" hello") && hk["async"]?.GetValue<bool>() == true);
+        Assert.All(raw["PermissionRequest"]!.AsArray().SelectMany(g => g!["hooks"]!.AsArray())
+            .Where(hk => hk!["command"]!.GetValue<string>().Contains("OrbweaverAsk.")), hk => Assert.Null(hk!["async"]));
 
         // Everything that was there is still there, in the same order, unchanged.
         Assert.Equal(before, after.Where(e => !e.Command.Contains("OrbweaverAsk.")).ToList());
@@ -204,7 +212,8 @@ public class AskUpgradeInstallerTests
         var plain = h.Write(".claude-plain", "{\n  \"model\": \"sonnet\",\n  \"hooks\": { \"Stop\": [] }\n}\n");
         // Cannot be parsed.
         var broken = h.Write(".claude-broken", "{ \"hooks\": { oops ");
-        // Still on the pre-rename script: an installer migrates that, not this.
+        // Still on the pre-rename script: already wired, so it gets the new entries
+        // too (see the dedicated case below); the rest of it is not migrated.
         var legacy = h.Write(".claude-legacy", Wired("ClaudeBuddyHook.sh"));
         // Already has the helper's entries.
         var has = h.Write(".claude-has", Wired(withAsk: true));
@@ -213,8 +222,9 @@ public class AskUpgradeInstallerTests
         var original = new Dictionary<string, byte[]>
         {
             [plain] = File.ReadAllBytes(plain), [broken] = File.ReadAllBytes(broken),
-            [legacy] = File.ReadAllBytes(legacy), [has] = File.ReadAllBytes(has),
+            [has] = File.ReadAllBytes(has),
         };
+        var legacyOriginal = File.ReadAllText(legacy);
 
         var r = Upgrade(h);
 
@@ -234,11 +244,18 @@ public class AskUpgradeInstallerTests
         Assert.Equal(File.ReadAllBytes(Path.Combine(RepoRoot, "OrbweaverAsk.sh")), File.ReadAllBytes(h.Helper));
         Assert.NotEqual(UnixFileMode.None, File.GetUnixFileMode(h.Helper) & UnixFileMode.UserExecute);
 
-        // Recorded: the three we changed and the one that already had them. Not the
-        // unwired, the unparseable or the pre-rename ones, which a later run should
-        // look at again.
+        // The pre-rename file got the new entries and nothing else changed in it.
+        var legacyAfter = Entries(legacy);
+        Assert.Equal(3, legacyAfter.Count(e => e.Command.Contains("OrbweaverAsk.")));
+        Assert.Equal(Entries(legacy + ".orbweaver-pre-ask-backup"), legacyAfter.Where(e => !e.Command.Contains("OrbweaverAsk.")).ToList());
+        Assert.Equal(legacyOriginal, File.ReadAllText(legacy + ".orbweaver-pre-ask-backup"));
+        Assert.All(legacyAfter.Where(e => e.Command.Contains("ClaudeBuddyHook.")), e => Assert.Contains("ClaudeBuddyHook.sh", e.Command));
+        Assert.DoesNotContain(legacyAfter, e => e.Command.Contains("OrbweaverHook."));
+
+        // Recorded: the four we changed and the one that already had them. Not the
+        // unwired or the unparseable ones, which a later run should look at again.
         Assert.Equal(
-            new[] { h.Settings(".claude"), h.Settings(".claude-work"), h.Settings(".claude-other"), has }.OrderBy(x => x),
+            new[] { h.Settings(".claude"), h.Settings(".claude-work"), h.Settings(".claude-other"), legacy, has }.OrderBy(x => x),
             h.Recorded().OrderBy(x => x));
     }
 

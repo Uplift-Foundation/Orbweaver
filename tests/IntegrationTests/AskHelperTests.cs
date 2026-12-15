@@ -135,8 +135,14 @@ public class AskHelperTests
             var process = Process.Start(psi) ?? throw new InvalidOperationException("could not start " + psi.FileName);
             var run = new Run(process);
             var bytes = new UTF8Encoding(false).GetBytes(stdin);
-            process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
-            process.StandardInput.Close();
+            // A helper that refuses its arguments exits without reading stdin, as a
+            // hook may: the write then sees a closed pipe, which is not a failure.
+            try
+            {
+                process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                process.StandardInput.Close();
+            }
+            catch (IOException) { }
             _spawned.Add(process);
             return run;
         }
@@ -402,10 +408,8 @@ public class AskHelperTests
         AssertSilent(w.Start(how, "ask", "30", Payload).Finish());
         Assert.Empty(Directory.GetFiles(real, "*.req.json"));
 
-        foreach (var mode in new[] { "hello", "interrupt" })
-            AssertSilent(w.Start(how, mode, null, "{\"session_id\":\"abc\"}").Finish());
+        AssertSilent(w.Start(how, "hello", null, "{\"session_id\":\"abc\"}").Finish());
         Assert.False(Directory.Exists(Path.Combine(real, "seen")));
-        Assert.False(Directory.Exists(Path.Combine(real, "interrupted")));
     }
 
     private static void NoAskDirectoryMeansNothingToDo(Launcher how)
@@ -633,10 +637,6 @@ public class AskHelperTests
         }
     }
 
-    // hello and interrupt are the same routine writing into different folders, so
-    // every case is run for both, and each checks the *other* folder stayed empty.
-    private static string Other(string folder) => folder == "seen" ? "interrupted" : "seen";
-
     private static void MarkerRecordsTheSessionWithoutNeedingTheApp(Launcher how, string mode, string folder)
     {
         using var w = new World(app: false);
@@ -646,7 +646,6 @@ public class AskHelperTests
         var file = Path.Combine(w.Ask, folder, id);
         Assert.True(File.Exists(file));
         Assert.Equal(0, new FileInfo(file).Length);
-        Assert.False(Directory.Exists(Path.Combine(w.Ask, Other(folder))));
         if (!OperatingSystem.IsWindows())
         {
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
@@ -700,7 +699,6 @@ public class AskHelperTests
         var seen = Directory.GetFiles(Path.Combine(w.Ask, folder)).Select(Path.GetFileName).ToArray();
         Assert.Equal(new[] { "ok-1_2" }, seen);
         Assert.False(File.Exists(Path.Combine(w.Root, "escape")));
-        Assert.False(Directory.Exists(Path.Combine(w.Ask, Other(folder))));
     }
 
     // ---- shell: facts -------------------------------------------------------
@@ -733,10 +731,6 @@ public class AskHelperTests
     [UnixFact] public void Sh_Hello_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Sh(), "hello", "seen");
     [UnixFact] public void Sh_Hello_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Sh(), "hello", "seen");
     [UnixFact] public void Sh_Hello_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Sh(), "hello", "seen");
-    [UnixFact] public void Sh_Interrupt_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Sh(), "interrupt", "interrupted");
-    [UnixFact] public void Sh_Interrupt_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Sh(), "interrupt", "interrupted");
-    [UnixFact] public void Sh_Interrupt_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Sh(), "interrupt", "interrupted");
-    [UnixFact] public void Sh_Interrupt_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Sh(), "interrupt", "interrupted");
 
     [UnixFact] public void Sh_TheAppStayingDeadPastTheGracePeriod_EndsTheHelper() => TheAppStayingDeadPastTheGracePeriodEndsTheHelper(Sh());
     [UnixFact] public void Sh_ANewAppWithinTheGracePeriod_KeepsTheQuestionOpen() => ANewAppWithinTheGracePeriodKeepsTheQuestionOpen(Sh());
@@ -855,14 +849,6 @@ public class AskHelperTests
     [PwshFact] public void Pwsh_Hello_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Ps("pwsh"), "hello", "seen");
     [WindowsPowerShellFact] public void Ps51_Hello_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Ps(W51), "hello", "seen");
     [PwshFact] public void Pwsh_Hello_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Ps("pwsh"), "hello", "seen");
-    [WindowsPowerShellFact] public void Ps51_Interrupt_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Ps(W51), "interrupt", "interrupted");
-    [PwshFact] public void Pwsh_Interrupt_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Ps("pwsh"), "interrupt", "interrupted");
-    [WindowsPowerShellFact] public void Ps51_Interrupt_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Ps(W51), "interrupt", "interrupted");
-    [PwshFact] public void Pwsh_Interrupt_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Ps("pwsh"), "interrupt", "interrupted");
-    [WindowsPowerShellFact] public void Ps51_Interrupt_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Ps(W51), "interrupt", "interrupted");
-    [PwshFact] public void Pwsh_Interrupt_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Ps("pwsh"), "interrupt", "interrupted");
-    [WindowsPowerShellFact] public void Ps51_Interrupt_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Ps(W51), "interrupt", "interrupted");
-    [PwshFact] public void Pwsh_Interrupt_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Ps("pwsh"), "interrupt", "interrupted");
 
     [WindowsPowerShellFact] public void Ps51_TheAppStayingDeadPastTheGracePeriod_EndsTheHelper() => TheAppStayingDeadPastTheGracePeriodEndsTheHelper(Ps(W51));
     [PwshFact] public void Pwsh_TheAppStayingDeadPastTheGracePeriod_EndsTheHelper() => TheAppStayingDeadPastTheGracePeriodEndsTheHelper(Ps("pwsh"));

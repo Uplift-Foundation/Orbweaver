@@ -28,7 +28,7 @@ public class AskUpgradeTests : IDisposable
     private static HookInstallResult Ok() => new(HookInstallOutcome.Ok, "install-macos-hooks.sh");
 
     [Fact]
-    public void InstalledHookWithoutTheHelper_IsRewiredOnce_AndNotAgainOnceTheHelperIsThere()
+    public void InstalledHook_RunsTheUpgrade_AtEveryStart_BecauseTheInstallerKeepsTheRecord()
     {
         var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
         var hook = Write("home/.claude/orbweaver/OrbweaverHook.sh", "hook");
@@ -40,22 +40,27 @@ public class AskUpgradeTests : IDisposable
         Assert.Equal(1, calls);
         Assert.Contains(log, l => l.Contains("wired the answer helper"));
 
-        // What the installer does: put the helper beside the hook. Then a restart
-        // does nothing, which is what stops this running on every start.
+        // What the installer does: put the helper beside the hook. A restart still
+        // asks it, since the per-file record (not the helper's presence) is what
+        // keeps it from touching a file twice.
         File.WriteAllText(ask, "new helper");
-        Assert.False(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, log.Add));
-        Assert.Equal(1, calls);
+        Assert.True(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, log.Add));
+        Assert.Equal(2, calls);
+
+        // On Windows it is never run: its installer is wholesale.
+        Assert.False(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, log.Add, onWindows: true));
+        Assert.Equal(2, calls);
     }
 
     [Fact]
-    public void AnInstalledHelperThatDiffers_IsRefreshed_WithoutRewiring()
+    public void AnInstalledHelperThatDiffers_IsRefreshed_OnEveryPlatform()
     {
         var bundled = Write("bundle/OrbweaverAsk.sh", "new helper");
         var hook = Write("home/.claude/orbweaver/OrbweaverHook.sh", "hook");
         var ask = Write("home/.claude/orbweaver/OrbweaverAsk.sh", "old helper");
         var calls = 0;
 
-        Assert.False(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }));
+        Assert.False(HookFreshness.UpgradeAsk(bundled, hook, new[] { ask }, () => { calls++; return Ok(); }, onWindows: true));
 
         Assert.Equal("new helper", File.ReadAllText(ask));
         Assert.Equal(0, calls);
@@ -102,19 +107,16 @@ public class AskUpgradeTests : IDisposable
     }
 
     [Theory]
-    // Windows: the helper's absence is what says "not done yet".
-    [InlineData(true, false, true, true, true)]
-    [InlineData(true, true, true, true, false)]
-    [InlineData(true, false, false, true, false)]
-    [InlineData(false, false, true, true, false)]
     // macOS: the installer's --upgrade keeps its own once-per-file record, so a
-    // helper already being there does not stop it (another account may still
-    // need it), and it is run whenever the hook is installed and there is a
-    // helper to give.
+    // helper already being there does not stop it (another account may still need
+    // it); it runs whenever the hook is installed and there is a helper to give.
     [InlineData(true, false, true, false, true)]
     [InlineData(true, true, true, false, true)]
     [InlineData(true, true, false, false, false)]
     [InlineData(false, true, true, false, false)]
+    // Windows: never, whatever the state (its installer is wholesale).
+    [InlineData(true, false, true, true, false)]
+    [InlineData(true, true, true, true, false)]
     public void NeedsAskWiring_RunsOnlyForAnInstalledHookThatThisBuildCanGiveAHelperTo(
         bool hook, bool ask, bool bundled, bool onWindows, bool expected) =>
         Assert.Equal(expected, HookFreshness.NeedsAskWiring(hook, ask, bundled, onWindows));

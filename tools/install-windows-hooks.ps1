@@ -325,16 +325,18 @@ function Set-ClaudeBuddyHooks {
     # The answer helper (CB-560), Claude Code only. PermissionRequest is the hook
     # whose stdout is a decision, so it carries the 24 h deadline (the helper's
     # -Seconds) and a hook timeout 30 s above it; the helper always ends itself
-    # first. The two "hello" entries tell the app this session has the helper.
+    # first. The two "hello" entries tell the app this session has the helper; they are
+    # async so they never slow a prompt.
     if (-not $Uninstall -and $null -ne $AskCommandBuilder) {
         $askEntries = @(
             @{ Event = 'PermissionRequest'; Kind = 'ask';       Timeout = $script:AskTimeout; Matcher = '*' },
             @{ Event = 'SessionStart';      Kind = 'hello';     Timeout = 10; Matcher = $null },
-            @{ Event = 'UserPromptSubmit';  Kind = 'hello';     Timeout = 10; Matcher = $null },
-            @{ Event = 'Interrupt';         Kind = 'interrupt'; Timeout = 10; Matcher = $null }
+            @{ Event = 'UserPromptSubmit';  Kind = 'hello';     Timeout = 10; Matcher = $null }
         )
         foreach ($entry in $askEntries) {
-            $group = @{ hooks = @(@{ type = 'command'; command = (& $AskCommandBuilder $entry.Kind); timeout = $entry.Timeout }) }
+            $handler = @{ type = 'command'; command = (& $AskCommandBuilder $entry.Kind); timeout = $entry.Timeout }
+            if ($entry.Kind -eq 'hello') { $handler['async'] = $true }
+            $group = @{ hooks = @($handler) }
             if ($entry.Matcher) { $group['matcher'] = $entry.Matcher }
             $existing = if ($hooks.ContainsKey($entry.Event)) { @($hooks[$entry.Event]) } else { @() }
             $hooks[$entry.Event] = @($existing) + @($group)
@@ -355,7 +357,7 @@ function Set-ClaudeBuddyHooks {
     }
     else {
         $wired = $script:Wanted.Count
-        if ($null -ne $AskCommandBuilder) { $wired += 4 }
+        if ($null -ne $AskCommandBuilder) { $wired += 3 }
         Write-Host "Wired $wired hook entries into $SettingsPath"
     }
 }
@@ -776,7 +778,9 @@ if ($Uninstall -or $Wsl -or $UninstallWsl) {
         if ((-not $removeWsl) -and (Test-Path -LiteralPath $askInstalled)) {
             $wslAskBuilder = {
                 param($Kind)
-                $modeArgs = if ($Kind -eq 'ask') { "-Mode ask -Seconds $($script:AskSeconds)" } else { "-Mode $Kind" }
+                # No parent check on WSL: the process that starts the helper there is a
+                # short-lived interop shim, not Claude Code.
+                $modeArgs = if ($Kind -eq 'ask') { "-Mode ask -Seconds $($script:AskSeconds) -NoParentCheck" } else { "-Mode $Kind" }
                 "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$askInstalled`" $modeArgs -TempDir `"$resolvedTempDir`""
             }.GetNewClosure()
         }

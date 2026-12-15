@@ -36,7 +36,7 @@ public class AskInstallerTests
     private const int AskSeconds = 86400;
     private const int AskTimeout = AskSeconds + 30;
 
-    private sealed record Handler(string Event, string? Matcher, string Command, int? Timeout);
+    private sealed record Handler(string Event, string? Matcher, string Command, int? Timeout, bool Async = false);
 
     private static List<Handler> Handlers(string settingsPath)
     {
@@ -47,7 +47,8 @@ public class AskInstallerTests
             foreach (var group in groups!.AsArray())
                 foreach (var h in group!["hooks"]!.AsArray())
                     list.Add(new Handler(name, group["matcher"]?.GetValue<string>(),
-                        h!["command"]!.GetValue<string>(), h["timeout"]?.GetValue<int>()));
+                        h!["command"]!.GetValue<string>(), h["timeout"]?.GetValue<int>(),
+                        h["async"]?.GetValue<bool>() ?? false));
         return list;
     }
 
@@ -100,7 +101,7 @@ public class AskInstallerTests
     {
         var all = Handlers(settingsPath);
         var ask = all.Where(h => h.Command.Contains("OrbweaverAsk.")).ToList();
-        Assert.Equal(4, ask.Count);
+        Assert.Equal(3, ask.Count);
 
         var permission = Assert.Single(ask, h => h.Event == "PermissionRequest");
         Assert.Equal($"bash {HelperSh} ask {AskSeconds}", permission.Command);
@@ -108,16 +109,15 @@ public class AskInstallerTests
         Assert.Equal(AskTimeout, permission.Timeout);
         Assert.Equal("*", permission.Matcher);
 
-        var interrupt = Assert.Single(ask, h => h.Event == "Interrupt");
-        Assert.Equal($"bash {HelperSh} interrupt", interrupt.Command);
-        Assert.Equal(10, interrupt.Timeout);
-
         foreach (var ev in new[] { "SessionStart", "UserPromptSubmit" })
         {
             var hello = Assert.Single(ask, h => h.Event == ev);
             Assert.Equal($"bash {HelperSh} hello", hello.Command);
             Assert.Equal(10, hello.Timeout);
+            // Async, so it never slows a prompt; the permission hook is not.
+            Assert.True(hello.Async);
         }
+        Assert.False(permission.Async);
 
         // The state hook is still there, untouched in shape.
         Assert.Equal(8, all.Count(h => h.Command.Contains("OrbweaverHook.sh")));
@@ -223,17 +223,19 @@ public class AskInstallerTests
             Assert.True(r.Exit == 0, r.Out + r.Err);
             var all = Handlers(Settings(h));
             var ask = all.Where(x => x.Command.Contains("OrbweaverAsk.ps1")).ToList();
-            Assert.Equal(4, ask.Count);
+            Assert.Equal(3, ask.Count);
             var permission = Assert.Single(ask, x => x.Event == "PermissionRequest");
             Assert.Contains($"-Mode ask -Seconds {AskSeconds}", permission.Command);
             Assert.Equal(AskTimeout, permission.Timeout);
             Assert.Equal("*", permission.Matcher);
-            Assert.Contains("-Mode interrupt", Assert.Single(ask, x => x.Event == "Interrupt").Command);
             Assert.All(ask.Where(x => x.Event is "SessionStart" or "UserPromptSubmit"), x =>
             {
                 Assert.Contains("-Mode hello", x.Command);
                 Assert.Equal(10, x.Timeout);
+                Assert.True(x.Async);
             });
+            Assert.False(permission.Async);
+            Assert.DoesNotContain("-NoParentCheck", permission.Command);
             Assert.Equal(8, all.Count(x => x.Command.Contains("OrbweaverHook.ps1")));
             Assert.True(File.Exists(Path.Combine(h.Path_("local"), "Orbweaver", "OrbweaverAsk.ps1")));
         }
@@ -258,9 +260,9 @@ public class AskInstallerTests
             Assert.Equal("*", permission.Matcher);
             Assert.Contains(name == "macos" ? $" ask {AskSeconds}" : $"-Mode ask -Seconds {AskSeconds}", permission.Command);
 
-            var interrupt = Assert.Single(all, x => x.Event == "Interrupt");
-            Assert.Contains(name == "macos" ? " interrupt" : "-Mode interrupt", interrupt.Command);
-            Assert.Contains("OrbweaverAsk.", interrupt.Command);
+            // Only the WSL snippet turns the parent check off; the others keep it.
+            Assert.Equal(name == "wsl", permission.Command.Contains("-NoParentCheck"));
+            Assert.DoesNotContain(all, x => x.Event == "Interrupt");
 
             foreach (var ev in new[] { "SessionStart", "UserPromptSubmit" })
             {

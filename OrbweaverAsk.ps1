@@ -5,7 +5,6 @@
 #
 #   OrbweaverAsk.ps1 -Mode ask -Seconds <n> [-TempDir <dir>]    PermissionRequest
 #   OrbweaverAsk.ps1 -Mode hello [-TempDir <dir>]               SessionStart / UserPromptSubmit
-#   OrbweaverAsk.ps1 -Mode interrupt [-TempDir <dir>]           Interrupt
 #
 # The reasoning is the bash twin's header, in short: stdout on a
 # PermissionRequest hook is a decision, so this prints exactly one line, and only
@@ -24,7 +23,11 @@ param(
     [string]$Mode = '',
     [string]$Seconds = '',
     # Baked in by the installer, like OrbweaverHook.ps1's own -TempDir.
-    [string]$TempDir = ''
+    [string]$TempDir = '',
+    # The WSL snippet passes this: there the process that starts this script is
+    # a short-lived interop shim, so its death says nothing about Claude Code.
+    # The deadline, the app grace period and the app's own withdrawal still end it.
+    [switch]$NoParentCheck
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -116,9 +119,8 @@ function Write-Verdict([string]$Line) {
     $out.Flush()
 }
 
-# hello and interrupt are both "this happened to this session": an empty file
-# named for the session, touched every time so its mtime says when. hello goes in
-# seen\ (the session has this helper), interrupt in interrupted\.
+# hello: an empty file named for the session in seen\ (the session has this
+# helper), touched every time so its mtime says when.
 function Invoke-Marker([string]$Ask, [string]$MarkerDir) {
     $payload = Read-Payload
     if ($payload -notmatch '"session_id"\s*:\s*"([A-Za-z0-9_-]{1,128})"') { return }
@@ -210,7 +212,7 @@ function Invoke-Ask([string]$Ask, [int]$Allowed) {
 
             if ($elapsed -ge $nextCheck) {
                 $nextCheck = $elapsed + $checkEvery
-                if ($parentId -and -not (Test-Alive $parentId)) { return }
+                if (-not $NoParentCheck -and $parentId -and -not (Test-Alive $parentId)) { return }
                 # A live app right now: its pid is alive AND its heartbeat changed
                 # lately (an unchanged one with a live pid is a reused pid).
                 # Missing, dead and frozen are the same here, and all three are
@@ -255,9 +257,6 @@ try {
 
     if ($Mode -ceq 'hello') {
         Invoke-Marker $ask 'seen'
-    }
-    elseif ($Mode -ceq 'interrupt') {
-        Invoke-Marker $ask 'interrupted'
     }
     elseif ($Mode -ceq 'ask') {
         # 1 s to 2 days; the installer passes the hook's timeout less 30 s.

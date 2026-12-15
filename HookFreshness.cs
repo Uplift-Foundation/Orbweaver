@@ -76,21 +76,20 @@ namespace Orbweaver
             };
         }
 
-        // Whether to re-wire Claude Code so it calls the helper. Only when the
-        // current-name hook copy is installed (a machine still on the pre-rename
-        // path is migrated by running an installer, not behind its back), the
-        // helper is not installed beside it, and this build has a helper to give.
-        // Once the installer has copied it, the second condition is false, so
-        // this runs once per machine and not on every start.
+        // Whether to run the macOS --upgrade so Claude Code calls the helper. Only
+        // when the current-name hook copy is installed (a machine still on the
+        // pre-rename path is migrated by running an installer, not behind its back)
+        // and this build has a helper to give. The installer keeps its own
+        // once-per-settings-file record, so it is asked at every start and a person
+        // who removed the entries is not overruled.
         //
-        // On a Mac the installer's own --upgrade does the once-per-file
-        // bookkeeping (it records each settings file it has handled), so it is
-        // asked every start and a person who removed the entries is not
-        // overruled. Windows has no such mode: its installer re-wires wholesale,
-        // so there the helper's absence is what says "not done yet".
+        // Never on Windows: the only installer there re-wires wholesale (every entry,
+        // the team skill, saved profiles), which is more than an upgrade may do. A
+        // Windows machine gets the helper's entries from Setup's "wire hooks" task,
+        // and the app still refreshes an installed copy of the script.
         internal static bool NeedsAskWiring(
-            bool hookInstalled, bool askInstalled, bool askBundled, bool onWindows = true) =>
-            hookInstalled && askBundled && (!onWindows || !askInstalled);
+            bool hookInstalled, bool askInstalled, bool askBundled, bool onWindows = false) =>
+            hookInstalled && askBundled && !onWindows;
 
         // The upgrade for people who already have the hook: refresh the helper
         // copies that exist, and re-wire once if they do not. `reapply` is the
@@ -98,7 +97,7 @@ namespace Orbweaver
         // so a test can see whether and how often it was called. Never throws.
         internal static bool UpgradeAsk(
             string? bundledAskPath, string currentHookCopy, IReadOnlyList<string> askCandidates,
-            Func<HookInstallResult> reapply, Action<string>? log = null, bool onWindows = true)
+            Func<HookInstallResult> reapply, Action<string>? log = null, bool onWindows = false)
         {
             try
             {
