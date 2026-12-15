@@ -28,6 +28,7 @@ here was re-measured. Anything marked **(Ines)** waits on QA's measurements.
 | `<id>.req.json` | helper, once | One open request. |
 | `<id>.ans` | app, once | The verdict for that request, and only that one. |
 | `seen/<session_id>` | helper `hello`, touched each time | Empty. Its mtime is when this session last ran the hook. |
+| `interrupted/<session_id>` | helper `interrupt`, touched each time | Empty. Its mtime is when an interrupt last ended this session's main turn. |
 
 `<id>` is 32 lowercase hex characters from the OS random source, made by the
 helper per invocation. Every file is written to `.<name>.tmp` in the same
@@ -110,6 +111,12 @@ no decision (measured: the terminal form stays and works).
 `session_id` from stdin, and if it matches `^[A-Za-z0-9_-]+$`, touch
 `seen/<session_id>`. Print nothing, exit 0. It does not check `.app`.
 
+`OrbweaverAsk.sh interrupt` (on Claude Code's `Interrupt` hook, which the docs
+say runs when an interrupt such as Esc ends the main conversation's turn,
+2.1.335 or later, and not while exiting or on Ctrl+Enter): the same, touching
+`interrupted/<session_id>`. That its payload carries `session_id` is
+**assumed** **(Ines, case 6)**.
+
 ### What the app does (`AskRequests`)
 
 - Starts by setting `ask/` to mode 700 (refusing the channel if it cannot, so
@@ -122,15 +129,19 @@ no decision (measured: the terminal form stays and works).
 - Withdraws a request (writes `kind: withdrawn`) only on a signal that means
   this question is over:
   - the transcript holds the matching tool call **and** a result for it; or
-  - the session has ended: its process is dead or its status file is gone.
+  - the session has ended: its process is dead or its status file is gone; or
+  - `interrupted/<session_id>` is newer than the request's `at`, and the
+    request's payload has no `agent_id`. An interrupt ends the main turn, so
+    it closes the main session's requests and never a background subagent's.
 
   A tool call that is not in the transcript means "unknown", never "over":
   an MCP approval was seen waiting for minutes with no row for its call.
   The status file saying `idle` is **not** a signal: a teammate or background
-  subagent can ask while the main session is idle. What ends a request that
-  was dismissed with Esc and has no transcript row is open **(Ines, cases 1
-  and 6)**; until then it stays open, and answering it reports `NoEffect` or
-  is ignored by Claude Code, which is wrong but approves nothing.
+  subagent can need an approval while the main session is idle. On a Claude
+  Code without the `Interrupt` hook, a request dismissed with Esc that has no
+  transcript row stays open until the session ends or the deadline; answering
+  it is ignored by Claude Code, which is wrong but approves nothing. That gap
+  is named in the PR with the version it applies to.
 - Drops a request when its file is gone or its helper pid is dead.
 - Never writes a verdict nobody asked for. There is no default answer.
 
@@ -192,7 +203,8 @@ when we say.
 | Case | What ends the helper |
 | --- | --- |
 | Answered from Orbweaver | The `answer` verdict. |
-| Answered at the desk, or Esc | The app sees the matched tool call get a result in the transcript and writes `withdrawn`. With no matched call this is not yet covered **(Ines, cases 1 and 6)**. |
+| Answered at the desk | The app sees the matched tool call get a result in the transcript and writes `withdrawn`. |
+| Esc | The `Interrupt` hook's marker, for a main-session request; the transcript result where there is one. Neither on a Claude Code older than 2.1.335 with no transcript row: named gap. **(Ines, case 6)** |
 | Session ended | The app sees the session's process or status file gone and writes `withdrawn`. |
 | App not running | `.app` missing or its pid dead: exit before writing anything. |
 | App quits or crashes mid-question | `.app` not live for 10 minutes. The terminal form is untouched throughout. |
@@ -268,11 +280,19 @@ role the shared screen plays today.
 - A tool that always asks (an MCP tool with `requiresUserInteraction`, whose
   terminal dialog is an unnumbered `No` / `Yes` the reader cannot see)
   **(Ines)**. If the hook fires and `allow` is honoured, it is one more
-  approval as above. If the hook fires and `allow` is ignored, it goes out
-  with the tool name and input and no options ("Open on desk" on the phone,
-  "Answer in the terminal" on the panel), and is answered at the terminal. If
-  the hook does not fire, nothing new is known and the panel and phone show
-  what they show today; that needs its own ticket, not a rule added here.
+  approval as above and nothing below is built. Both other outcomes stay in
+  this ticket, because being sent to the terminal is the complaint:
+  - The hook fires and `allow` is ignored: the request is shown from the
+    payload (tool name and whole input, `No` and `Yes`, nothing preselected)
+    and answered by key. Before pressing, the reader must find the unnumbered
+    `No` / `Yes` dialog on screen and match it to that tool; if it does not
+    match, nothing is pressed and the answer is refused `prompt-changed`.
+  - The hook does not fire: the fallback reader learns the unnumbered
+    `No` / `Yes` dialog and shows it with the tool name and input it reads
+    there, answered the same verified way.
+
+  Which keys choose `Yes` when `No` is preselected is unmeasured **(Ines)**.
+  Both are conditional tasks for slice B.
 - A gain: answering no longer needs a route that can press keys, so sessions
   that went out "Open on desk" because `CanPress` was false can be answered.
 
@@ -285,6 +305,10 @@ With no open request, every consumer runs exactly today's code.
 - A request is open: refuse with `DialogWhy(title)`, before any screen read.
 - `Answers` is true, none is open, and the screen read as neither prompt nor
   dialog: go to `JudgeBlind` at any pane size, not only a too-short one.
+  A capture that fails outright (null, or it throws) is different: retry
+  inside the existing window, then refuse and keep the text. A small pane
+  still captures, and with no capture the dialog-mark check has nothing to
+  read.
   `JudgeBlind` gets one new rule after its hook-waiting rule: a session that
   answers through the hook is allowed and never zoomed. The record, dialog-mark
   and latch rules above it still apply, and the blind-send receipt still
@@ -307,8 +331,8 @@ loaded the new settings. Whether a running session picks up a newly installed
 hook is unmeasured **(Ines)**; `seen` makes the design correct either way.
 
 - New installs: the three snippets and both installers gain a
-  `PermissionRequest` entry (`ask`, matcher `*`, `timeout` T) and the `hello`
-  entries, and copy the helper beside `OrbweaverHook.*`. `tools/Orbweaver.iss`
+  `PermissionRequest` entry (`ask`, matcher `*`, `timeout` T), the `hello`
+  entries and an `Interrupt` entry (`interrupt`), and copy the helper beside `OrbweaverHook.*`. `tools/Orbweaver.iss`
   and `build-macos-app.sh`'s Resources copy ship it. T is 86430 (24 hours plus 30 s), pending the check that Claude Code accepts
   it **(Ines)**.
 - Windows and WSL upgrades: `Orbweaver.iss` runs `install-windows-hooks.ps1`
@@ -349,7 +373,7 @@ reader still serves a session with no hook. Record it as three lists.
 
 Three engineers on one branch. **A file belongs to one slice.** Anyone who
 needs a change in another slice's file asks its owner; nobody edits across.
-B commits `IAskRequests.cs` (section 1's interface, plus an `AskRequests.Shared`
+B commits `AskRequestTypes.cs` (section 1's interface, plus an `AskRequests.Shared`
 accessor that is null until startup sets it) before anything else, and C
 builds against a fake of it.
 
@@ -375,7 +399,7 @@ builds against a fake of it.
 
 **B. Store, model and phones (juno-abernathy).**
 
-- New: `IAskRequests.cs`, `AskRequests.cs` (the directory, `.app`, adoption,
+- New: `AskRequestTypes.cs`, `InMemoryAskRequests.cs` (the test fake), `AskRequests.cs` (the directory, `.app`, adoption,
   withdrawal, acknowledgement), `AskPrompt.cs` (pure: payload to `AskForm` /
   `ChatPrompt` / `StepHash`, the step function, the verdict JSON),
   `tests/UnitTests/AskPromptTests.cs`, `tests/UnitTests/AskPipelineTests.cs`,
@@ -384,6 +408,9 @@ builds against a fake of it.
 - Edits: `PromptPipeline.cs`, `AnswerGate.cs`, `RelayClient.cs` (hands the
   store to the pipeline and scans on `Changed`), `Program.cs` (creates the
   store), and the existing `PromptPipelineTests.cs`, `AnswerGateTests.cs`.
+- Conditional on Ines's always-ask result: the unnumbered `No` / `Yes`
+  dialog in the fallback reader (`ChatTranscript`'s dialog parser, which B
+  owns for this) with real captures as fixtures, and the verified press.
 - Fixtures: the spike's seven payloads with home paths scrubbed, plus Ines's
   as they arrive. The `adrienne-*.txt` captures are never committed.
 
@@ -417,8 +444,9 @@ still shows the bare "AskUserQuestion".
 | Teammate and subagent questions | Whether the transcript match in decision 2 works for them. |
 | A 24-hour timeout accepted, a long wait, and the timeout kill | T, and whether exit-on-deadline is ever reached. |
 | Case 3: `allow` with `updatedPermissions` | Whether "don't ask again" is offered. |
-| Cases 1 and 6: a teammate or subagent asking, Esc at the desk | The withdrawal signal for a request with no transcript row. |
-| The always-ask MCP approval | Which of the three outcomes in decision 5 applies. |
+| Case 1: a teammate's or subagent's approval, and whether its payload has `agent_id` | Whether an interrupt can tell a subagent's request from the main session's. If it cannot, an interrupt withdraws nothing. |
+| The always-ask MCP approval, and the keys that choose `Yes` | Which of the three outcomes in decision 5 applies, and so whether B builds the reader rule. |
+| Case 6: the `Interrupt` hook fires on Esc, and its payload | Whether Esc withdraws a main-session request. |
 | Whether running sessions load a new hook | Only what the release notes say; `seen` already handles both. |
 | Whether `Notification(permission_prompt)` still fires while the hook waits | If not, the orb's `waiting` colour must come from an open request instead of the status file (B). |
 | Windows and WSL | Slice A's `.ps1`, and PowerShell's start-up delay. |
