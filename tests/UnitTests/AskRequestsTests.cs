@@ -209,7 +209,7 @@ public sealed class AskRequestsTests : IDisposable
         var now = _h.Now.ToUnixTimeSeconds();
         _h.Request(City, out var late, pid: 47319, at: now + 10);
         _h.Request(Colour, out var early, at: now);
-        _h.Request(Colour, out var tie, at: now);
+        _h.Request(Colour, out var tie, at: now, edit: p => AsAgent(p, "agentone"));   // a different call, same second
         s.Scan();
         var sid = AskHarness.Session1;
         // City is session 60c9, Colour is 4a9c; use Colour twice for the same session.
@@ -517,7 +517,7 @@ public sealed class AskRequestsTests : IDisposable
 
     private AskRequests AlwaysAskStore(bool on)
     {
-        var s = new AskRequests(_h.Root, _h.Seams() with { AlwaysAskTools = on });
+        var s = new AskRequests(_h.Root, _h.Seams() with { AlwaysAskThroughHook = on });
         Assert.True(s.Start(timer: false));
         return s;
     }
@@ -792,6 +792,83 @@ public sealed class AskRequestsTests : IDisposable
         Assert.Null(shown);
     }
 
+    // ---- of identical open requests only the newest is live
+
+    private List<string> Notified(AskRequests s) { var l = new List<string>(); s.Changed += l.Add; return l; }
+
+    [Fact]
+    public void Of_two_identical_open_requests_the_newer_is_shown_and_both_are_counted()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var a, at: _h.Now.ToUnixTimeSeconds());
+        _h.Request(Colour, out var b, at: _h.Now.ToUnixTimeSeconds() + 5);
+        s.Scan();
+        Assert.Equal(b, s.OpenFor(AskHarness.Session1)!.Id);
+        Assert.Equal(new[] { a, b }, s.AllOpenFor(AskHarness.Session1).Select(r => r.Id).ToArray());
+    }
+
+    [Fact]
+    public async Task Answering_the_newest_closes_the_older_identical_one_with_a_withdrawn_verdict_and_it_never_reappears()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var a, at: _h.Now.ToUnixTimeSeconds());
+        _h.Request(Colour, out var b, at: _h.Now.ToUnixTimeSeconds() + 5);
+        s.Scan();
+        _h.OnDelay = _ => _h.HelperEnds(b);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(b, s.OpenFor(AskHarness.Session1)!.StepHash, Key("1")));
+        Withdrawn(a);
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void Withdrawing_or_losing_the_newest_closes_the_older_identical_one_too()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var a, at: _h.Now.ToUnixTimeSeconds());
+        _h.Request(Colour, out var b, at: _h.Now.ToUnixTimeSeconds() + 5);
+        s.Scan();
+        s.Withdraw(b);
+        Withdrawn(a);
+        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void An_older_identical_request_whose_newest_helper_has_gone_is_closed_too()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var a, at: _h.Now.ToUnixTimeSeconds());
+        _h.Request(Colour, out var b, at: _h.Now.ToUnixTimeSeconds() + 5);
+        s.Scan();
+        File.Delete(_h.ReqPath(b));
+        s.Scan();
+        Withdrawn(a);
+        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void An_over_rule_closing_the_newest_closes_the_older_identical_one()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var a, at: _h.Now.ToUnixTimeSeconds());
+        _h.Request(Colour, out var b, at: _h.Now.ToUnixTimeSeconds() + 5);
+        s.Scan();
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        s.CheckOver(); s.CheckOver();
+        Withdrawn(a); Withdrawn(b);
+    }
+
+    [Fact]
+    public void A_different_input_or_agent_still_shows_the_oldest_first()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var a, at: _h.Now.ToUnixTimeSeconds());
+        _h.Request(Colour, out var other, at: _h.Now.ToUnixTimeSeconds() + 5, edit: p => AsAgent(p, "agentone"));
+        s.Scan();
+        Assert.Equal(a, s.OpenFor(AskHarness.Session1)!.Id);
+        Assert.Equal(2, s.AllOpenFor(AskHarness.Session1).Count);
+    }
+
     // ---- one missed read never ends a session
 
     [Fact]
@@ -1042,27 +1119,21 @@ public sealed class AskRequestsTests : IDisposable
     }
 
     [Fact]
-    public async Task Identical_repeated_questions_are_two_requests_and_each_answer_lands_on_its_own()
+    public async Task Identical_repeated_questions_show_only_the_newest_and_answering_it_ends_both()
     {
         using var s = _h.Store();
         var now = _h.Now.ToUnixTimeSeconds();
         _h.Request(Colour, out var a, at: now);
         _h.Request(Colour, out var b, at: now + 1);
         s.Scan();
-        var first = s.OpenFor(AskHarness.Session1)!;
-        Assert.Equal(a, first.Id);
-        _h.OnDelay = _ => _h.HelperEnds(a);
-        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(a, first.StepHash, Key("1")));
-        var second = s.OpenFor(AskHarness.Session1)!;
-        Assert.Equal(b, second.Id);
-        Assert.NotEqual(first.StepHash, second.StepHash);
-        // The first request's step hash cannot answer the second.
-        Assert.Equal(AskOutcome.Changed, await s.AnswerAsync(b, first.StepHash, Key("2")));
-        Assert.False(File.Exists(_h.AnsPath(b)));
+        var shown = s.OpenFor(AskHarness.Session1)!;
+        Assert.Equal(b, shown.Id);
+        // The older one's step hash cannot answer: it is not the dialog that is up.
         _h.OnDelay = _ => _h.HelperEnds(b);
-        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(b, second.StepHash, Key("2")));
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(b, shown.StepHash, Key("2")));
         Assert.Contains("\"Blue\"", File.ReadAllText(_h.AnsPath(b)));
-        Assert.Contains("\"Red\"", File.ReadAllText(_h.AnsPath(a)));
+        Withdrawn(a);
+        Assert.Null(s.OpenFor(AskHarness.Session1));
     }
 
     // ---- approvals

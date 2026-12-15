@@ -27,7 +27,7 @@ namespace Orbweaver
         // Always-ask MCP tools (TerminalOnly) are withdrawn on read until AskKeyAnswer has passed
         // review: off, the prompt stays on today's screen path; on, the card comes from the request
         // and Yes calls AskKeyAnswer. One switch, like plans.
-        bool AlwaysAskTools = false);
+        bool AlwaysAskThroughHook = false);
 
     // CB-560: the app's end of the PermissionRequest hook. Owns <status dir>/ask: writes
     // .app, adopts the helpers' requests, drops and withdraws them, writes each verdict
@@ -82,8 +82,8 @@ namespace Orbweaver
         // Startup: the real store over <status dir>/ask, shared by everything that reads
         // requests. Needs no window, so it runs with the relay's early start. Quitting the
         // app removes .app, so a helper sees it gone at once rather than at its next check.
-        // Off until AskKeyAnswer has passed review; see AskSeams.AlwaysAskTools.
-        internal const bool AlwaysAskToolsOn = false;
+        // Off until AskKeyAnswer has passed review; see AskSeams.AlwaysAskThroughHook.
+        internal const bool AlwaysAskThroughHookOn = false;
 
         [ExcludeFromCodeCoverage]
         internal static void StartShared()
@@ -92,7 +92,7 @@ namespace Orbweaver
             var dirs = new[] { StatusDirectory.Path(), StatusDirectory.LegacyPath() };
             var seams = new AskSeams(() => DateTimeOffset.UtcNow, ClaudeDesktopManager.ProcessAlive, Task.Delay,
                 id => AskSessionFacts.Read(dirs, id, ClaudeDesktopManager.ProcessAlive), TranscriptReader.TailLines,
-                Environment.ProcessId, line => MirrorLog.Say("ask", line), AlwaysAskTools: AlwaysAskToolsOn);
+                Environment.ProcessId, line => MirrorLog.Say("ask", line), AlwaysAskThroughHook: AlwaysAskThroughHookOn);
             var store = new AskRequests(dirs[0], seams);
             if (!store.Start()) return;
             Shared = store;
@@ -207,10 +207,12 @@ namespace Orbweaver
         {
             string? session = null;
             bool claimed = false;
+            Entry? withdrawn = null;
             lock (_gate)
             {
                 if (_open.Remove(requestId, out var e))
                 {
+                    withdrawn = e;
                     _closed.Add(requestId);
                     claimed = !e.Written;
                     e.Written = true;
@@ -220,7 +222,9 @@ namespace Orbweaver
             if (session is null) return;
             if (claimed) TryWriteVerdict(requestId, AskPrompts.Envelope(requestId, "withdrawn"));
             _seams.Log($"ask-withdrawn-after-key {requestId[..Math.Min(8, requestId.Length)]}");
-            Changed?.Invoke(session);
+            var also = new List<string> { session };
+            RetireOlderTwins(withdrawn!, also);
+            foreach (var x in also.Distinct()) Changed?.Invoke(x);
         }
 
         // Callers hold _gate: an entry's step, ticks and answers change only under it.
@@ -230,7 +234,44 @@ namespace Orbweaver
         // take it (or for the scan to drop it), and must not hide a later request for the same
         // session behind it.
         private Entry? Oldest(string sessionId) =>
-            _open.Values.Where(e => e.File.SessionId == sessionId && !e.Written).OrderBy(e => e.File.At).ThenBy(e => e.Seq).FirstOrDefault();
+            _open.Values.Where(e => e.File.SessionId == sessionId && !e.Written && !HasNewerTwin(e))
+                .OrderBy(e => e.File.At).ThenBy(e => e.Seq).FirstOrDefault();
+
+        // Claude runs one hook and shows one dialog at a time, so of identical open requests (same
+        // session, agent, tool and input) only the newest can be live: an older one is a call already
+        // answered at the terminal whose helper has not noticed. Callers hold _gate.
+        private bool HasNewerTwin(Entry e) => _open.Values.Any(o => o != e && IsNewer(o, e) && SameCall(o.File, e.File));
+
+        private static bool IsNewer(Entry a, Entry b) => a.File.At != b.File.At ? a.File.At > b.File.At : a.Seq > b.Seq;
+
+        private static bool SameCall(AskRequestFile a, AskRequestFile b) =>
+            a.SessionId == b.SessionId && a.AgentId == b.AgentId && a.Tool == b.Tool
+            && AskOverRule.Canonical(a.ToolInput) == AskOverRule.Canonical(b.ToolInput);
+
+        // The newest of identical requests has closed (answered, withdrawn or its helper gone): close
+        // the older ones with it and tell their helpers, so an old card never flashes up and pushes again.
+        // Appends the sessions to notify to `changed`.
+        private void RetireOlderTwins(Entry closed, List<string> changed)
+        {
+            var retired = new List<(Entry E, bool Claimed)>();
+            lock (_gate)
+            {
+                foreach (var o in _open.Values.Where(o => o != closed && IsNewer(closed, o) && SameCall(o.File, closed.File)).ToList())
+                {
+                    _open.Remove(o.File.Id);
+                    _closed.Add(o.File.Id);
+                    var claimed = !o.Written;
+                    o.Written = true;
+                    retired.Add((o, claimed));
+                }
+            }
+            foreach (var (o, claimed) in retired)
+            {
+                if (claimed) TryWriteVerdict(o.File.Id, AskPrompts.Envelope(o.File.Id, "withdrawn"));
+                _seams.Log($"ask-withdrawn-older-twin {o.File.Id[..Math.Min(8, o.File.Id.Length)]}");
+                changed.Add(o.File.SessionId);
+            }
+        }
 
         public bool Answers(string sessionId, DateTimeOffset processStart) =>
             Touched("seen", sessionId) is { } at && at > processStart;
@@ -254,6 +295,7 @@ namespace Orbweaver
             try { names = System.IO.Directory.GetFiles(_dir, "*.req.json").Select(Path.GetFileName).ToArray()!; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
             var onDisk = new HashSet<string>();
+            var droppedAll = new List<Entry>();
             lock (_gate)
             {
                 foreach (var name in names)
@@ -276,15 +318,19 @@ namespace Orbweaver
                     }
                 }
                 _closed.RemoveWhere(id => !onDisk.Contains(id));
+                var dropped = new List<Entry>();
                 foreach (var (id, e) in _open.ToList())
                 {
                     if (onDisk.Contains(id) && _seams.PidAlive(e.File.Pid) && _seams.Now().ToUnixTimeSeconds() < e.File.Deadline) continue;
                     _open.Remove(id);
                     _closed.Add(id);
                     changed.Add(e.File.SessionId);
+                    dropped.Add(e);
                     _seams.Log($"ask-dropped {id[..8]}");
                 }
+                droppedAll = dropped;
             }
+            foreach (var d in droppedAll) RetireOlderTwins(d, changed);
             foreach (var s in changed.Distinct()) Changed?.Invoke(s);
         }
 
@@ -306,7 +352,7 @@ namespace Orbweaver
                 if (!_seams.PidAlive(file.Pid) || _seams.Now().ToUnixTimeSeconds() >= file.Deadline) return null;
                 // A request that cannot be shown whole, or a plan while plans are held on the
                 // screen reader's path, is never offered.
-                if ((file.Tool == "ExitPlanMode" && !_seams.PlansThroughHook) || (file.TerminalOnly && !_seams.AlwaysAskTools)
+                if ((file.Tool == "ExitPlanMode" && !_seams.PlansThroughHook) || (file.TerminalOnly && !_seams.AlwaysAskThroughHook)
                     || AskPrompts.Build(file, 0) is null)
                 {
                     result = AdoptResult.Withdraw;
@@ -378,6 +424,7 @@ namespace Orbweaver
                 if (claimed) TryWriteVerdict(e.File.Id, AskPrompts.Envelope(e.File.Id, "withdrawn"));
                 _seams.Log($"ask-withdrawn {e.File.Id[..8]}");
                 changed.Add(e.File.SessionId);
+                RetireOlderTwins(e, changed);
             }
             foreach (var s in changed.Distinct()) Changed?.Invoke(s);
         }
@@ -455,7 +502,9 @@ namespace Orbweaver
             if (took)
             {
                 lock (_gate) { _open.Remove(requestId); _closed.Add(requestId); }
-                Changed?.Invoke(e.File.SessionId);
+                var also = new List<string> { e.File.SessionId };
+                RetireOlderTwins(e, also);
+                foreach (var x in also.Distinct()) Changed?.Invoke(x);
             }
             return took ? AskOutcome.Took : AskOutcome.NoEffect;
         }
