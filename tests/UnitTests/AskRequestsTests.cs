@@ -712,6 +712,83 @@ public sealed class AskRequestsTests : IDisposable
         Assert.Equal(id, s.OpenFor(AskHarness.Session1)!.Id);
     }
 
+    // ---- a subagent's calls are in its own transcript
+
+    private static string AsAgent(string payload, string agent)
+    {
+        var n = System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
+        n["agent_id"] = agent;
+        return n.ToJsonString();
+    }
+
+    private static string SubPath(string fixture, string agent) =>
+        PathOf(fixture)[..^".jsonl".Length] + "/subagents/agent-" + agent + ".jsonl";
+
+    private List<string> Done(string fixture) => Rows("t1", "AskUserQuestion", InputOf(fixture), true).Split('\n').ToList();
+
+    [Fact]
+    public void A_subagents_request_closes_when_the_result_is_in_its_own_file()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id, edit: p => AsAgent(p, "a1b2c3d4e5f6a7b8c"));
+        s.Scan();
+        _h.Transcripts[SubPath(Colour, "a1b2c3d4e5f6a7b8c")] = Done(Colour);
+        Check(s);
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Withdrawn(id);
+    }
+
+    [Fact]
+    public void The_same_result_in_the_main_file_does_not_close_a_subagents_request_and_a_missing_file_is_unknown()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out _, edit: p => AsAgent(p, "a1b2c3d4e5f6a7b8c"));
+        s.Scan();
+        _h.Transcripts[PathOf(Colour)] = Done(Colour);
+        Check(s);
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));     // no subagent file at all: unknown, as today
+    }
+
+    [Fact]
+    public void The_same_command_open_from_the_main_session_and_a_subagent_closes_one_without_the_other()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var main);
+        _h.Request(Colour, out var sub, edit: p => AsAgent(p, "agentone"));
+        s.Scan();
+        _h.Transcripts[PathOf(Colour)] = Done(Colour);       // only the main session's call resulted
+        Check(s);
+        Withdrawn(main);
+        Assert.False(File.Exists(_h.AnsPath(sub)));
+        Assert.Equal(sub, Assert.Single(s.AllOpenFor(AskHarness.Session1)).Id);
+    }
+
+    [Theory]
+    [InlineData("../../x")]
+    [InlineData("a b")]
+    public void A_bad_agent_id_reads_no_transcript(string agent)
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id, edit: p => AsAgent(p, agent));
+        s.Scan();
+        _h.Transcripts[PathOf(Colour)] = Done(Colour);
+        _h.Transcripts[SubPath(Colour, agent)] = Done(Colour);
+        Check(s);
+        Assert.False(File.Exists(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public void A_main_path_that_is_not_a_jsonl_file_gives_a_subagent_no_transcript()
+    {
+        var f = AskRequestFile.Parse(File.ReadAllText(Write(Colour, out var id)), id)! with { AgentId = "abc", TranscriptPath = "/x/y" };
+        Assert.Null(f.TranscriptFor("/x/y"));
+        Assert.Null(f.TranscriptFor(null));
+        Assert.Equal("/x/y/subagents/agent-abc.jsonl", f.TranscriptFor("/x/y.jsonl"));
+        Assert.Equal("/x/y.jsonl", (f with { AgentId = null }).TranscriptFor("/x/y.jsonl"));
+    }
+
+    private string Write(string fixture, out string id) { _h.Request(fixture, out id); return _h.ReqPath(id); }
+
     // ---- one missed read never ends a session
 
     [Fact]

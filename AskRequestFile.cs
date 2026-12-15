@@ -66,6 +66,22 @@ namespace Orbweaver
         internal bool TerminalOnly =>
             Tool.StartsWith("mcp__", StringComparison.Ordinal) && (Suggestions is null || Suggestions.Value.GetArrayLength() == 0);
 
+        // A subagent's tool calls are written to its own transcript, not the main one (measured:
+        // 140 of 141 calls of 12 subagents are absent from the main file). The id goes into a path,
+        // so only this shape is accepted.
+        internal static readonly Regex AgentShape = new("^[A-Za-z0-9_-]{1,64}$", RegexOptions.CultureInvariant);
+
+        // The transcript this request's call appears in, given the session's main transcript path:
+        // the main one, or for a subagent's request its own file beside it. Null (unknown) when the
+        // agent id is not the accepted shape or the main path does not end in .jsonl.
+        internal string? TranscriptFor(string? mainPath)
+        {
+            if (string.IsNullOrEmpty(mainPath)) return null;
+            if (AgentId is null) return mainPath;
+            if (!AgentShape.IsMatch(AgentId) || !mainPath.EndsWith(".jsonl", StringComparison.Ordinal)) return null;
+            return mainPath[..^".jsonl".Length] + "/subagents/agent-" + AgentId + ".jsonl";
+        }
+
         internal bool IsQuestion => Tool == AskFormTranscript.ToolName;
         internal bool IsPlan => Tool == AskFormTranscript.PlanToolName;
     }

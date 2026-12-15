@@ -343,14 +343,18 @@ namespace Orbweaver
             foreach (var e in all)
             {
                 var facts = looked[e.File.SessionId];
-                var path = facts.TranscriptPath ?? e.File.TranscriptPath;
+                var path = e.File.TranscriptFor(facts.TranscriptPath ?? e.File.TranscriptPath);
                 var transcript = AskOverRule.Transcript.Unknown;
                 if (!string.IsNullOrEmpty(path))
                 {
+                    // Twins share the session, tool, input and agent: the same command from the main
+                    // session and from a subagent are in different files and are not twins.
                     var twins = all.Where(o => o.File.SessionId == e.File.SessionId && o.File.Tool == e.File.Tool
+                        && o.File.AgentId == e.File.AgentId
                         && AskOverRule.Canonical(o.File.ToolInput) == AskOverRule.Canonical(e.File.ToolInput))
                         .OrderBy(o => o.File.At).ThenBy(o => o.Seq).ToList();
-                    transcript = AskOverRule.Read(_seams.TailLines(path), e.File.Tool, e.File.ToolInput, twins.IndexOf(e), twins.Count, e.File.At);
+                    try { transcript = AskOverRule.Read(_seams.TailLines(path), e.File.Tool, e.File.ToolInput, twins.IndexOf(e), twins.Count, e.File.At); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* unreadable: unknown */ }
                 }
                 if (!AskOverRule.IsOver(transcript, facts)) continue;
                 bool claimed;
