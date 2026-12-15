@@ -121,8 +121,8 @@ Line 2 shapes, all built by the app in C#:
    update or a relaunch never loses an open question.
    At the same check, exit at once if the helper's parent process is gone:
    Claude Code has ended and nobody is left to read an answer. No grace
-   applies to that. Under WSL this check is switched off by a flag in the
-   WSL snippet's command: what the parent of `powershell.exe` is there has
+   applies to that. Under WSL this check is switched off by `-NoParentCheck`
+   in the WSL command: what the parent of `powershell.exe` is there has
    not been measured, and a short-lived one would end every question in
    seconds. WSL is listed as not verified in the PR.
 6. Exit at `deadline` (`at` + `<seconds>`). The installer passes `86400`
@@ -138,7 +138,8 @@ no decision (measured: the terminal form stays and works).
 
 `OrbweaverAsk.sh hello` (on `SessionStart` and `UserPromptSubmit`): read
 `session_id` from stdin, and if it matches `^[A-Za-z0-9_-]+$`, touch
-`seen/<session_id>`. Print nothing, exit 0. It does not check `.app`.
+`seen/<session_id>`. Print nothing, exit 0. It does not check `.app`. Its
+hook entries are `async`, so it never slows a prompt.
 
 Esc needs no mode of its own. Claude Code signals the waiting helper when the
 person presses Esc (QA's case 6, as relayed by the lead; I have not seen the
@@ -174,6 +175,15 @@ is not used.
   (seen with an MCP approval), so the transcript is read again on every check
   and the request is matched whenever its row and result appear.
 - Drops a request when its file is gone or its helper pid is dead.
+- Counts a session as ended only when two checks in a row say so; one
+  missed read of a status file ends nothing.
+- When a verdict is written and not taken within the wait, waits five
+  seconds more and then takes the verdict back by rename before reporting
+  "try again". If the verdict is already gone, it was taken. "Taken" means
+  the helper removed its request; Esc at the desk in the same instant looks
+  the same, and that ambiguity is accepted.
+- On the phone, a request's card is minted again quietly when its prompt
+  lifetime runs out: still answerable, no second push.
 - Writes `withdrawn` for a request it reads and will not present (too large,
   unparseable, or a tool it does not show), so the helper does not wait out
   its deadline. A file that is a link or not this user's is left alone.
@@ -544,9 +554,13 @@ hook is unmeasured **(Ines)**; `seen` makes the design correct either way.
   - nothing is done when `ORBWEAVER_SETTINGS_DIR` is set, so a test instance
     never edits a real settings file.
 
-  **The app-side upgrade on Windows has the same limits** (lead's ruling):
-  they protect a person's settings file, and the platform does not change
-  that. The installer a person runs on purpose still re-wires in full. The
+  **There is no app-side upgrade on Windows** (lead's ruling, reversing an
+  earlier one). The app's updater runs Setup silently, and Setup's
+  wire-hooks task re-runs the installer on every update when it was chosen
+  at install, which is how Windows hooks are already refreshed. So nothing
+  new edits a settings file there. Someone who wired Windows or WSL by hand
+  and did not choose that task re-runs the installer once; the README says
+  so. The app still refreshes an installed copy of the helper script. The
   existing Mac installer replaces a linked `settings.json` with a plain
   file; that is older behaviour, out of this ticket, filed separately.
 - An unknown hook event in settings on an older Claude Code is **assumed**
