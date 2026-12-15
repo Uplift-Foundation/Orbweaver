@@ -44,11 +44,6 @@ namespace Orbweaver
         // Binds the answer to one request and the step it was drawn for. See
         // AskOutcome for what comes back.
         Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer);
-
-        // The caller answered an always-ask approval at the terminal itself (AskKeyAnswer) and saw the
-        // dialog go: end the request with a `withdrawn` verdict so the helper exits. False when the
-        // request is no longer open or already has a verdict (nothing is written over it).
-        bool Withdraw(string requestId) => false;
     }
 
     // Kind is "question" or "permission". Form is non-null for a question and

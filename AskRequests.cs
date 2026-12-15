@@ -486,21 +486,6 @@ namespace Orbweaver
             }
         }
 
-        public bool Withdraw(string requestId)
-        {
-            Entry e;
-            lock (_gate)
-            {
-                if (!_open.TryGetValue(requestId, out e!) || e.Written) return false;
-                e.Written = true;
-                _open.Remove(requestId);
-                _closed.Add(requestId);
-            }
-            TryWriteVerdict(requestId, AskPrompts.Envelope(requestId, "withdrawn"));
-            Changed?.Invoke(e.File.SessionId);
-            return true;
-        }
-
         // The helper deleting its request file is its acknowledgement.
         private async Task<bool> WaitForAckAsync(string id)
         {

@@ -583,33 +583,6 @@ public sealed class AskRequestsTests : IDisposable
         Assert.Contains("\"behavior\":\"deny\"", File.ReadAllText(_h.AnsPath(id)));
     }
 
-    [Fact]
-    public void Withdraw_ends_the_request_with_one_withdrawn_verdict_and_never_writes_over_a_verdict()
-    {
-        using var s = AlwaysAskStore(on: true);
-        _h.Request(Bash, out var id, pid: 47491, edit: p => AlwaysAskPayload(p));
-        s.Scan();
-        var changed = new List<string>(); s.Changed += changed.Add;
-        Assert.True(((IAskRequests)s).Withdraw(id));
-        Withdrawn(id);
-        Assert.Null(s.OpenFor(BashSession));
-        Assert.Equal(new[] { BashSession }, changed);
-        Assert.False(((IAskRequests)s).Withdraw(id));            // again: nothing left
-        Assert.False(((IAskRequests)s).Withdraw("nope"));        // unknown id
-    }
-
-    [Fact]
-    public async Task Withdraw_does_not_replace_an_answer_already_written()
-    {
-        using var s = _h.Store();
-        _h.Request(Colour, out var id);
-        s.Scan();
-        string? seen = null;
-        _h.OnDelay = _ => seen ??= ((IAskRequests)s).Withdraw(id).ToString();
-        await s.AnswerAsync(id, s.OpenFor(AskHarness.Session1)!.StepHash, Key("1"));
-        Assert.Equal("False", seen);
-    }
-
     // ---- what the store reads and will not present is withdrawn, at once
 
     private static string MakePlan(string payload)
