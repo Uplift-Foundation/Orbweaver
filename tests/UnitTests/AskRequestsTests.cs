@@ -1381,4 +1381,65 @@ public sealed class AskRequestsTests : IDisposable
         Assert.Null(s.OpenFor(AskHarness.Session1));
     }
 
+    // ---- the read-error paths, Refresh and Directory
+
+    [Fact]
+    public void Refresh_rescans_and_Directory_names_the_ask_folder()
+    {
+        using var s = _h.Store();
+        Assert.Equal(_h.AskDir, s.Directory);
+        _h.Request(Colour, out _);
+        Assert.Null(s.OpenFor(AskHarness.Session1));          // not scanned yet
+        ((IAskRequests)s).Refresh();
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void A_scan_of_a_folder_that_has_gone_does_nothing_and_keeps_what_was_open()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out _);
+        s.Scan();
+        Directory.Delete(_h.AskDir, true);
+        s.Scan();                                              // GetFiles throws DirectoryNotFound: the scan returns
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void A_request_file_that_cannot_be_read_is_tried_again_and_adopted_when_it_can()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        var path = _h.ReqPath(id);
+        using var hold = OperatingSystem.IsWindows() ? new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null;
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.None);
+        try
+        {
+            if (!OperatingSystem.IsWindows() && Environment.UserName == "root") return;
+            s.Scan();
+            Assert.Null(s.OpenFor(AskHarness.Session1));
+            Assert.False(File.Exists(_h.AnsPath(id)));         // a read that failed in passing never closes the id
+        }
+        finally
+        {
+            hold?.Dispose();
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        s.Scan();
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void A_transcript_that_cannot_be_read_is_unknown_and_never_closes_the_request()
+    {
+        var seams = _h.Seams() with { TailLines = _ => throw new IOException("locked") };
+        using var s = new AskRequests(_h.Root, seams);
+        Assert.True(s.Start(timer: false));
+        _h.Request(Colour, out var id);
+        s.Scan();
+        Check(s);
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+        Assert.False(File.Exists(_h.AnsPath(id)));
+    }
+
 }
