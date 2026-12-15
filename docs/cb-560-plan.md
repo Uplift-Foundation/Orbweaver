@@ -232,9 +232,14 @@ session, and stays there. A teammate's approval arrives as the lead's own and
 is shown under the lead; its tool call is in the teammate's transcript, so it
 never gets a transcript match and stays "unknown". Because it has no
 `agent_id`, an interrupt in the lead withdraws it. That fails safe (the helper
-exits, the dialog stays on the terminal, the reader takes over) and whether
-Esc in the lead really dismisses a teammate's approval is unmeasured
-**(Ines, case 6)**.
+exits, the dialog stays on the terminal, the reader takes over), approves
+nothing, and is accepted; the PR names it. Whether Esc in the lead really
+dismisses a teammate's approval is unmeasured **(Ines, case 6)**.
+
+Teammates' questions are a named gap in this ticket: they stay on the screen
+reader, so a small lead pane can still hide one. A `PreToolUse` hook held open
+for them was considered and rejected: it would keep the form off the terminal
+while it waited. The lead files the follow-up.
 
 **3. One answer, one request.** The helper reads only `<its own id>.ans` and
 checks the id inside it. The id is random per invocation, so two sessions, a
@@ -330,12 +335,27 @@ With no open request, every consumer runs exactly today's code.
   confirms the message arrived.
 - `Answers` is false: today's code, unchanged.
 
-A teammate's question is the case this rule must not miss: the lead's session
-answers through the hook, no request is open, and a form is on its screen. In
-a pane too small to read, only the `waiting` record or the status hook stands
-between that form and a typed message. Whether either says `waiting` while a
-teammate's form is up is unmeasured **(Ines)**; if neither does, the blind
-allow is withheld from a session that leads a team.
+**"A hook session with no open request" does not mean "no question is up".**
+A teammate's question fires no hook and is drawn in the lead's pane, and an
+always-ask tool's dialog may not reach the hook either. So for a hook session
+the blind path runs `JudgeBlind`'s existing order first, unchanged: the
+`waiting` record, then the dialog marks, then the latch. The hook rule only
+replaces the zoom and the final refusal below them. Two things this needs:
+
+- `UnreadableAsync` reads the dialog marks only for a too-short pane today.
+  The marks must be read for every pane that goes to `JudgeBlind`.
+- `PaneScreen.ShortDialogEvidence` gets a mark for the unnumbered `No` / `Yes`
+  dialog. Read from the code, not tested: `❯ No` is not a numbered option, so
+  the `option` mark misses it, and in a narrow pane the footer can wrap so
+  `esc to cancel` sits on a row without the ` · ` the `hint` mark requires.
+  The control that must stay clean is the existing one, the reply "Press
+  enter to continue or esc to close." on an idle pane. Fixtures are real
+  captures **(Ines)**. `PaneScreen.cs` belongs to slice C.
+
+Whether the `waiting` record or status file is set while a teammate's form is
+up is unmeasured **(Ines)**. If neither is, and the marks do not catch the
+form in a small pane, the hook's blind allow is withheld from a session that
+leads a team.
 
 There is a gap of one helper start (tens of ms in bash, up to about a second
 in PowerShell) between a dialog appearing and its request file existing; the
@@ -430,9 +450,15 @@ builds against a fake of it.
 - Edits: `PromptPipeline.cs`, `AnswerGate.cs`, `RelayClient.cs` (hands the
   store to the pipeline and scans on `Changed`), `Program.cs` (creates the
   store), and the existing `PromptPipelineTests.cs`, `AnswerGateTests.cs`.
-- Conditional on Ines's always-ask result: the unnumbered `No` / `Yes`
-  dialog in the fallback reader (`ChatTranscript`'s dialog parser, which B
-  owns for this) with real captures as fixtures, and the verified press.
+- The unnumbered `No` / `Yes` dialog in the fallback reader (`ChatTranscript`'s
+  dialog parser, which B owns for this), with real captures as fixtures.
+  Likely needed: the hooks docs say, for `PreToolUse`, that a hook cannot
+  skip the approval of a tool marked `anthropic/requiresUserInteraction` with
+  `allow`, and `PermissionRequest` is expected to behave the same until
+  measured **(Ines)**. Start now on what does not depend on the result:
+  reading the dialog and matching it to the tool. The verified press and which
+  outcome it serves wait for her. B and C share one set of captures, so the
+  reader and the typing mark agree on what the dialog looks like.
 - Fixtures: the spike's seven payloads with home paths scrubbed, plus Ines's
   as they arrive. The `adrienne-*.txt` captures are never committed.
 
@@ -443,7 +469,7 @@ builds against a fake of it.
   `RemoteMirrorServer.cs` (`PROMPT`/`ANSWER`; `DialogSessionAsync` must not
   refuse `no-pane` while a request is open), `PeerMirrorHost.cs` (seams),
   `MirrorProtocol.cs` (a `WirePrompt` from a form with a given `fp`),
-  `TypingGate.cs` and its callers `RelayInput.cs`, `RunControlsHost.cs`,
+  `TypingGate.cs`, `PaneScreen.cs` (the new dialog mark) and the gate's callers `RelayInput.cs`, `RunControlsHost.cs`,
   `MirrorSlashHost.cs`, `ShadowSwitch.cs`, `PaneProbe.cs`.
 - Tests: new `tests/UiTests/AskRequestPanelTests.cs` and
   `tests/UnitTests/AskTypingGateTests.cs`, a fake `IAskRequests` in each
