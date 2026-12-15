@@ -151,10 +151,6 @@ namespace Orbweaver
         internal const string AskFrozenSeconds = "ASK_FROZEN_SECONDS";
         internal const string AskFastSeconds = "ASK_FAST_SECONDS";
         internal const string AskGraceSeconds = "ASK_GRACE_SECONDS";
-        // The Windows installer's -Upgrade waits, right before it swaps a file in,
-        // while the file this variable names exists: a test's way to change the
-        // settings file at exactly the moment the check exists to catch.
-        internal const string UpgradeHold = "UPGRADE_HOLD";
 
         internal static readonly IReadOnlyList<string> All =
         [
@@ -168,7 +164,7 @@ namespace Orbweaver
             HookLookupTimeoutDs, PaperclipLive,
             PicturesLive, PicturesLiveCwd, PicturesLiveCli, PicturesLiveExpect, PicturesLiveExpectFirst, PicturesLiveOut,
             InstallPing, InternalInstall, InstallPingUrl,
-            AskCheckSeconds, AskFrozenSeconds, AskFastSeconds, AskGraceSeconds, UpgradeHold,
+            AskCheckSeconds, AskFrozenSeconds, AskFastSeconds, AskGraceSeconds,
             TestStallSeconds, WatchdogSelftestHang, WatchdogReport,
         ];
 

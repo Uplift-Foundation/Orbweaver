@@ -152,6 +152,23 @@ public class AskUpgradeTests : IDisposable
         Assert.Equal(expected, HookFreshness.NeedsAskWiring(hook, bundled, overridden));
 
     [Fact]
+    public void OnWindows_TheUpgradeIsNeverRun_ButTheHelperScriptIsStillRefreshed()
+    {
+        var bundled = Write("bundle/OrbweaverAsk.ps1", "new helper");
+        var hook = Write("home/Orbweaver/OrbweaverHook.ps1", "hook");
+        var ask = Write("home/Orbweaver/OrbweaverAsk.ps1", "old helper");
+        var calls = 0;
+
+        Assert.False(HookFreshness.UpgradeAsk(bundled, new[] { hook }, new[] { ask }, () => { calls++; return Ok(); }, onWindows: true));
+        Assert.Equal(0, calls);
+        Assert.Equal("new helper", File.ReadAllText(ask));
+
+        // Control: the same machine as a Mac does run it.
+        Assert.True(HookFreshness.UpgradeAsk(bundled, new[] { hook }, new[] { ask }, () => { calls++; return Ok(); }));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public void TheHelperCandidates_AreClaudeCodesOnly_BesideTheHookScript()
     {
         var mac = HookFreshness.AskInstalledCandidates(false, "/home/me", "/unused");

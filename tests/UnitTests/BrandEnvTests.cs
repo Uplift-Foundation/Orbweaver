@@ -41,9 +41,9 @@ namespace Orbweaver.Tests
         // CB-552 adds PICTURES_LIVE and its five options, the opt-in gate on the CLI pictures live proof.
         // CB-437 adds ORB_TEST_HOOKS, the opt-in gate on the orb-menu test seam.
         [Fact]
-        public void TheListHoldsFiftyDistinctVariables()
+        public void TheListHoldsFortyNineDistinctVariables()
         {
-            Assert.Equal(50, BrandEnv.All.Count);
+            Assert.Equal(49, BrandEnv.All.Count);
             Assert.Equal(BrandEnv.All.Count, BrandEnv.All.Distinct().Count());
         }
 

@@ -89,18 +89,7 @@ param(
     [string[]] $ProfileDir,
 
     # Same, applied to every WSL distro being processed.
-    [string[]] $WslProfileDir,
-
-    # CB-560: what the app runs after an update so people who already have the
-    # hook get the answer helper without a re-install. It touches only a native
-    # settings.json that already invokes OrbweaverHook (or the pre-rename
-    # ClaudeBuddyHook), adds only the helper's three entries, backs the file up
-    # first, replaces it atomically only if nothing changed it since it was read,
-    # leaves one that does not parse as it is, writes through a symlink to its
-    # target, and does each file once (ask-upgraded.txt in Orbweaver's data
-    # folder), so entries a person removes are not put back. It does not copy the
-    # hook, wire WSL, wire profiles nobody connected or install the team skill.
-    [switch] $Upgrade
+    [string[]] $WslProfileDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -175,7 +164,7 @@ $legacyInstallDir = Join-Path (Split-Path -Parent $InstallDir) 'ClaudeBuddy'
 # whenever native was already wired (the re-wire is idempotent), but
 # confirmed to reactivate native hooks that had just been fully removed by
 # -Uninstall, when later cleaning up a WSL-only profile by hand.
-$touchNative = (-not $Upgrade) -and ($Uninstall -or $Wsl -or (-not $UninstallWsl))
+$touchNative = $Uninstall -or $Wsl -or (-not $UninstallWsl)
 
 if ($touchNative) {
     if (-not $Uninstall) {
@@ -468,163 +457,6 @@ if ($wireAsk) {
         $modeArgs = if ($Kind -eq 'ask') { "-Mode ask -Seconds $($script:AskSeconds)" } else { "-Mode $Kind" }
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $quoted $modeArgs -TempDir $tempQuoted"
     }.GetNewClosure()
-}
-
-# ---------------------------------------------------------------------------
-# -Upgrade (CB-560): see the parameter's comment for the limits.
-# ---------------------------------------------------------------------------
-function Get-AllCommands($settings) {
-    $out = @()
-    $hooks = $settings['hooks']
-    if ($hooks -isnot [System.Collections.IDictionary]) { return $out }
-    foreach ($name in @($hooks.Keys)) {
-        foreach ($group in @($hooks[$name])) {
-            if ($group -isnot [System.Collections.IDictionary]) { continue }
-            foreach ($h in @($group['hooks'])) {
-                if ($h -is [System.Collections.IDictionary] -and $h['command'] -is [string]) { $out += $h['command'] }
-            }
-        }
-    }
-    return $out
-}
-
-function Test-SameBytes([byte[]] $A, [byte[]] $B) {
-    if ($A.Length -ne $B.Length) { return $false }
-    for ($i = 0; $i -lt $A.Length; $i++) { if ($A[$i] -ne $B[$i]) { return $false } }
-    return $true
-}
-
-if ($Upgrade) {
-    if ($Uninstall -or $Wsl -or $UninstallWsl) {
-        Write-Host '-Upgrade does not go with -Uninstall, -Wsl or -UninstallWsl.'
-        exit 2
-    }
-
-    $dataDir = if ($env:ORBWEAVER_SETTINGS_DIR) { $env:ORBWEAVER_SETTINGS_DIR }
-               elseif ($env:CLAUDE_BUDDY_SETTINGS_DIR) { $env:CLAUDE_BUDDY_SETTINGS_DIR }
-               else { Join-Path $env:APPDATA 'Orbweaver' }
-    $recordPath = Join-Path $dataDir 'ask-upgraded.txt'
-    $utf8 = New-Object System.Text.UTF8Encoding($false)
-    $upgradeTempDir = ([System.IO.Path]::GetTempPath()).TrimEnd('\')
-    $upgradeAskBuilder = {
-        param($Kind)
-        $modeArgs = if ($Kind -eq 'ask') { "-Mode ask -Seconds $($script:AskSeconds)" } else { "-Mode $Kind" }
-        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$askInstalled`" $modeArgs -TempDir `"$upgradeTempDir`""
-    }.GetNewClosure()
-    $script:helperCopied = $false
-
-    function Test-Recorded([string] $Path) {
-        if (-not (Test-Path -LiteralPath $recordPath)) { return $false }
-        foreach ($line in [System.IO.File]::ReadAllLines($recordPath)) {
-            if ($line -ieq $Path) { return $true }
-        }
-        return $false
-    }
-
-    function Add-Record([string] $Path) {
-        New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
-        [System.IO.File]::AppendAllText($recordPath, $Path + "`n", $utf8)
-    }
-
-    function Invoke-UpgradeOne([string] $Path) {
-        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
-        if (Test-Recorded $Path) { Write-Host "Skipping ${Path}: already handled."; return }
-
-        # A settings.json that is a link (dotfiles kept in a repo): do everything
-        # to the real file, so the link survives. One that cannot be resolved is
-        # left alone.
-        $real = $Path
-        $item = Get-Item -LiteralPath $Path -Force
-        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-            $target = @($item.Target)[0]
-            if ($target -and -not [System.IO.Path]::IsPathRooted($target)) {
-                $target = Join-Path (Split-Path -Parent $Path) $target
-            }
-            if (-not $target -or -not (Test-Path -LiteralPath $target -PathType Leaf)) {
-                Write-Warning "Could not resolve the link $Path; left as it is."
-                return
-            }
-            $real = (Get-Item -LiteralPath $target -Force).FullName
-        }
-
-        $before = [System.IO.File]::ReadAllBytes($real)
-        $settings = $null
-        try {
-            $text = $utf8.GetString($before).TrimStart([char]0xFEFF)
-            $settings = if ([string]::IsNullOrWhiteSpace($text)) { @{} } else { ConvertTo-HashtableDeep ($text | ConvertFrom-Json) }
-        } catch { $settings = $null }
-        if ($settings -isnot [System.Collections.IDictionary]) {
-            Write-Warning "$Path is not valid JSON; left exactly as it is."
-            return
-        }
-
-        $cmds = Get-AllCommands $settings
-        $wired = @($cmds | Where-Object { $_ -like '*OrbweaverHook.*' -or $_ -like '*ClaudeBuddyHook.*' }).Count -gt 0
-        if (-not $wired) { Write-Host "Skipping ${Path}: it does not invoke OrbweaverHook."; return }
-        if (@($cmds | Where-Object { $_ -like '*OrbweaverAsk.*' }).Count -gt 0) {
-            Write-Host "$Path already has the answer helper."
-            Add-Record $Path
-            return
-        }
-
-        if (-not (Test-Path -LiteralPath $askSource)) {
-            Write-Warning "Can't find OrbweaverAsk.ps1 next to the repo root ($askSource); $Path was not upgraded."
-            return
-        }
-        if (-not $script:helperCopied) {
-            New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-            Copy-Item -LiteralPath $askSource -Destination $askInstalled -Force
-            $script:helperCopied = $true
-        }
-
-        $hooks = $settings['hooks']
-        Add-AskEntries $hooks $upgradeAskBuilder
-        $out = $settings | ConvertTo-Json -Depth 20
-
-        $tmp = "$real.orbweaver-upgrade.$([guid]::NewGuid().ToString('N'))"
-        try {
-            [System.IO.File]::WriteAllText($tmp, $out, $utf8)
-            $check = ConvertTo-HashtableDeep ([System.IO.File]::ReadAllText($tmp, $utf8) | ConvertFrom-Json)
-            if (@((Get-AllCommands $check) | Where-Object { $_ -like '*OrbweaverAsk.*' }).Count -ne 3) {
-                Write-Warning "The upgraded $Path did not check out; left as it is."
-                return
-            }
-
-            # Test seam: wait here while the file ORBWEAVER_UPGRADE_HOLD names exists,
-            # so a test can change the settings file at this exact moment.
-            $hold = $env:ORBWEAVER_UPGRADE_HOLD
-            if ($hold -and (Test-Path -LiteralPath $hold)) {
-                [System.IO.File]::WriteAllText("$hold.reached", '')
-                for ($i = 0; $i -lt 300 -and (Test-Path -LiteralPath $hold); $i++) { Start-Sleep -Milliseconds 100 }
-            }
-
-            # Claude Code writes this file too. Changed since it was read means
-            # what was built is stale: leave it, do not record it, retry next start.
-            if (-not (Test-SameBytes $before ([System.IO.File]::ReadAllBytes($real)))) {
-                Write-Warning "$Path changed while it was being upgraded; left as it is, will retry."
-                return
-            }
-
-            Copy-Item -LiteralPath $real -Destination "$real.orbweaver-pre-ask-backup" -Force
-            # [NullString]::Value, not $null: PowerShell passes a bare $null to a string
-            # parameter as an empty path, which Replace refuses.
-            [System.IO.File]::Replace($tmp, $real, [NullString]::Value)
-            Add-Record $Path
-            Write-Host "Added the answer helper's hooks to $Path (backup: $real.orbweaver-pre-ask-backup)."
-        }
-        finally {
-            if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-        }
-    }
-
-    Invoke-UpgradeOne $SettingsPath
-    foreach ($entry in $ProfileDir) {
-        $extraPath = if ([System.IO.Path]::IsPathRooted($entry)) { Join-Path $entry 'settings.json' }
-                     else { Join-Path (Join-Path $env:USERPROFILE $entry) 'settings.json' }
-        Invoke-UpgradeOne $extraPath
-    }
-    if ($script:ProfileListUnreadable) { exit 3 }
-    exit 0
 }
 
 if ($touchNative) {

@@ -2641,13 +2641,19 @@ beside the hook script:
 It is never wired into Codex or Grok Build, and `OrbweaverHook.*` is unchanged:
 it still prints nothing. The app refreshes an installed copy of the helper on
 startup. On a Mac it also runs the bundled installer's `--upgrade` mode, which
-adds only the helper's entries to a `settings.json` that already invokes
-`OrbweaverHook.sh`, keeps everything else in the file, writes the previous file
-to `settings.json.orbweaver-pre-ask-backup` first and the new one atomically,
-leaves a file it cannot parse exactly as it is, and does each file once (recorded
-in `ask-upgraded.txt` in Orbweaver's data folder), so entries you remove are not
-put back. On Windows the setup re-runs the Windows installer, as it does for the
-hook itself. A running
+adds only the helper's entries to a `settings.json` that already invokes the
+hook (under either its current or its pre-rename name), keeps everything else in
+the file, writes the previous file to `settings.json.orbweaver-pre-ask-backup`
+first and the new one atomically (and only if nothing else changed the file in the
+meantime; a symlinked `settings.json` is written through to its target), leaves a
+file it cannot parse exactly as it is, and does each file once (recorded in
+`ask-upgraded.txt` in Orbweaver's data folder), so entries you remove are not put
+back. It does not run in a copy of the app pointed at its own settings folder
+(`ORBWEAVER_SETTINGS_DIR`). On Windows the app does not edit `settings.json`: the
+setup's "wire hooks" task re-runs the Windows installer on every update, which is
+how the hooks are refreshed there. If you wired Windows or WSL by hand and did not
+choose that task, re-run `tools\install-windows-hooks.ps1` once to get the
+helper. A running
 session reads its hooks at start, so it picks the helper up on its next restart
 (**not yet measured:** whether a session that is already running notices a newly
 wired hook).
