@@ -23,7 +23,11 @@ namespace Orbweaver
         Action<string> Log,
         // ExitPlanMode is withdrawn on read until QA reports that a hook allow can carry the
         // plan's mode with it (a plain allow drops the session into default mode). One switch.
-        bool PlansThroughHook = false);
+        bool PlansThroughHook = false,
+        // Always-ask MCP tools (TerminalOnly) are withdrawn on read until AskKeyAnswer has passed
+        // review: off, the prompt stays on today's screen path; on, the card comes from the request
+        // and Yes calls AskKeyAnswer. One switch, like plans.
+        bool AlwaysAskTools = false);
 
     // CB-560: the app's end of the PermissionRequest hook. Owns <status dir>/ask: writes
     // .app, adopts the helpers' requests, drops and withdraws them, writes each verdict
@@ -78,6 +82,9 @@ namespace Orbweaver
         // Startup: the real store over <status dir>/ask, shared by everything that reads
         // requests. Needs no window, so it runs with the relay's early start. Quitting the
         // app removes .app, so a helper sees it gone at once rather than at its next check.
+        // Off until AskKeyAnswer has passed review; see AskSeams.AlwaysAskTools.
+        internal const bool AlwaysAskToolsOn = false;
+
         [ExcludeFromCodeCoverage]
         internal static void StartShared()
         {
@@ -85,7 +92,7 @@ namespace Orbweaver
             var dirs = new[] { StatusDirectory.Path(), StatusDirectory.LegacyPath() };
             var seams = new AskSeams(() => DateTimeOffset.UtcNow, ClaudeDesktopManager.ProcessAlive, Task.Delay,
                 id => AskSessionFacts.Read(dirs, id, ClaudeDesktopManager.ProcessAlive), TranscriptReader.TailLines,
-                Environment.ProcessId, line => MirrorLog.Say("ask", line));
+                Environment.ProcessId, line => MirrorLog.Say("ask", line), AlwaysAskTools: AlwaysAskToolsOn);
             var store = new AskRequests(dirs[0], seams);
             if (!store.Start()) return;
             Shared = store;
@@ -274,7 +281,8 @@ namespace Orbweaver
                 if (!_seams.PidAlive(file.Pid) || _seams.Now().ToUnixTimeSeconds() >= file.Deadline) return null;
                 // A request that cannot be shown whole, or a plan while plans are held on the
                 // screen reader's path, is never offered.
-                if ((file.Tool == "ExitPlanMode" && !_seams.PlansThroughHook) || AskPrompts.Build(file, 0) is null)
+                if ((file.Tool == "ExitPlanMode" && !_seams.PlansThroughHook) || (file.TerminalOnly && !_seams.AlwaysAskTools)
+                    || AskPrompts.Build(file, 0) is null)
                 {
                     result = AdoptResult.Withdraw;
                     return null;
@@ -392,6 +400,9 @@ namespace Orbweaver
                 else
                 {
                     if (AskPrompts.Decide(e.File, answer) is not { } d) return AskOutcome.Refused;
+                    // A hook allow is ignored for an always-ask tool, so one is never written: Allow is the
+                    // key press (AskKeyAnswer), made by the caller, and ended with Withdraw.
+                    if (e.File.TerminalOnly && d.Choice != AskPrompts.Choice.Deny) return AskOutcome.Refused;
                     line2 = AskPrompts.PermissionVerdict(e.File, d);
                 }
                 if (movedSession is null) e.Written = true;
@@ -440,6 +451,21 @@ namespace Orbweaver
                 _seams.Log($"warning ask-retract-failed {ex.GetType().Name}");
                 return true;   // not taken, and not taken back either: stays written, reported as no effect
             }
+        }
+
+        public bool Withdraw(string requestId)
+        {
+            Entry e;
+            lock (_gate)
+            {
+                if (!_open.TryGetValue(requestId, out e!) || e.Written) return false;
+                e.Written = true;
+                _open.Remove(requestId);
+                _closed.Add(requestId);
+            }
+            TryWriteVerdict(requestId, AskPrompts.Envelope(requestId, "withdrawn"));
+            Changed?.Invoke(e.File.SessionId);
+            return true;
         }
 
         // The helper deleting its request file is its acknowledgement.

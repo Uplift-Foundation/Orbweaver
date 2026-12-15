@@ -626,4 +626,102 @@ public class AskPipelineTests
         Assert.All(AnswerGate.ClassifiedOptions(Question()), x => Assert.Equal(OptionKinds.Option, x.Kind));
         Assert.Equal(OptionKinds.Mode, AnswerGate.ClassifiedOptions(Approval() with { Prompt = new ChatPrompt("t", [new ChatPromptOption("1", "Yes", Mode: true)]) })[0].Kind);
     }
+
+    // ---- an always-ask approval: Allow is the terminal's own key, never a verdict ----
+
+    private sealed class KeyPane(string screen)
+    {
+        public string Screen = screen;
+        public readonly List<string> Keys = new();
+        public bool EnterIgnored;
+        public Task<string?> Capture(SessionStatus _) => Task.FromResult<string?>(Screen);
+        public Task<bool> Press(SessionStatus _, string key)
+        {
+            Keys.Add(key);
+            if (key == "Enter" && !EnterIgnored) Screen = "\n❯ \n";
+            return Task.FromResult(true);
+        }
+        public AskKeyAnswer.Seams Seams => new(Capture, Press, _ => Task.FromResult<Func<Task>?>(() => Task.CompletedTask));
+    }
+
+    private static AskRequest AlwaysAsk(string id = "m1") =>
+        new(id, "s1", "mcp__echo__shout", AskRequest.PermissionKind, null,
+            new ChatPrompt("Allow mcp__echo__shout?", [new("1", "Yes"), new("2", "No"), new("3", "No, and tell Claude what to do differently", FreeText: true)]),
+            ["mcp__echo__shout", "text: abc"], "hash-" + id, null)
+        { TerminalOnly = true, McpServer = "echo", ToolInput = JsonDocument.Parse("{\"text\":\"abc\"}").RootElement.Clone() };
+
+    private static string Dialog() =>
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ask-dialog", "dialog-80x23-yes-preselected-mark-raw.txt")).Replace("\"abc\"", "\"abc\"");
+
+    private PromptPipeline MakeKeyed(KeyPane? pane) => new(new PromptPipeline.Seams(
+        _ => Task.FromResult<string?>(null), (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true),
+        () => _now, _ => Task.CompletedTask, _log.Add, Asks: _asks, AskKeys: pane?.Seams), _sent, "Test Mac");
+
+    [Fact]
+    public async Task An_always_ask_Yes_presses_the_terminals_key_then_ends_the_request_and_resolves_the_card()
+    {
+        var pane = new KeyPane(Dialog());
+        var p = MakeKeyed(pane);
+        _asks.Open(AlwaysAsk());
+        await p.OnScannedAsync(Snap());
+        await Send(AnswerTo(action: "approve"), p);
+        Assert.Equal(new[] { "Enter" }, pane.Keys);
+        Assert.Empty(_asks.Answered);                       // never a verdict
+        Assert.Equal(new[] { "m1" }, _asks.Withdrawn);      // the helper is told to end
+        Assert.Equal($"phone:{PhoneId}", Assert.Single(_sent.Resolved).By);
+        Assert.Empty(_sent.Refusals);
+    }
+
+    [Fact]
+    public async Task An_always_ask_Yes_the_terminal_did_not_take_keeps_the_card_for_a_retry()
+    {
+        var pane = new KeyPane(Dialog()) { EnterIgnored = true };
+        var p = MakeKeyed(pane);
+        _asks.Open(AlwaysAsk());
+        await p.OnScannedAsync(Snap());
+        await Send(AnswerTo(action: "approve"), p);
+        Assert.Equal(AnswerGate.StalePrompt, Assert.Single(_sent.Refusals).Code);
+        Assert.Empty(_asks.Withdrawn);
+        Assert.Empty(_sent.Resolved);
+        Assert.False(p.PendingFor("s1")!.Answered);
+        Assert.Contains(_log, l => l.StartsWith("ask-key-refused") && l.EndsWith(AskKeyAnswer.DidNotTake));
+    }
+
+    [Fact]
+    public async Task An_always_ask_Yes_the_procedure_refuses_presses_nothing_and_says_so_with_an_existing_code()
+    {
+        var pane = new KeyPane("\n❯ \n");   // the dialog is not on screen
+        var p = MakeKeyed(pane);
+        _asks.Open(AlwaysAsk());
+        await p.OnScannedAsync(Snap());
+        await Send(AnswerTo(action: "approve"), p);
+        Assert.Empty(pane.Keys);
+        Assert.Equal(AnswerGate.StalePrompt, Assert.Single(_sent.Refusals).Code);
+        Assert.Empty(_asks.Withdrawn);
+    }
+
+    [Fact]
+    public async Task An_always_ask_Yes_with_no_key_press_wired_is_refused_not_guessed()
+    {
+        var p = MakeKeyed(null);
+        _asks.Open(AlwaysAsk());
+        await p.OnScannedAsync(Snap());
+        await Send(AnswerTo(action: "approve"), p);
+        Assert.Equal(AnswerGate.StalePrompt, Assert.Single(_sent.Refusals).Code);
+        Assert.Contains(_log, l => l.StartsWith("ask-key-unwired"));
+        Assert.Empty(_asks.Answered);
+    }
+
+    [Fact]
+    public async Task An_always_ask_deny_is_an_ordinary_verdict_and_never_touches_the_terminal()
+    {
+        var pane = new KeyPane(Dialog());
+        var p = MakeKeyed(pane);
+        _asks.Open(AlwaysAsk());
+        await p.OnScannedAsync(Snap());
+        await Send(AnswerTo(action: "deny"), p);
+        Assert.Empty(pane.Keys);
+        Assert.Equal("2", Assert.Single(_asks.Answered).Answer.Key);
+        Assert.Empty(_asks.Withdrawn);
+    }
 }

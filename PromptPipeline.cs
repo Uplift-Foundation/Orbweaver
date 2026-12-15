@@ -73,7 +73,10 @@ namespace Orbweaver
             // CB-560: the questions and approvals the Claude Code hook reported. A session
             // with one open is minted and answered through this, with no capture and no key.
             // Null, or a session with nothing open: today's path, unchanged.
-            IAskRequests? Asks = null);
+            IAskRequests? Asks = null,
+            // CB-560: the key press for an always-ask approval's Allow (AskKeyAnswer); null where none
+            // is wired, and then such an Allow is refused rather than guessed.
+            AskKeyAnswer.Seams? AskKeys = null);
 
         // What one press did. Took: the key went into the approved dialog and
         // the dialog went away. NoEffect: the key failed or the dialog is still
@@ -746,9 +749,38 @@ namespace Orbweaver
                 return;
             }
 
+            var pending = live.Pending;
+            // An always-ask approval's Allow is not a verdict (the hook's allow is ignored for it): it is
+            // the dialog's own key, pressed by the shared procedure after it has checked the dialog is this
+            // request's. Taken ends the request with a withdrawn verdict. Anything else leaves the card for
+            // a retry, with an existing refusal code; the reason goes to the log.
+            if (current!.TerminalOnly && AnswerGate.ClassifiedOptions(current).FirstOrDefault(o => o.Key == d.Key)?.Kind == OptionKinds.Approve)
+            {
+                if (_seams.AskKeys is not { } keys)
+                {
+                    _seams.Log($"ask-key-unwired {answer.RequestId}");
+                    Refuse(phoneId, answer, AnswerGate.StalePrompt);
+                    return;
+                }
+                pending.Answered = true;
+                var pressed = await AskKeyAnswer.AllowAsync(live.Status, current, asks, keys).ConfigureAwait(false);
+                if (pressed.Taken)
+                {
+                    asks.Withdraw(askId);
+                    Drop(answer.SessionId);
+                    SendResolved(live, answer.RequestId, answer.SessionId, "phone:" + phoneId);
+                    _seams.Log($"resolved {answer.RequestId} phone:{phoneId} key");
+                    return;
+                }
+                pending.Answered = false;
+                if (pressed.Pressed) pending.LastPress = Interlocked.Increment(ref _pressSeq);
+                _seams.Log($"ask-key-refused {answer.RequestId} {pressed.Why}");
+                _send.Refusal(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt);
+                return;
+            }
+
             // Rule 8: marked before the answer goes, so nothing decided after this line can
             // answer this request again.
-            var pending = live.Pending;
             pending.Answered = true;
             var given = d.Keys is { } ticks ? new AskAnswer(Keys: ticks)
                 : d.Text is { } typed ? new AskAnswer(Text: typed)

@@ -77,6 +77,24 @@ namespace Orbweaver
             lock (_gate) return _hooked.TryGetValue(sessionId, out var touched) && touched > processStart;
         }
 
+        // Requests the caller ended with a withdrawn verdict after answering at the terminal.
+        internal readonly List<string> Withdrawn = new();
+
+        public bool Withdraw(string requestId)
+        {
+            string? session;
+            lock (_gate)
+            {
+                var r = _open.FirstOrDefault(x => x.Id == requestId);
+                if (r is null) return false;
+                _open.Remove(r);
+                Withdrawn.Add(requestId);
+                session = r.SessionId;
+            }
+            Changed?.Invoke(session);
+            return true;
+        }
+
         public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer)
         {
             lock (_gate)

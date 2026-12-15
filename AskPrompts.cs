@@ -113,8 +113,11 @@ namespace Orbweaver
             var preview = PreviewOf(f.Tool, f.ToolInput);
             // No option is preselected: CursorKey stays null, so a person picks.
             var prompt = new ChatPrompt(title, options, PlanApproval: f.IsPlan, Plan: plan);
-            return new AskRequest(f.Id, f.SessionId, f.Tool, AskRequest.PermissionKind, null, prompt, preview,
+            var request = new AskRequest(f.Id, f.SessionId, f.Tool, AskRequest.PermissionKind, null, prompt, preview,
                 StepHash(f.Id, 0, title, options.Select(o => o.Label), string.Join("\n", preview)), plan);
+            // An always-ask tool: Allow is only ever a key press at the terminal (AskKeyAnswer), compared
+            // to the payload's own input, so the request carries the server and that input.
+            return f.TerminalOnly ? request with { TerminalOnly = true, McpServer = f.McpServer, ToolInput = f.ToolInput } : request;
         }
 
         // Entry is the suggestion this option forwards as updatedPermissions, for "don't

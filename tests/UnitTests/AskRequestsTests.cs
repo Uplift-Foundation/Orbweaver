@@ -490,6 +490,269 @@ public sealed class AskRequestsTests : IDisposable
     }
 
     [Fact]
+    public async Task An_answer_that_arrives_after_the_withdrawal_claimed_the_verdict_is_not_taken()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        Check(s);
+        Assert.Equal(AskOutcome.Changed, await s.AnswerAsync(id, step, Key("1")));
+        Withdrawn(id);
+    }
+
+    // ---- an always-ask MCP tool: an mcp__ tool with no permission_suggestions
+
+    private static string AlwaysAskPayload(string payload, bool withSuggestions = false)
+    {
+        var n = System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
+        n["tool_name"] = "mcp__echo__shout";
+        n["tool_input"] = System.Text.Json.Nodes.JsonNode.Parse("{\"text\":\"abc\"}");
+        n["mcp_server"] = System.Text.Json.Nodes.JsonNode.Parse("{\"name\":\"echo\"}");
+        if (!withSuggestions) n.Remove("permission_suggestions");
+        else n["permission_suggestions"] = System.Text.Json.Nodes.JsonNode.Parse("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"mcp__echo__shout\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"}]");
+        return n.ToJsonString();
+    }
+
+    private AskRequests AlwaysAskStore(bool on)
+    {
+        var s = new AskRequests(_h.Root, _h.Seams() with { AlwaysAskTools = on });
+        Assert.True(s.Start(timer: false));
+        return s;
+    }
+
+    [Fact]
+    public void An_always_ask_request_is_withdrawn_on_read_while_its_switch_is_off()
+    {
+        using var s = AlwaysAskStore(on: false);
+        _h.Request(Bash, out var id, pid: 47491, edit: p => AlwaysAskPayload(p));
+        s.Scan();
+        Assert.Null(s.OpenFor(BashSession));
+        Withdrawn(id);
+    }
+
+    [Fact]
+    public void An_always_ask_request_carries_its_server_and_whole_input_when_the_switch_is_on()
+    {
+        using var s = AlwaysAskStore(on: true);
+        _h.Request(Bash, out var id, pid: 47491, edit: p => AlwaysAskPayload(p));
+        s.Scan();
+        var r = s.OpenFor(BashSession)!;
+        Assert.True(r.TerminalOnly);
+        Assert.Equal("echo", r.McpServer);
+        Assert.Equal("{\"text\":\"abc\"}", r.ToolInput!.Value.GetRawText());
+        Assert.False(File.Exists(_h.AnsPath(id)));
+        Assert.DoesNotContain(r.Prompt.Options, o => o.Label.Contains("don't ask again"));
+    }
+
+    [Fact]
+    public void An_ordinary_mcp_approval_that_carries_a_suggestion_is_not_terminal_only()
+    {
+        using var s = AlwaysAskStore(on: false);
+        _h.Request(Bash, out _, pid: 47491, edit: p => AlwaysAskPayload(p, withSuggestions: true));
+        s.Scan();
+        var r = s.OpenFor(BashSession)!;
+        Assert.False(r.TerminalOnly);
+        Assert.Null(r.McpServer);
+        Assert.Contains(r.Prompt.Options, o => o.Label == "Yes, and don't ask again for any use of mcp__echo__shout in this project, from now on");
+    }
+
+    [Fact]
+    public void An_empty_suggestion_list_counts_as_none_and_a_non_mcp_tool_is_never_terminal_only()
+    {
+        using var s = AlwaysAskStore(on: true);
+        _h.Request(Bash, out var a, pid: 47491, edit: p => AlwaysAskPayload(p).Replace("\"mcp_server\"", "\"permission_suggestions\":[],\"mcp_server\""));
+        s.Scan();
+        Assert.True(s.OpenFor(BashSession)!.TerminalOnly);
+        var plain = AskRequestFile.Parse(File.ReadAllText(_h.ReqPath(a)), a)! with { Tool = "Bash" };
+        Assert.False(plain.TerminalOnly);
+    }
+
+    [Fact]
+    public async Task An_allow_is_never_written_for_an_always_ask_request_but_a_deny_is()
+    {
+        using var s = AlwaysAskStore(on: true);
+        _h.Request(Bash, out var id, pid: 47491, edit: p => AlwaysAskPayload(p));
+        s.Scan();
+        var step = s.OpenFor(BashSession)!.StepHash;
+        Assert.Equal(AskOutcome.Refused, await s.AnswerAsync(id, step, Key("1")));
+        Assert.False(File.Exists(_h.AnsPath(id)));
+        _h.OnDelay = _ => _h.HelperEnds(id);
+        Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, step, Key("2")));
+        Assert.Contains("\"behavior\":\"deny\"", File.ReadAllText(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public void Withdraw_ends_the_request_with_one_withdrawn_verdict_and_never_writes_over_a_verdict()
+    {
+        using var s = AlwaysAskStore(on: true);
+        _h.Request(Bash, out var id, pid: 47491, edit: p => AlwaysAskPayload(p));
+        s.Scan();
+        var changed = new List<string>(); s.Changed += changed.Add;
+        Assert.True(((IAskRequests)s).Withdraw(id));
+        Withdrawn(id);
+        Assert.Null(s.OpenFor(BashSession));
+        Assert.Equal(new[] { BashSession }, changed);
+        Assert.False(((IAskRequests)s).Withdraw(id));            // again: nothing left
+        Assert.False(((IAskRequests)s).Withdraw("nope"));        // unknown id
+    }
+
+    [Fact]
+    public async Task Withdraw_does_not_replace_an_answer_already_written()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        string? seen = null;
+        _h.OnDelay = _ => seen ??= ((IAskRequests)s).Withdraw(id).ToString();
+        await s.AnswerAsync(id, s.OpenFor(AskHarness.Session1)!.StepHash, Key("1"));
+        Assert.Equal("False", seen);
+    }
+
+    // ---- what the store reads and will not present is withdrawn, at once
+
+    private static string MakePlan(string payload)
+    {
+        var n = System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
+        n["tool_name"] = "ExitPlanMode";
+        n["tool_input"] = System.Text.Json.Nodes.JsonNode.Parse("{\"plan\":\"Do the thing\"}");
+        return n.ToJsonString();
+    }
+
+    [Fact]
+    public void A_plan_approval_is_withdrawn_on_read_while_plans_are_held_on_the_screen_readers_path()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id, edit: MakePlan);
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Withdrawn(id);
+        Assert.Contains(_h.Log, l => l.StartsWith("ask-withdrawn-on-read"));
+    }
+
+    [Fact]
+    public void A_plan_approval_is_presented_when_the_switch_is_on()
+    {
+        using var s = new AskRequests(_h.Root, _h.Seams() with { PlansThroughHook = true });
+        Assert.True(s.Start(timer: false));
+        _h.Request(Colour, out var id, edit: MakePlan);
+        s.Scan();
+        Assert.Equal("ExitPlanMode", s.OpenFor(AskHarness.Session1)!.Tool);
+        Assert.False(File.Exists(_h.AnsPath(id)));
+    }
+
+    [Fact]
+    public void A_request_that_will_not_parse_is_withdrawn_so_its_helper_ends()
+    {
+        using var s = _h.Store();
+        var id = new string('b', 32);
+        File.WriteAllText(Path.Combine(_h.AskDir, id + ".req.json"), "not json");
+        s.Scan();
+        Withdrawn(id);
+        s.Scan();   // and not again
+        Withdrawn(id);
+    }
+
+    [Fact]
+    public void A_request_larger_than_the_cap_is_withdrawn()
+    {
+        using var s = _h.Store();
+        var id = new string('c', 32);
+        File.WriteAllText(Path.Combine(_h.AskDir, id + ".req.json"), new string((char)120, (int)AskRequestFile.MaxBytes + 1));
+        s.Scan();
+        Withdrawn(id);
+    }
+
+    [Fact]
+    public void A_question_form_that_cannot_be_shown_is_withdrawn()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id, edit: p =>
+        {
+            var n = System.Text.Json.Nodes.JsonNode.Parse(p)!.AsObject();
+            n["tool_input"] = System.Text.Json.Nodes.JsonNode.Parse("{\"questions\":[]}");
+            return n.ToJsonString();
+        });
+        s.Scan();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Withdrawn(id);
+    }
+
+    [Fact]
+    public void A_symlinked_request_and_a_dead_helpers_request_are_left_without_a_verdict()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var s = _h.Store();
+        _h.Request(Colour, out var linked);
+        var real = Path.Combine(_h.Root, "real2.json");
+        File.Move(_h.ReqPath(linked), real);
+        File.CreateSymbolicLink(_h.ReqPath(linked), real);
+        _h.Request(Two, out var dead, pid: 1);   // 1 is not in the harness's process table
+        s.Scan();
+        Assert.False(File.Exists(_h.AnsPath(linked)));
+        Assert.False(File.Exists(_h.AnsPath(dead)));
+    }
+
+    [Fact]
+    public void A_read_that_fails_in_passing_is_tried_again_and_never_closes_the_request()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        File.SetUnixFileMode(_h.ReqPath(id), UnixFileMode.None);
+        try
+        {
+            s.Scan();
+            Assert.Null(s.OpenFor(AskHarness.Session1));
+            Assert.False(File.Exists(_h.AnsPath(id)));
+        }
+        finally { File.SetUnixFileMode(_h.ReqPath(id), UnixFileMode.UserRead | UnixFileMode.UserWrite); }
+        s.Scan();
+        Assert.Equal(id, s.OpenFor(AskHarness.Session1)!.Id);
+    }
+
+    // ---- one missed read never ends a session
+
+    [Fact]
+    public void A_missing_status_file_ends_a_sessions_requests_only_when_two_checks_in_a_row_agree()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        s.CheckOver();
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));          // one miss: kept
+        _h.Facts.Remove(AskHarness.Session1);                      // the file is back
+        s.CheckOver();
+        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        s.CheckOver();
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));          // the count started again
+        s.CheckOver();
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Withdrawn(id);
+    }
+
+    [Fact]
+    public void A_request_whose_row_and_result_only_appear_after_the_terminal_answer_closes_then_and_not_before()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var path = PathOf(Colour);
+        _h.Transcripts[path] = new List<string>();                  // no row while the dialog is up
+        Check(s);
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+        _h.Transcripts[path] = Rows("t1", "AskUserQuestion", InputOf(Colour), false).Split('\n').ToList();   // row, no result
+        Check(s);
+        Assert.NotNull(s.OpenFor(AskHarness.Session1));
+        _h.Transcripts[path] = Rows("t1", "AskUserQuestion", InputOf(Colour), true).Split('\n').ToList();    // answered at the terminal
+        Check(s);
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Withdrawn(id);
+    }
+
+    [Fact]
     public async Task A_helper_that_acknowledges_on_the_last_look_still_counts()
     {
         using var s = _h.Store();

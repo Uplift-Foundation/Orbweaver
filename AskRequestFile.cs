@@ -12,7 +12,7 @@ namespace Orbweaver
     // is never adopted, so nothing is ever shown (or answered) from a half-read
     // request.
     internal sealed record AskRequestFile(string Id, int Pid, long At, long Deadline, string SessionId, string Tool,
-        JsonElement ToolInput, JsonElement? Suggestions, string? TranscriptPath, string? AgentId = null)
+        JsonElement ToolInput, JsonElement? Suggestions, string? TranscriptPath, string? AgentId = null, string? McpServer = null)
     {
         internal const long MaxBytes = 1 << 20;
 
@@ -44,7 +44,8 @@ namespace Orbweaver
                 JsonElement? suggestions = payload.TryGetProperty("permission_suggestions", out var s) && s.ValueKind == JsonValueKind.Array
                     ? s.Clone() : null;
                 return new AskRequestFile(idFromName, (int)pid, at, deadline, sid, tool, input.Clone(), suggestions, Str(payload, "transcript_path"),
-                    Str(payload, "agent_id") is { Length: > 0 } agent ? agent : null);
+                    Str(payload, "agent_id") is { Length: > 0 } agent ? agent : null,
+                    payload.TryGetProperty("mcp_server", out var mcp) && mcp.ValueKind == JsonValueKind.Object && Str(mcp, "name") is { Length: > 0 } server ? server : null);
             }
             catch (JsonException) { return null; }
         }
@@ -57,6 +58,13 @@ namespace Orbweaver
             value = 0;
             return o.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt64(out value);
         }
+
+        // An approval a hook allow cannot answer: an `mcp__` tool whose payload carries no
+        // permission_suggestions (measured: an ordinary MCP approval carries one, an always-ask one
+        // none; `mcp_server` is on both, so it is not the sign). The one function that says so, so a
+        // later measurement replaces it in one place.
+        internal bool TerminalOnly =>
+            Tool.StartsWith("mcp__", StringComparison.Ordinal) && (Suggestions is null || Suggestions.Value.GetArrayLength() == 0);
 
         internal bool IsQuestion => Tool == AskFormTranscript.ToolName;
         internal bool IsPlan => Tool == AskFormTranscript.PlanToolName;

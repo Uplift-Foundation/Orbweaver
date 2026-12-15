@@ -409,7 +409,8 @@ namespace Orbweaver
             TerminalFocuser.CaptureAndPress,
             // CB-560: set by startup before the relay starts; null in a test and on a
             // machine whose ask directory could not be made private.
-            AskRequests.Shared);
+            AskRequests.Shared,
+            AskKeyAnswerSeams.Real());
 
         // The whole scan, for the prompt watcher; the roster gets its
         // projection through OnScanned.
