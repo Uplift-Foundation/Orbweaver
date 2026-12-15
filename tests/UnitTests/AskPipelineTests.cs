@@ -18,9 +18,11 @@ public class AskPipelineTests
         public readonly List<(string Rid, string Sid, string Prompt, string? Push)> Prompts = new();
         public readonly List<(string Rid, string Sid, string By)> Resolved = new();
         public readonly List<(string Phone, string Rid, string Code)> Refusals = new();
+        public readonly List<string> QuietPrompts = new(), QuietResolved = new();
         bool IPromptSender.Prompt(string r, string s, string p, string? push) { Prompts.Add((r, s, p, push)); return true; }
+        bool IPromptSender.PromptQuiet(string r, string s, string p) { QuietPrompts.Add(r); Prompts.Add((r, s, p, null)); return true; }
         void IPromptSender.Resolved(string r, string s, string by, string? push) => Resolved.Add((r, s, by));
-        void IPromptSender.ResolvedQuiet(string r, string s, string by) => Resolved.Add((r, s, by));
+        void IPromptSender.ResolvedQuiet(string r, string s, string by) { QuietResolved.Add(r); Resolved.Add((r, s, by)); }
         void IPromptSender.Refusal(string ph, string r, string s, string code) => Refusals.Add((ph, r, code));
         bool IPromptSender.PromptTo(string ph, string r, string s, string p) => true;
     }
@@ -263,6 +265,15 @@ public class AskPipelineTests
         Assert.Equal(2, _sent.Prompts.Count);
         Assert.NotEqual(_sent.Prompts[0].Rid, _sent.Prompts[1].Rid);
         Assert.Equal("hash-r1-0", Wire().GetProperty("screen_hash").GetString());
+        // Quietly: no push on the new card, and the old one cleared without one, so a question
+        // left overnight does not push the phone at every expiry.
+        Assert.Null(_sent.Prompts[1].Push);
+        Assert.Equal(new[] { _sent.Prompts[1].Rid }, _sent.QuietPrompts);
+        Assert.Equal(new[] { _sent.Prompts[0].Rid }, _sent.QuietResolved);
+        Assert.Contains(_log, l => l.Contains(" ask quiet"));
+        // And it is answerable under its new id.
+        await Send(AnswerTo(action: "option:1"));
+        Assert.Single(_asks.Answered);
     }
 
     [Fact]

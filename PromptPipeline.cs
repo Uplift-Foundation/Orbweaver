@@ -274,6 +274,7 @@ namespace Orbweaver
         {
             var request = _seams.Asks?.OpenFor(sid);
             _live.TryGetValue(sid, out var live);
+            var reissue = false;
             if (request is null)
             {
                 if (live?.Pending.AskId is not null) Settle(sid, live, "desk");
@@ -283,14 +284,20 @@ namespace Orbweaver
             {
                 live.Status = status;
                 var expired = _seams.Now().ToUnixTimeSeconds() >= live.Pending.ExpiresAt;
-                if (live.Pending.AskId == request.Id && live.Pending.ScreenHash == request.StepHash && !expired) return true;
-                // Another step, another request, or one whose prompt ran out of time: the old
-                // card is over and a new one takes its place. A screen-read prompt for the same
-                // question (the scan got there first) is the same.
+                var same = live.Pending.AskId == request.Id && live.Pending.ScreenHash == request.StepHash;
+                if (same && !expired) return true;
+                // Another step, another request: the old card is over and a new one takes its
+                // place, with its push. A screen-read prompt for the same question (the scan got
+                // there first) is the same. The same request whose card ran out of time (a
+                // question left overnight) is minted again with a fresh id and lifetime but with
+                // no push, old card cleared quietly, so it stays answerable without pushing the
+                // phone at every expiry.
+                reissue = same;
+                if (reissue) live.Quiet = true;
                 Settle(sid, live, live.Pending.AskId is null ? "gone" : "desk");
             }
             lock (_skipped) _skipped.Remove(sid);
-            MintAsk(sid, status, request);
+            MintAsk(sid, status, request, quiet: reissue);
             return true;
         }
 
@@ -313,7 +320,7 @@ namespace Orbweaver
         // a question is its form from the store, an approval its tool and whole input, and an
         // answer goes back through the store. A session no route can press keys to is no
         // longer "Open on desk".
-        private void MintAsk(string sid, SessionStatus status, AskRequest request)
+        private void MintAsk(string sid, SessionStatus status, AskRequest request, bool quiet = false)
         {
             var now = _seams.Now();
             var requestId = RelayLink.Ulid(now);
@@ -326,20 +333,21 @@ namespace Orbweaver
             var preview = request.Plan is not null ? request.Prompt.Title + "\n\n" + request.Plan : string.Join("\n", request.Preview);
             var multi = form is { MultiSelect: true } && options.Count > 0;
             var text = form is { MultiSelect: false, IsReview: false, FreeTextKey: not null } && options.Count > 0;
-            var prompt = PromptFrames.Prompt(requestId, sid, request.Kind, cli, tool, preview, options, request.StepHash, expires, multi, text);
+            var prompt = PromptFrames.Prompt(requestId, sid, request.Kind, cli, tool, preview, options, request.StepHash, expires, multi, text, quiet: quiet);
             var label = string.IsNullOrWhiteSpace(status.Title) ? _machine : $"{status.Title} on {_machine}";
             var persona = _send.PersonaFor(sid);
-            var push = PromptFrames.FitPush(requestId, sid, label, tool, form is null ? SummaryOf(tool) : AsksAQuestion, preview, expires, options, request.StepHash, persona);
+            var push = quiet ? null : PromptFrames.FitPush(requestId, sid, label, tool, form is null ? SummaryOf(tool) : AsksAQuestion, preview, expires, options, request.StepHash, persona);
             var keys = form is null ? null : options.Select(o => o.Key).ToList();
             var live = new Live
             {
                 Pending = new PendingPrompt(requestId, sid, request.Kind, request.StepHash, expires, false, keys, multi, text, false, request.Id),
-                Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label,
+                Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label, Quiet = quiet,
             };
             _live[sid] = live;
             lock (_activityGate) _activity[sid] = new ActivityPrompt(requestId, tool, form is null ? AskCommand(request) : form.Prompt.Title);
-            _send.Prompt(requestId, sid, prompt, push?.Plaintext);
-            _seams.Log($"prompt {requestId} {request.StepHash} ask{(push is null ? " no-e" : "")} "
+            if (quiet) _send.PromptQuiet(requestId, sid, prompt);
+            else _send.Prompt(requestId, sid, prompt, push?.Plaintext);
+            _seams.Log($"prompt {requestId} {request.StepHash} ask{(quiet ? " quiet" : push is null ? " no-e" : "")} "
                 + PushPersona.LogTagFor(persona, push is { PersonaDropped: false } && persona is not null));
         }
 

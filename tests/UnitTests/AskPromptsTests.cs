@@ -574,7 +574,20 @@ public class AskPromptsTests
             AskPrompts.PermissionVerdict(File(Bash), new(AskPrompts.Choice.Deny, "No, use a different name")));
         Assert.Contains("\"message\":\"Declined from Orbweaver.\"", AskPrompts.PermissionVerdict(File(Bash), new(AskPrompts.Choice.Deny, null)));
         Assert.Contains("\"message\":\"Declined from Orbweaver.\"", AskPrompts.PermissionVerdict(File(Bash), new(AskPrompts.Choice.Deny, "")));
-        Assert.Equal("{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Declined from Orbweaver.\"}}}", AskPrompts.DeclineVerdict());
+        Assert.Equal("{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Declined from Orbweaver.\",\"interrupt\":true}}}", AskPrompts.DeclineVerdict());
+    }
+
+    [Fact]
+    public void Only_a_plain_no_can_interrupt_and_only_when_the_one_constant_says_so()
+    {
+        var f = File(Bash);
+        var no = new AskPrompts.Decision(AskPrompts.Choice.Deny, null);
+        var tell = new AskPrompts.Decision(AskPrompts.Choice.Deny, "use rg");
+        Assert.False(AskPrompts.PlainNoInterrupts);
+        Assert.DoesNotContain("interrupt", AskPrompts.PermissionVerdict(f, no));
+        Assert.EndsWith("\"message\":\"Declined from Orbweaver.\",\"interrupt\":true}}}", AskPrompts.PermissionVerdict(f, no, plainNoInterrupts: true));
+        Assert.DoesNotContain("interrupt", AskPrompts.PermissionVerdict(f, tell, plainNoInterrupts: true));
+        Assert.Contains("\"message\":\"use rg\"", AskPrompts.PermissionVerdict(f, tell, plainNoInterrupts: true));
     }
 
     [Fact]

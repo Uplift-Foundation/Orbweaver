@@ -296,15 +296,24 @@ namespace Orbweaver
         private static string RawQuestion(JsonElement input, int i) =>
             input.GetProperty("questions")[i].GetProperty("question").GetString()!;
 
-        // Every allow carries updatedInput, the tool's own input echoed: a bare allow ran a
-        // Bash command but did not approve ExitPlanMode (measured). A "don't ask again" adds
-        // updatedPermissions holding only the one entry the person picked, verbatim.
-        internal static string PermissionVerdict(AskRequestFile f, Decision d) => Verdict(w =>
+        // An ordinary allow is the bare {"behavior":"allow"} (measured on Bash; an echoed input is
+        // checked again against deny and ask rules, so echoing can only cause trouble). Only a
+        // plan approval echoes its input (a bare allow did not approve ExitPlanMode). A "don't
+        // ask again" adds updatedPermissions holding only the one entry the person picked,
+        // verbatim. Whether a plain "No" on an approval also interrupts the turn. The terminal's plain No is
+        // still being measured; until then it does not. One constant, so the answer is one edit.
+        internal const bool PlainNoInterrupts = false;
+
+        internal static string PermissionVerdict(AskRequestFile f, Decision d, bool plainNoInterrupts = PlainNoInterrupts) => Verdict(w =>
         {
             if (d.Choice == Choice.Deny)
             {
+                var told = d.Note is { Length: > 0 };
                 w.WriteString("behavior", "deny");
-                w.WriteString("message", d.Note is { Length: > 0 } ? d.Note : DeclinedText);
+                w.WriteString("message", told ? d.Note : DeclinedText);
+                // "No, and tell Claude what to do differently" never interrupts: Claude carries on
+                // with the person's words.
+                if (!told && plainNoInterrupts) w.WriteBoolean("interrupt", true);
                 return;
             }
             w.WriteString("behavior", "allow");
@@ -329,6 +338,8 @@ namespace Orbweaver
         {
             w.WriteString("behavior", "deny");
             w.WriteString("message", DeclinedText);
+            // Matches the terminal's Cancel (measured): Claude stops and waits for the person.
+            w.WriteBoolean("interrupt", true);
         });
 
         private static string Verdict(Action<Utf8JsonWriter> decision)

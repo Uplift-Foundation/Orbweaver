@@ -36,7 +36,8 @@ namespace Orbweaver
     {
         internal static readonly TimeSpan HeartbeatEvery = TimeSpan.FromSeconds(5);
         internal static readonly TimeSpan OverCheckEvery = TimeSpan.FromSeconds(2);
-        internal static readonly TimeSpan AckWait = TimeSpan.FromSeconds(2);
+        // The helper polls once a second after its first minute, so two seconds was too tight.
+        internal static readonly TimeSpan AckWait = TimeSpan.FromSeconds(5);
         internal static readonly TimeSpan AckPoll = TimeSpan.FromMilliseconds(50);
         internal static readonly TimeSpan ScanEvery = TimeSpan.FromMilliseconds(250);
 
@@ -60,6 +61,7 @@ namespace Orbweaver
         // unreadable): not adopted again. Forgotten once the file is gone.
         private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
         private long _seq, _beat;
+        private readonly Dictionary<string, int> _goneStrikes = new();
         private DateTimeOffset _nextBeat, _nextOver;
         private Timer? _timer;
         private int _pumping;
@@ -298,9 +300,20 @@ namespace Orbweaver
             // ends or its call has a result. They are never written to again, below.
             lock (_gate) all = _open.Values.ToList();
             var changed = new List<string>();
+            // One look at each session per pass; a status file that is missing or unreadable ends
+            // a session only when two passes in a row agree, so one missed read (a rewrite in
+            // flight) never closes its questions.
+            var looked = new Dictionary<string, AskOverRule.Facts>();
+            foreach (var sid in all.Select(o => o.File.SessionId).Distinct())
+            {
+                var f = _seams.Facts(sid);
+                if (f.StatusGone) { _goneStrikes[sid] = _goneStrikes.GetValueOrDefault(sid) + 1; if (_goneStrikes[sid] < 2) f = f with { StatusGone = false }; }
+                else _goneStrikes.Remove(sid);
+                looked[sid] = f;
+            }
             foreach (var e in all)
             {
-                var facts = _seams.Facts(e.File.SessionId);
+                var facts = looked[e.File.SessionId];
                 var path = facts.TranscriptPath ?? e.File.TranscriptPath;
                 var transcript = AskOverRule.Transcript.Unknown;
                 if (!string.IsNullOrEmpty(path))
@@ -394,12 +407,39 @@ namespace Orbweaver
                 return AskOutcome.NoEffect;
             }
             var took = await WaitForAckAsync(requestId).ConfigureAwait(false);
+            if (!took) took = !Retract(requestId, e);
             if (took)
             {
                 lock (_gate) { _open.Remove(requestId); _closed.Add(requestId); }
                 Changed?.Invoke(e.File.SessionId);
             }
             return took ? AskOutcome.Took : AskOutcome.NoEffect;
+        }
+
+        // Nobody took the verdict in the wait. Before the phone is told it can answer again, the
+        // verdict is taken back by rename, so an old answer can never land after the person has
+        // been told to try again. True when it was taken back (and the request is answerable
+        // again). False when the file was already gone, which means the helper took it: the
+        // answer is reported as taken. A rename that fails for another reason leaves the verdict
+        // in place and the entry written, which is the safe side (nothing can answer twice).
+        private bool Retract(string id, Entry e)
+        {
+            var path = Path.Combine(_dir, id + ".ans");
+            var tomb = path + "." + Guid.NewGuid().ToString("N")[..8] + ".retracted";
+            try
+            {
+                File.Move(path, tomb);
+                TryDelete(tomb);
+                lock (_gate) e.Written = false;
+                _seams.Log($"ask-verdict-retracted {id[..8]}");
+                return true;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return false; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _seams.Log($"warning ask-retract-failed {ex.GetType().Name}");
+                return true;   // not taken, and not taken back either: stays written, reported as no effect
+            }
         }
 
         // The helper deleting its request file is its acknowledgement.
