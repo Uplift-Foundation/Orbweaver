@@ -10,6 +10,10 @@ using Xunit;
 namespace Orbweaver.Tests;
 
 // CB-560: the store, over a temp folder with a fake clock, process table and transcript.
+// AskRequests.Shared is process-wide, like the settings: a test that sets it restores it, and every class that
+// sets it is in this one collection so two of them never run at once. Classes that only read it through the
+// TypingGate default pass a store of their own, which is what keeps them independent of it.
+[Collection("AskShared")]
 public sealed class AskRequestsTests : IDisposable
 {
     private readonly AskHarness _h = new();

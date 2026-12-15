@@ -8,6 +8,8 @@ namespace Orbweaver.Tests;
 // these prove is that a new far machine answers it without reading or pressing its pane.
 // The control is the far machine without the store (an old build): the same session is read
 // off its screen exactly as before, and refused as it was when the pane cannot be read.
+// AskRequests.Shared is process-wide, like the settings. The tests below that set it restore it, and this
+// class is the only one in this project that sets it (it is in the ConfigDirEnv collection, on MirrorRoundTripTests.cs).
 public partial class MirrorRoundTripTests
 {
     private const string AskSid = "hooked-session";

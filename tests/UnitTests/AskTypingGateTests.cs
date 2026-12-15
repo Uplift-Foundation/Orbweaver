@@ -225,6 +225,25 @@ public class AskTypingGateTests
         Assert.True(pane.Captures > 1);
     }
 
+    // Measured by QA: a teammate's question or approval fires no hook (so no request opens), but Claude Code's
+    // own record for the lead reads "waiting" while it is up. A background subagent's approval does fire the
+    // hook, and the record stays "busy": there the open request is what refuses typing.
+    [Fact]
+    public async Task ATeammatesFormIsRefusedByTheWaitingRecordWithNoRequestOpenAndASubagentsByTheRequestWithABusyRecord()
+    {
+        var teammate = await new Pane { Record = "waiting", Screen = "x" }.Judge(Hooked(), probe: true);
+        Assert.Equal(TypingGate.WaitingWhy, teammate.Why);
+
+        var store = Hooked();
+        store.Open(AskSliceCFixtures.Approval());
+        var subagent = new Pane { Record = "busy", Screen = PaneFixtures.MacPromptAfterEsc };
+        var verdict = await subagent.Judge(store, probe: true);
+
+        Assert.False(verdict.Allowed);
+        Assert.StartsWith(TypingGate.DialogWhy("").TrimEnd('…', ' ', '"', '\''), verdict.Why.Substring(0, Math.Min(verdict.Why.Length, TypingGate.DialogWhy("").Length)));
+        Assert.Equal(0, subagent.Captures);
+    }
+
     [Fact]
     public async Task AHookSessionWithNoProbeCannotBeAllowedBlindBecauseNothingWouldConfirmTheSend()
     {
