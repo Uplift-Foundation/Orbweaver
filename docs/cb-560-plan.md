@@ -782,6 +782,20 @@ request up again. With the hook entries taken out, both of the old screen
 readers found nothing in that same pane. Not part of that run: the panel
 and the phone as a person sees them.
 
+Measured after that, each once:
+- The real chat panel and the peer path each answered a real Claude session
+  in a 12-column pane: a question, a Bash Yes and a Bash No (Celeste).
+- At 12 columns the old screen reader does not always fail. Ines's question
+  gave it nothing; Celeste's shorter one gave a garbled card that could
+  still be answered. So "the old path finds nothing there" is true of one
+  question, not of the pane width.
+- The installed app on the mini upgraded four real settings files at
+  startup. Each differs from its backup by exactly the three entries. This
+  is the only check of the real path list and the real `--upgrade` call;
+  no automated test covers them.
+- On the mini a real request reached a paired phone and was approved from
+  it. Claude ran the command 2.8 s after the answer.
+
 Measured on Windows (2.1.346, `claude -p`, the real `.ps1` and a stand-in for
 the app, one trial each): the hook fires and the helper writes the request
 with the payload inside; an allow ran the command; a deny stopped it and its
