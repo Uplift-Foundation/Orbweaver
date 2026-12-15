@@ -255,18 +255,17 @@ teammate mode not measured):
 | --- | --- | --- |
 | Main session | Hook fires. | Hook fires. |
 | Subagent | Cannot ask (refused at spawn). | Hook fires with the parent's `session_id` plus `agent_id` and `agent_type`. |
-| Agent-team teammate | **No hook fires anywhere.** The form is drawn in the lead's pane. | Hook fires in the lead's process, with the lead's `session_id` and no agent field. |
+| Agent-team teammate | **No hook fires anywhere.** The form is drawn in the lead's pane. | **No hook fires anywhere** (re-measured with the dialog's "from the … agent" header read; an earlier result that said the lead's hook fires was withdrawn). |
 
-So a teammate's question can only come from the screen reader, on the lead's
-session, and stays there. A teammate's approval arrives as the lead's own and
-is shown under the lead; its tool call is in the teammate's transcript, so it
-never gets a transcript match and stays "unknown". If it is answered in the
-lead's terminal, nothing withdraws it until the session ends or the deadline:
-a named gap. Answering the stale request from Orbweaver is ignored by Claude
-Code and approves nothing.
+So a teammate's question or approval can only come from the screen reader,
+on the lead's session, and stays there. Esc in the lead dismisses it with no
+hook involved.
 
-Teammates' questions are a named gap in this ticket: they stay on the screen
-reader, so a small lead pane can still hide one. A `PreToolUse` hook held open
+Teammates' questions and approvals are a named gap in this ticket: they stay
+on the screen reader, so a small lead pane can still hide one. Measured, for
+the follow-up: `PreToolUse` fires in the teammate's own session with the full
+input and the `tool_use_id` before the form, and `Notification` fires in the
+lead about a second after. A `PreToolUse` hook held open
 for them was considered and rejected: it would keep the form off the terminal
 while it waited. The lead files the follow-up.
 
@@ -441,8 +440,8 @@ With no open request, every consumer runs exactly today's code.
 - `Answers` is false: today's code, unchanged.
 
 **"A hook session with no open request" does not mean "no question is up".**
-A teammate's question fires no hook and is drawn in the lead's pane, and an
-always-ask tool's dialog may not reach the hook either. So for a hook session
+A teammate's question or approval fires no hook and is drawn in the lead's
+pane. So for a hook session
 the blind path runs `JudgeBlind`'s existing order first, unchanged: the
 `waiting` record, then the dialog marks, then the latch. The hook rule only
 replaces the zoom and the final refusal below them. Two things this needs:
@@ -457,10 +456,12 @@ replaces the zoom and the final refusal below them. Two things this needs:
   enter to continue or esc to close." on an idle pane. Fixtures are real
   captures **(Ines)**. `PaneScreen.cs` belongs to slice C.
 
-Whether the `waiting` record or status file is set while a teammate's form is
-up is unmeasured **(Ines)**. If neither is, and the marks do not catch the
-form in a small pane, the hook's blind allow is withheld from a session that
-leads a team.
+Measured: while a teammate's question or approval is open in the lead's
+pane, Claude Code's own record for the lead reads `waiting`, and goes back to
+`busy` after Esc. So the first rule in `JudgeBlind`'s order catches it at any
+pane size, and the blind allow is not withheld from a session that leads a
+team. A background subagent's approval leaves the record at `busy`, but it
+does fire the hook, so the open request refuses the typing instead.
 
 There is a gap of one helper start (tens of ms in bash, up to about a second
 in PowerShell) between a dialog appearing and its request file existing; the
@@ -629,7 +630,6 @@ still shows the bare "AskUserQuestion".
 | The Edit tool itself and MCP approvals | Which tools B presents; any that fail are named in the PR and left to the reader. `ExitPlanMode`, Write and Bash are measured. |
 | Teammate and subagent questions | Whether the transcript match in decision 2 works for them. |
 | A 24-hour timeout accepted, a long wait, and the timeout kill | T, and whether exit-on-deadline is ever reached. |
-| While a teammate's form is in the lead's pane: the lead's status file and Claude Code's own record | Whether the blind typing rule is safe for a session that leads a team. |
 | In-process teammate mode | Whether the table in decision 2 holds there. |
 | The always-ask MCP approval, and the keys that choose `Yes` | Which of the three outcomes in decision 5 applies, and so whether B builds the reader rule. |
 | The parent of the `.ps1` helper under WSL | Whether the parent-gone exit can be turned on there. |
