@@ -12,7 +12,7 @@ namespace Orbweaver
     // is never adopted, so nothing is ever shown (or answered) from a half-read
     // request.
     internal sealed record AskRequestFile(string Id, int Pid, long At, long Deadline, string SessionId, string Tool,
-        JsonElement ToolInput, JsonElement? Suggestions, string? TranscriptPath)
+        JsonElement ToolInput, JsonElement? Suggestions, string? TranscriptPath, string? AgentId = null)
     {
         internal const long MaxBytes = 1 << 20;
 
@@ -43,7 +43,8 @@ namespace Orbweaver
                 if (!payload.TryGetProperty("tool_input", out var input) || input.ValueKind != JsonValueKind.Object) return null;
                 JsonElement? suggestions = payload.TryGetProperty("permission_suggestions", out var s) && s.ValueKind == JsonValueKind.Array
                     ? s.Clone() : null;
-                return new AskRequestFile(idFromName, (int)pid, at, deadline, sid, tool, input.Clone(), suggestions, Str(payload, "transcript_path"));
+                return new AskRequestFile(idFromName, (int)pid, at, deadline, sid, tool, input.Clone(), suggestions, Str(payload, "transcript_path"),
+                    Str(payload, "agent_id") is { Length: > 0 } agent ? agent : null);
             }
             catch (JsonException) { return null; }
         }

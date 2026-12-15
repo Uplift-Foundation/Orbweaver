@@ -103,4 +103,18 @@ public class AskOverRuleTests
         Assert.False(AskOverRule.IsOver(T.Pending, F()));
         Assert.False(AskOverRule.IdleEndsRequest);
     }
+
+    [Fact]
+    public void An_interrupt_ends_a_main_sessions_request_asked_before_it_and_nothing_else()
+    {
+        var at = DateTimeOffset.FromUnixTimeSeconds(1000);
+        Assert.True(AskOverRule.Interrupts(1000, null, at.AddSeconds(1)));
+        Assert.True(AskOverRule.Interrupts(1000, null, at.AddMilliseconds(1)));
+        Assert.False(AskOverRule.Interrupts(1000, null, at));                 // the same instant is not after
+        Assert.False(AskOverRule.Interrupts(1000, null, at.AddSeconds(-1)));
+        Assert.False(AskOverRule.Interrupts(1000, "sub", at.AddSeconds(1)));  // a subagent's request is not the main turn's
+        Assert.False(AskOverRule.Interrupts(1000, null, null));               // no marker
+        Assert.True(AskOverRule.IsOver(T.Unknown, F(), interrupted: true));
+        Assert.False(AskOverRule.IsOver(T.Unknown, F(), interrupted: false));
+    }
 }

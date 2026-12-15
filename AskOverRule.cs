@@ -29,11 +29,22 @@ namespace Orbweaver
         // this one constant if QA's measurement says it should.
         internal const bool IdleEndsRequest = false;
 
-        internal static bool IsOver(Transcript transcript, Facts facts) =>
+        // interrupted: Interrupts(...) for this request.
+        internal static bool IsOver(Transcript transcript, Facts facts, bool interrupted = false) =>
             transcript == Transcript.Resulted
             || facts.StatusGone
             || facts.ProcessDead
+            || interrupted
             || (IdleEndsRequest && facts.Idle);
+
+        // An interrupt (Esc) ends the main conversation's turn, so it closes the main
+        // session's requests asked before it, and never a background subagent's: a
+        // request whose payload carries an agent_id was asked by one. A teammate's approval
+        // arrives as the lead's own, with no agent field, so an interrupt in the lead also
+        // closes it. That fails safe: the helper ends, the dialog stays at the terminal and
+        // the screen reader takes over; nothing is approved.
+        internal static bool Interrupts(long askedAtUnixSeconds, string? agentId, DateTimeOffset? markerTouched) =>
+            agentId is null && markerTouched is { } m && m.ToUnixTimeMilliseconds() > askedAtUnixSeconds * 1000;
 
         // Finds the call the request stands for among transcript rows: the latest tool_use
         // with the request's tool name and an input equal to the request's (the payload has

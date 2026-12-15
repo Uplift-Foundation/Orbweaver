@@ -41,7 +41,9 @@ namespace Orbweaver
             internal required AskRequestFile File;
             internal required long Seq;
             internal int Step;
+            // The answers to the questions before this step, and the boxes ticked on a multi-select step.
             internal List<string> Answers = new();
+            internal List<string> Ticks = new();
             // A verdict is on disk for this request, waiting for the helper to take it.
             internal bool Written;
         }
@@ -63,6 +65,9 @@ namespace Orbweaver
             _dir = Path.Combine(statusDir, "ask");
             _seams = seams;
         }
+
+        // The store the app runs, null until startup sets it; a test sets its own.
+        internal static IAskRequests? Shared { get; set; }
 
         internal string Directory => _dir;
 
@@ -151,16 +156,26 @@ namespace Orbweaver
 
         public AskRequest? OpenFor(string sessionId)
         {
-            Entry? e;
-            lock (_gate) e = Oldest(sessionId);
-            return e is null ? null : AskPrompts.Build(e.File, e.Step);
+            lock (_gate) return Oldest(sessionId) is { } e ? Show(e) : null;
         }
+
+        // Callers hold _gate: an entry's step, ticks and answers change only under it.
+        private static AskRequest? Show(Entry e) => AskPrompts.Build(e.File, e.Step, e.Ticks, e.Answers);
 
         private Entry? Oldest(string sessionId) =>
             _open.Values.Where(e => e.File.SessionId == sessionId).OrderBy(e => e.File.At).ThenBy(e => e.Seq).FirstOrDefault();
 
-        public bool Answers(string sessionId) =>
-            AskRequestFile.SessionShape.IsMatch(sessionId) && File.Exists(Path.Combine(_dir, "seen", sessionId));
+        public bool Answers(string sessionId, DateTimeOffset processStart) =>
+            Touched("seen", sessionId) is { } at && at > processStart;
+
+        // When the helper last touched <folder>/<session id>, or null when it never has.
+        private DateTimeOffset? Touched(string folder, string sessionId)
+        {
+            if (!AskRequestFile.SessionShape.IsMatch(sessionId)) return null;
+            var path = Path.Combine(_dir, folder, sessionId);
+            try { return File.Exists(path) ? new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero) : null; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        }
 
         // Adopts every request in the directory that is whole, ours to read and still
         // being waited on, and drops every open one whose file or helper has gone. Also
@@ -232,7 +247,8 @@ namespace Orbweaver
                         .OrderBy(o => o.File.At).ThenBy(o => o.Seq).ToList();
                     transcript = AskOverRule.Read(_seams.TailLines(path), e.File.Tool, e.File.ToolInput, twins.IndexOf(e), twins.Count);
                 }
-                if (!AskOverRule.IsOver(transcript, facts)) continue;
+                var interrupted = AskOverRule.Interrupts(e.File.At, e.File.AgentId, Touched("interrupted", e.File.SessionId));
+                if (!AskOverRule.IsOver(transcript, facts, interrupted)) continue;
                 lock (_gate)
                 {
                     if (!_open.Remove(e.File.Id)) continue;
@@ -251,46 +267,63 @@ namespace Orbweaver
         {
             Entry e;
             string line2;
-            string? advancedSession = null;
+            string? movedSession = null;
             lock (_gate)
             {
                 if (!_open.TryGetValue(requestId, out e!)) return AskOutcome.Changed;
                 if (e.Written) return AskOutcome.NoEffect;
-                var current = AskPrompts.Build(e.File, e.Step);
+                var current = Show(e);
                 if (current is null || current.StepHash != stepHash) return AskOutcome.Changed;
 
                 if (e.File.IsQuestion)
                 {
                     var questions = AskPrompts.QuestionsOf(e.File.ToolInput)!;
-                    if (AskPrompts.AnswerText(questions[e.Step], current, answer) is not { } text) return AskOutcome.Refused;
-                    e.Answers.Add(text);
-                    if (e.Step + 1 < questions.Count)
+                    if (e.Step == questions.Count)
                     {
-                        e.Step++;
-                        advancedSession = e.File.SessionId;
-                        line2 = "";
+                        // The review step of a multi-question form: Submit answers sends them all,
+                        // Cancel declines the form, nothing else is an answer.
+                        var only = answer.Key is not null && answer.Keys is null && answer.Text is null && !answer.Commit && answer.Note is null;
+                        if (!only) return AskOutcome.Refused;
+                        if (answer.Key == AskPrompts.SubmitKey) line2 = AskPrompts.QuestionVerdict(e.File, e.Answers);
+                        else if (answer.Key == AskPrompts.CancelKey) line2 = AskPrompts.DeclineVerdict();
+                        else return AskOutcome.Refused;
                     }
-                    else line2 = AskPrompts.QuestionVerdict(e.File, e.Answers);
+                    else
+                    {
+                        var r = AskPrompts.AnswerStep(questions[e.Step], current, e.Ticks, answer);
+                        if (r.Kind == AskPrompts.StepKind.Refused) return AskOutcome.Refused;
+                        if (r.Kind == AskPrompts.StepKind.Toggled)
+                        {
+                            e.Ticks = r.Ticks!.ToList();
+                            movedSession = e.File.SessionId;
+                            line2 = "";
+                        }
+                        else if (questions.Count > 1)
+                        {
+                            e.Answers.Add(r.Text!);
+                            e.Ticks = new List<string>();
+                            e.Step++;
+                            movedSession = e.File.SessionId;
+                            line2 = "";
+                        }
+                        else line2 = AskPrompts.QuestionVerdict(e.File, new[] { r.Text! });
+                    }
                 }
                 else
                 {
                     if (AskPrompts.Decide(e.File, answer) is not { } d) return AskOutcome.Refused;
-                    line2 = AskPrompts.PermissionVerdict(e.File, d.Choice, d.Note);
+                    line2 = AskPrompts.PermissionVerdict(e.File, d);
                 }
-                if (advancedSession is null) e.Written = true;
+                if (movedSession is null) e.Written = true;
             }
-            if (advancedSession is not null)
+            if (movedSession is not null)
             {
-                Changed?.Invoke(advancedSession);
+                Changed?.Invoke(movedSession);
                 return AskOutcome.Advanced;
             }
             if (!TryWriteVerdict(requestId, AskPrompts.Envelope(requestId, "answer") + "\n" + line2))
             {
-                lock (_gate)
-                {
-                    e.Written = false;
-                    if (e.File.IsQuestion) e.Answers.RemoveAt(e.Answers.Count - 1);
-                }
+                lock (_gate) e.Written = false;
                 return AskOutcome.NoEffect;
             }
             var took = await WaitForAckAsync(requestId).ConfigureAwait(false);

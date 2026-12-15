@@ -44,17 +44,20 @@ namespace Orbweaver
             return list;
         }
 
-        // The request as it shows at one step. Null when it cannot be shown at all.
-        // step only means anything for a question with several of them.
-        internal static AskRequest? Build(AskRequestFile f, int step)
-        {
-            if (f.IsQuestion) return BuildQuestion(f, step);
-            return BuildPermission(f);
-        }
+        // How many steps a question request has: one per question, and for more than one
+        // question a review step after them, as the terminal's form has.
+        internal static int StepCount(IReadOnlyList<Question> questions) => questions.Count > 1 ? questions.Count + 1 : 1;
 
-        private static AskRequest? BuildQuestion(AskRequestFile f, int step)
+        // The request as it shows at one step. Null when it cannot be shown at all.
+        // ticks: the boxes ticked on a multi-select step, as option keys. answers: the
+        // answers given to the questions before this step (the review lists them).
+        internal static AskRequest? Build(AskRequestFile f, int step, IReadOnlyList<string>? ticks = null, IReadOnlyList<string>? answers = null) =>
+            f.IsQuestion ? BuildQuestion(f, step, ticks ?? [], answers ?? []) : BuildPermission(f);
+
+        private static AskRequest? BuildQuestion(AskRequestFile f, int step, IReadOnlyList<string> ticks, IReadOnlyList<string> answers)
         {
-            if (QuestionsOf(f.ToolInput) is not { } questions || step < 0 || step >= questions.Count) return null;
+            if (QuestionsOf(f.ToolInput) is not { } questions || step < 0 || step >= StepCount(questions)) return null;
+            if (step == questions.Count) return BuildReview(f, questions, answers);
             var q = questions[step];
             var options = q.Options.Select((o, i) => new ChatPromptOption((i + 1).ToString(), o.Label)).ToList();
             string? freeKey = null;
@@ -63,16 +66,41 @@ namespace Orbweaver
                 freeKey = (q.Options.Count + 1).ToString();
                 options.Add(new ChatPromptOption(freeKey, FreeTextLabel, FreeText: true));
             }
-            var tabs = questions.Select((x, i) => new AskTab(x.Header.Length > 0 ? x.Header : $"Q{i + 1}", i < step ? AskTabState.Answered : AskTabState.Open)).ToList();
+            var tabs = Tabs(questions, step);
             var progress = questions.Count > 1 ? $"Question {step + 1} of {questions.Count}" : null;
             var prompt = new ChatPrompt(q.Text, options, Progress: progress);
-            var form = new AskForm(prompt, tabs, step, freeKey, null, q.Multi, new List<string>(), HasSubmitRow: q.Multi);
+            var ticked = q.Multi ? ticks.OrderBy(int.Parse).ToList() : new List<string>();
+            var form = new AskForm(prompt, tabs, step, freeKey, null, q.Multi, ticked, HasSubmitRow: q.Multi);
             var preview = new List<string>();
             if (progress is not null) preview.Add(progress);
             preview.Add(q.Text);
             preview.AddRange(q.Options.Select(o => o.Description.Length > 0 ? $"• {o.Label} — {o.Description}" : $"• {o.Label}"));
             return new AskRequest(f.Id, f.SessionId, f.Tool, AskRequest.QuestionKind, form, prompt, preview,
-                StepHash(f.Id, step, q.Text, options.Select(o => o.Label), q.Multi ? "multi" : ""), null);
+                StepHash(f.Id, step, q.Text, options.Select(o => o.Label), string.Join(",", ticked)), null);
+        }
+
+        private static List<AskTab> Tabs(IReadOnlyList<Question> questions, int step)
+        {
+            var tabs = questions.Select((x, i) => new AskTab(x.Header.Length > 0 ? x.Header : $"Q{i + 1}",
+                i < step ? AskTabState.Answered : AskTabState.Open)).ToList();
+            if (questions.Count > 1) tabs.Add(new AskTab("Submit", AskTabState.Submit));
+            return tabs;
+        }
+
+        internal const string SubmitKey = "1", CancelKey = "2";
+
+        private static AskRequest BuildReview(AskRequestFile f, IReadOnlyList<Question> questions, IReadOnlyList<string> answers)
+        {
+            var options = new List<ChatPromptOption> { new(SubmitKey, ChatTranscript.SubmitAnswersLabel), new(CancelKey, ChatTranscript.CancelLabel) };
+            var prompt = new ChatPrompt(ChatTranscript.ReviewHeading, options);
+            var items = questions.Select((q, i) => new AskReviewItem(q.Text, i < answers.Count ? answers[i] : "")).ToList();
+            var tabs = questions.Select((x, i) => new AskTab(x.Header.Length > 0 ? x.Header : $"Q{i + 1}", AskTabState.Answered)).ToList();
+            tabs.Add(new AskTab("Submit", AskTabState.Submit));
+            var form = new AskForm(prompt, tabs, questions.Count, null, null, IsReview: true, Review: items, SubmitAnswersKey: SubmitKey, CancelKey: CancelKey);
+            var preview = new List<string> { ChatTranscript.ReviewHeading };
+            preview.AddRange(items.Select(i => $"● {i.Question} → {i.Answer}"));
+            return new AskRequest(f.Id, f.SessionId, f.Tool, AskRequest.QuestionKind, form, prompt, preview,
+                StepHash(f.Id, questions.Count, prompt.Title, options.Select(o => o.Label), string.Join("\n", items.Select(i => i.Answer))), null);
         }
 
         private static AskRequest BuildPermission(AskRequestFile f)
@@ -81,59 +109,69 @@ namespace Orbweaver
             var options = PermissionOptions(f).Select(o => new ChatPromptOption(o.Key, o.Label)).ToList();
             var title = f.IsPlan ? PlanTitle : $"Allow {f.Tool}?";
             var preview = PreviewOf(f.Tool, f.ToolInput);
+            // No option is preselected: CursorKey stays null, so a person picks.
             var prompt = new ChatPrompt(title, options, PlanApproval: f.IsPlan, Plan: plan);
             return new AskRequest(f.Id, f.SessionId, f.Tool, AskRequest.PermissionKind, null, prompt, preview,
                 StepHash(f.Id, 0, title, options.Select(o => o.Label), string.Join("\n", preview)), plan);
         }
 
-        internal sealed record PermissionOption(string Key, string Label, string Kind, string? Scope);
+        // Entry is the suggestion this option forwards as updatedPermissions, for "don't
+        // ask again" options; null for the others.
+        internal sealed record PermissionOption(string Key, string Label, string Kind, string? Scope, JsonElement? Entry = null);
 
-        // Allow, then "don't ask again" when the payload carries a suggestion this app
-        // may pass on, then No, then No-and-tell. None is preselected: a person picks.
+        // Yes, then one option per usable suggestion, then No and No-and-tell. Which
+        // suggestions are usable, and their words, is Usable below. Numbered in that order.
         internal static IReadOnlyList<PermissionOption> PermissionOptions(AskRequestFile f)
         {
-            var list = new List<PermissionOption>();
-            var allow = f.IsPlan ? "Yes, proceed" : "Yes";
-            list.Add(new("1", allow, OptionKinds.Approve, null));
-            if (OfferableSuggestions(f.Suggestions) is { Count: > 0 } offered)
-            {
-                var scope = Describe(offered);
-                list.Add(new("2", $"Yes, and don't ask again: {scope}", OptionKinds.Always, scope));
-            }
-            var deny = f.IsPlan ? "No, keep planning" : "No";
-            list.Add(new((list.Count + 1).ToString(), deny, OptionKinds.Deny, null));
+            var list = new List<PermissionOption> { new("1", "Yes", OptionKinds.Approve, null) };
+            foreach (var (entry, label) in UsableSuggestions(f.Suggestions))
+                list.Add(new((list.Count + 1).ToString(), label, OptionKinds.Always, OptionKinds.ScopeOf(label), entry));
+            list.Add(new((list.Count + 1).ToString(), "No", OptionKinds.Deny, null));
             list.Add(new((list.Count + 1).ToString(), "No, and tell Claude what to do differently", OptionKinds.Tell, null));
             return list;
         }
 
-        // The suggestions this app will hand back as updatedPermissions: whatever Claude Code
-        // offered, except a change of the session's mode. Switching the mode is something a
-        // person does at the terminal (OptionModes), never as a side effect of "Yes".
-        internal static IReadOnlyList<JsonElement> OfferableSuggestions(JsonElement? suggestions)
+        // The suggestions this app offers, each with the words that say what it does.
+        // Only what a measurement has shown (CB-560 plan, section 2): a Bash `addRules`
+        // entry is written to disk and outlives the session, so its words say it is
+        // saved; `acceptEdits` for this session is the terminal's own option. Any other
+        // mode change, a directory, and any type not listed here is not offered.
+        internal static IReadOnlyList<(JsonElement Entry, string Label)> UsableSuggestions(JsonElement? suggestions)
         {
-            if (suggestions is not { ValueKind: JsonValueKind.Array } arr) return [];
-            return arr.EnumerateArray()
-                .Where(e => e.ValueKind == JsonValueKind.Object && Str(e, "type") is { Length: > 0 } t && t != "setMode")
-                .ToList();
+            var list = new List<(JsonElement, string)>();
+            if (suggestions is not { ValueKind: JsonValueKind.Array } arr) return list;
+            foreach (var e in arr.EnumerateArray())
+            {
+                if (e.ValueKind != JsonValueKind.Object) continue;
+                var label = Str(e, "type") switch
+                {
+                    "addRules" => RulesLabel(e),
+                    "setMode" when Str(e, "mode") == "acceptEdits" && Str(e, "destination") == "session" => "Yes, allow all edits during this session",
+                    _ => null,
+                };
+                // A label that `start with` would make ScopeOf read as a prefix is not offered:
+                // the scope a phone signs must be the whole of what the option says.
+                if (label is not null && OptionKinds.ScopeOf(label) == label) list.Add((e.Clone(), label));
+            }
+            return list;
         }
 
-        // What "don't ask again" would remember, in words a person can check. Built from
-        // the suggestion itself: its rules, or its directories, or its type.
-        internal static string Describe(IReadOnlyList<JsonElement> offered)
+        private static string? RulesLabel(JsonElement e)
         {
-            var parts = new List<string>();
-            foreach (var e in offered)
+            var where = Str(e, "destination") switch
             {
-                var type = Str(e, "type")!;
-                if (type == "addRules" && e.TryGetProperty("rules", out var rules) && rules.ValueKind == JsonValueKind.Array)
-                    parts.AddRange(rules.EnumerateArray().Where(r => r.ValueKind == JsonValueKind.Object && Str(r, "toolName") is { Length: > 0 })
-                        .Select(r => Str(r, "ruleContent") is { Length: > 0 } c ? $"{Str(r, "toolName")}({c})" : Str(r, "toolName")!));
-                else if (type == "addDirectories" && e.TryGetProperty("directories", out var dirs) && dirs.ValueKind == JsonValueKind.Array)
-                    parts.AddRange(dirs.EnumerateArray().Where(d => d.ValueKind == JsonValueKind.String).Select(d => "access to " + d.GetString()!));
-                else parts.Add(type);
-            }
-            var text = Clean(string.Join(", ", parts));
-            return text.Length > 120 ? text[..119] + "…" : text;
+                "localSettings" => "this project's settings",
+                "session" => "this session",
+                _ => null,
+            };
+            if (where is null || (Str(e, "behavior") is { } b && b != "allow")) return null;
+            if (!e.TryGetProperty("rules", out var rules) || rules.ValueKind != JsonValueKind.Array) return null;
+            var parts = rules.EnumerateArray().Where(r => r.ValueKind == JsonValueKind.Object && Str(r, "toolName") is { Length: > 0 })
+                .Select(r => Str(r, "ruleContent") is { Length: > 0 } c ? c : Str(r, "toolName")!).ToList();
+            if (parts.Count == 0) return null;
+            var what = Clean(string.Join(", ", parts));
+            if (what.Length > 160) what = what[..159] + "…";
+            return $"Yes, and don't ask again for {what} (saved to {where})";
         }
 
         // The tool's name, then its input, so a person sees what they are allowing before
@@ -172,39 +210,50 @@ namespace Orbweaver
             return Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(text))).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         }
 
-        // What one step's answer means as text: an option's label, a multi-select's labels
-        // joined with ", " in the order the question lists them (measured), or what was
-        // typed. Null is Refused: not an option of this step, empty, too long or two kinds
-        // of answer at once.
-        internal static string? AnswerText(Question q, AskRequest step, AskAnswer a)
+        // What one answer does to a question step.
+        //   Refused:  not an option of this step, empty, too long, or two kinds at once.
+        //   Toggled:  a box ticked or unticked on a multi-select; nothing is answered yet.
+        //   Answered: the step's answer, as text: an option's label, a multi-select's labels
+        //             joined with ", " in the question's own order (measured), or what was typed.
+        internal enum StepKind { Refused, Toggled, Answered }
+        internal sealed record StepResult(StepKind Kind, string? Text = null, IReadOnlyList<string>? Ticks = null);
+        private static readonly StepResult Refused = new(StepKind.Refused);
+
+        internal static StepResult AnswerStep(Question q, AskRequest step, IReadOnlyList<string> ticks, AskAnswer a)
         {
-            var kinds = (a.Key is not null ? 1 : 0) + (a.Keys is not null ? 1 : 0) + (a.Text is not null ? 1 : 0);
-            if (kinds != 1 || a.Note is not null) return null;
+            var kinds = (a.Key is not null ? 1 : 0) + (a.Keys is not null ? 1 : 0) + (a.Text is not null ? 1 : 0) + (a.Commit ? 1 : 0);
+            if (kinds != 1 || a.Note is not null) return Refused;
             if (a.Text is { } typed)
             {
-                if (q.Multi || step.Form?.FreeTextKey is null || typed.Trim().Length == 0 || Encoding.UTF8.GetByteCount(typed) > MaxTextBytes) return null;
-                return typed;
+                if (q.Multi || step.Form?.FreeTextKey is null || typed.Trim().Length == 0 || Encoding.UTF8.GetByteCount(typed) > MaxTextBytes) return Refused;
+                return new(StepKind.Answered, typed);
             }
             if (a.Key is { } key)
             {
-                if (q.Multi || !int.TryParse(key, out var i) || i < 1 || i > q.Options.Count || i.ToString() != key) return null;
-                return q.Options[i - 1].Label;
+                if (!OptionNumber(key, q.Options.Count, out var i)) return Refused;
+                if (!q.Multi) return new(StepKind.Answered, q.Options[i - 1].Label);
+                var now = ticks.Contains(key) ? ticks.Where(t => t != key).ToList() : ticks.Append(key).ToList();
+                return new(StepKind.Toggled, Ticks: now);
             }
+            if (a.Commit) return q.Multi && ticks.Count > 0 ? new(StepKind.Answered, Joined(q, ticks)) : Refused;
             var keys = a.Keys!;
-            if (!q.Multi || keys.Count == 0 || keys.Distinct().Count() != keys.Count) return null;
-            var picked = new List<int>();
-            foreach (var k in keys)
-            {
-                if (!int.TryParse(k, out var i) || i < 1 || i > q.Options.Count || i.ToString() != k) return null;
-                picked.Add(i);
-            }
-            return string.Join(", ", picked.OrderBy(i => i).Select(i => q.Options[i - 1].Label));
+            if (!q.Multi || keys.Count == 0 || keys.Distinct().Count() != keys.Count || keys.Any(k => !OptionNumber(k, q.Options.Count, out _))) return Refused;
+            return new(StepKind.Answered, Joined(q, keys));
         }
+
+        private static string Joined(Question q, IEnumerable<string> keys) =>
+            string.Join(", ", keys.Select(int.Parse).OrderBy(i => i).Select(i => q.Options[i - 1].Label));
+
+        private static bool OptionNumber(string key, int count, out int number) =>
+            int.TryParse(key, out number) && number >= 1 && number <= count && number.ToString() == key;
 
         internal enum Choice { Allow, Always, Deny }
 
-        // An approval's answer: which option, and for a refusal the reason. Null is Refused.
-        internal static (Choice Choice, string? Note)? Decide(AskRequestFile f, AskAnswer a)
+        // An approval's answer: which option, for "don't ask again" the suggestion it
+        // forwards, and for a refusal the reason. Null is Refused.
+        internal sealed record Decision(Choice Choice, string? Note, JsonElement? Entry = null);
+
+        internal static Decision? Decide(AskRequestFile f, AskAnswer a)
         {
             if (a.Key is null || a.Keys is not null || a.Text is not null || a.Commit) return null;
             var option = PermissionOptions(f).FirstOrDefault(o => o.Key == a.Key);
@@ -213,11 +262,12 @@ namespace Orbweaver
             {
                 case OptionKinds.Approve:
                 case OptionKinds.Always:
-                    return a.Note is not null ? null : (option.Kind == OptionKinds.Approve ? Choice.Allow : Choice.Always, null);
+                    return a.Note is not null ? null
+                        : option.Kind == OptionKinds.Approve ? new Decision(Choice.Allow, null) : new Decision(Choice.Always, null, option.Entry);
                 default:
                     if (a.Note is { } n && (n.Trim().Length == 0 || Encoding.UTF8.GetByteCount(n) > MaxNoteBytes)) return null;
                     if (option.Kind == OptionKinds.Tell && a.Note is null) return null;
-                    return (Choice.Deny, a.Note is null ? null : Clean(a.Note));
+                    return new Decision(Choice.Deny, a.Note is null ? null : Clean(a.Note));
             }
         }
 
@@ -246,23 +296,34 @@ namespace Orbweaver
         private static string RawQuestion(JsonElement input, int i) =>
             input.GetProperty("questions")[i].GetProperty("question").GetString()!;
 
-        internal static string PermissionVerdict(AskRequestFile f, Choice choice, string? note) => Verdict(w =>
+        // Every allow carries updatedInput, the tool's own input echoed: a bare allow ran a
+        // Bash command but did not approve ExitPlanMode (measured). A "don't ask again" adds
+        // updatedPermissions holding only the one entry the person picked, verbatim.
+        internal static string PermissionVerdict(AskRequestFile f, Decision d) => Verdict(w =>
         {
-            if (choice == Choice.Deny)
+            if (d.Choice == Choice.Deny)
             {
                 w.WriteString("behavior", "deny");
-                w.WriteString("message", note is { Length: > 0 } ? note : DeclinedText);
+                w.WriteString("message", d.Note is { Length: > 0 } ? d.Note : DeclinedText);
                 return;
             }
             w.WriteString("behavior", "allow");
-            if (f.IsPlan) { w.WritePropertyName("updatedInput"); f.ToolInput.WriteTo(w); }
-            if (choice == Choice.Always)
+            w.WritePropertyName("updatedInput");
+            f.ToolInput.WriteTo(w);
+            if (d.Choice == Choice.Always && d.Entry is { } entry)
             {
                 w.WritePropertyName("updatedPermissions");
                 w.WriteStartArray();
-                foreach (var s in OfferableSuggestions(f.Suggestions)) s.WriteTo(w);
+                entry.WriteTo(w);
                 w.WriteEndArray();
             }
+        });
+
+        // Cancel on a form's review step: the form is declined, as it is at the terminal.
+        internal static string DeclineVerdict() => Verdict(w =>
+        {
+            w.WriteString("behavior", "deny");
+            w.WriteString("message", DeclinedText);
         });
 
         private static string Verdict(Action<Utf8JsonWriter> decision)

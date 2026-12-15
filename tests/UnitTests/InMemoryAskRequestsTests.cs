@@ -64,5 +64,28 @@ namespace Orbweaver.Tests
             s.MarkHooked("q");
             Assert.True(s.Answers("q"));
         }
+
+        [Fact]
+        public void Answers_with_a_process_start_counts_only_a_marker_newer_than_it()
+        {
+            var s = new InMemoryAskRequests();
+            var now = System.DateTimeOffset.UtcNow;
+            s.MarkHooked("old", now.AddHours(-1));
+            s.MarkHooked("new", now);
+            Assert.False(s.Answers("old", now.AddMinutes(-5)));
+            Assert.True(s.Answers("new", now.AddMinutes(-5)));
+            Assert.False(s.Answers("never", now.AddMinutes(-5)));
+            s.MarkHooked("any");
+            Assert.True(s.Answers("any", now));
+            Assert.False(((IAskRequests)new NoHooks()).Answers("x", now));
+            Assert.False(((IAskRequests)new NoHooks()).Answers("x"));
+        }
+
+        private sealed class NoHooks : IAskRequests
+        {
+            public AskRequest? OpenFor(string sessionId) => null;
+            public event System.Action<string>? Changed { add { } remove { } }
+            public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer) => Task.FromResult(AskOutcome.Changed);
+        }
     }
 }

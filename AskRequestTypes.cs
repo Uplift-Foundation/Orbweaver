@@ -15,9 +15,16 @@ namespace Orbweaver
         // The oldest open request for the session, at its current step, or null.
         AskRequest? OpenFor(string sessionId);
 
-        // seen/<session_id> exists: the session has the hook loaded, so a
-        // missing request means "nothing is asking", not "the hook may be absent".
-        bool Answers(string sessionId);
+        // seen/<session_id> was touched after the session's process started: the session
+        // has the hook loaded now, so a missing request means "nothing is asking", not
+        // "the hook may be absent". A marker left by an earlier run of the same session id
+        // (a session resumed without the hook) does not count. A caller that cannot name
+        // the process start gets false, so that session is never typed into blind.
+        // False by default so a stand-in that knows nothing about hooks never claims one.
+        bool Answers(string sessionId, DateTimeOffset processStart) => false;
+
+        // Same as asking with no start time: always false (see above).
+        bool Answers(string sessionId) => false;
 
         // Session id: a request opened, moved a step, or closed.
         event Action<string>? Changed;

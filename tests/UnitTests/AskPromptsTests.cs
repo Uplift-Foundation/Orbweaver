@@ -96,15 +96,50 @@ public class AskPromptsTests
     {
         var f = File(Two);
         var first = AskPrompts.Build(f, 0)!;
-        var second = AskPrompts.Build(f, 1)!;
+        var second = AskPrompts.Build(f, 1, answers: new[] { "Pear" })!;
         Assert.Equal("Question 1 of 2", first.Prompt.Progress);
         Assert.Equal("Question 2 of 2", second.Prompt.Progress);
         Assert.Equal("Question 1 of 2", first.Preview[0]);
-        Assert.Equal(new[] { AskTabState.Open, AskTabState.Open }, first.Form!.Tabs.Select(t => t.State));
-        Assert.Equal(new[] { AskTabState.Answered, AskTabState.Open }, second.Form!.Tabs.Select(t => t.State));
+        Assert.Equal(new[] { AskTabState.Open, AskTabState.Open, AskTabState.Submit }, first.Form!.Tabs.Select(t => t.State));
+        Assert.Equal(new[] { AskTabState.Answered, AskTabState.Open, AskTabState.Submit }, second.Form!.Tabs.Select(t => t.State));
         Assert.Equal(1, second.Form.CurrentTab);
-        Assert.Equal(new[] { "Fruit", "Tools" }, second.Form.Tabs.Select(t => t.Name));
+        Assert.Equal(new[] { "Fruit", "Tools", "Submit" }, second.Form.Tabs.Select(t => t.Name));
         Assert.NotEqual(first.StepHash, second.StepHash);
+        Assert.Equal(3, AskPrompts.StepCount(AskPrompts.QuestionsOf(f.ToolInput)!));
+        Assert.Equal(1, AskPrompts.StepCount(AskPrompts.QuestionsOf(File(Colour).ToolInput)!));
+    }
+
+    [Fact]
+    public void A_multi_question_form_ends_on_a_review_step_listing_the_answers()
+    {
+        var f = File(Two);
+        var r = AskPrompts.Build(f, 2, answers: new[] { "Pear", "Saw, Tape" })!;
+        Assert.True(r.Form!.IsReview);
+        Assert.Equal(ChatTranscript.ReviewHeading, r.Prompt.Title);
+        Assert.Equal(new[] { "Submit answers", "Cancel" }, r.Prompt.Options.Select(o => o.Label));
+        Assert.Equal("1", r.Form.SubmitAnswersKey); Assert.Equal("2", r.Form.CancelKey);
+        Assert.Equal(new[] { ("Which fruit should I pack?", "Pear"), ("Which tools?", "Saw, Tape") }, r.Form.Review!.Select(i => (i.Question, i.Answer)));
+        Assert.Equal(AskTabState.Submit, r.Form.Tabs[^1].State);
+        Assert.Null(AskFormView.ProgressOf(r.Form));
+        Assert.Contains("\u25cf Which tools? \u2192 Saw, Tape", r.Preview);
+        // Answers not yet given show empty rather than failing.
+        Assert.Equal("", AskPrompts.Build(f, 2)!.Form!.Review![0].Answer);
+        Assert.NotEqual(r.StepHash, AskPrompts.Build(f, 2, answers: new[] { "Pear", "Saw" })!.StepHash);
+        Assert.Null(AskPrompts.Build(f, 3));
+    }
+
+    [Fact]
+    public void Ticks_change_the_step_hash_and_show_as_checked_in_key_order()
+    {
+        var f = File(Two);
+        var none = AskPrompts.Build(f, 1)!;
+        var some = AskPrompts.Build(f, 1, new[] { "3", "1" })!;
+        Assert.Empty(none.Form!.Checked!);
+        Assert.Equal(new[] { "1", "3" }, some.Form!.Checked);
+        Assert.NotEqual(none.StepHash, some.StepHash);
+        // Ticks mean nothing on a single-select step.
+        Assert.Empty(AskPrompts.Build(f, 0, new[] { "1" })!.Form!.Checked!);
+        Assert.Equal(AskPrompts.Build(f, 0)!.StepHash, AskPrompts.Build(f, 0, new[] { "1" })!.StepHash);
     }
 
     [Fact]
@@ -195,24 +230,92 @@ public class AskPromptsTests
         Assert.Contains("timeout: 5000", AskPrompts.Build(f, 0)!.Preview);
     }
 
+    private static string RulesSuggestion(string destination = "localSettings", string? behavior = "allow", string rule = "touch spike-allowed.txt") =>
+        $"[{{\"type\":\"addRules\",\"rules\":[{{\"toolName\":\"Bash\",\"ruleContent\":\"{rule}\"}}],{(behavior is null ? "" : $"\"behavior\":\"{behavior}\",")}\"destination\":\"{destination}\"}}]";
+
+    private static AskRequestFile WithSuggestions(string json) =>
+        File(Bash, edit: p => System.Text.RegularExpressions.Regex.Replace(p, "\"permission_suggestions\":\\[.*\\]", "\"permission_suggestions\":" + json.Replace("$", "$$")));
+
     [Fact]
-    public void An_approval_offers_allow_dont_ask_again_deny_and_tell_in_that_order()
+    public void A_real_bash_approval_offers_yes_the_edit_mode_for_this_session_no_and_tell()
     {
-        var f = File(Bash);
-        var o = AskPrompts.PermissionOptions(f);
+        // The spike's real payload suggested addDirectories and setMode acceptEdits (session).
+        var o = AskPrompts.PermissionOptions(File(Bash));
+        Assert.Equal(new[] { "Yes", "Yes, allow all edits during this session", "No", "No, and tell Claude what to do differently" }, o.Select(x => x.Label));
         Assert.Equal(new[] { "1", "2", "3", "4" }, o.Select(x => x.Key));
         Assert.Equal(new[] { OptionKinds.Approve, OptionKinds.Always, OptionKinds.Deny, OptionKinds.Tell }, o.Select(x => x.Kind));
-        Assert.Equal("access to /tmp/scratch/spike/proj", o[1].Scope);
-        Assert.Contains("don't ask again", o[1].Label);
-        Assert.Contains("access to /tmp/scratch/spike/proj", o[1].Label);
+        Assert.Equal("Yes, allow all edits during this session", o[1].Scope);
     }
 
     [Fact]
-    public void A_set_mode_suggestion_is_never_offered_so_a_phone_cannot_change_the_sessions_mode()
+    public void Every_offered_label_is_classified_by_the_phones_own_rule_as_the_kind_it_was_built_as()
     {
-        var only = File(Bash, edit: p => System.Text.RegularExpressions.Regex.Replace(p, "\"permission_suggestions\":\\[.*\\]", "\"permission_suggestions\":[{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}]"));
-        Assert.Equal(new[] { OptionKinds.Approve, OptionKinds.Deny, OptionKinds.Tell }, AskPrompts.PermissionOptions(only).Select(x => x.Kind));
-        Assert.Equal(1, AskPrompts.OfferableSuggestions(File(Bash).Suggestions).Count);
+        foreach (var f in new[] { File(Bash), WithSuggestions(RulesSuggestion()), WithSuggestions("[]") })
+            foreach (var o in AskPrompts.PermissionOptions(f))
+            {
+                var c = OptionKinds.Classify("permission", o.Label);
+                Assert.Equal(o.Kind, c.Kind);
+                Assert.Equal(o.Scope, c.Scope);
+            }
+    }
+
+    [Fact]
+    public void A_saved_rule_says_it_is_saved_and_where_and_is_signed_as_its_whole_label()
+    {
+        var o = AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion()));
+        Assert.Equal("Yes, and don't ask again for touch spike-allowed.txt (saved to this project's settings)", o[1].Label);
+        Assert.Equal(o[1].Label, o[1].Scope);
+        Assert.Contains("this session", AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion("session")))[1].Label);
+    }
+
+    [Fact]
+    public void Each_usable_suggestion_is_its_own_option_in_payload_order()
+    {
+        var two = "[" + RulesSuggestion().Trim('[', ']') + ",{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}]";
+        var o = AskPrompts.PermissionOptions(WithSuggestions(two));
+        Assert.Equal(new[] { OptionKinds.Approve, OptionKinds.Always, OptionKinds.Always, OptionKinds.Deny, OptionKinds.Tell }, o.Select(x => x.Kind));
+        Assert.Equal(new[] { "1", "2", "3", "4", "5" }, o.Select(x => x.Key));
+    }
+
+    [Theory]
+    [InlineData("[{\"type\":\"setMode\",\"mode\":\"auto\",\"destination\":\"session\"}]")]
+    [InlineData("[{\"type\":\"setMode\",\"mode\":\"bypassPermissions\",\"destination\":\"session\"}]")]
+    [InlineData("[{\"type\":\"setMode\",\"mode\":\"plan\",\"destination\":\"session\"}]")]
+    [InlineData("[{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"userSettings\"}]")]
+    [InlineData("[{\"type\":\"addDirectories\",\"directories\":[\"/a\"],\"destination\":\"session\"}]")]
+    [InlineData("[{\"type\":\"somethingNew\"}]")]
+    [InlineData("[{\"type\":\"addRules\"}]")]
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[],\"destination\":\"session\"}]")]
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"x\":1}],\"destination\":\"session\"}]")]
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\"}],\"destination\":\"userSettings\"}]")]
+    [InlineData("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\"}]}]")]
+    [InlineData("[1,\"x\",{\"noType\":1}]")]
+    public void A_suggestion_nothing_has_measured_is_never_offered(string suggestions)
+    {
+        var f = WithSuggestions(suggestions);
+        Assert.Equal(new[] { OptionKinds.Approve, OptionKinds.Deny, OptionKinds.Tell }, AskPrompts.PermissionOptions(f).Select(x => x.Kind));
+    }
+
+    [Fact]
+    public void A_rule_that_would_be_denied_is_not_offered_as_dont_ask_again()
+    {
+        Assert.Equal(3, AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(behavior: "deny"))).Count);
+        Assert.Equal(4, AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(behavior: null))).Count);
+    }
+
+    [Fact]
+    public void A_rule_whose_words_contain_start_with_is_not_offered_because_its_scope_would_be_misread()
+    {
+        Assert.Equal(3, AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(rule: "commands that start with ls"))).Count);
+    }
+
+    [Fact]
+    public void A_rule_with_a_tool_name_only_is_described_by_the_tool_and_a_long_one_is_cut()
+    {
+        var bare = "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"mcp__x__y\"},{\"toolName\":\"Read\",\"ruleContent\":\"a\"}],\"destination\":\"session\"}]";
+        Assert.Equal("Yes, and don't ask again for mcp__x__y, a (saved to this session)", AskPrompts.PermissionOptions(WithSuggestions(bare))[1].Label);
+        var longRule = AskPrompts.PermissionOptions(WithSuggestions(RulesSuggestion(rule: new string('r', 300))))[1].Label;
+        Assert.Contains("\u2026 (saved to", longRule);
     }
 
     [Fact]
@@ -220,19 +323,17 @@ public class AskPromptsTests
     {
         var f = File(Bash, edit: p => System.Text.RegularExpressions.Regex.Replace(p, ",\"permission_suggestions\":\\[.*\\]", ""));
         Assert.Null(f.Suggestions);
-        Assert.Empty(AskPrompts.OfferableSuggestions(null));
         Assert.Equal(new[] { "Yes", "No", "No, and tell Claude what to do differently" }, AskPrompts.PermissionOptions(f).Select(x => x.Label));
+        Assert.Empty(AskPrompts.UsableSuggestions(null));
     }
 
     [Fact]
-    public void Suggestions_are_described_as_rules_directories_or_their_type()
+    public void No_approval_option_is_preselected()
     {
-        using var d = JsonDocument.Parse("[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"npm test:*\"},{\"toolName\":\"Read\"},{\"x\":1}]},{\"type\":\"addDirectories\",\"directories\":[\"/a\",5]},{\"type\":\"other\"},{\"type\":\"addRules\"}]");
-        var list = AskPrompts.OfferableSuggestions(d.RootElement.Clone());
-        Assert.Equal("Bash(npm test:*), Read, access to /a, other, addRules", AskPrompts.Describe(list));
-        using var long_ = JsonDocument.Parse("[{\"type\":\"addDirectories\",\"directories\":[\"" + new string('d', 200) + "\"]}]");
-        var cut = AskPrompts.Describe(AskPrompts.OfferableSuggestions(long_.RootElement.Clone()));
-        Assert.Equal(120, cut.Length); Assert.EndsWith("…", cut);
+        var r = AskPrompts.Build(File(Bash), 0)!;
+        Assert.Null(r.Form);
+        Assert.Null(r.Prompt.ElsewhereLabel);
+        Assert.All(r.Prompt.Options, o => { Assert.False(o.FreeText); Assert.False(o.Mode); });
     }
 
     [Fact]
@@ -247,7 +348,7 @@ public class AskPromptsTests
         Assert.Equal("Step one\nStep two", r.Plan);
         Assert.Equal("Step one\nStep two", r.Prompt.Plan);
         Assert.True(AskFormTranscript.IsPlanApproval(r.Prompt.Title));
-        Assert.Equal(new[] { "Yes, proceed", "No, keep planning" }, AskPrompts.PermissionOptions(f).Where(o => o.Kind is OptionKinds.Approve or OptionKinds.Deny).Select(o => o.Label));
+        Assert.Equal(new[] { "Yes", "No" }, AskPrompts.PermissionOptions(f).Where(o => o.Kind is OptionKinds.Approve or OptionKinds.Deny).Select(o => o.Label));
     }
 
     [Fact]
@@ -265,69 +366,93 @@ public class AskPromptsTests
         return (AskPrompts.QuestionsOf(f.ToolInput)![step], AskPrompts.Build(f, step)!);
     }
 
+    private static AskPrompts.StepResult Ans(string fixture, int step, AskAnswer a, params string[] ticks)
+    {
+        var (q, r) = Step(fixture, step);
+        return AskPrompts.AnswerStep(q, r, ticks, a);
+    }
+
     [Theory]
     [InlineData("2", "Blue")]
     [InlineData("1", "Red")]
     public void A_key_answers_with_its_options_label(string key, string label)
     {
-        var (q, r) = Step(Colour, 0);
-        Assert.Equal(label, AskPrompts.AnswerText(q, r, new AskAnswer(Key: key)));
+        var r = Ans(Colour, 0, Key(key));
+        Assert.Equal(AskPrompts.StepKind.Answered, r.Kind);
+        Assert.Equal(label, r.Text);
     }
+
+    private static AskAnswer Key(string k) => new(Key: k);
 
     [Theory]
     [InlineData("0")] [InlineData("3")] [InlineData("01")] [InlineData("x")] [InlineData("")] [InlineData("-1")]
-    public void A_key_that_is_not_an_option_is_refused(string key)
-    {
-        var (q, r) = Step(Colour, 0);
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Key: key)));
-    }
+    public void A_key_that_is_not_an_option_is_refused(string key) =>
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Colour, 0, Key(key)).Kind);
 
     [Fact]
     public void Typed_text_is_the_answer_when_the_question_has_a_typed_row()
     {
-        var (q, r) = Step(Colour, 0);
-        Assert.Equal("Green, please", AskPrompts.AnswerText(q, r, new AskAnswer(Text: "Green, please")));
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Text: "   ")));
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Text: new string('a', AskPrompts.MaxTextBytes + 1))));
+        Assert.Equal("Green, please", Ans(Colour, 0, new AskAnswer(Text: "Green, please")).Text);
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Colour, 0, new AskAnswer(Text: "   ")).Kind);
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Colour, 0, new AskAnswer(Text: new string('a', AskPrompts.MaxTextBytes + 1))).Kind);
     }
 
     [Fact]
-    public void A_multi_select_is_answered_by_its_labels_joined_with_comma_space_in_the_questions_order()
+    public void On_a_multi_select_a_key_toggles_a_box_and_answers_nothing_yet()
     {
-        var (q, r) = Step(Two, 1);
-        Assert.Equal("Saw, Tape", AskPrompts.AnswerText(q, r, new AskAnswer(Keys: new[] { "3", "1" })));
-        Assert.Equal("Drill", AskPrompts.AnswerText(q, r, new AskAnswer(Keys: new[] { "2" })));
+        var on = Ans(Two, 1, Key("3"), "1");
+        Assert.Equal(AskPrompts.StepKind.Toggled, on.Kind);
+        Assert.Equal(new[] { "1", "3" }, on.Ticks);
+        var off = Ans(Two, 1, Key("1"), "1", "3");
+        Assert.Equal(new[] { "3" }, off.Ticks);
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Two, 1, Key("4")).Kind);
     }
 
     [Fact]
-    public void A_multi_select_refuses_a_lone_key_typed_text_no_keys_repeats_and_strangers()
+    public void A_commit_answers_with_the_ticked_labels_joined_with_comma_space_in_the_questions_order()
     {
-        var (q, r) = Step(Two, 1);
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Key: "1")));
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Text: "Saw")));
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Keys: new string[0])));
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Keys: new[] { "1", "1" })));
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Keys: new[] { "4" })));
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Keys: new[] { "01" })));
+        var r = Ans(Two, 1, new AskAnswer(Commit: true), "3", "1");
+        Assert.Equal(AskPrompts.StepKind.Answered, r.Kind);
+        Assert.Equal("Saw, Tape", r.Text);
     }
 
     [Fact]
-    public void A_single_select_refuses_keys_and_a_form_without_a_typed_row_refuses_text()
+    public void A_commit_with_nothing_ticked_or_on_a_single_select_is_refused()
     {
-        var (q, r) = Step(Colour, 0);
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Keys: new[] { "1" })));
-        var (mq, mr) = Step(Two, 1);
-        Assert.Null(AskPrompts.AnswerText(mq, mr, new AskAnswer(Text: "x")));
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Two, 1, new AskAnswer(Commit: true)).Kind);
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Colour, 0, new AskAnswer(Commit: true), "1").Kind);
+    }
+
+    [Fact]
+    public void A_whole_selection_answers_and_commits_in_one_step()
+    {
+        Assert.Equal("Saw, Tape", Ans(Two, 1, new AskAnswer(Keys: new[] { "3", "1" })).Text);
+        Assert.Equal("Drill", Ans(Two, 1, new AskAnswer(Keys: new[] { "2" })).Text);
+    }
+
+    [Fact]
+    public void A_multi_select_refuses_typed_text_no_keys_repeats_and_strangers()
+    {
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Two, 1, new AskAnswer(Text: "Saw")).Kind);
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Two, 1, new AskAnswer(Keys: new string[0])).Kind);
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Two, 1, new AskAnswer(Keys: new[] { "1", "1" })).Kind);
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Two, 1, new AskAnswer(Keys: new[] { "4" })).Kind);
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Two, 1, new AskAnswer(Keys: new[] { "01" })).Kind);
+    }
+
+    [Fact]
+    public void A_single_select_refuses_keys()
+    {
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Colour, 0, new AskAnswer(Keys: new[] { "1" })).Kind);
     }
 
     [Fact]
     public void Two_kinds_of_answer_at_once_or_none_or_a_note_are_refused()
     {
-        var (q, r) = Step(Colour, 0);
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Key: "1", Text: "x")));
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer()));
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Commit: true)));
-        Assert.Null(AskPrompts.AnswerText(q, r, new AskAnswer(Key: "1", Note: "n")));
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Colour, 0, new AskAnswer(Key: "1", Text: "x")).Kind);
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Colour, 0, new AskAnswer()).Kind);
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Colour, 0, new AskAnswer(Key: "1", Note: "n")).Kind);
+        Assert.Equal(AskPrompts.StepKind.Refused, Ans(Colour, 0, new AskAnswer(Key: "1", Commit: true)).Kind);
     }
 
     // ---- answers to an approval
@@ -335,12 +460,16 @@ public class AskPromptsTests
     [Fact]
     public void Each_approval_key_means_its_option_and_nothing_else_is_accepted()
     {
-        var f = File(Bash);
-        Assert.Equal((AskPrompts.Choice.Allow, (string?)null), AskPrompts.Decide(f, new AskAnswer(Key: "1")));
-        Assert.Equal((AskPrompts.Choice.Always, (string?)null), AskPrompts.Decide(f, new AskAnswer(Key: "2")));
-        Assert.Equal((AskPrompts.Choice.Deny, (string?)null), AskPrompts.Decide(f, new AskAnswer(Key: "3")));
-        Assert.Equal((AskPrompts.Choice.Deny, (string?)"use a different name"), AskPrompts.Decide(f, new AskAnswer(Key: "4", Note: "use a different name")));
-        Assert.Equal((AskPrompts.Choice.Deny, (string?)"too risky"), AskPrompts.Decide(f, new AskAnswer(Key: "3", Note: "too risky")));
+        var f = WithSuggestions(RulesSuggestion());
+        Assert.Equal(AskPrompts.Choice.Allow, AskPrompts.Decide(f, new AskAnswer(Key: "1"))!.Choice);
+        var always = AskPrompts.Decide(f, new AskAnswer(Key: "2"))!;
+        Assert.Equal(AskPrompts.Choice.Always, always.Choice);
+        Assert.Equal("addRules", always.Entry!.Value.GetProperty("type").GetString());
+        var deny = AskPrompts.Decide(f, new AskAnswer(Key: "3"))!;
+        Assert.Equal((AskPrompts.Choice.Deny, (string?)null), (deny.Choice, deny.Note));
+        var tell = AskPrompts.Decide(f, new AskAnswer(Key: "4", Note: "use a different name"))!;
+        Assert.Equal((AskPrompts.Choice.Deny, (string?)"use a different name"), (tell.Choice, tell.Note));
+        Assert.Equal("too risky", AskPrompts.Decide(f, new AskAnswer(Key: "3", Note: "too risky"))!.Note);
         Assert.Null(AskPrompts.Decide(f, new AskAnswer(Key: "4")));
         Assert.Null(AskPrompts.Decide(f, new AskAnswer(Key: "5")));
         Assert.Null(AskPrompts.Decide(f, new AskAnswer()));
@@ -354,10 +483,10 @@ public class AskPromptsTests
     }
 
     [Fact]
-    public void Without_suggestions_key_2_is_the_deny_and_there_is_no_always()
+    public void Without_a_usable_suggestion_key_2_is_the_deny_and_there_is_no_always()
     {
-        var f = File(Bash, edit: p => System.Text.RegularExpressions.Regex.Replace(p, ",\"permission_suggestions\":\\[.*\\]", ""));
-        Assert.Equal(AskPrompts.Choice.Deny, AskPrompts.Decide(f, new AskAnswer(Key: "2"))!.Value.Choice);
+        var f = WithSuggestions("[]");
+        Assert.Equal(AskPrompts.Choice.Deny, AskPrompts.Decide(f, new AskAnswer(Key: "2"))!.Choice);
         Assert.Null(AskPrompts.Decide(f, new AskAnswer(Key: "4")));
     }
 
@@ -400,24 +529,40 @@ public class AskPromptsTests
         Assert.Contains("Grün — 緑", v);
     }
 
+    private static AskPrompts.Decision Allow => new(AskPrompts.Choice.Allow, null);
+
     [Fact]
-    public void An_approval_verdict_allows_with_nothing_else()
+    public void An_allow_always_echoes_the_tools_input_as_updatedInput()
     {
-        Assert.Equal("{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}",
-            AskPrompts.PermissionVerdict(File(Bash), AskPrompts.Choice.Allow, null));
+        var f = File(Bash);
+        Assert.Equal("{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":" + f.ToolInput.GetRawText() + "}}}",
+            AskPrompts.PermissionVerdict(f, Allow));
     }
 
     [Fact]
-    public void Dont_ask_again_hands_back_the_offerable_suggestions_as_updatedPermissions_and_not_the_mode_change()
+    public void Dont_ask_again_forwards_only_the_picked_entry_as_updatedPermissions()
     {
-        var v = AskPrompts.PermissionVerdict(File(Bash), AskPrompts.Choice.Always, null);
+        var two = "[" + RulesSuggestion().Trim('[', ']') + ",{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}]";
+        var f = WithSuggestions(two);
+        var picked = AskPrompts.Decide(f, new AskAnswer(Key: "3"))!;
+        var v = AskPrompts.PermissionVerdict(f, picked);
         using var d = JsonDocument.Parse(v);
         var dec = d.RootElement.GetProperty("hookSpecificOutput").GetProperty("decision");
         Assert.Equal("allow", dec.GetProperty("behavior").GetString());
         var perms = dec.GetProperty("updatedPermissions");
         Assert.Equal(1, perms.GetArrayLength());
-        Assert.Equal("addDirectories", perms[0].GetProperty("type").GetString());
-        Assert.DoesNotContain("setMode", v);
+        Assert.Equal("setMode", perms[0].GetProperty("type").GetString());
+        Assert.DoesNotContain("addRules", v);
+        // Picking the other one forwards the other.
+        var v2 = AskPrompts.PermissionVerdict(f, AskPrompts.Decide(f, new AskAnswer(Key: "2"))!);
+        Assert.Contains("addRules", v2); Assert.DoesNotContain("setMode", v2);
+    }
+
+    [Fact]
+    public void A_plain_yes_never_carries_permissions_even_when_suggestions_exist()
+    {
+        var v = AskPrompts.PermissionVerdict(File(Bash), AskPrompts.Decide(File(Bash), new AskAnswer(Key: "1"))!);
+        Assert.DoesNotContain("updatedPermissions", v);
         Assert.DoesNotContain("acceptEdits", v);
     }
 
@@ -425,9 +570,10 @@ public class AskPromptsTests
     public void A_refusal_carries_the_note_or_the_fixed_text()
     {
         Assert.Equal("{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"No, use a different name\"}}}",
-            AskPrompts.PermissionVerdict(File(Bash), AskPrompts.Choice.Deny, "No, use a different name"));
-        Assert.Contains("\"message\":\"Declined from Orbweaver.\"", AskPrompts.PermissionVerdict(File(Bash), AskPrompts.Choice.Deny, null));
-        Assert.Contains("\"message\":\"Declined from Orbweaver.\"", AskPrompts.PermissionVerdict(File(Bash), AskPrompts.Choice.Deny, ""));
+            AskPrompts.PermissionVerdict(File(Bash), new(AskPrompts.Choice.Deny, "No, use a different name")));
+        Assert.Contains("\"message\":\"Declined from Orbweaver.\"", AskPrompts.PermissionVerdict(File(Bash), new(AskPrompts.Choice.Deny, null)));
+        Assert.Contains("\"message\":\"Declined from Orbweaver.\"", AskPrompts.PermissionVerdict(File(Bash), new(AskPrompts.Choice.Deny, "")));
+        Assert.Equal("{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Declined from Orbweaver.\"}}}", AskPrompts.DeclineVerdict());
     }
 
     [Fact]
@@ -435,7 +581,7 @@ public class AskPromptsTests
     {
         var f = File(Bash, edit: p => p.Replace("\"tool_name\":\"Bash\"", "\"tool_name\":\"ExitPlanMode\"")
             .Replace("\"command\":\"touch spike-allowed.txt\"", "\"plan\":\"Do it\""));
-        var v = AskPrompts.PermissionVerdict(f, AskPrompts.Choice.Allow, null);
+        var v = AskPrompts.PermissionVerdict(f, Allow);
         using var d = JsonDocument.Parse(v);
         Assert.Equal("Do it", d.RootElement.GetProperty("hookSpecificOutput").GetProperty("decision").GetProperty("updatedInput").GetProperty("plan").GetString());
     }

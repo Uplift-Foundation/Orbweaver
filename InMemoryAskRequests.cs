@@ -12,7 +12,7 @@ namespace Orbweaver
     {
         private readonly object _gate = new();
         private readonly List<AskRequest> _open = new();
-        private readonly HashSet<string> _hooked = new();
+        private readonly Dictionary<string, DateTimeOffset> _hooked = new();
 
         // What AnswerAsync returns, unless the request is gone or the step stale.
         internal AskOutcome NextOutcome { get; set; } = AskOutcome.Took;
@@ -27,7 +27,7 @@ namespace Orbweaver
             lock (_gate)
             {
                 _open.Add(request);
-                _hooked.Add(request.SessionId);
+                _hooked[request.SessionId] = DateTimeOffset.MaxValue;
             }
             Changed?.Invoke(request.SessionId);
         }
@@ -54,16 +54,24 @@ namespace Orbweaver
             if (session is not null) Changed?.Invoke(session);
         }
 
-        internal void MarkHooked(string sessionId) { lock (_gate) _hooked.Add(sessionId); }
+        // The session ran the hook at `touched` (default: always newer than any process).
+        internal void MarkHooked(string sessionId, DateTimeOffset? touched = null) { lock (_gate) _hooked[sessionId] = touched ?? DateTimeOffset.MaxValue; }
 
         public AskRequest? OpenFor(string sessionId)
         {
             lock (_gate) return _open.FirstOrDefault(r => r.SessionId == sessionId);
         }
 
+        public bool Answers(string sessionId, DateTimeOffset processStart)
+        {
+            lock (_gate) return _hooked.TryGetValue(sessionId, out var touched) && touched > processStart;
+        }
+
+        // The fake knows every hooked session regardless of process start, so the tests that
+        // predate the start time keep their meaning; the real store answers false here.
         public bool Answers(string sessionId)
         {
-            lock (_gate) return _hooked.Contains(sessionId);
+            lock (_gate) return _hooked.ContainsKey(sessionId);
         }
 
         public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer)
