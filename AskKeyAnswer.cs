@@ -70,7 +70,7 @@ namespace Orbweaver
             _ => "This could not be answered safely from here (" + why + "). Answer it at the terminal.",
         };
 
-        internal sealed record Field(string Name, string Value);
+        internal sealed record Field(string Name, IReadOnlyList<string> Rows);
 
         internal sealed record Block(string Server, string Title, IReadOnlyList<Field> Fields, bool YesHighlighted, string Signature);
 
@@ -182,7 +182,9 @@ namespace Orbweaver
             if (t < 0 || t + 2 >= lines.Count) return (null, ToolNotShown);
 
             var heading = lines[t + 1].Trim();
-            if (FromAgent.IsMatch(heading)) return (null, OtherAgent);
+            // Nobody has captured where a teammate's MCP dialog says it is from, so every row from the
+            // heading down is looked at, not only the heading.
+            if (lines.Skip(t).Any(l => FromAgent.IsMatch(l))) return (null, OtherAgent);
             if (heading.Contains('…') || Header.Match(heading) is not { Success: true } h) return (null, ToolNotShown);
             if (!IsDashed(lines[t + 2])) return (null, Unreadable);
 
@@ -193,8 +195,8 @@ namespace Orbweaver
             var rows = lines.Skip(t + 3).Take(end - t - 3).Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
             var fields = new List<Field>();
             foreach (var row in rows)
-                if (FieldRow.Match(row) is { Success: true } f) fields.Add(new Field(f.Groups["name"].Value, f.Groups["value"].Value));
-                else if (fields.Count > 0) fields[^1] = fields[^1] with { Value = fields[^1].Value + row };
+                if (FieldRow.Match(row) is { Success: true } f) fields.Add(new Field(f.Groups["name"].Value, new List<string> { f.Groups["value"].Value.Trim() }));
+                else if (fields.Count > 0) ((List<string>)fields[^1].Rows).Add(row);
                 else return (null, Unreadable);
 
             // The unnumbered layout with No first: recognised and refused, never pressed in.
@@ -236,7 +238,7 @@ namespace Orbweaver
             if (block.Fields.Count != expected.Count || block.Fields.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count() != expected.Count)
                 return InputNotShown;
             foreach (var f in block.Fields)
-                if (!expected.TryGetValue(f.Name, out var v) || NoSpace(f.Value) != v) return InputNotShown;
+                if (!expected.TryGetValue(f.Name, out var v) || v is null || !RowsSpell(f.Rows, v)) return InputNotShown;
 
             if (expected.Count == 0)
             {
@@ -247,10 +249,30 @@ namespace Orbweaver
             return null;
         }
 
-        // A string value is drawn quoted, anything else as its JSON text. Whitespace goes (a terminal wraps a
-        // long value over rows); case and every other character stay.
-        private static string Drawn(JsonElement v) => NoSpace(v.ValueKind == JsonValueKind.String ? "\"" + v.GetString() + "\"" : v.GetRawText());
-        private static string NoSpace(string s) => new string(s.Where(c => !char.IsWhiteSpace(c)).ToArray());
+        // A string value is drawn in quotes, anything else as its JSON text. A value holding a quote, a
+        // backslash or a line break (or an object or array, which carry quotes) is null: nobody has measured how
+        // Claude Code draws those, so it is never matched, which is a limit worth saying in the PR.
+        private static string? Drawn(JsonElement v)
+        {
+            var text = v.ValueKind == JsonValueKind.String ? v.GetString()! : v.GetRawText();
+            if (text.IndexOfAny(['"', '\\', '\n', '\r']) >= 0) return null;
+            return v.ValueKind == JsonValueKind.String ? "\"" + text + "\"" : text;
+        }
+
+        // The rows spell the value exactly, character for character. Whitespace may be skipped only where one
+        // row joins the next, the one place a terminal's wrap really loses a space.
+        internal static bool RowsSpell(IReadOnlyList<string> rows, string value)
+        {
+            var at = 0;
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (i > 0) while (at < value.Length && char.IsWhiteSpace(value[at])) at++;
+                if (rows[i].Length == 0 || string.CompareOrdinal(value, at, rows[i], 0, rows[i].Length) != 0) return false;
+                at += rows[i].Length;
+            }
+
+            return at == value.Length;
+        }
         private static string Alnum(string s) => new string(s.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
     }
 }

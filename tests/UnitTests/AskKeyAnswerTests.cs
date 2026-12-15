@@ -183,6 +183,43 @@ public class AskKeyAnswerTests
         Assert.True((await Allow(new Pane(ok), Request(input: "{\"id\":12,\"name\":\"twowords\"}"))).Taken);
     }
 
+    // ---- whitespace counts, except where one row joins the next ----
+
+    [Theory]
+    [InlineData("{\"p\":\"/tmp/a b\"}", "p: \"/tmp/ab\"", false)]            // a space the screen lacks
+    [InlineData("{\"p\":\"/tmp/ab\"}", "p: \"/tmp/a b\"", false)]            // a space the payload lacks
+    [InlineData("{\"p\":\"/tmp/a  b\"}", "p: \"/tmp/a b\"", false)]          // one space for two
+    [InlineData("{\"p\":\"/tmp/a b\"}", "p: \"/tmp/a b\"", true)]
+    [InlineData("{\"p\":\"alpha beta gamma\"}", "p: \"alpha beta\n gamma\"", true)]   // wraps at a space
+    [InlineData("{\"p\":\"alphabetagamma\"}", "p: \"alphabe\n tagamma\"", true)]      // wraps in the middle of a word
+    [InlineData("{\"p\":\"alpha beta\"}", "p: \"alpha\n  beta\"", true)]              // the next row is indented
+    [InlineData("{\"p\":\"alphabeta\"}", "p: \"alpha\n beta\"", true)]               // a join with no space in the payload
+    [InlineData("{\"p\":\"alpha beta\"}", "p: \"alpha b\n eta\"", true)]              // a join mid word with a space earlier
+    [InlineData("{\"p\":\"alpha beta\"}", "p: \"alpha\n \"", false)]                  // rows that stop short
+    [InlineData("{\"p\":\"alpha\"}", "p: \"alpha\n beta\"", false)]                   // rows that run long
+    public async Task WhitespaceMustMatchExactlyExceptWhereOneRowJoinsTheNext(string payload, string screenFields, bool matches)
+    {
+        var screen = Synth("echo — Shout Tool: (MCP)", screenFields.Split('\n'));
+        var pane = new Pane(screen);
+
+        var result = await Allow(pane, Request(input: payload));
+
+        Assert.Equal(matches, result.Taken);
+        if (!matches) Assert.Empty(pane.Keys);
+    }
+
+    [Theory]
+    [InlineData("{\"p\":\"say \\\"hi\\\"\"}")]       // a quote
+    [InlineData("{\"p\":\"C:\\\\dir\"}")]             // a backslash
+    [InlineData("{\"p\":\"two\\nlines\"}")]             // a line break
+    [InlineData("{\"p\":{\"a\":1}}")]                   // an object (carries quotes)
+    public async Task AValueWithAQuoteBackslashOrLineBreakIsNeverMatched(string payload)
+    {
+        var (_, why) = (0, (await Refused(new Pane(Synth("echo — Shout Tool: (MCP)", ["p: \"anything\""])), Request(input: payload))).Why);
+
+        Assert.Equal(AskKeyAnswer.InputNotShown, why);
+    }
+
     // ---- the display title ----
 
     [Fact]
@@ -220,6 +257,23 @@ public class AskKeyAnswerTests
 
         Assert.True((await Allow(new Pane(lead), Request())).Taken);
         Assert.Equal(AskKeyAnswer.OtherAgent, (await Refused(new Pane(teammate), Request())).Why);
+    }
+
+    [Theory]
+    [InlineData(0)]   // on a field row
+    [InlineData(1)]   // on a description row
+    [InlineData(2)]   // on the footer
+    public async Task AFromTheAgentNoteOnAnyRowOfTheDialogIsRefused(int where)
+    {
+        var screen = Synth("echo — Shout Tool: (MCP)", ["text: \"abc\""]);
+        screen = where switch
+        {
+            0 => screen.Replace("text: \"abc\"", "text: \"abc\"\n from the runner2 agent"),
+            1 => screen.Replace("does a thing", "does a thing, from the runner2 agent"),
+            _ => screen.Replace("esc to cancel", "esc to cancel · from the runner2 agent"),
+        };
+
+        Assert.Equal(AskKeyAnswer.OtherAgent, (await Refused(new Pane(screen), Request())).Why);
     }
 
     [Theory]

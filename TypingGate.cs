@@ -174,7 +174,7 @@ namespace Orbweaver
             try
             {
                 // CB-560: an open request refuses even a route with neither read wired.
-                if (ask?.OpenFor(status.SessionId) is { } open) return (false, AskOpenWhy(open), null);
+                if (OpenRequest(ask, status.SessionId) is { } open) return (false, AskOpenWhy(open), null);
 
                 if (recordStatus is not null || capturePane is not null)
                 {
@@ -546,7 +546,7 @@ namespace Orbweaver
             // CB-560: a question or approval the hook reported is a dialog, and it is
             // known without reading the pane at any size. It needs a person, so the wait
             // never re-reads it (the same finality as a `waiting` record).
-            if (ask?.OpenFor(status.SessionId) is { } open)
+            if (OpenRequest(ask, status.SessionId) is { } open)
                 return new TypingVerdict(false, AskOpenWhy(open)) { FromWaitingRecord = true };
 
             var answers = HookAnswers(ask, status);
@@ -629,6 +629,11 @@ namespace Orbweaver
 
         // CB-560: why a typed message waits while a hook-reported request is open. Starts
         // like DialogWhy so every surface that recognises a dialog refusal recognises this.
+        // Any open request counts, including one whose answer is written but not yet taken: the dialog is
+        // still up then, and OpenFor leaves such a request out.
+        private static AskRequest? OpenRequest(IAskRequests? ask, string sessionId) =>
+            ask?.AllOpenFor(sessionId) is { Count: > 0 } all ? all[0] : null;
+
         internal static string AskOpenWhy(AskRequest request) =>
             DialogWhy(request.Prompt.Title.Length <= 120 ? request.Prompt.Title : request.Prompt.Title[..120] + "…");
 

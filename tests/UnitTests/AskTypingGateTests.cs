@@ -254,6 +254,32 @@ public class AskTypingGateTests
         Assert.Contains("probe=none", verdict.Diagnostic);
     }
 
+    // An answer written but not yet taken: OpenFor leaves it out, the dialog is still up, and a background
+    // subagent's record says "busy". AllOpenFor still has it, so typing is refused.
+    private sealed class WrittenNotTakenStore : IAskRequests
+    {
+        public AskRequest? OpenFor(string sessionId) => null;
+        public IReadOnlyList<AskRequest> AllOpenFor(string sessionId) => new[] { AskSliceCFixtures.Approval() };
+        public bool Answers(string sessionId, DateTimeOffset processStart) => true;
+        public event Action<string>? Changed { add { } remove { } }
+        public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer) => Task.FromResult(AskOutcome.Refused);
+    }
+
+    [Fact]
+    public async Task ARequestWhoseAnswerIsWrittenButNotTakenStillRefusesTypingWhereOpenForAloneWouldNot()
+    {
+        var store = new WrittenNotTakenStore();
+        Assert.Null(store.OpenFor("s1"));
+        var pane = new Pane { Record = "busy", Screen = PaneFixtures.MacPromptAfterEsc };
+
+        var verdict = await pane.Judge(store, probe: true);
+        var guarded = await TypingGate.GuardedTypeAsync(Status(), "hi", (_, _) => Task.FromResult(true), pane.RecordOf, pane.Capture, _ => true, ask: store);
+
+        Assert.False(verdict.Allowed);
+        Assert.False(guarded.Typed);
+        Assert.Equal(0, pane.Captures);
+    }
+
     [Fact]
     public async Task AHookSessionWhoseProbeCarriesNoReceiptIsRefusedAndTheTextKept()
     {
