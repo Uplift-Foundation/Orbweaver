@@ -28,30 +28,45 @@ namespace Orbweaver
                 s => TypingGate.HoldForAnswerAsync(s, holdWait),
                 s => ZoomAsync(probe, s));
 
-        // null when it cannot be zoomed (no geometry, the toggle failed, or the pane did not end up
-        // zoomed); a lease that flips it back, and checks it did, when it can. A pane already zoomed is left as
-        // it is and has nothing to put back.
+        // A failed read of the pane's geometry never says which way it is zoomed, so nothing here toggles on
+        // one: it reads again, up to Reads times, and flips the pane only when a successful read says to.
+        internal const int Reads = 3;
+
+        // null when it cannot be zoomed (no geometry, or the pane did not end up zoomed); a lease that puts it
+        // back when it can. A pane already zoomed is left as it is and has nothing to put back. Whatever the
+        // toggle reported, an undo is sent only when a successful read says the pane is zoomed.
         internal static async Task<Func<Task>?> ZoomAsync(PaneProbe probe, SessionStatus status)
         {
-            var before = await SafeGeometry(probe, status).ConfigureAwait(false);
+            var before = await ReadAsync(probe, status).ConfigureAwait(false);
             if (before is null) return null;
             if (before.Value.Zoomed) return () => Task.CompletedTask;
 
-            if (!await SafeToggle(probe, status).ConfigureAwait(false)) return null;
-            if (await SafeGeometry(probe, status).ConfigureAwait(false) is not { Zoomed: true })
+            await SafeToggle(probe, status).ConfigureAwait(false);   // its own report proves nothing either way
+            if (await ReadAsync(probe, status).ConfigureAwait(false) is not { Zoomed: true })
             {
-                await SafeToggle(probe, status).ConfigureAwait(false);   // undo whatever it did
+                await UnzoomAsync(probe, status).ConfigureAwait(false);   // flips only if a good read says zoomed
                 return null;
             }
 
-            return async () =>
+            return () => UnzoomAsync(probe, status);
+        }
+
+        // Toggles off only while a successful read says the pane is zoomed, at most twice; a failed read is read
+        // again, never toggled on.
+        internal static async Task UnzoomAsync(PaneProbe probe, SessionStatus status)
+        {
+            for (var toggles = 0; toggles < 2; toggles++)
             {
-                for (var attempt = 0; attempt < 2; attempt++)
-                {
-                    await SafeToggle(probe, status).ConfigureAwait(false);
-                    if (await SafeGeometry(probe, status).ConfigureAwait(false) is { Zoomed: false }) return;
-                }
-            };
+                if (await ReadAsync(probe, status).ConfigureAwait(false) is not { Zoomed: true }) return;
+                await SafeToggle(probe, status).ConfigureAwait(false);
+            }
+        }
+
+        private static async Task<PaneGeometry?> ReadAsync(PaneProbe probe, SessionStatus status)
+        {
+            for (var i = 0; i < Reads; i++)
+                if (await SafeGeometry(probe, status).ConfigureAwait(false) is { } g) return g;
+            return null;
         }
 
         private static async Task<PaneGeometry?> SafeGeometry(PaneProbe probe, SessionStatus status)

@@ -52,16 +52,83 @@ public class AskKeyAnswerSeamsTests
     [Theory]
     [InlineData("geometry")]
     [InlineData("geometrythrows")]
+    public async Task AZoomWhoseGeometryCannotBeReadAtAllIsNullAndNothingIsToggled(string how)
+    {
+        var pane = new FakePane { GeometryNull = how == "geometry", GeometryThrows = how == "geometrythrows" };
+
+        Assert.Null(await AskKeyAnswerSeams.ZoomAsync(pane.Probe, Status));
+        Assert.Equal(0, pane.Toggles);
+    }
+
+    [Theory]
     [InlineData("togglefails")]
     [InlineData("togglethrows")]
     [InlineData("nothing")]
-    public async Task AZoomThatCannotBeConfirmedIsNullAndWhateverItDidIsUndone(string how)
+    public async Task AToggleThatDidNothingIsNullAndNoUndoIsSent(string how)
     {
-        var pane = new FakePane { GeometryNull = how == "geometry", GeometryThrows = how == "geometrythrows", ToggleFails = how == "togglefails",
-            ToggleThrows = how == "togglethrows", ToggleDoesNothing = how == "nothing" };
+        var pane = new FakePane { ToggleFails = how == "togglefails", ToggleThrows = how == "togglethrows", ToggleDoesNothing = how == "nothing" };
 
         Assert.Null(await AskKeyAnswerSeams.ZoomAsync(pane.Probe, Status));
         Assert.False(pane.Zoomed);
+        Assert.Equal(1, pane.Toggles);   // the zoom attempt only; an undo would have zoomed it
+    }
+
+    [Fact]
+    public async Task AToggleThatReportedFailureButZoomedIsTrustedToTheReadAndRestoredByTheLease()
+    {
+        var pane = new FakePane();
+        var probe = new PaneProbe(pane.Probe.Geometry, async s => { await pane.Probe.Toggle(s); return false; });
+
+        var lease = await AskKeyAnswerSeams.ZoomAsync(probe, Status);
+        Assert.NotNull(lease);
+        Assert.True(pane.Zoomed);
+        await lease!();
+
+        Assert.False(pane.Zoomed);
+    }
+
+    [Fact]
+    public async Task AFailedReadAfterAGoodRestoreTogglesNothingMore()
+    {
+        var pane = new FakePane();
+        await AskKeyAnswerSeams.ZoomAsync(pane.Probe, Status);
+        var reads = 0;
+        var probe = new PaneProbe(s => ++reads == 1 ? Task.FromResult<PaneGeometry?>(new PaneGeometry(20, 8, 1, true)) : Task.FromResult<PaneGeometry?>(null), pane.Probe.Toggle);
+        var toggles = pane.Toggles;
+
+        await AskKeyAnswerSeams.UnzoomAsync(probe, Status);
+
+        Assert.Equal(1, pane.Toggles - toggles);   // one toggle on the good read that said zoomed; the failed reads toggled nothing
+        Assert.False(pane.Zoomed);
+    }
+
+    [Fact]
+    public async Task ARestoreThatKeepsFailingToReadNeverToggles()
+    {
+        var pane = new FakePane();
+        var lease = await AskKeyAnswerSeams.ZoomAsync(pane.Probe, Status);
+        pane.GeometryNull = true;
+        var toggles = pane.Toggles;
+
+        await lease!();
+
+        Assert.Equal(toggles, pane.Toggles);
+    }
+
+    [Fact]
+    public async Task APaneStillZoomedAfterTheFirstRestoreIsToggledExactlyOnceMore()
+    {
+        var pane = new FakePane();
+        var lease = await AskKeyAnswerSeams.ZoomAsync(pane.Probe, Status);
+        var ignored = 1;
+        var probe = new PaneProbe(pane.Probe.Geometry, s => { if (ignored-- > 0) { pane.Toggles++; return Task.FromResult(true); } return pane.Probe.Toggle(s); });
+        var toggles = pane.Toggles;
+
+        await AskKeyAnswerSeams.UnzoomAsync(probe, Status);
+
+        Assert.Equal(2, pane.Toggles - toggles);   // the first did nothing, the second worked
+        Assert.False(pane.Zoomed);
+        _ = lease;
     }
 
     [Fact]
