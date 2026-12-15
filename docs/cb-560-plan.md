@@ -67,14 +67,22 @@ Line 2 shapes, all built by the app in C#:
   A typed answer is the typed string (measured). A multi-select answer is its
   labels joined with `, ` (measured: the spike sent `Saw, Tape` and Claude
   read back both).
-- Approval, allow: `{"behavior":"allow"}` (measured for Bash).
-- Approval, "don't ask again": `{"behavior":"allow","updatedPermissions":[<the
-  chosen entry of the payload's permission_suggestions, verbatim>]}`. Not
-  measured **(Ines, case 3)**; the option is offered only once it is.
-- Approval, deny: `{"behavior":"deny","message":"<note>"}` (measured). With no
+- Approval, allow: `{"behavior":"allow","updatedInput":<tool_input, echoed>}`.
+  **Every allow carries `updatedInput`.** A bare `allow` ran a Bash command
+  but did not approve `ExitPlanMode` (measured: the form stayed and the tool
+  never ran; with the echo it ran and the session left plan mode). The echo
+  on a Bash allow is **assumed** to behave as the bare one did **(Ines)**.
+- Approval, "don't ask again": the same, plus `"updatedPermissions":[<the one
+  entry of permission_suggestions the person picked, verbatim>]`. Measured:
+  a Bash `addRules` entry is written to `.claude/settings.local.json`, for
+  that exact command, and persists; a Write's `setMode acceptEdits` entry
+  switches the session's mode and later Writes fire no hook. Only the picked
+  entry is ever forwarded, and never without that pick.
+- Approval, deny: `{"behavior":"deny","message":"<note>"}` (measured for Bash
+  and `ExitPlanMode`; the text reaches the model as an error result). With no
   note the message is the fixed text `Declined from Orbweaver.`
-- `ExitPlanMode`: `allow` with `updatedInput` = `tool_input` (what the spike's
-  script sent; the ticket lists it as not measured) **(Ines)**.
+- `ExitPlanMode` is an approval like any other. Its plan is `tool_input.plan`
+  and it has no suggestions.
 
 ### What the helper does
 
@@ -271,32 +279,42 @@ role the shared screen plays today.
   Keys, `multi`, `text`, tabs and `commit` keep their meanings. The answers are
   collected in memory and written as one verdict at the end.
 - An approval becomes a `permission` prompt with options the app writes:
-  `Yes`, then one `Yes, and don't ask again for <what>` per usable entry in
-  `permission_suggestions`, then `No` and `No, and tell Claude what to do
-  differently`, numbered in that order. `OptionKinds.Classify` already reads
-  those as approve, always, deny and tell. `<what>` is written from the
-  suggestion itself, so it says what will be allowed (the rule or the
-  directory), and it is the scope the phone signs. A `setMode` suggestion is
-  never offered: it is a mode switch, which no surface presses. With no
-  suggestions the option is absent. The preview is the tool name and its whole
-  input (command, path, plan, or an MCP tool's arguments). No option is ever
-  preselected: `CursorKey` is null on every approval.
+  `Yes`, then one option per usable entry in `permission_suggestions`, then
+  `No` and `No, and tell Claude what to do differently`, numbered in that
+  order. `OptionKinds.Classify` already reads those as approve, always, deny
+  and tell. Which entries are usable, and their words:
+  - `addRules`: `Yes, and don't ask again for <ruleContent> (saved to <where>)`,
+    where `<where>` is read from `destination`: "this project's settings" for
+    `localSettings`, "this session" for `session`. The words must say it is
+    saved, because it is: the rule is written to disk and outlives the
+    session.
+  - `setMode` with mode `acceptEdits` and destination `session`:
+    `Yes, allow all edits during this session`, the terminal's own wording,
+    which phones can already press today (`OptionKinds.Classify` reads it as
+    `always`, and `OptionModes.IsMode` does not call it a mode).
+  - Any other `setMode` (auto, bypass, plan), `addDirectories`, and any type
+    not listed here: not offered. Add one when a measurement shows what it
+    does.
+
+  The scope the phone signs is what `ScopeOf` makes of the label, so for both
+  the whole label is the scope. With no usable suggestion the option is
+  absent. The preview is the tool name and its whole input (command, path and
+  content, the plan from `tool_input.plan`, or an MCP tool's arguments). No
+  option is ever preselected: `CursorKey` is null on every approval.
 - Relay: `PromptFrames.Prompt`, `resolved`, the refusal codes and the sealed
   push are unchanged. `AnswerGate` rules 1 to 5, 7 and 8 are unchanged; rule 6
   ("a fresh capture hashes to the pending one") becomes "the request is still
   open at this `StepHash`" for hook-fed prompts.
 - Mirror: `PROMPT` returns the same `WirePrompt`, built from the form with
   `fp` = `StepHash`; `ANSWER` carries the same `fp`, `key`, `act` and text.
-- "Don't ask again" is in this ticket and ships if case 3 confirms
-  `updatedPermissions` **(Ines)**; if it does not work, the option is left out
-  and the loss is named in the PR. It uses today's always-allow path
+- "Don't ask again" is in this ticket: case 3 confirmed `updatedPermissions`
+  for Bash and Write (one trial each). It uses today's always-allow path
   unchanged (read in `AnswerGate.Classified` and `Rule7`): the option's label
   is classified by `OptionKinds.Classify`, which gives kind `always` and the
   scope; the phone signs that scope; and rule 7 compares it with a fresh
   classification of the request's own options. So the label must be written
-  in the phrases `ScopeOf` already reads: `…commands that start with
-  <prefix>` and `…always allow access to <dir> from this project`. For any
-  other suggestion the whole label is the scope, as it is today.
+  so that `Classify` gives `always`, and must avoid the phrase `start with`,
+  which `ScopeOf` would read as a prefix when the rule is the exact command.
 - A tool that always asks (an MCP tool with `requiresUserInteraction`, whose
   terminal dialog is an unnumbered `No` / `Yes` the reader cannot see)
   **(Ines)**. If the hook fires and `allow` is honoured, it is one more
@@ -488,10 +506,9 @@ still shows the bare "AskUserQuestion".
 
 | Measurement | What it changes |
 | --- | --- |
-| `ExitPlanMode`, Edit/Write, MCP approvals through the hook | Which tools B presents; any that fail are named in the PR and left to the reader. |
+| The Edit tool itself, MCP approvals, and a Bash allow carrying `updatedInput` | Which tools B presents; any that fail are named in the PR and left to the reader. `ExitPlanMode`, Write and Bash are measured. |
 | Teammate and subagent questions | Whether the transcript match in decision 2 works for them. |
 | A 24-hour timeout accepted, a long wait, and the timeout kill | T, and whether exit-on-deadline is ever reached. |
-| Case 3: `allow` with `updatedPermissions` | Whether "don't ask again" is offered. |
 | While a teammate's form is in the lead's pane: the lead's status file and Claude Code's own record | Whether the blind typing rule is safe for a session that leads a team. |
 | In-process teammate mode | Whether the table in decision 2 holds there. |
 | The always-ask MCP approval, and the keys that choose `Yes` | Which of the three outcomes in decision 5 applies, and so whether B builds the reader rule. |
