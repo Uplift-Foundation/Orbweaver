@@ -128,6 +128,9 @@ Source: "..\bin\Release\net10.0\win-x64\publish\{#AppExe}"; DestDir: "{app}"; Fl
 ; which is the only one anything else calls. Nobody should have to know which of
 ; two scripts their machine needs.
 Source: "..\OrbweaverHook.ps1"; DestDir: "{app}"; Flags: ignoreversion
+; The answer helper for Claude Code's PermissionRequest hook (CB-560), beside the
+; hook script so install-windows-hooks.ps1 finds it the same way.
+Source: "..\OrbweaverAsk.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\tools\install-hooks.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\tools\install-windows-hooks.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\tools\install-codex-hooks.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion

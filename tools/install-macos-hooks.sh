@@ -70,7 +70,17 @@ else
   SOURCE=""
 fi
 
+# The answer helper (CB-560) travels with the hook, from the same place.
+if [[ -f "$HERE/OrbweaverAsk.sh" ]]; then
+  ASK_SOURCE="$HERE/OrbweaverAsk.sh"
+elif [[ -f "$HERE/../OrbweaverAsk.sh" ]]; then
+  ASK_SOURCE="$HERE/../OrbweaverAsk.sh"
+else
+  ASK_SOURCE=""
+fi
+
 INSTALLED="$HOOK_DIR/OrbweaverHook.sh"
+ASK_INSTALLED="$HOOK_DIR/OrbweaverAsk.sh"
 # Where every install before the rename put the script: the sibling named
 # claude-buddy, so a custom --hook-dir finds its own legacy twin.
 LEGACY_HOOK_DIR="$(dirname "$HOOK_DIR")/claude-buddy"
@@ -84,6 +94,17 @@ if [[ $UNINSTALL -eq 0 ]]; then
   cp "$SOURCE" "$INSTALLED"
   chmod +x "$INSTALLED"
   echo "Hook installed: $INSTALLED"
+
+  # No helper beside the hook means no PermissionRequest entry below: wiring a
+  # command at a file that is not there makes Claude Code log an error on every
+  # permission prompt.
+  if [[ -n "$ASK_SOURCE" ]]; then
+    cp "$ASK_SOURCE" "$ASK_INSTALLED"
+    chmod +x "$ASK_INSTALLED"
+    echo "Answer helper installed: $ASK_INSTALLED"
+  else
+    echo "warning: can't find OrbweaverAsk.sh next to $HERE or one level up; questions will not be answerable from Orbweaver." >&2
+  fi
 
   # Mark, never delete, and only when absent: refreshing the mtime on every
   # re-run (the Settings window reapplies hooks on every colour toggle) would
@@ -142,10 +163,12 @@ function readUtf8(path) {
 function run(argv) {
   const settingsPath = argv[0];
   const uninstall = argv[1] === 'uninstall';
+  const wireAsk = argv[2] === 'ask';
   // The literal string $HOME, not this shell's expansion of it: hook commands
   // run through a shell, so keeping it unexpanded makes settings.json portable
   // across machines and usernames. This matches claude-hooks-snippet-macos.json.
   const script = '"$HOME/.claude/orbweaver/OrbweaverHook.sh"';
+  const askScript = '"$HOME/.claude/orbweaver/OrbweaverAsk.sh"';
 
   const raw = readUtf8(settingsPath).trim();
   const settings = raw === '' ? {} : JSON.parse(raw);
@@ -179,7 +202,8 @@ function run(argv) {
       const inner = [].concat(group.hooks || []).filter(function (h) {
         return h && typeof h.command === 'string' &&
                h.command.indexOf('ClaudeBuddyHook.') === -1 &&
-               h.command.indexOf('OrbweaverHook.') === -1;
+               h.command.indexOf('OrbweaverHook.') === -1 &&
+               h.command.indexOf('OrbweaverAsk.') === -1;
       });
       if (inner.length > 0) { group.hooks = inner; kept.push(group); }
     }
@@ -195,6 +219,22 @@ function run(argv) {
     }
   }
 
+  // The answer helper (CB-560), Claude Code only: this installer is the only
+  // one that writes it, and the Codex and Grok installers never mention it.
+  // PermissionRequest is the hook whose stdout is a decision, so it carries the
+  // deadline (24 h) and a hook timeout 30 s above it; the helper always ends
+  // itself first. The two "hello" entries tell the app this session has it.
+  if (!uninstall && wireAsk) {
+    const add = function (event, command, timeout) {
+      hooks[event] = [].concat(hooks[event] || []).concat([
+        { hooks: [{ type: 'command', command: command, timeout: timeout }] }
+      ]);
+    };
+    add('PermissionRequest', 'bash ' + askScript + ' ask 86400', 86430);
+    add('SessionStart', 'bash ' + askScript + ' hello', 10);
+    add('UserPromptSubmit', 'bash ' + askScript + ' hello', 10);
+  }
+
   settings.hooks = hooks;
   // An empty hooks object is noise in a settings file; drop the key entirely.
   if (Object.keys(settings.hooks).length === 0) { delete settings.hooks; }
@@ -205,6 +245,8 @@ JAVASCRIPT
 )
 
 MODE=$([[ $UNINSTALL -eq 1 ]] && echo uninstall || echo install)
+# The third argument says whether to wire the answer helper (CB-560).
+WIRE_ASK=$([[ -f "$ASK_INSTALLED" ]] && echo ask || echo noask)
 
 # Write via a temp file and mv, so an interrupted run can't leave a truncated
 # settings.json behind — losing the user's model and permissions to a failed
@@ -214,7 +256,7 @@ trap 'rm -f "$TMP"' EXIT
 
 # No BOM and no trailing newline games: System.Text.Json, which both Claude Code
 # and this app use, rejects a leading BOM as an invalid start of value.
-osascript -l JavaScript -e "$JXA" "$SETTINGS" "$MODE" > "$TMP"
+osascript -l JavaScript -e "$JXA" "$SETTINGS" "$MODE" "$WIRE_ASK" > "$TMP"
 
 # Refuse to install anything that isn't valid JSON — better to keep the old file.
 if ! osascript -l JavaScript -e 'ObjC.import("Foundation"); function run(a){ JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0], $.NSUTF8StringEncoding, null))); return "ok" }' "$TMP" >/dev/null 2>&1; then
@@ -230,7 +272,11 @@ if [[ $UNINSTALL -eq 1 ]]; then
   echo "Removed Orbweaver hooks from $SETTINGS."
   echo "The installed hook script was left in place; delete $HOOK_DIR (and $LEGACY_HOOK_DIR, if present) if you want it gone."
 else
-  echo "Wired 8 hook entries into $SETTINGS"
+  if [[ "$WIRE_ASK" == ask ]]; then
+    echo "Wired 11 hook entries into $SETTINGS (8 state hooks, 3 answer-helper hooks)"
+  else
+    echo "Wired 8 hook entries into $SETTINGS"
+  fi
   echo
   echo "Restart any running Claude Code sessions — hooks are read at session start,"
   echo "so existing sessions will not produce orbs until they are restarted."

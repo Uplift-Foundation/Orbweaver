@@ -125,8 +125,11 @@ namespace Orbweaver
                 // App is behind the screen-lock wait below and the mini's
                 // screen never unlocks — so the fix in 5343d162 sat in the
                 // bundle on that machine while every session kept running
-                // the 26 Oct script (CB-306). Files only, on a pool thread;
-                // never creates a copy, never touches settings.json.
+                // the 26 Oct script (CB-306). On a pool thread; never creates a
+                // hook copy. The one time it touches settings.json is CB-560's:
+                // a machine with the hook wired but not the answer helper is
+                // re-wired once, through the same installer the Settings window
+                // runs (HookFreshness.UpgradeAsk).
                 refreshHooks: HookFreshness.StartInBackground,
 
                 // The serve path before the screen-lock wait below, because it

@@ -30,6 +30,7 @@ on:
       - 'tools/install-hooks.ps1'
       - 'tools/install-grok-hooks.ps1'
       - 'OrbweaverHook.ps1'
+      - 'OrbweaverAsk.ps1'
       - '.github/workflows/verify-windows-installer.yml'
 
 # Nothing here writes through the token: CI uploads artifacts (which uses the
@@ -153,6 +154,7 @@ jobs:
           $expected = @(
             (Join-Path $app 'Orbweaver.exe'),
             (Join-Path $app 'OrbweaverHook.ps1'),
+            (Join-Path $app 'OrbweaverAsk.ps1'),
             (Join-Path $app 'tools\install-hooks.ps1'),
             (Join-Path $app 'tools\install-windows-hooks.ps1'),
             (Join-Path $app 'tools\install-codex-hooks.ps1'),
@@ -162,6 +164,7 @@ jobs:
             # The hook is copied out of the install dir on purpose, so it keeps
             # working if the app is moved or removed.
             (Join-Path $env:LOCALAPPDATA 'Orbweaver\OrbweaverHook.ps1'),
+            (Join-Path $env:LOCALAPPDATA 'Orbweaver\OrbweaverAsk.ps1'),
             (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Orbweaver\Orbweaver.lnk'),
             (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\Orbweaver.lnk')
           )

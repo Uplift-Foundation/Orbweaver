@@ -126,12 +126,14 @@ chmod +x "$CONTENTS/MacOS/$EXECUTABLE"
 # --keepalive-only" so the keep-alive plist names the NEW executable. Keep
 # install-hooks.sh in Resources, and keep that flag working.
 cp OrbweaverHook.sh \
+   OrbweaverAsk.sh \
    tools/install-hooks.sh \
    tools/install-macos-hooks.sh \
    tools/install-codex-hooks.sh \
    tools/install-grok-hooks.sh \
    tools/install-skill.sh "$CONTENTS/Resources/"
 chmod +x "$CONTENTS/Resources/OrbweaverHook.sh" \
+         "$CONTENTS/Resources/OrbweaverAsk.sh" \
          "$CONTENTS/Resources/install-hooks.sh" \
          "$CONTENTS/Resources/install-macos-hooks.sh" \
          "$CONTENTS/Resources/install-codex-hooks.sh" \

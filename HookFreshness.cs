@@ -60,6 +60,57 @@ namespace Orbweaver
                 .ToList();
         }
 
+        // The answer helper (CB-560), the one file in this class that is not the
+        // hook script. Claude Code's copies only: Codex and Grok never get it, so
+        // there is no Codex candidate and no legacy one. It sits beside the hook
+        // script, which is where the installers put it.
+        internal static IReadOnlyList<string> AskInstalledCandidates(
+            bool onWindows, string userProfile, string localAppData)
+        {
+            var hook = NewChatHookState.HookCopyCandidates(
+                NewChatCli.ClaudeCode, onWindows, userProfile, localAppData, _ => null)[0];
+            return new[]
+            {
+                Path.Combine(Path.GetDirectoryName(hook)!,
+                    onWindows ? Brand.AskScriptPowerShell : Brand.AskScriptShell)
+            };
+        }
+
+        // Whether to re-wire Claude Code so it calls the helper. Only when the
+        // current-name hook copy is installed (a machine still on the pre-rename
+        // path is migrated by running an installer, not behind its back), the
+        // helper is not installed beside it, and this build has a helper to give.
+        // Once the installer has copied it, the second condition is false, so
+        // this runs once per machine and not on every start.
+        internal static bool NeedsAskWiring(bool hookInstalled, bool askInstalled, bool askBundled) =>
+            hookInstalled && !askInstalled && askBundled;
+
+        // The upgrade for people who already have the hook: refresh the helper
+        // copies that exist, and re-wire once if they do not. `reapply` is the
+        // installer run (HookInstaller.ReapplyClaudeCode in the app), a parameter
+        // so a test can see whether and how often it was called. Never throws.
+        internal static bool UpgradeAsk(
+            string? bundledAskPath, string currentHookCopy, IReadOnlyList<string> askCandidates,
+            Func<HookInstallResult> reapply, Action<string>? log = null)
+        {
+            try
+            {
+                Refresh(bundledAskPath, askCandidates, log);
+                var needs = NeedsAskWiring(
+                    File.Exists(currentHookCopy), askCandidates.Any(File.Exists), bundledAskPath is not null);
+                if (!needs) return false;
+
+                var result = reapply();
+                log?.Invoke($"wired the answer helper into Claude Code: {result.Outcome}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"could not wire the answer helper: {ex.Message}");
+                return false;
+            }
+        }
+
         // Where the bundled script sits in each layout the app runs from: inside
         // the .app, Contents/Resources beside the installers (BaseDirectory is
         // Contents/MacOS); on Windows next to the exe, per Orbweaver.iss's
@@ -171,15 +222,25 @@ namespace Orbweaver
                     var bundled = BundledScript(
                         onWindows ? Brand.HookScriptPowerShell : Brand.HookScriptShell,
                         AppContext.BaseDirectory);
+                    var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    Action<string> log = message => HookInstallerLog.Record("hook-freshness",
+                        new HookInstallResult(HookInstallOutcome.Ok, "hook-freshness", Output: message));
                     Refresh(
                         bundled,
                         InstalledCandidates(
-                            onWindows,
-                            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                            onWindows, userProfile, localAppData,
                             Environment.GetEnvironmentVariable("CODEX_HOME")),
-                        message => HookInstallerLog.Record("hook-freshness",
-                            new HookInstallResult(HookInstallOutcome.Ok, "hook-freshness", Output: message)));
+                        log);
+
+                    UpgradeAsk(
+                        BundledScript(
+                            onWindows ? Brand.AskScriptPowerShell : Brand.AskScriptShell,
+                            AppContext.BaseDirectory),
+                        NewChatHookState.HookCopyCandidates(
+                            NewChatCli.ClaudeCode, onWindows, userProfile, localAppData, _ => null)[0],
+                        AskInstalledCandidates(onWindows, userProfile, localAppData),
+                        HookInstaller.ReapplyClaudeCode, log);
                 }
                 catch
                 {
