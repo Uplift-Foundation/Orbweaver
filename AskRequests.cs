@@ -21,9 +21,6 @@ namespace Orbweaver
         Func<string, IReadOnlyList<string>> TailLines,
         int AppPid,
         Action<string> Log,
-        // ExitPlanMode is withdrawn on read until QA reports that a hook allow can carry the
-        // plan's mode with it (a plain allow drops the session into default mode). One switch.
-        bool PlansThroughHook = false,
         // Always-ask MCP tools (TerminalOnly) are withdrawn on read until AskKeyAnswer has passed
         // review: off, the prompt stays on today's screen path; on, the card comes from the request
         // and Yes calls AskKeyAnswer. One switch, like plans.
@@ -382,7 +379,10 @@ namespace Orbweaver
                 if (!_seams.PidAlive(file.Pid) || _seams.Now().ToUnixTimeSeconds() >= file.Deadline) return null;
                 // A request that cannot be shown whole, or a plan while plans are held on the
                 // screen reader's path, is never offered.
-                if ((file.Tool == "ExitPlanMode" && !_seams.PlansThroughHook) || (file.TerminalOnly && !_seams.AlwaysAskTools)
+                // CB-563: a plan is offered only when the transcript says what mode the session was in
+                // before plan mode; otherwise it stays on the screen reader's path, as before.
+                if (file.IsPlan) file = file with { PriorMode = PriorModeOf(file) };
+                if ((file.IsPlan && file.PriorMode is null) || (file.TerminalOnly && !_seams.AlwaysAskTools)
                     || (file.AgentId is not null && !_seams.HoldSubagentRequests)
                     || AskPrompts.Build(file, 0) is null)
                 {
@@ -397,6 +397,16 @@ namespace Orbweaver
                 result = AdoptResult.Retry;
                 return null;
             }
+        }
+
+        private string? PriorModeOf(AskRequestFile f)
+        {
+            try
+            {
+                var path = f.TranscriptFor(_seams.Facts(f.SessionId).TranscriptPath);
+                return path is null ? null : AskPrompts.PriorModeOf(_seams.TailLines(path));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         }
 
         // ---------------------------------------------------------------- ending

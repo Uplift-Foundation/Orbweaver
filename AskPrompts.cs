@@ -125,12 +125,51 @@ namespace Orbweaver
 
         // Entry is the suggestion this option forwards as updatedPermissions, for "don't
         // ask again" options; null for the others.
-        internal sealed record PermissionOption(string Key, string Label, string Kind, string? Scope, JsonElement? Entry = null);
+        // PlanMode is the mode a plan choice leaves the session in (CB-563), sent as a setMode.
+        internal sealed record PermissionOption(string Key, string Label, string Kind, string? Scope, JsonElement? Entry = null, string? PlanMode = null);
+
+        internal const string BypassLabel =
+            "Yes, and turn off permission prompts: Claude will make every edit and run every command for the rest of this session without asking you";
+
+        // The mode before plan mode: the mode of the last permission-mode row that is not plan, given
+        // that the newest row is plan. Null when the newest row is not plan, when no earlier row
+        // names a mode (a session started in plan mode), or when the lines hold none. The payload does
+        // not carry it (CB-563), so this is the only place it is learned, and it never guesses.
+        internal static string? PriorModeOf(IEnumerable<string> lines)
+        {
+            var modes = new List<string>();
+            foreach (var line in lines)
+            {
+                if (!line.Contains("permission-mode", StringComparison.Ordinal)) continue;
+                var one = PeerInbound.LastPermissionMode([line]);
+                if (one is not null) modes.Add(one);
+            }
+            if (modes.Count == 0 || modes[^1] != "plan") return null;
+            for (var i = modes.Count - 2; i >= 0; i--)
+                if (modes[i] != "plan") return modes[i];
+            return null;
+        }
+
+        // A plan's choices. Each one's result is set by its own setMode, so none depends on the mode
+        // before plan mode, except that the choice that turns off prompts exists only when the session
+        // was running without them. It is never first and the cursor is never on it.
+        private static List<PermissionOption> PlanOptions(AskRequestFile f)
+        {
+            var list = new List<PermissionOption>();
+            void Add(string label, string kind, string? mode = null) => list.Add(new((list.Count + 1).ToString(), label, kind, null, null, mode));
+            Add("Yes, and auto-accept edits for the rest of this session", OptionKinds.Approve, "acceptEdits");
+            Add("Yes, and approve each edit myself", OptionKinds.Approve, "default");
+            if (f.PriorMode == "bypassPermissions") Add(BypassLabel, OptionKinds.Approve, "bypassPermissions");
+            Add("No, keep planning", OptionKinds.Deny);
+            Add("No, and tell Claude what to do differently", OptionKinds.Tell);
+            return list;
+        }
 
         // Yes, then one option per usable suggestion, then No and No-and-tell. Which
         // suggestions are usable, and their words, is Usable below. Numbered in that order.
         internal static IReadOnlyList<PermissionOption> PermissionOptions(AskRequestFile f)
         {
+            if (f.IsPlan) return PlanOptions(f);
             var list = new List<PermissionOption> { new("1", "Yes", OptionKinds.Approve, null) };
             foreach (var (entry, label) in UsableSuggestions(f.Suggestions))
                 list.Add(new((list.Count + 1).ToString(), label, OptionKinds.Always, OptionKinds.ScopeOf(label), entry));
@@ -290,7 +329,7 @@ namespace Orbweaver
 
         // An approval's answer: which option, for "don't ask again" the suggestion it
         // forwards, and for a refusal the reason. Null is Refused.
-        internal sealed record Decision(Choice Choice, string? Note, JsonElement? Entry = null);
+        internal sealed record Decision(Choice Choice, string? Note, JsonElement? Entry = null, string? PlanMode = null);
 
         internal static Decision? Decide(AskRequestFile f, AskAnswer a)
         {
@@ -302,7 +341,7 @@ namespace Orbweaver
                 case OptionKinds.Approve:
                 case OptionKinds.Always:
                     return a.Note is not null ? null
-                        : option.Kind == OptionKinds.Approve ? new Decision(Choice.Allow, null) : new Decision(Choice.Always, null, option.Entry);
+                        : option.Kind == OptionKinds.Approve ? new Decision(Choice.Allow, null, null, option.PlanMode) : new Decision(Choice.Always, null, option.Entry);
                 default:
                     if (a.Note is { } n && (n.Trim().Length == 0 || Encoding.UTF8.GetByteCount(n) > MaxNoteBytes)) return null;
                     if (option.Kind == OptionKinds.Tell && a.Note is null) return null;
@@ -364,7 +403,18 @@ namespace Orbweaver
                 w.WritePropertyName("updatedInput");
                 f.ToolInput.WriteTo(w);
             }
-            if (d.Choice == Choice.Always && d.Entry is { } entry)
+            if (d.PlanMode is { } mode)
+            {
+                w.WritePropertyName("updatedPermissions");
+                w.WriteStartArray();
+                w.WriteStartObject();
+                w.WriteString("type", "setMode");
+                w.WriteString("mode", mode);
+                w.WriteString("destination", "session");
+                w.WriteEndObject();
+                w.WriteEndArray();
+            }
+            else if (d.Choice == Choice.Always && d.Entry is { } entry)
             {
                 w.WritePropertyName("updatedPermissions");
                 w.WriteStartArray();
