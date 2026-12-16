@@ -27,8 +27,13 @@ public sealed class AskPlanTests : IDisposable
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "plan-cb563", name)).Trim();
 
     // The capture printed each row's members without the braces; a line is those members in braces.
+    private static List<string> RowsOf(string file) =>
+        Fx(file).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => "{" + l.Trim() + "}").ToList();
+
+    // B's rows were captured as two separate blocks (rows-B*.txt, then rows-B*-second.txt, each one verbatim section of the
+    // capture); the transcript the app reads holds both, so they are joined here, in this code and not in the fixtures.
     private static List<string> Rows(string which) =>
-        Fx($"rows-{which}.txt").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => "{" + l.Trim() + "}").ToList();
+        which.StartsWith('B') ? RowsOf($"rows-{which}.txt").Concat(RowsOf($"rows-{which}-second.txt")).ToList() : RowsOf($"rows-{which}.txt");
 
     private static string Flat(string s) => Regex.Replace(s, @"\s+", " ");
 
@@ -142,6 +147,19 @@ public sealed class AskPlanTests : IDisposable
     public void A_prior_mode_that_was_not_captured_stays_on_the_screen_readers_path(string prior)
     {
         using var s = StoreFor("B80", new[] { "{\"type\":\"permission-mode\",\"permissionMode\":\"" + prior + "\"}", Rows("B80").Last() });
+        Assert.Null(s.OpenFor(SessionOf("B80")));
+        Assert.Contains(_h.Log, l => l.StartsWith("ask-withdrawn-on-read"));
+    }
+
+    [Fact]
+    public void A_transcript_that_cannot_be_read_gives_no_prior_mode_and_the_plan_stays_on_the_screen_readers_path()
+    {
+        _h.Facts[SessionOf("B80")] = new AskOverRule.Facts(false, false, false, Transcript);
+        using var s = new AskRequests(_h.Root, _h.Seams() with { TailLines = _ => throw new IOException("locked") });
+        _h.Request("in-1797372478-41197", out _, edit: _ => Fx("payload-B80.json"));
+        s.Scan();
+        // The PriorModeOf catch answers null, so the plan is withdrawn for the screen reader; were the exception to reach
+        // the adopt-level catch instead, it would be retried and nothing would be logged as withdrawn.
         Assert.Null(s.OpenFor(SessionOf("B80")));
         Assert.Contains(_h.Log, l => l.StartsWith("ask-withdrawn-on-read"));
     }
