@@ -1526,20 +1526,23 @@ public sealed class AskRequestsTests : IDisposable
 
     private const string Agent = "a1b2c3d4e5f6a7b8c";
     private const int DeadPid = 999001;   // the helper that wrote it has exited
+    // A subagent cannot ask a question, so these use the Bash approval fixture and its own session.
+    private const string BashSession = "60c9df4b-b369-4cda-b499-d0f69083ca4c";
+    private List<string> BashDone() => Rows("t1", "Bash", InputOf(Bash), true).Split('\n').ToList();
 
     [Fact]
     public void A_detached_subagent_request_is_kept_as_a_card_after_its_helper_has_exited()
     {
         using var s = ShippedStore();
         var events = new List<string>(); s.Changed += events.Add;
-        _h.Request(Colour, out var id, pid: DeadPid, edit: p => AsAgent(p, Agent), detached: true);
+        _h.Request(Bash, out var id, pid: DeadPid, edit: p => AsAgent(p, Agent), detached: true);
         s.Scan();
-        var card = s.OpenFor(AskHarness.Session1)!;
+        var card = s.OpenFor(BashSession)!;
         Assert.Equal(id, card.Id);
         Assert.True(card.Detached);
-        Assert.Contains(AskHarness.Session1, events);
+        Assert.Contains(BashSession, events);
         s.Scan();                                                // still there on the next look
-        Assert.Equal(id, Assert.Single(s.AllOpenFor(AskHarness.Session1)).Id);
+        Assert.Equal(id, Assert.Single(s.AllOpenFor(BashSession)).Id);
         Assert.False(File.Exists(_h.AnsPath(id)));               // nobody is waiting for a verdict
     }
 
@@ -1547,29 +1550,29 @@ public sealed class AskRequestsTests : IDisposable
     public void Negative_control_a_subagent_request_whose_helper_is_gone_and_is_not_detached_is_not_shown()
     {
         using var s = ShippedStore();
-        _h.Request(Colour, out _, pid: DeadPid, edit: p => AsAgent(p, Agent));
+        _h.Request(Bash, out _, pid: DeadPid, edit: p => AsAgent(p, Agent));
         s.Scan();
-        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+        Assert.Empty(s.AllOpenFor(BashSession));
     }
 
     [Fact]
     public void Negative_control_a_main_session_request_marked_detached_still_goes_with_its_helper()
     {
         using var s = ShippedStore();
-        _h.Request(Colour, out _, pid: DeadPid, detached: true);   // no agent_id: the mark means nothing
+        _h.Request(Bash, out _, pid: DeadPid, detached: true);   // no agent_id: the mark means nothing
         s.Scan();
-        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+        Assert.Empty(s.AllOpenFor(BashSession));
     }
 
     [Fact]
     public void A_detached_card_closes_when_the_subagents_own_transcript_shows_the_result_and_its_file_is_removed()
     {
         using var s = ShippedStore();
-        _h.Request(Colour, out var id, pid: DeadPid, edit: p => AsAgent(p, Agent), detached: true);
+        _h.Request(Bash, out var id, pid: DeadPid, edit: p => AsAgent(p, Agent), detached: true);
         s.Scan();
-        _h.Transcripts[SubPath(Colour, Agent)] = Done(Colour);
+        _h.Transcripts[SubPath(Bash, Agent)] = BashDone();
         Check(s);
-        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+        Assert.Empty(s.AllOpenFor(BashSession));
         Assert.False(File.Exists(_h.ReqPath(id)));
     }
 
@@ -1577,24 +1580,24 @@ public sealed class AskRequestsTests : IDisposable
     public void Negative_control_the_result_in_the_main_transcript_does_not_close_a_detached_card()
     {
         using var s = ShippedStore();
-        _h.Request(Colour, out _, pid: DeadPid, edit: p => AsAgent(p, Agent), detached: true);
+        _h.Request(Bash, out _, pid: DeadPid, edit: p => AsAgent(p, Agent), detached: true);
         s.Scan();
-        _h.Transcripts[PathOf(Colour)] = Done(Colour);
+        _h.Transcripts[PathOf(Bash)] = BashDone();
         Check(s);
-        Assert.Single(s.AllOpenFor(AskHarness.Session1));
+        Assert.Single(s.AllOpenFor(BashSession));
     }
 
     [Fact]
     public async Task A_detached_card_takes_no_verdict_because_only_the_key_press_answers_it_and_withdraw_removes_it_with_its_file()
     {
         using var s = ShippedStore();
-        _h.Request(Colour, out var id, pid: DeadPid, edit: p => AsAgent(p, Agent), detached: true);
+        _h.Request(Bash, out var id, pid: DeadPid, edit: p => AsAgent(p, Agent), detached: true);
         s.Scan();
-        var card = s.OpenFor(AskHarness.Session1)!;
+        var card = s.OpenFor(BashSession)!;
         Assert.Equal(AskOutcome.Refused, await s.AnswerAsync(id, card.StepHash, new AskAnswer(Key: "2")));
         Assert.False(File.Exists(_h.AnsPath(id)));
         s.Withdraw(id);
-        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+        Assert.Empty(s.AllOpenFor(BashSession));
         Assert.False(File.Exists(_h.ReqPath(id)));
         Assert.False(File.Exists(_h.AnsPath(id)));
     }
@@ -1603,12 +1606,12 @@ public sealed class AskRequestsTests : IDisposable
     public void A_detached_card_past_its_deadline_is_dropped_and_its_file_removed()
     {
         using var s = ShippedStore();
-        _h.Request(Colour, out var id, pid: DeadPid, edit: p => AsAgent(p, Agent), deadline: _h.Now.ToUnixTimeSeconds() + 60, detached: true);
+        _h.Request(Bash, out var id, pid: DeadPid, edit: p => AsAgent(p, Agent), deadline: _h.Now.ToUnixTimeSeconds() + 60, detached: true);
         s.Scan();
-        Assert.Single(s.AllOpenFor(AskHarness.Session1));
+        Assert.Single(s.AllOpenFor(BashSession));
         _h.Now += TimeSpan.FromSeconds(61);
         s.Scan();
-        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+        Assert.Empty(s.AllOpenFor(BashSession));
         Assert.False(File.Exists(_h.ReqPath(id)));
     }
 
