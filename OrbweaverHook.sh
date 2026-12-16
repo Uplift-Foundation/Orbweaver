@@ -139,6 +139,7 @@ if [ "$STATE" = "generating" ] && [ "$AGENT" = "claude" ] \
     case "$TOOL_USE_ID" in
         ''|*[!A-Za-z0-9_-]*) ;;
         *)
+            [ -d "$DIR" ] || mkdir -p "$DIR" 2>/dev/null
             if [ "${#TOOL_USE_ID}" -le 128 ] && [ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -O "$DIR" ]; then
                 NOTE_DIR="$DIR/ask/teammate"
                 ( umask 077
