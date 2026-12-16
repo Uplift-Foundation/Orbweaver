@@ -136,13 +136,11 @@ namespace Orbweaver
             catch (Exception) { return null; }
         }
 
-        // Excluded from coverage: the real clock, the real timer and this machine's own
-        // folders, handed to classes that are tested with theirs. Kept for the life of the
-        // app, like the stores it feeds. `hook` is the store of the hook's own requests.
-        [ExcludeFromCodeCoverage]
         // What a screen path asks before a key (TeammateScreen), answered from what this store and its team list
-        // already know: a card open for the lead, the members of the teams it leads, and whether a member's session
-        // is seen stopped, by the same facts the store's own rule 2d reads. A member with no session known is not.
+        // already know: a card open for the lead, the members of the teams it leads, and whether a member is seen
+        // stopped. Seen stopped means its status file still names a process that is gone: a member is found only
+        // through its status file, so one whose file was removed (it ended cleanly) has no session here and reads as
+        // unknown, which is allowed. StatusGone is asked too, for a file that goes between the two reads.
         internal static TeammateScreen.Seams ScreenSeams(IAskRequests store, Func<IReadOnlyList<(string Folder, TeamConfig Config)>> live,
             Func<string, string, string?> sessionOf, Func<string, AskOverRule.Facts> facts)
         {
@@ -153,6 +151,10 @@ namespace Orbweaver
                 (lead, name) => Led(lead).Any(t => sessionOf(t.Folder, name) is { } mate && facts(mate) is var f && (f.StatusGone || f.ProcessDead)));
         }
 
+        // Excluded from coverage: the real clock, the real timer and this machine's own
+        // folders, handed to classes that are tested with theirs. Kept for the life of the
+        // app, like the stores it feeds. `hook` is the store of the hook's own requests.
+        [ExcludeFromCodeCoverage]
         internal static IReadOnlyList<IAskRequests> Start(IAskRequests hook, IReadOnlyList<string> statusDirs, Func<int, bool> alive, Action<string> log)
         {
             var configs = new TeamConfig.Reader();
