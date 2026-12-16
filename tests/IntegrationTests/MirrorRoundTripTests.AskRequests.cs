@@ -255,6 +255,42 @@ public partial class MirrorRoundTripTests
         Assert.Contains(session.History, t => t.Text.Contains("Answer it at the terminal", StringComparison.Ordinal));
     }
 
+    // CB-568, from QA on the mini: a status read off its file names no session (SessionId is [JsonIgnore]), and the
+    // server found the open request by that name. So a teammate's open request was missed, and a peer's Yes on a
+    // stopped teammate's card was read and pressed off the screen. Here the status is as a file gives it, and the
+    // request is under the session's real id: the store must serve it and the stopped Yes must press nothing.
+    [Fact]
+    public async Task AStatusReadOffItsFileStillFindsTheOpenRequestAndAStoppedYesPressesNothing()
+    {
+        var harness = new Harness(_dir) { Screen = Cb373Captures.Screen("askform-single-100x40") };
+        var log = new List<string>();
+        harness.Server.AnswerLog = (_, detail) => log.Add(detail);
+        var store = new InMemoryAskRequests();
+        harness.Server.Ask = store;
+        harness.AddSession("lead", Cb373Captures.PathOf("askform-single-pending.jsonl"), s => s.State = "waiting");   // no SessionId
+        await harness.HandshakeAsync("lead");
+        var sid = harness.AgentsNow.Single(a => a.Name == "lead").SessionId;
+        var keys = new List<string>();
+        harness.Server.AskKeySeams = new AskKeyAnswer.Seams(_ => Task.FromResult<string?>("\n❯ \n"),
+            (_, k) => { keys.Add(k); return Task.FromResult(true); },
+            _ => Task.FromResult<Func<Task>?>(() => Task.CompletedTask), Delay: _ => Task.CompletedTask);
+        store.Open(AskPrompts.BuildTeammate("tm-1", sid,
+            new TeamMailbox.Request("1", "omar", "Bash", "toolu_1", "",
+                System.Text.Json.JsonDocument.Parse("{\"command\":\"touch real-omar.txt\"}").RootElement.Clone(), null, null),
+            DateTimeOffset.UnixEpoch));
+        store.Stopped = true;
+
+        var prompt = (await harness.Client.FetchPromptAsync("lead")).Prompt!;
+        Assert.Contains(log, l => l.Contains("source=hook"));
+        var yes = prompt.Options.Single(o => o.Label == "Yes");
+        var (code, why) = await harness.Client.AnswerPromptDetailedAsync("lead", yes.Key, prompt.Fingerprint);
+
+        Assert.Equal(MirrorProtocol.ErrTypeFailed, code);
+        Assert.Equal("omar has stopped, so this can't run. Choose No to clear it.", why);
+        Assert.Empty(keys);
+        Assert.Empty(harness.Pressed);   // and not the screen path either
+    }
+
     // ---- the controls: a far build without the store, and a store with nothing open ----
 
     [Fact]

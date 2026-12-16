@@ -2029,6 +2029,9 @@ namespace Orbweaver
                 var status = read.Status;
 
                 status.Source = SourceOf(status);
+                // As the live scan does: the file never carries its own id, and a peer's server finds a hook's or a
+                // teammate's open request by it (CB-568). Left empty, it found none and read the screen instead.
+                status.SessionId = read.SessionId;
                 if (!EnabledFor(status.Source)) continue;
                 if (MachineNames.LooksLikeALeftoverRelay(status.Cwd)) continue;
 

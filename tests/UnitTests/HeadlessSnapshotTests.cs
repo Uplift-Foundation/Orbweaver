@@ -71,6 +71,10 @@ public class HeadlessSnapshotTests
             var one = Assert.Single(kept);
             Assert.Equal("abc123", one.SessionId);
             Assert.Equal("job-hunter", one.Status.Title);
+            // CB-568: the status names its own session, as the live scan's does. The file never carries it
+            // ([JsonIgnore]), and a peer's server looks a hook's or a teammate's open request up by it: empty,
+            // it found none and answered the dialog off the screen, past every check that request has.
+            Assert.Equal("abc123", one.Status.SessionId);
         }
         finally
         {

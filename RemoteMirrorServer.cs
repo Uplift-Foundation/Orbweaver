@@ -1366,17 +1366,20 @@ namespace Orbweaver
             string? code = null;
             SessionStatus? status = null;
 
+            var resolved = frame.Text("n") is null ? null : Resolve(name, _seams.Agents(), _seams.LocalSessions());
+            // CB-568: a status read off its file does not name its own session, and an open request is found by that
+            // name. Without it the request was missed and the dialog answered off the screen, past every check it has.
+            if (resolved is { } r && r.Status.SessionId.Length == 0) r.Status.SessionId = r.SessionId;
+
             if (frame.Payload is not null && !frame.PayloadVerified) code = MirrorProtocol.ErrBadHash;
-            else if (frame.Text("n") is null
-                     || Resolve(name, _seams.Agents(), _seams.LocalSessions()) is not { } resolved)
-                code = MirrorProtocol.ErrNoSession;
-            else if (!_seams.ReplyEnabled(resolved.Status.Source)) code = MirrorProtocol.ErrReplyOff;
+            else if (resolved is null) code = MirrorProtocol.ErrNoSession;
+            else if (!_seams.ReplyEnabled(resolved.Value.Status.Source)) code = MirrorProtocol.ErrReplyOff;
             // CB-560: a request the hook reported needs no pane, so one that cannot be read
             // (no capture on this route, a terminal that cannot be captured) is not a refusal.
-            else if (OpenAsk(resolved.Status) is null
-                     && (DialogCapture is null || !(DialogCanRead?.Invoke(resolved.Status) ?? true)))
+            else if (OpenAsk(resolved.Value.Status) is null
+                     && (DialogCapture is null || !(DialogCanRead?.Invoke(resolved.Value.Status) ?? true)))
                 code = MirrorProtocol.ErrNoPane;
-            else status = resolved.Status;
+            else status = resolved.Value.Status;
 
             if (code is not null) await ErrAsync(fromPeer, frame.Id, code, name).ConfigureAwait(false);
             return (status, name, code);
