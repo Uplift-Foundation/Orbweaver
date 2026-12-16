@@ -110,6 +110,7 @@
     <Compile Include="..\TranscriptTests\Cb527Captures.cs" />
     <Compile Include="..\TranscriptTests\Cb552Captures.cs" />
     <Compile Include="..\TranscriptTests\Cb545Captures.cs" />
+    <Compile Include="..\TranscriptTests\Cb569Captures.cs" />
     <Compile Include="..\TranscriptTests\AskFormFixtures.cs" />
     <!-- CB-316: the desktop's v4 vector generator, so the unit suite proves it
          reproduces the committed frames-v4-vectors.json byte for byte. -->
