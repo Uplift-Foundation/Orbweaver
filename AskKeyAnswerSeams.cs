@@ -26,7 +26,8 @@ namespace Orbweaver
             TimeSpan holdWait) =>
             new(s => capture(s), (s, k) => press(s, k),
                 s => TypingGate.HoldForAnswerAsync(s, holdWait),
-                s => ZoomAsync(probe, s));
+                s => ZoomAsync(probe, s),
+                t => Task.Delay(t));
 
         // A failed read of the pane's geometry never says which way it is zoomed, so nothing here toggles on
         // one: it reads again, up to Reads times, and flips the pane only when a successful read says to.

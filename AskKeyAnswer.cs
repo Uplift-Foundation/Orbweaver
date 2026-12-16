@@ -43,7 +43,7 @@ namespace Orbweaver
             UnmeasuredLayout = "layout-not-measured", PaneBusy = "pane-busy", DidNotTake = "did-not-take",
             OtherAgent = "another-agents-dialog", ServerMismatch = "server-mismatch", Closed = "request-closed", KeyUnwired = "key-unwired";
 
-        internal static readonly TimeSpan Window = TimeSpan.FromSeconds(6), Poll = TimeSpan.FromMilliseconds(500);
+        internal static readonly TimeSpan Window = TimeSpan.FromSeconds(6), Poll = TimeSpan.FromMilliseconds(500), Redraw = TimeSpan.FromSeconds(2);
 
         // Hold takes the pane's lock (the typing gate's own) and is required: it returns the release, or
         // null when the pane is busy. Zoom returns a lease that puts the pane back, or null when it cannot.
@@ -107,12 +107,18 @@ namespace Orbweaver
             {
                 var (block, why) = await ReadAsync(status, request, seams).ConfigureAwait(false);
 
-                // A pane that cannot show this dialog whole is zoomed for the read and put back after.
+                // A pane that cannot show this dialog whole is zoomed for the read and put back after. The
+                // session redraws a moment after the zoom, so the first look may still be the old size.
                 if (block is null && why is ToolNotShown or Unreadable or InputNotShown && seams.Zoom is not null)
                 {
                     unzoom = await seams.Zoom(status).ConfigureAwait(false);
                     if (unzoom is null) return Result.Refused(ZoomUnavailable);
-                    (block, why) = await ReadAsync(status, request, seams).ConfigureAwait(false);
+                    for (var spent = TimeSpan.Zero; ; spent += Poll)
+                    {
+                        (block, why) = await ReadAsync(status, request, seams).ConfigureAwait(false);
+                        if (block is not null || spent >= Redraw) break;
+                        if (seams.Delay is not null) await seams.Delay(Poll).ConfigureAwait(false);
+                    }
                 }
 
                 if (block is null) return Result.Refused(why);
