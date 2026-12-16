@@ -13,8 +13,7 @@ public sealed class TeammateQuestionFormTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "tqf-" + Guid.NewGuid().ToString("N"));
     private readonly TeammateQuestions? _before = TeammateQuestions.Shared;
-    private readonly SessionStatus _lead = new() { SessionId = "lead-1" };
-    private readonly SessionStatus _mate = new() { SessionId = "mate-1", Lead = "lead-1" };
+    private readonly SessionStatus _lead = new() { SessionId = "1ef8dd00-407f-4ba6-87ba-b090124d9f26" };
     private static readonly string Venue = Cb327Captures.PathOf("ask-venue-pending.jsonl");
     private static readonly AskFormTranscript.Call VenueCall = AskFormTranscript.PendingCall(File.ReadAllLines(Venue))!;
     private static string Tall => Cb327Captures.Load("ask-venue-tall-w23h30");
@@ -26,7 +25,7 @@ public sealed class TeammateQuestionFormTests : IDisposable
         try { Directory.Delete(_root, true); } catch (IOException) { }
     }
 
-    private void RecordTeammateQuestion(string? name = "researcher")
+    private void RecordTeammateQuestion(string? name = "researcher", string team = "session-1ef8dd00")
     {
         var input = new
         {
@@ -39,12 +38,18 @@ public sealed class TeammateQuestionFormTests : IDisposable
         var payload = new Dictionary<string, object?>
         {
             ["session_id"] = "mate-1", ["tool_name"] = "AskUserQuestion", ["tool_input"] = input,
-            ["tool_use_id"] = VenueCall.ToolUseId, ["agent_name"] = name,
+            ["tool_use_id"] = VenueCall.ToolUseId, ["transcript_path"] = "/cfg/projects/p/mate-1.jsonl",
         };
+        // The teammate's own transcript: the open call, on rows that carry its team and name.
+        var row = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["type"] = "assistant", ["teamName"] = team, ["agentName"] = name,
+            ["message"] = new { content = new object[] { new { type = "tool_use", id = VenueCall.ToolUseId, name = "AskUserQuestion", input } } },
+        }.Where(kv => kv.Value is not null).ToDictionary(kv => kv.Key, kv => kv.Value));
         File.WriteAllText(Path.Combine(_root, "ask", "teammate", VenueCall.ToolUseId + ".note.json"),
             JsonSerializer.Serialize(new { v = 1, at = 1797372478, payload }));
         TeammateQuestions.Shared = new TeammateQuestions(_root, () => DateTimeOffset.FromUnixTimeSeconds(1797372480),
-            id => id == "mate-1" ? _mate : null, _ => null);
+            _ => [row], (_, _) => null);
     }
 
     [Fact]
@@ -64,7 +69,7 @@ public sealed class TeammateQuestionFormTests : IDisposable
     [Fact]
     public void The_same_pane_with_no_teammate_question_has_no_form()
     {
-        TeammateQuestions.Shared = new TeammateQuestions(_root, () => DateTimeOffset.UnixEpoch, _ => null, _ => null);
+        TeammateQuestions.Shared = new TeammateQuestions(_root, () => DateTimeOffset.UnixEpoch, _ => null, (_, _) => null);
         var (call, why) = AskFormTranscript.CallForSessionWhy(Tall, _lead);
         Assert.Null(call);
         Assert.Equal(AskFormTranscript.NoTranscriptPath, why);
@@ -74,18 +79,17 @@ public sealed class TeammateQuestionFormTests : IDisposable
     }
 
     [Fact]
-    public void An_unnamed_teammate_question_keeps_the_questions_own_title()
+    public void A_teammate_row_without_a_name_is_no_teammate_so_no_form()
     {
         RecordTeammateQuestion(name: null);
-        var form = AskFormTranscript.ReadForm(Tall, AskFormTranscript.CallForSession(Tall, _lead))!;
-        Assert.Equal("Which venue style should we book for the team offsite?", form.Prompt.Title);
+        Assert.Null(AskFormTranscript.CallForSession(Tall, _lead));
     }
 
     [Fact]
     public void The_leads_own_pending_question_wins_over_a_teammates()
     {
         RecordTeammateQuestion();
-        var own = new SessionStatus { SessionId = "lead-1", TranscriptPath = Venue };
+        var own = new SessionStatus { SessionId = _lead.SessionId, TranscriptPath = Venue };
         var call = AskFormTranscript.CallForSession(Tall, own)!;
         Assert.Null(call.From);
         Assert.Equal(VenueCall.ToolUseId, call.ToolUseId);
