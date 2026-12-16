@@ -68,7 +68,7 @@ public class AskKeyAnswerTests
             Keys.Add(key);
             if (PressThrows) throw new InvalidOperationException("tmux went away");
             if (PressFails) return Task.FromResult(false);
-            if (key == "Enter" && !EnterIgnored) Screen = AfterEnter;
+            if ((key == "Enter" && !EnterIgnored) || key == "2") Screen = AfterEnter;
             return Task.FromResult(true);
         }
 
@@ -90,6 +90,67 @@ public class AskKeyAnswerTests
         Assert.False(result.Pressed);
         Assert.Empty(pane.Keys);
         return result;
+    }
+
+    // ---- CB-566: a background subagent's card is answered by the same checked key press, Yes or No ----
+
+    private static AskRequest Detached(string input = "{\"text\":\"abc\"}") =>
+        new("r1", "s1", "mcp__echo__shout", AskRequest.PermissionKind, null,
+            new ChatPrompt("t", [new ChatPromptOption("1", "Yes"), new ChatPromptOption("2", "No")]), ["mcp__echo__shout"], "h", null)
+        { Detached = true, McpServer = "echo", ToolInput = JsonDocument.Parse(input).RootElement.Clone() };
+
+    private static async Task<(string? Code, List<string> Keys)> AnswerCard(Pane pane, AskRequest request, string key)
+    {
+        var code = await FormAnswer.AnswerAskAsync(StoreWith(request), request, request.StepHash, key, null, null, Status, pane.Seams());
+        return (code, pane.Keys);
+    }
+
+    [Fact]
+    public async Task Yes_on_a_detached_card_presses_Enter_when_the_dialog_on_screen_is_the_cards()
+    {
+        var (code, keys) = await AnswerCard(new Pane(Full()), Detached(), "1");
+        Assert.Null(code);
+        Assert.Equal(["Enter"], keys);
+    }
+
+    [Fact]
+    public async Task No_on_a_detached_card_presses_the_dialogs_own_No_digit_when_the_dialog_on_screen_is_the_cards()
+    {
+        var (code, keys) = await AnswerCard(new Pane(Full()), Detached(), "2");
+        Assert.Null(code);
+        Assert.Equal(["2"], keys);
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("2")]
+    public async Task A_detached_card_for_a_different_dialog_never_gets_a_key(string key)
+    {
+        var (code, keys) = await AnswerCard(new Pane(Full("xyz")), Detached(), key);   // the screen shows "xyz", the card says "abc"
+        Assert.NotNull(code);
+        Assert.Empty(keys);
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("2")]
+    public async Task A_detached_card_with_no_dialog_on_screen_never_gets_a_key(string key)
+    {
+        var (code, keys) = await AnswerCard(new Pane(Idle), Detached(), key);
+        Assert.NotNull(code);
+        Assert.Empty(keys);
+    }
+
+    [Fact]
+    public async Task Negative_control_a_plain_card_still_answers_No_by_the_hook_and_presses_nothing()
+    {
+        var plain = Request() with { Prompt = new ChatPrompt("t", [new ChatPromptOption("1", "Yes"), new ChatPromptOption("2", "No")]) };
+        var pane = new Pane(Full());
+        var store = StoreWith(plain);
+        var code = await FormAnswer.AnswerAskAsync(store, plain, plain.StepHash, "2", null, null, Status, pane.Seams());
+        Assert.Null(code);
+        Assert.Empty(pane.Keys);
+        Assert.Equal("2", Assert.Single(store.Answered).Answer.Key);   // a verdict through the store, as before
     }
 
     // ---- the real dialog, paired with its payload ----

@@ -178,10 +178,23 @@ REQ="$ASK/$ID.req.json"
 ANS="$ASK/$ID.ans"
 TMP="$ASK/.$ID.req.json.tmp"
 
-printf '{"v":1,"id":"%s","pid":%s,"at":%s,"deadline":%s,"payload":%s}\n' \
-    "$ID" "$$" "$AT" "$DEADLINE" "$PAYLOAD" > "$TMP" || exit 0
+# A background subagent's request (CB-566): while this hook is held Claude Code shows no dialog for it,
+# so the helper never holds one. It leaves the request for the app to keep as a card and exits at
+# once; the terminal's own dialog is up without delay. The app, not this process, removes the file.
+# Compact JSON, so the key is found as written; the app confirms it by parsing the payload.
+DETACHED=""
+case "$PAYLOAD" in
+    *'"agent_id":"'*) DETACHED='"detached":true,' ;;
+esac
+
+printf '{"v":1,"id":"%s","pid":%s,"at":%s,"deadline":%s,%s"payload":%s}\n' \
+    "$ID" "$$" "$AT" "$DEADLINE" "$DETACHED" "$PAYLOAD" > "$TMP" || exit 0
 mv "$TMP" "$REQ" || exit 0
 TMP=""
+if [ -n "$DETACHED" ]; then
+    REQ=""
+    exit 0
+fi
 
 # How often to look at the app and the parent (10 s), how long an unchanged
 # heartbeat is tolerated (30 s), how long to poll fast (60 s), and the grace

@@ -99,7 +99,7 @@ public sealed class AskRoundTripTests : IDisposable
     private const string Open = "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"";
 
     [UnixFact]
-    public void The_real_helper_given_a_subagents_payload_exits_zero_with_empty_output_once_the_store_lets_it_go()
+    public void The_real_helper_given_a_subagents_payload_exits_zero_at_once_with_empty_output_and_the_store_keeps_the_card()
     {
         var store = Store();
         using var helper = StartHelper(Payload("Bash", "{\"command\":\"ls\"}", ",\"agent_id\":\"a1b2c3d4e5f6a7b8c\""));
@@ -107,11 +107,13 @@ public sealed class AskRoundTripTests : IDisposable
         var stderr = helper.StandardError.ReadToEndAsync();
         try
         {
-            Assert.True(helper.WaitForExit(30000), "the helper did not end after its withdrawn verdict");
+            // Not "once the store lets it go": the helper never waits, so the terminal dialog is never held.
+            Assert.True(helper.WaitForExit(3000), "the helper waited for a subagent's request");
             Assert.Equal(0, helper.ExitCode);
             Assert.Equal("", stdout.Result);
             Assert.Equal("", stderr.Result);
-            Assert.Null(store.OpenFor(Session));
+            var card = WaitForRequest(store);
+            Assert.True(card.Detached);
         }
         finally { if (!helper.HasExited) helper.Kill(true); }
     }

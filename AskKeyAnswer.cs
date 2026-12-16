@@ -74,13 +74,19 @@ namespace Orbweaver
         // panel's. No status or no key seam refuses (never a fallback to the real keys, so a test that
         // forgot a seam can not press one), an exception from the procedure is a refusal, and a taken
         // answer ends the request with Withdraw, whose own failure does not undo it.
-        internal static async Task<Result> AllowAndWithdrawAsync(SessionStatus? status, AskRequest request, IAskRequests store, Seams? seams)
+        internal static Task<Result> AllowAndWithdrawAsync(SessionStatus? status, AskRequest request, IAskRequests store, Seams? seams) =>
+            AnswerAndWithdrawAsync(status, request, store, seams, deny: false);
+
+        // CB-566: a background subagent's card has no verdict to give, so No is a key press too: the dialog's
+        // own No row by its digit, "2" (what a person pressing No at the terminal does), after the same checks.
+        // The dialog must be this request's whatever the answer; only Yes needs the highlight on Yes.
+        internal static async Task<Result> AnswerAndWithdrawAsync(SessionStatus? status, AskRequest request, IAskRequests store, Seams? seams, bool deny)
         {
             if (status is null) return Result.Refused(NoCapture);
             if (seams is null) return Result.Refused(KeyUnwired);
 
             Result result;
-            try { result = await AllowAsync(status, request, store, seams).ConfigureAwait(false); }
+            try { result = await AnswerAsync(status, request, store, seams, deny).ConfigureAwait(false); }
             catch (Exception) { return Result.Refused(PressFailed); }
 
             if (!result.Taken) return result;
@@ -97,7 +103,10 @@ namespace Orbweaver
 
         internal sealed record Block(string Server, string Title, IReadOnlyList<Field> Fields, bool YesHighlighted, string Signature);
 
-        internal static async Task<Result> AllowAsync(SessionStatus status, AskRequest request, IAskRequests store, Seams seams)
+        internal static Task<Result> AllowAsync(SessionStatus status, AskRequest request, IAskRequests store, Seams seams) =>
+            AnswerAsync(status, request, store, seams, deny: false);
+
+        internal static async Task<Result> AnswerAsync(SessionStatus status, AskRequest request, IAskRequests store, Seams seams, bool deny)
         {
             var unlock = await seams.Hold(status).ConfigureAwait(false);
             if (unlock is null) return Result.Refused(PaneBusy);
@@ -117,17 +126,17 @@ namespace Orbweaver
 
                 if (block is null) return Result.Refused(why);
                 if (OnlyRequestProblem(store, request) is { } first) return Result.Refused(first);
-                if (!block.YesHighlighted) return Result.Refused(NotOnYes);
+                if (!deny && !block.YesHighlighted) return Result.Refused(NotOnYes);
 
                 var (again, againWhy) = await ReadAsync(status, request, seams).ConfigureAwait(false);
                 if (again is null) return Result.Refused(againWhy);
                 if (again.Signature != block.Signature) return Result.Refused(DialogChanged);
-                if (!again.YesHighlighted) return Result.Refused(NotOnYes);
+                if (!deny && !again.YesHighlighted) return Result.Refused(NotOnYes);
 
                 // The last look before Enter: the store re-reads, and this must still be the one request.
                 if (OnlyRequestProblem(store, request) is { } last) return Result.Refused(last);
 
-                if (!await PressAsync(seams, status, "Enter").ConfigureAwait(false)) return Result.Refused(PressFailed);
+                if (!await PressAsync(seams, status, deny ? "2" : "Enter").ConfigureAwait(false)) return Result.Refused(PressFailed);
                 return await AwaitGoneAsync(status, request, seams).ConfigureAwait(false);
             }
             finally
