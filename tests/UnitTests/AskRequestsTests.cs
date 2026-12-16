@@ -1526,8 +1526,7 @@ public sealed class AskRequestsTests : IDisposable
 
     private const string Agent = "a1b2c3d4e5f6a7b8c";
     private const int DeadPid = 999001;   // the helper that wrote it has exited
-    // A subagent cannot ask a question, so these use the Bash approval fixture and its own session.
-    private const string BashSession = "60c9df4b-b369-4cda-b499-d0f69083ca4c";
+    // A subagent cannot ask a question, so these use the Bash approval fixture and its session (BashSession, above).
     private List<string> BashDone() => Rows("t1", "Bash", InputOf(Bash), true).Split('\n').ToList();
 
     [Fact]
