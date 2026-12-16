@@ -449,7 +449,11 @@ public class AskPromptsTests
         Assert.Equal("Step one\nStep two", r.Plan);
         Assert.Equal("Step one\nStep two", r.Prompt.Plan);
         Assert.True(AskFormTranscript.IsPlanApproval(r.Prompt.Title));
-        Assert.Equal(new[] { "Yes", "No" }, AskPrompts.PermissionOptions(f).Where(o => o.Kind is OptionKinds.Approve or OptionKinds.Deny).Select(o => o.Label));
+        var labels = AskPrompts.PermissionOptions(f).Where(o => o.Kind is OptionKinds.Approve or OptionKinds.Deny).Select(o => o.Label).ToArray();
+        Assert.Equal(3, labels.Length);
+        Assert.StartsWith("Yes, and auto-accept edits", labels[0]);
+        Assert.Equal("Yes, and approve each edit myself", labels[1]);
+        Assert.Equal("No, keep planning", labels[2]);
     }
 
     [Fact]
