@@ -141,8 +141,7 @@ namespace Orbweaver
 
         private void Apply(IReadOnlyList<SessionEntry> sessions)
         {
-            var signature = string.Join("|",
-                                sessions.Select(s => $"{s.SessionId}:{s.Status.State}:{s.Status.Cwd}:{s.Status.Title}:{s.Hidden}"))
+            var signature = SessionsSignature(sessions, id => SessionManager.Instance?.LeadsATeam(id) ?? false)
                             + $"|orbs={SessionManager.Instance?.OrbsVisible}"
                             + $"|usage={SessionManager.Instance?.UsageOrbsVisible}"
                             + $"|muted={AudioMute.IsMuted}"
@@ -172,6 +171,15 @@ namespace Orbweaver
 
             Rebuild(sessions);
         }
+
+        // The session half of Apply's signature. CB-570: whether a session leads
+        // a team is part of it, because the toggle's "(and its team)" wording
+        // depends on that and nothing else in the entry changes when a team
+        // forms or dissolves.
+        internal static string SessionsSignature(
+            IReadOnlyList<SessionEntry> sessions, Func<string, bool> leadsATeam) =>
+            string.Join("|", sessions.Select(s =>
+                $"{s.SessionId}:{s.Status.State}:{s.Status.Cwd}:{s.Status.Title}:{s.Hidden}:{leadsATeam(s.SessionId)}"));
 
         private void UpdateIcon(IReadOnlyList<SessionEntry> sessions)
         {
@@ -209,15 +217,19 @@ namespace Orbweaver
             UpdateIcon(_lastSessions);
         }
 
-        // The "Agents (N)" entry that holds every session row. With onHide and
-        // onShow (CB-436) it also carries the Hide and Show hidden lists; without
-        // them it is just the rows.
+        // The "Agents (N)" entry that holds every session row (CB-570): headers,
+        // a per-agent submenu (Focus terminal, Show orb) and the bulk items.
+        // A callback left null leaves its items out, so a caller that cannot
+        // hide anything gets a menu that does not offer it.
         internal static NativeMenuItem AgentsItem(
             IReadOnlyList<SessionEntry> sessions,
-            Action<SessionEntry> onClick,
+            Action<SessionEntry> onFocus,
             Action<SessionEntry>? onHide = null,
             Action<SessionEntry>? onShow = null,
-            Func<string, bool>? leadsATeam = null)
+            Func<string, bool>? leadsATeam = null,
+            Action<IReadOnlyList<SessionEntry>>? onHideAllIdle = null,
+            Action<IReadOnlyList<SessionEntry>>? onShowAll = null,
+            Func<string, bool>? hiddenViaAnother = null)
         {
             if (sessions.Count == 0)
             {
@@ -237,37 +249,57 @@ namespace Orbweaver
 
             var byId = sessions.GroupBy(s => s.SessionId, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-            var specs = TrayAgentsMenu.Build(sessions, leadsATeam ?? (_ => false));
+            var specs = TrayAgentsMenu.Build(sessions, leadsATeam ?? (_ => false), hiddenViaAnother);
             var submenu = new NativeMenu();
             foreach (var spec in specs)
             {
-                if (spec.Kind == TrayAgentsMenu.Kind.Separator)
+                switch (spec.Kind)
                 {
-                    if (onHide != null || onShow != null) submenu.Add(new NativeMenuItemSeparator());
-                    continue;
-                }
+                    case TrayAgentsMenu.Kind.Header:
+                        submenu.Add(new NativeMenuItem(spec.Label) { IsEnabled = false });
+                        break;
+                    case TrayAgentsMenu.Kind.Separator:
+                        // Only worth drawing if a bulk item is wired to follow it.
+                        if (onHideAllIdle != null || onShowAll != null) submenu.Add(new NativeMenuItemSeparator());
+                        break;
+                    case TrayAgentsMenu.Kind.Row:
+                        var row = new NativeMenu();
+                        foreach (var child in spec.Children!)
+                        {
+                            var captured = byId[child.SessionId!];
+                            var entry = new NativeMenuItem(child.Label);
+                            if (child.Kind == TrayAgentsMenu.Kind.Focus)
+                            {
+                                entry.Click += (_, _) => onFocus(captured);
+                            }
+                            else
+                            {
+                                var action = child.Checked ? onHide : onShow;
+                                if (action == null) continue;
+                                entry.ToggleType = MenuItemToggleType.CheckBox;
+                                entry.IsChecked = child.Checked;
+                                entry.Click += (_, _) => action(captured);
+                            }
 
-                if (spec.Kind == TrayAgentsMenu.Kind.Row)
-                {
-                    var item = new NativeMenuItem(spec.Label);
-                    var captured = byId[spec.SessionId!];
-                    item.Click += (_, _) => onClick(captured);
-                    submenu.Add(item);
-                    continue;
-                }
+                            row.Add(entry);
+                        }
 
-                var action = spec.Kind == TrayAgentsMenu.Kind.HideList ? onHide : onShow;
-                if (action == null) continue;
-                var list = new NativeMenu();
-                foreach (var child in spec.Children!)
-                {
-                    var entry = new NativeMenuItem(child.Label);
-                    var captured = byId[child.SessionId!];
-                    entry.Click += (_, _) => action(captured);
-                    list.Add(entry);
+                        submenu.Add(new NativeMenuItem(spec.Label) { Menu = row });
+                        break;
+                    case TrayAgentsMenu.Kind.BulkHideIdle:
+                        if (onHideAllIdle == null) break;
+                        var hideIdle = new NativeMenuItem(spec.Label);
+                        hideIdle.Click += (_, _) => onHideAllIdle(
+                            sessions.Where(s => !s.Hidden && TrayAgentsMenu.Group(s) == "idle").ToList());
+                        submenu.Add(hideIdle);
+                        break;
+                    case TrayAgentsMenu.Kind.BulkShowAll:
+                        if (onShowAll == null) break;
+                        var showAll = new NativeMenuItem(spec.Label);
+                        showAll.Click += (_, _) => onShowAll(sessions.Where(s => s.Hidden).ToList());
+                        submenu.Add(showAll);
+                        break;
                 }
-
-                submenu.Add(new NativeMenuItem(spec.Label) { Menu = list });
             }
 
             return new NativeMenuItem($"Agents ({sessions.Count})") { Menu = submenu };
@@ -287,7 +319,10 @@ namespace Orbweaver
                 s => TerminalFocuser.Focus(s.Status, null, s.SessionId),
                 s => SessionManager.Instance?.HideSession(s.SessionId),
                 s => SessionManager.Instance?.ShowHiddenSession(s.SessionId),
-                id => SessionManager.Instance?.LeadsATeam(id) ?? false));
+                id => SessionManager.Instance?.LeadsATeam(id) ?? false,
+                idle => SessionManager.Instance?.HideSessions(idle.Select(e => e.SessionId)),
+                hidden => SessionManager.Instance?.ShowHiddenSessions(hidden.Select(e => e.SessionId)),
+                id => SessionManager.Instance?.HiddenViaAnother(id) ?? false));
 
             ClaudeDesktopSection.Append(menu);
 
@@ -530,7 +565,8 @@ namespace Orbweaver
                 "generating" => "working",
                 _ => "idle"
             };
-            return session.Hidden ? $"{folder} — {state} (hidden)" : $"{folder} — {state}";
+            // CB-570: no "(hidden)" suffix; the menu's Hidden section says it.
+            return $"{folder} — {state}";
         }
 
         // The name half of a label: truncated, and with the id prefix when the
