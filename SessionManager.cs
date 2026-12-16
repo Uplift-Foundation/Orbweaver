@@ -872,6 +872,7 @@ namespace Orbweaver
         // through generating → idle must not have that transition also
         // observed by some other test's tracker running in the same process.
         private readonly TurnSignalTracker _turnSignals = new();
+        private readonly AskTurnSounds _askSounds = new();
 
         private TrayController? _tray;
 
@@ -1317,6 +1318,36 @@ namespace Orbweaver
         // scan test can hand over a record instead of reading this machine's
         // real ones. The default is the cached SessionPark read.
         internal Func<int, string, string?> RecordStatusOf { get; init; } = (pid, id) => SessionPark.RecordStatus(pid, id);
+
+        // CB-560: the store of questions and approvals that reached the app through
+        // Claude Code's PermissionRequest hook. A session with one open is drawn
+        // waiting (ForDisplay). A seam so a scan test can hand over a store.
+        internal Func<IAskRequests?> AskStore { get; init; } = () => AskRequests.Shared;
+        private IAskRequests? _askSubscribed;
+
+        // The status as the orb draws it: the same object when nothing changes, a
+        // copy with State "waiting" when a request is open. The manager's own copy
+        // (what the typing check, the transcript code and the pipeline read) is never
+        // touched.
+        internal static SessionStatus ForDisplay(SessionStatus status, bool askOpen)
+        {
+            var shown = SessionPresence.DisplayedState(status.State, askOpen);
+            if (shown == status.State) return status;
+            var copy = status.Copy();
+            copy.State = shown;
+            return copy;
+        }
+
+        // A request opening or closing is "scan now", through the debounce, rather
+        // than the next 2 s tick. Subscribed once per store, on the UI thread, since
+        // the store may be started after this manager is.
+        private void EnsureAskSubscribed()
+        {
+            var store = AskStore();
+            if (store is null || ReferenceEquals(store, _askSubscribed)) return;
+            _askSubscribed = store;
+            store.Changed += _ => Dispatcher.UIThread.Post(RequestScan);
+        }
 
         // Reads the record and promotes the state, for a Claude Code session
         // with a pid. Only `waiting` counts — see SessionPark.RecordStatus.
@@ -3618,7 +3649,14 @@ namespace Orbweaver
                 // continues above, which is what makes CB-167's "husks can't
                 // chime" guarantee true by construction: a session that
                 // never reaches this line is never observed at all.
-                var turnSignal = _turnSignals.Observe(sessionId, status.State);
+                // CB-560: what the orb shows, and so what the chime is for, while a
+                // request is open; `status` itself stays the session's real state.
+                EnsureAskSubscribed();
+                var askOpen = AskStore()?.OpenFor(sessionId) is not null;
+                var shown = ForDisplay(status, askOpen);
+                // The way out of a request for a session that was idle all along is
+                // not a finished turn: settle to the real state, silently.
+                var turnSignal = _askSounds.Observe(_turnSignals, sessionId, status.State, shown.State, askOpen);
                 if (turnSignal != TurnSignal.None)
                 {
                     turnSoundEvents.Add(new TurnSoundEvent(
@@ -3647,7 +3685,7 @@ namespace Orbweaver
                     setChanged = true;
                 }
 
-                window!.UpdateFrom(status);
+                window!.UpdateFrom(shown);
 
                 if (paperclipBefore != null
                     && PaperclipFastPath.Line(sessionId, paperclipBefore, status.State,
@@ -3725,6 +3763,7 @@ namespace Orbweaver
             // than before it, though the two do not actually interact: this
             // just keeps every "after the loop, once" step grouped together.
             _turnSignals.Prune(seen);
+            _askSounds.Prune(seen);
 
             // QA (CB-167): a deferred signal still waiting out the rate
             // limit for a session that has just dropped out of `seen` — a

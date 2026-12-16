@@ -69,7 +69,14 @@ namespace Orbweaver
             // The press together with the screen it landed on. Null: capture,
             // then press, as two steps (tests mostly; production passes
             // TerminalFocuser.CaptureAndPress, a single invocation on tmux).
-            Func<SessionStatus, string, Func<string?, bool>, Task<(bool Pressed, string? Before)>>? CaptureAndPress = null);
+            Func<SessionStatus, string, Func<string?, bool>, Task<(bool Pressed, string? Before)>>? CaptureAndPress = null,
+            // CB-560: the questions and approvals the Claude Code hook reported. A session
+            // with one open is minted and answered through this, with no capture and no key.
+            // Null, or a session with nothing open: today's path, unchanged.
+            IAskRequests? Asks = null,
+            // CB-560: the key press for an always-ask approval's Allow (AskKeyAnswer); null where none
+            // is wired, and then such an Allow is refused rather than guessed.
+            AskKeyAnswer.Seams? AskKeys = null);
 
         // What one press did. Took: the key went into the approved dialog and
         // the dialog went away. NoEffect: the key failed or the dialog is still
@@ -129,6 +136,9 @@ namespace Orbweaver
             _seams = seams;
             _send = send;
             _machine = machine;
+            // A request opening, moving a step or closing is minted, replaced or settled at
+            // once, not at the next scan.
+            if (seams.Asks is { } asks) asks.Changed += sid => _ = OnAskChangedAsync(sid);
         }
 
         internal int PendingCount => _live.Count;
@@ -189,14 +199,18 @@ namespace Orbweaver
             try
             {
                 var present = snapshot.ToDictionary(s => s.SessionId, s => s.Status, StringComparer.Ordinal);
+                _present = present;
                 foreach (var (sid, live) in _live.ToList())
                 {
                     if (!present.TryGetValue(sid, out var status)) Settle(sid, live, "gone");
-                    else if (status.State != "waiting") Settle(sid, live, "desk");
+                    // A prompt minted from a hook request is over when its request is, not when
+                    // the session stops saying waiting: a subagent can ask while it says idle.
+                    else if (live.Pending.AskId is null && status.State != "waiting") Settle(sid, live, "desk");
                 }
 
                 foreach (var (sid, status) in snapshot)
                 {
+                    if (ReconcileAsk(sid, status)) continue;
                     if (status.State != "waiting") { lock (_skipped) _skipped.Remove(sid); continue; }
                     if (!status.IsLocalCli) { SaySkipped(sid, "not-local-cli"); continue; }
                     var screen = await _seams.Capture(status).ConfigureAwait(false);
@@ -251,6 +265,105 @@ namespace Orbweaver
                 _gate.Release();
                 Volatile.Write(ref _scanning, 0);
             }
+        }
+
+        // The statuses of the latest scan, for a request that opens between scans.
+        private IReadOnlyDictionary<string, SessionStatus> _present = new Dictionary<string, SessionStatus>();
+
+        // Under _gate. Brings a session's prompt in line with its open hook request: mints it,
+        // replaces it when the request moved a step or another took its place, settles it when
+        // none is left. True when the session has a request open (so the screen is not read).
+        private bool ReconcileAsk(string sid, SessionStatus status)
+        {
+            var request = _seams.Asks?.OpenFor(sid);
+            _live.TryGetValue(sid, out var live);
+            var reissue = false;
+            if (request is null)
+            {
+                if (live?.Pending.AskId is not null) Settle(sid, live, "desk");
+                return false;
+            }
+            if (live is not null)
+            {
+                live.Status = status;
+                var expired = _seams.Now().ToUnixTimeSeconds() >= live.Pending.ExpiresAt;
+                var same = live.Pending.AskId == request.Id && live.Pending.ScreenHash == request.StepHash;
+                if (same && !expired) return true;
+                // Another step, another request: the old card is over and a new one takes its
+                // place, with its push. A screen-read prompt for the same question (the scan got
+                // there first) is the same. The same request whose card ran out of time (a
+                // question left overnight) is minted again with a fresh id and lifetime but with
+                // no push, old card cleared quietly, so it stays answerable without pushing the
+                // phone at every expiry.
+                reissue = same;
+                if (reissue) live.Quiet = true;
+                Settle(sid, live, live.Pending.AskId is null ? "gone" : "desk");
+            }
+            lock (_skipped) _skipped.Remove(sid);
+            MintAsk(sid, status, request, quiet: reissue);
+            return true;
+        }
+
+        // A request opened, moved a step or closed for this session.
+        internal async Task OnAskChangedAsync(string sessionId)
+        {
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_present.TryGetValue(sessionId, out var status)) ReconcileAsk(sessionId, status);
+            }
+            catch (Exception ex)
+            {
+                _seams.Log($"warning ask-changed-failed {ex.GetType().Name}");
+            }
+            finally { _gate.Release(); }
+        }
+
+        // The phone's prompt for a hook request. Nothing is captured and no key is pressed:
+        // a question is its form from the store, an approval its tool and whole input, and an
+        // answer goes back through the store. A session no route can press keys to is no
+        // longer "Open on desk".
+        private void MintAsk(string sid, SessionStatus status, AskRequest request, bool quiet = false)
+        {
+            var now = _seams.Now();
+            var requestId = RelayLink.Ulid(now);
+            var expires = now.ToUnixTimeSeconds() + PromptFrames.Lifetime;
+            var cli = MirrorProtocol.CliFor(status.Source);
+            var form = request.Form;
+            var options = form is not null ? QuestionOptions(form) : AnswerGate.ClassifiedOptions(request);
+            if (form is null && options.Count < request.Prompt.Options.Count)
+                _seams.Log($"ask-option-left-out {request.Id[..Math.Min(8, request.Id.Length)]} too long for the phone to show whole");
+            // A plan approval names no tool and shows its question, then the plan being approved.
+            var tool = form is not null || request.Plan is not null ? "" : request.Tool;
+            var preview = request.Plan is not null ? request.Prompt.Title + "\n\n" + request.Plan : string.Join("\n", request.Preview);
+            var multi = form is { MultiSelect: true } && options.Count > 0;
+            var text = form is { MultiSelect: false, IsReview: false, FreeTextKey: not null } && options.Count > 0;
+            var prompt = PromptFrames.Prompt(requestId, sid, request.Kind, cli, tool, preview, options, request.StepHash, expires, multi, text, quiet: quiet);
+            var label = string.IsNullOrWhiteSpace(status.Title) ? _machine : $"{status.Title} on {_machine}";
+            var persona = _send.PersonaFor(sid);
+            var push = quiet ? null : PromptFrames.FitPush(requestId, sid, label, tool, form is null ? SummaryOf(tool) : AsksAQuestion, preview, expires, options, request.StepHash, persona);
+            var keys = form is null ? null : options.Select(o => o.Key).ToList();
+            var live = new Live
+            {
+                Pending = new PendingPrompt(requestId, sid, request.Kind, request.StepHash, expires, false, keys, multi, text, false, request.Id),
+                Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label, Quiet = quiet,
+            };
+            _live[sid] = live;
+            lock (_activityGate) _activity[sid] = new ActivityPrompt(requestId, tool, form is null ? AskCommand(request) : form.Prompt.Title);
+            if (quiet) _send.PromptQuiet(requestId, sid, prompt);
+            else _send.Prompt(requestId, sid, prompt, push?.Plaintext);
+            _seams.Log($"prompt {requestId} {request.StepHash} ask{(quiet ? " quiet" : push is null ? " no-e" : "")} "
+                + PushPersona.LogTagFor(persona, push is { PersonaDropped: false } && persona is not null));
+        }
+
+        // The line the activity frame shows for an approval: the first input value, which is
+        // the command for Bash and the path for a file tool.
+        internal static string AskCommand(AskRequest request)
+        {
+            if (request.Preview.Count < 2) return "";
+            var line = request.Preview[1];
+            var at = line.IndexOf(": ", StringComparison.Ordinal);
+            return at < 0 ? line : line[(at + 2)..];
         }
 
         // A pending prompt is over: tell every phone, unless the phone path
@@ -512,6 +625,11 @@ namespace Orbweaver
                     Refuse(phoneId, answer, AnswerGate.NotPending);
                     return;
                 }
+                if (live?.Pending.AskId is { } askId)
+                {
+                    await AnswerAskAsync(phoneId, phoneIdPublic, answer, watchPublic, live, askId).ConfigureAwait(false);
+                    return;
+                }
                 var fresh = live is null ? null : await _seams.Capture(live.Status).ConfigureAwait(false);
                 var d = AnswerGate.Decide(live?.Pending, answer, fresh, phoneId, phoneIdPublic, _seams.Now(), _nonces, watchPublic,
                     AskFormTranscript.CallFor(fresh, live?.Status.TranscriptPath));
@@ -613,6 +731,92 @@ namespace Orbweaver
                 _seams.Log($"warning answer-failed {answer.RequestId} {ex.GetType().Name}");
             }
             finally { _gate.Release(); }
+        }
+
+        // CB-560: the answer to a prompt minted from a hook request. The gate's rule 6 asks
+        // the store whether the request is still open at this step; the press is the store's
+        // AnswerAsync, which binds the answer to the one request and step and writes the
+        // verdict. Under _gate, like every answer.
+        private async Task AnswerAskAsync(string phoneId, byte[] phoneIdPublic, PhoneAnswer answer, byte[]? watchPublic, Live live, string askId)
+        {
+            var asks = _seams.Asks!;
+            var current = asks.OpenFor(live.Pending.SessionId);
+            if (current is not null && current.Id != askId) current = null;
+            var d = AnswerGate.DecideAsk(live.Pending, answer, current, phoneId, phoneIdPublic, _seams.Now(), _nonces, watchPublic);
+            if (!d.Press)
+            {
+                Refuse(phoneId, answer, d.Code!);
+                return;
+            }
+
+            var pending = live.Pending;
+            // An always-ask approval's Allow is not a verdict (the hook's allow is ignored for it): it is
+            // the dialog's own key, pressed by the shared procedure after it has checked the dialog is this
+            // request's. Taken ends the request with a withdrawn verdict. Anything else leaves the card for
+            // a retry, with an existing refusal code; the reason goes to the log.
+            if (current!.TerminalOnly && AnswerGate.ClassifiedOptions(current).FirstOrDefault(o => o.Key == d.Key)?.Kind == OptionKinds.Approve)
+            {
+                if (_seams.AskKeys is not { } keys)
+                {
+                    _seams.Log($"ask-key-unwired {answer.RequestId}");
+                    Refuse(phoneId, answer, AnswerGate.StalePrompt);
+                    return;
+                }
+                pending.Answered = true;
+                var pressed = await AskKeyAnswer.AllowAsync(live.Status, current, asks, keys).ConfigureAwait(false);
+                if (pressed.Taken)
+                {
+                    asks.Withdraw(askId);
+                    Drop(answer.SessionId);
+                    SendResolved(live, answer.RequestId, answer.SessionId, "phone:" + phoneId);
+                    _seams.Log($"resolved {answer.RequestId} phone:{phoneId} key");
+                    return;
+                }
+                pending.Answered = false;
+                if (pressed.Pressed) pending.LastPress = Interlocked.Increment(ref _pressSeq);
+                _seams.Log($"ask-key-refused {answer.RequestId} {pressed.Why}");
+                _send.Refusal(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt);
+                return;
+            }
+
+            // Rule 8: marked before the answer goes, so nothing decided after this line can
+            // answer this request again.
+            pending.Answered = true;
+            var given = d.Keys is { } ticks ? new AskAnswer(Keys: ticks)
+                : d.Text is { } typed ? new AskAnswer(Text: typed)
+                : answer.Action == "tell" ? new AskAnswer(Key: d.Key, Note: answer.Note)
+                : new AskAnswer(Key: d.Key);
+            _seams.Log($"answer-ask {answer.RequestId} {askId[..Math.Min(8, askId.Length)]}");
+            var outcome = await asks.AnswerAsync(askId, pending.ScreenHash, given).ConfigureAwait(false);
+            switch (outcome)
+            {
+                case AskOutcome.Took:
+                case AskOutcome.Advanced:
+                    Drop(answer.SessionId);
+                    SendResolved(live, answer.RequestId, answer.SessionId, "phone:" + phoneId);
+                    _seams.Log($"resolved {answer.RequestId} phone:{phoneId}");
+                    return;
+                case AskOutcome.NoEffect:
+                    // The verdict was written and nobody took it in five seconds, so the store took it
+                    // back by rename and the request is answerable again: the card stays and not
+                    // answered, so a retry is decided by the gate like any answer (CB-406).
+                    _seams.Log($"press-no-effect {answer.RequestId}");
+                    _send.Refusal(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt);
+                    pending.Answered = false;
+                    pending.LastPress = Interlocked.Increment(ref _pressSeq);
+                    return;
+                case AskOutcome.Refused:
+                    pending.Answered = false;
+                    Refuse(phoneId, answer, AnswerGate.ForbiddenOption);
+                    return;
+                default:
+                    // Changed: the step moved or the request is gone between the gate's look and the
+                    // answer. Nothing was written; the next Changed settles it for every phone.
+                    pending.Answered = false;
+                    _seams.Log($"settle-refused {answer.RequestId}");
+                    Refuse(phoneId, answer, AnswerGate.StalePrompt);
+                    return;
+            }
         }
 
         private void Refuse(string phoneId, PhoneAnswer answer, string code)

@@ -138,6 +138,18 @@ if ($null -eq $WslProfileDir) { $WslProfileDir = @(Get-ConfiguredExtraProfileDir
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $repoRoot 'OrbweaverHook.ps1'
 $installed = Join-Path $InstallDir 'OrbweaverHook.ps1'
+# The answer helper (CB-560): same source folder, same install folder. A missing
+# source means no PermissionRequest entry is wired (see $wireAsk below), never an
+# entry pointing at a file that is not there.
+$askSource = Join-Path $repoRoot 'OrbweaverAsk.ps1'
+$askInstalled = Join-Path $InstallDir 'OrbweaverAsk.ps1'
+$wireAsk = $false
+# The answer helper's one pair of numbers (CB-560): its own deadline in seconds,
+# and the hook timeout Claude Code is given, 30 s above it so the helper always
+# ends first. 24 hours. install-macos-hooks.sh and the three snippets carry the
+# same pair; a test holds every copy to it.
+$script:AskSeconds = 86400
+$script:AskTimeout = $script:AskSeconds + 30
 # Where every install before the rename copied the script: the sibling named
 # ClaudeBuddy, so a custom -InstallDir finds its own legacy twin.
 $legacyInstallDir = Join-Path (Split-Path -Parent $InstallDir) 'ClaudeBuddy'
@@ -163,6 +175,15 @@ if ($touchNative) {
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
         Copy-Item -LiteralPath $source -Destination $installed -Force
         Write-Host "Hook installed: $installed"
+
+        if (Test-Path -LiteralPath $askSource) {
+            Copy-Item -LiteralPath $askSource -Destination $askInstalled -Force
+            Write-Host "Answer helper installed: $askInstalled"
+            $wireAsk = $true
+        }
+        else {
+            Write-Warning "Can't find OrbweaverAsk.ps1 next to the repo root ($askSource); questions will not be answerable from Orbweaver."
+        }
 
         # Mark, never delete, and only when absent: the Settings window
         # reapplies hooks on every colour toggle, and a refreshed mtime each
@@ -226,10 +247,31 @@ $script:Wanted = @(
 # (a local path for native Windows, a \\wsl.localhost\... UNC path for WSL).
 # $CommandBuilder turns a state name into the full hook command line, since
 # that's the only part that differs between native and WSL invocations.
+# The helper's three entries, added to a hooks table. One definition, used by the
+# full install and by -Upgrade, so they cannot drift apart.
+function Add-AskEntries($hooks, [scriptblock] $AskCommandBuilder) {
+    $askEntries = @(
+        @{ Event = 'PermissionRequest'; Kind = 'ask';   Timeout = $script:AskTimeout; Matcher = '*' },
+        @{ Event = 'SessionStart';      Kind = 'hello'; Timeout = 10; Matcher = $null },
+        @{ Event = 'UserPromptSubmit';  Kind = 'hello'; Timeout = 10; Matcher = $null }
+    )
+    foreach ($entry in $askEntries) {
+        $handler = @{ type = 'command'; command = (& $AskCommandBuilder $entry.Kind); timeout = $entry.Timeout }
+        if ($entry.Kind -eq 'hello') { $handler['async'] = $true }
+        $group = @{ hooks = @($handler) }
+        if ($entry.Matcher) { $group['matcher'] = $entry.Matcher }
+        $existing = if ($hooks.ContainsKey($entry.Event)) { @($hooks[$entry.Event]) } else { @() }
+        $hooks[$entry.Event] = @($existing) + @($group)
+    }
+}
+
 function Set-ClaudeBuddyHooks {
     param(
         [Parameter(Mandatory)] [string] $SettingsPath,
         [Parameter(Mandatory)] [scriptblock] $CommandBuilder,
+        # Builds the answer helper's command line from 'ask' or 'hello'. Null
+        # means do not wire the helper (CB-560).
+        [scriptblock] $AskCommandBuilder = $null,
         [switch] $Uninstall
     )
 
@@ -275,7 +317,8 @@ function Set-ClaudeBuddyHooks {
 
             $inner = @(@($group['hooks']) | Where-Object {
                 $_ -and ($_['command'] -notlike '*ClaudeBuddyHook.*') `
-                   -and ($_['command'] -notlike '*OrbweaverHook.*')
+                   -and ($_['command'] -notlike '*OrbweaverHook.*') `
+                   -and ($_['command'] -notlike '*OrbweaverAsk.*')
             })
 
             if ($inner.Count -gt 0) {
@@ -297,6 +340,15 @@ function Set-ClaudeBuddyHooks {
         }
     }
 
+    # The answer helper (CB-560), Claude Code only. PermissionRequest is the hook
+    # whose stdout is a decision, so it carries the 24 h deadline (the helper's
+    # -Seconds) and a hook timeout 30 s above it; the helper always ends itself
+    # first. The two "hello" entries tell the app this session has the helper; they are
+    # async so they never slow a prompt.
+    if (-not $Uninstall -and $null -ne $AskCommandBuilder) {
+        Add-AskEntries $hooks $AskCommandBuilder
+    }
+
     $settings['hooks'] = $hooks
 
     # UTF-8 *without* a BOM. System.Text.Json -- which Claude Code and this app
@@ -310,7 +362,9 @@ function Set-ClaudeBuddyHooks {
         Write-Host "Removed Orbweaver hooks from $SettingsPath"
     }
     else {
-        Write-Host "Wired $($script:Wanted.Count) hook entries into $SettingsPath"
+        $wired = $script:Wanted.Count
+        if ($null -ne $AskCommandBuilder) { $wired += 3 }
+        Write-Host "Wired $wired hook entries into $SettingsPath"
     }
 }
 
@@ -392,8 +446,21 @@ $nativeCommandBuilder = {
     "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $quoted -State $State -TempDir $tempQuoted"
 }
 
+# $null when the helper was not installed (or on an uninstall), which tells
+# Set-ClaudeBuddyHooks to wire nothing for it.
+$nativeAskBuilder = $null
+if ($wireAsk) {
+    $nativeAskBuilder = {
+        param($Kind)
+        $quoted = '"' + $askInstalled + '"'
+        $tempQuoted = '"' + $resolvedTempDir + '"'
+        $modeArgs = if ($Kind -eq 'ask') { "-Mode ask -Seconds $($script:AskSeconds)" } else { "-Mode $Kind" }
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $quoted $modeArgs -TempDir $tempQuoted"
+    }.GetNewClosure()
+}
+
 if ($touchNative) {
-    Set-ClaudeBuddyHooks -SettingsPath $SettingsPath -CommandBuilder $nativeCommandBuilder -Uninstall:$Uninstall
+    Set-ClaudeBuddyHooks -SettingsPath $SettingsPath -CommandBuilder $nativeCommandBuilder -AskCommandBuilder $nativeAskBuilder -Uninstall:$Uninstall
     Set-OrbweaverSkill -SettingsPath $SettingsPath -Uninstall:$Uninstall
 
     foreach ($entry in $ProfileDir) {
@@ -404,7 +471,7 @@ if ($touchNative) {
             Join-Path (Join-Path $env:USERPROFILE $entry) 'settings.json'
         }
         Write-Host "--- Additional Claude Code profile: $entry ---"
-        Set-ClaudeBuddyHooks -SettingsPath $extraPath -CommandBuilder $nativeCommandBuilder -Uninstall:$Uninstall
+        Set-ClaudeBuddyHooks -SettingsPath $extraPath -CommandBuilder $nativeCommandBuilder -AskCommandBuilder $nativeAskBuilder -Uninstall:$Uninstall
         Set-OrbweaverSkill -SettingsPath $extraPath -Uninstall:$Uninstall
     }
 }
@@ -711,16 +778,29 @@ if ($Uninstall -or $Wsl -or $UninstallWsl) {
             "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$installed`" -State $State -TempDir `"$resolvedTempDir`""
         }.GetNewClosure()
 
+        # WSL needs the helper copy that this run (or an earlier one) put in
+        # $InstallDir; without it there is nothing for the command to name.
+        $wslAskBuilder = $null
+        if ((-not $removeWsl) -and (Test-Path -LiteralPath $askInstalled)) {
+            $wslAskBuilder = {
+                param($Kind)
+                # No parent check on WSL: the process that starts the helper there is a
+                # short-lived interop shim, not Claude Code.
+                $modeArgs = if ($Kind -eq 'ask') { "-Mode ask -Seconds $($script:AskSeconds) -NoParentCheck" } else { "-Mode $Kind" }
+                "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$askInstalled`" $modeArgs -TempDir `"$resolvedTempDir`""
+            }.GetNewClosure()
+        }
+
         if (-not $WslProfileDirOnly) {
             Write-Host "--- WSL distro: $distro ---"
-            Set-ClaudeBuddyHooks -SettingsPath $wslSettingsPath -CommandBuilder $wslCommandBuilder -Uninstall:$removeWsl
+            Set-ClaudeBuddyHooks -SettingsPath $wslSettingsPath -CommandBuilder $wslCommandBuilder -AskCommandBuilder $wslAskBuilder -Uninstall:$removeWsl
             Set-OrbweaverSkill -SettingsPath $wslSettingsPath -Uninstall:$removeWsl
         }
 
         foreach ($entry in $WslProfileDir) {
             $extraWslSettingsPath = Get-WslSettingsPath $distro $info.Home $entry
             Write-Host "--- WSL distro: $distro, profile: $entry ---"
-            Set-ClaudeBuddyHooks -SettingsPath $extraWslSettingsPath -CommandBuilder $wslCommandBuilder -Uninstall:$removeWsl
+            Set-ClaudeBuddyHooks -SettingsPath $extraWslSettingsPath -CommandBuilder $wslCommandBuilder -AskCommandBuilder $wslAskBuilder -Uninstall:$removeWsl
             Set-OrbweaverSkill -SettingsPath $extraWslSettingsPath -Uninstall:$removeWsl
         }
     }

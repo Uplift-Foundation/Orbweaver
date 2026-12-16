@@ -125,8 +125,11 @@ namespace Orbweaver
                 // App is behind the screen-lock wait below and the mini's
                 // screen never unlocks — so the fix in 5343d162 sat in the
                 // bundle on that machine while every session kept running
-                // the 26 Oct script (CB-306). Files only, on a pool thread;
-                // never creates a copy, never touches settings.json.
+                // the 26 Oct script (CB-306). On a pool thread; never creates
+                // a hook copy. One exception to "never touches settings.json"
+                // (CB-560): the macOS installer's bounded --upgrade adds the
+                // answer helper's three entries to a settings file that already
+                // invokes the hook, once per file, with a backup (UpgradeAsk).
                 refreshHooks: HookFreshness.StartInBackground,
 
                 // The serve path before the screen-lock wait below, because it
@@ -200,6 +203,9 @@ namespace Orbweaver
                     // restarted locked (1.0.7's auto-update on the mini) was
                     // invisible to the phone until it was unlocked. Does
                     // nothing unless relayEnabled is on. See ServeEarly.
+                    // CB-560: the store of hook-reported questions and approvals, before the
+                    // relay so its prompt pipeline finds it. A directory, a timer and no window.
+                    AskRequests.StartShared();
                     RelayService.ServeEarly();
                 },
 

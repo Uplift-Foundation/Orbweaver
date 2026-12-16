@@ -1,0 +1,23 @@
+
+❯ Call MCP tool shout
+  with text 'sz'.
+
+⏺ Calling echo… (ctrl+o
+  to expand)
+
+────────────────────────
+ Tool use
+ echo — Shout To… (MCP)
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ text: "sz"
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ About the echo — Shou…
+ │ Upper-cases text
+
+ Do you want to
+ proceed?
+ ❯ 1. Yes
+   2. No
+
+ tab t… · esc to cancel
+

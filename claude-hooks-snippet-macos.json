@@ -37,6 +37,16 @@
             "command": "bash \"$HOME/.claude/orbweaver/OrbweaverHook.sh\" idle"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/orbweaver/OrbweaverAsk.sh\" hello",
+            "timeout": 10,
+            "async": true
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -45,6 +55,16 @@
           {
             "type": "command",
             "command": "bash \"$HOME/.claude/orbweaver/OrbweaverHook.sh\" generating"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/orbweaver/OrbweaverAsk.sh\" hello",
+            "timeout": 10,
+            "async": true
           }
         ]
       }
@@ -76,6 +96,18 @@
           {
             "type": "command",
             "command": "bash \"$HOME/.claude/orbweaver/OrbweaverHook.sh\" ended"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/orbweaver/OrbweaverAsk.sh\" ask 86400",
+            "timeout": 86430
           }
         ]
       }

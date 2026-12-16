@@ -1,3 +1,4 @@
+using System.Linq;
 namespace Orbweaver
 {
     // What a state transition means for CB-167's purposes, and nothing else.
@@ -139,6 +140,64 @@ namespace Orbweaver
 
             if (stale is null) return;
             foreach (var id in stale) _previous.Remove(id);
+        }
+    }
+
+    // CB-560: the turn sounds follow what the orb is drawn as, and an open hook
+    // request draws it waiting. That is right on the way in (idle to waiting is the
+    // attention sound), but on the way out waiting to idle reads as a finished turn,
+    // and for a session that was idle when the request opened none finished: a
+    // background subagent asked while the main session sat there. So this remembers,
+    // per session with a request open, whether the session was working at any point
+    // while it was open, and says what the scan should do with the sound state:
+    //   - closes, and the session worked meanwhile and is idle: observe as usual,
+    //     the finished sound plays once (waiting to idle);
+    //   - closes, and it never worked and is idle: settle to the real state, silent;
+    //   - closes and is still working, or anything else: observe as usual (nothing
+    //     plays for waiting to generating).
+    internal sealed class AskTurnSounds
+    {
+        // Present for a session with a request open; true once it was working.
+        private readonly Dictionary<string, bool> _worked = new(StringComparer.Ordinal);
+
+        // What the scan asks instead of calling Observe directly: the signal for this
+        // session given its real state, the state it is drawn as, and whether a
+        // request is open.
+        internal TurnSignal Observe(
+            TurnSignalTracker tracker, string sessionId, string realState, string shownState, bool askOpen)
+        {
+            if (SettleSilently(sessionId, realState, askOpen))
+            {
+                tracker.Settle(sessionId, realState);
+                return TurnSignal.None;
+            }
+
+            return tracker.Observe(sessionId, shownState);
+        }
+
+        // True when the sound state should be settled to the real state without
+        // classifying anything; false when it should be observed as drawn.
+        private bool SettleSilently(string sessionId, string realState, bool askOpen)
+        {
+            var wasOpen = _worked.TryGetValue(sessionId, out var worked);
+            if (askOpen)
+            {
+                // A real "waiting" counts as working too: a status file that already said
+                // waiting when the request opened is a turn in progress, and its end is
+                // a finished turn. (A background subagent's approval writes no waiting
+                // state, so it never gets here this way.)
+                _worked[sessionId] = (wasOpen && worked) || realState is "generating" or "waiting";
+                return false;
+            }
+
+            _worked.Remove(sessionId);
+            return wasOpen && !worked && realState == "idle";
+        }
+
+        internal void Prune(IReadOnlySet<string> seen)
+        {
+            if (_worked.Count == 0) return;
+            foreach (var id in _worked.Keys.Where(k => !seen.Contains(k)).ToList()) _worked.Remove(id);
         }
     }
 }

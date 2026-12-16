@@ -30,6 +30,7 @@ on:
       - 'tools/install-hooks.ps1'
       - 'tools/install-grok-hooks.ps1'
       - 'OrbweaverHook.ps1'
+      - 'OrbweaverAsk.ps1'
       - '.github/workflows/verify-windows-installer.yml'
 
 # Nothing here writes through the token: CI uploads artifacts (which uses the
@@ -153,6 +154,7 @@ jobs:
           $expected = @(
             (Join-Path $app 'Orbweaver.exe'),
             (Join-Path $app 'OrbweaverHook.ps1'),
+            (Join-Path $app 'OrbweaverAsk.ps1'),
             (Join-Path $app 'tools\install-hooks.ps1'),
             (Join-Path $app 'tools\install-windows-hooks.ps1'),
             (Join-Path $app 'tools\install-codex-hooks.ps1'),
@@ -162,6 +164,7 @@ jobs:
             # The hook is copied out of the install dir on purpose, so it keeps
             # working if the app is moved or removed.
             (Join-Path $env:LOCALAPPDATA 'Orbweaver\OrbweaverHook.ps1'),
+            (Join-Path $env:LOCALAPPDATA 'Orbweaver\OrbweaverAsk.ps1'),
             (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Orbweaver\Orbweaver.lnk'),
             (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\Orbweaver.lnk')
           )
@@ -213,21 +216,26 @@ jobs:
           if ($settings.model -ne 'opus') { $failures += "clobbered 'model' (got '$($settings.model)')" }
           if ($settings.permissions.allow -notcontains 'Bash(ls:*)') { $failures += "clobbered 'permissions'" }
 
-          $ours = 0; $foreign = 0
+          $ours = 0; $asks = 0; $foreign = 0
           foreach ($event in $settings.hooks.PSObject.Properties.Name) {
             foreach ($group in @($settings.hooks.$event)) {
               foreach ($h in @($group.hooks)) {
-                if ($h.command -like '*OrbweaverHook.ps1*') { $ours++ } else { $foreign++ }
+                if ($h.command -like '*OrbweaverHook.ps1*') { $ours++ }
+                elseif ($h.command -like '*OrbweaverAsk.ps1*') { $asks++ }
+                else { $foreign++ }
               }
             }
           }
-          Write-Host "Orbweaver hook entries: $ours   other tools' entries: $foreign"
+          Write-Host "Orbweaver hook entries: $ours   answer-helper entries: $asks   other tools' entries: $foreign"
 
           # 8 entries over 6 events: Notification carries three matchers.
           if ($ours -ne 8) { $failures += "expected 8 Orbweaver hook entries, found $ours" }
+          # CB-560: the answer helper is wired on three events: PermissionRequest, which it
+          # answers, and SessionStart and UserPromptSubmit, where it only says it is there.
+          if ($asks -ne 3) { $failures += "expected 3 OrbweaverAsk entries, found $asks" }
           if ($foreign -ne 1) { $failures += "expected the pre-existing foreign hook to survive, found $foreign" }
 
-          foreach ($event in @('SessionStart','UserPromptSubmit','PreToolUse','Stop','SessionEnd','Notification')) {
+          foreach ($event in @('SessionStart','UserPromptSubmit','PreToolUse','Stop','SessionEnd','Notification','PermissionRequest')) {
             if (-not $settings.hooks.PSObject.Properties.Name.Contains($event)) {
               $failures += "no $event hook registered"
             }
@@ -378,16 +386,19 @@ jobs:
           # The important one: Claude Code must stop invoking a script that no
           # longer exists, and the other tool's hook must survive.
           $settings = Get-Content -LiteralPath (Join-Path $env:USERPROFILE '.claude\settings.json') -Raw | ConvertFrom-Json
-          $ours = 0; $foreign = 0
+          $ours = 0; $asks = 0; $foreign = 0
           foreach ($event in $settings.hooks.PSObject.Properties.Name) {
             foreach ($group in @($settings.hooks.$event)) {
               foreach ($h in @($group.hooks)) {
-                if ($h.command -like '*OrbweaverHook.ps1*') { $ours++ } else { $foreign++ }
+                if ($h.command -like '*OrbweaverHook.ps1*') { $ours++ }
+                elseif ($h.command -like '*OrbweaverAsk.ps1*') { $asks++ }
+                else { $foreign++ }
               }
             }
           }
-          Write-Host "after uninstall — ours: $ours  foreign: $foreign"
+          Write-Host "after uninstall — ours: $ours  answer helper: $asks  foreign: $foreign"
           if ($ours -ne 0) { $failures += "$ours Orbweaver hook entries left in settings.json" }
+          if ($asks -ne 0) { $failures += "$asks OrbweaverAsk entries left in settings.json" }
           if ($foreign -ne 1) { $failures += "uninstall damaged another tool's hooks (foreign=$foreign)" }
           if ($settings.model -ne 'opus') { $failures += 'uninstall clobbered model' }
 
@@ -585,8 +596,9 @@ jobs:
           $failures = @()
 
           function Get-HookCounts($path) {
-            $c = @{ new = 0; legacy = 0; foreign = 0; atNewCopy = 0 }
+            $c = @{ new = 0; legacy = 0; foreign = 0; atNewCopy = 0; asks = 0; asksAtNewCopy = 0 }
             $newCopy = Join-Path $env:LOCALAPPDATA 'Orbweaver\OrbweaverHook.ps1'
+            $newAsk = Join-Path $env:LOCALAPPDATA 'Orbweaver\OrbweaverAsk.ps1'
             $s = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
             foreach ($eventName in $s.hooks.PSObject.Properties.Name) {
               foreach ($group in @($s.hooks.$eventName)) {
@@ -594,6 +606,10 @@ jobs:
                   if ($h.command -like '*OrbweaverHook.ps1*') {
                     $c.new++
                     if ($h.command.IndexOf($newCopy, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $c.atNewCopy++ }
+                  }
+                  elseif ($h.command -like '*OrbweaverAsk.ps1*') {
+                    $c.asks++
+                    if ($h.command.IndexOf($newAsk, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $c.asksAtNewCopy++ }
                   }
                   elseif ($h.command -like '*ClaudeBuddyHook.ps1*') { $c.legacy++ }
                   else { $c.foreign++ }
@@ -611,6 +627,8 @@ jobs:
             (Join-Path $app 'Orbweaver.exe'),
             (Join-Path $app 'OrbweaverHook.ps1'),
             (Join-Path $env:LOCALAPPDATA 'Orbweaver\OrbweaverHook.ps1'),
+            (Join-Path $app 'OrbweaverAsk.ps1'),
+            (Join-Path $env:LOCALAPPDATA 'Orbweaver\OrbweaverAsk.ps1'),
             (Join-Path $startMenu 'Orbweaver\Orbweaver.lnk'),
             (Join-Path $startMenu 'Startup\Orbweaver.lnk'),
             # Kept on purpose: a Claude Code session started before the upgrade
@@ -645,9 +663,11 @@ jobs:
           foreach ($cfgDir in @('.claude', '.claude-work')) {
             $path = Join-Path $env:USERPROFILE "$cfgDir\settings.json"
             $c = Get-HookCounts $path
-            Write-Host "  $cfgDir -- new: $($c.new) (at the new copy: $($c.atNewCopy))  legacy: $($c.legacy)  foreign: $($c.foreign)"
+            Write-Host "  $cfgDir -- new: $($c.new) (at the new copy: $($c.atNewCopy))  answer helper: $($c.asks) (at the new copy: $($c.asksAtNewCopy))  legacy: $($c.legacy)  foreign: $($c.foreign)"
             if ($c.new -ne 8) { $failures += "$cfgDir has $($c.new) Orbweaver hook entries, expected 8" }
             if ($c.atNewCopy -ne 8) { $failures += "$cfgDir has hook entries not pointing at %LOCALAPPDATA%\Orbweaver\OrbweaverHook.ps1" }
+            if ($c.asks -ne 3) { $failures += "$cfgDir has $($c.asks) OrbweaverAsk entries, expected 3" }
+            if ($c.asksAtNewCopy -ne 3) { $failures += "$cfgDir has OrbweaverAsk entries not pointing at %LOCALAPPDATA%\Orbweaver\OrbweaverAsk.ps1" }
             if ($c.legacy -ne 0) { $failures += "$cfgDir still has $($c.legacy) pre-rename hook entries" }
             if (-not (Test-Path -LiteralPath "$path.orbweaver-backup")) { $failures += "no .orbweaver-backup beside $cfgDir\settings.json" }
           }
@@ -825,7 +845,7 @@ jobs:
             foreach ($eventName in $s.hooks.PSObject.Properties.Name) {
               foreach ($group in @($s.hooks.$eventName)) {
                 foreach ($h in @($group.hooks)) {
-                  if ($h.command -like '*OrbweaverHook.ps1*' -or $h.command -like '*ClaudeBuddyHook.ps1*') { $ours++ }
+                  if ($h.command -like '*OrbweaverHook.ps1*' -or $h.command -like '*OrbweaverAsk.ps1*' -or $h.command -like '*ClaudeBuddyHook.ps1*') { $ours++ }
                 }
               }
             }

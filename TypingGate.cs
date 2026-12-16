@@ -159,14 +159,24 @@ namespace Orbweaver
             Action<string, string>? log = null,
             string? who = null,
             Func<TimeSpan, Task>? delay = null,
-            PaneProbe? probe = null)
+            PaneProbe? probe = null,
+            IAskRequests? ask = null)
         {
             // CB-554: a verdict that zoomed a short pane to read it holds the pane
             // zoomed until this returns, typing included, and puts it back on every
             // way out, a throwing typeInto too.
             Func<Task>? release = null;
+
+            // CB-560: the app's one store, when the caller named none. Every typed path
+            // reaches this method, so a path added later cannot forget to ask it.
+            ask ??= AskRequests.Shared;
+            if (IsAnswering(status)) return (false, AnsweringWhy, null);
             try
             {
+                // CB-560: an open request refuses even a route with neither read wired.
+                if (OpenRequest(ask, status.SessionId) is { } open) return (false, AskOpenWhy(open), null);
+                if (ask?.JustLetGo(status.SessionId) == true) return (false, LetGoWhy, null);
+
                 if (recordStatus is not null || capturePane is not null)
                 {
                     var readable = capturePane is not null && (canReadPane?.Invoke(status) ?? true);
@@ -177,7 +187,8 @@ namespace Orbweaver
                         readable,
                         delay,
                         probe,
-                        log).ConfigureAwait(false);
+                        log,
+                        ask).ConfigureAwait(false);
                     release = verdict.Release;
 
                     if (shadow?.Invoke() == true)
@@ -226,10 +237,11 @@ namespace Orbweaver
             bool paneReadable,
             Func<TimeSpan, Task>? delay = null,
             PaneProbe? probe = null,
-            Action<string, string>? log = null)
+            Action<string, string>? log = null,
+            IAskRequests? ask = null)
         {
             var wait = delay ?? (t => Task.Delay(t));
-            var verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe).ConfigureAwait(false);
+            var verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe, ask).ConfigureAwait(false);
 
             // CB-554: a pane too short to draw its prompt is not mid-redraw, so the
             // wait below would only spend two seconds on a screen that cannot change.
@@ -237,10 +249,10 @@ namespace Orbweaver
             if (verdict.Pane is { TooShort: true } && probe is not null)
             {
                 log?.Invoke("blind-arm", verdict.Diagnostic ?? "");
-                return await ResolveShortAsync(verdict, status, recordStatus, capturePane, paneReadable, probe, wait, log).ConfigureAwait(false);
+                return await ResolveShortAsync(verdict, status, recordStatus, capturePane, paneReadable, probe, wait, log, ask).ConfigureAwait(false);
             }
 
-            return await RetryAsync(verdict, status, recordStatus, capturePane, paneReadable, probe, wait).ConfigureAwait(false);
+            return await RetryAsync(verdict, status, recordStatus, capturePane, paneReadable, probe, wait, ask).ConfigureAwait(false);
         }
 
         // CB-554 reopened: JudgeBlind's Zoom, carried out. The one corner where nothing but
@@ -258,18 +270,19 @@ namespace Orbweaver
             bool paneReadable,
             PaneProbe probe,
             Func<TimeSpan, Task> wait,
-            Action<string, string>? log = null)
+            Action<string, string>? log = null,
+            IAskRequests? ask = null)
         {
             if (!verdict.NeedsZoom) return verdict;
-            return await JudgeZoomedAsync(status, recordStatus, capturePane, paneReadable, probe, wait, log).ConfigureAwait(false)
+            return await JudgeZoomedAsync(status, recordStatus, capturePane, paneReadable, probe, wait, log, ask).ConfigureAwait(false)
                 ?? BlindAllow(status, probe, verdict.Diagnostic + " zoom=unavailable");
         }
 
         // A blind Allow, with its receipt when there is a transcript to watch.
-        internal static TypingVerdict BlindAllow(SessionStatus status, PaneProbe probe, string? diagnostic)
+        internal static TypingVerdict BlindAllow(SessionStatus status, PaneProbe? probe, string? diagnostic)
         {
             Func<string, Task<bool>>? receipt = null;
-            if (probe.Receipt is { } seams && BlindSendReceipt.Mark(status, seams) is { } start)
+            if (probe?.Receipt is { } seams && BlindSendReceipt.Mark(status, seams) is { } start)
                 receipt = text => BlindSendReceipt.AwaitAsync(status, text, start, seams);
             return TypingVerdict.Allow with { Diagnostic = diagnostic, Blind = true, Receipt = receipt };
         }
@@ -286,12 +299,14 @@ namespace Orbweaver
         //  5. A record that is there and not `waiting`: allowed. The record named every modal
         //     dialog the architect opened, at 30 rows and at 3, within 0.06 s.
         //  6. No record (an agent-team teammate, Codex, Grok) and the hook says waiting: refused.
+        //  6b. CB-560: the session answers through the hook: allowed, never zoomed.
         //  7. No record, 1-2 rows, other panes in the window: Zoom (ResolveShortAsync).
         //  8. Otherwise: allowed.
         //
         // A record that exists but names no status reads as no record here: the safer side.
         internal static (BlindCall Call, string? Why) JudgeBlind(
-            SessionSource source, string? record, string? hook, string? mark, PaneGeometry pane, bool latched)
+            SessionSource source, string? record, string? hook, string? mark, PaneGeometry pane, bool latched,
+            bool answersThroughHook = false)
         {
             if (record == "waiting") return (BlindCall.Refuse, WaitingWhy);
             if (mark is not null) return (BlindCall.Refuse, ShortDialogWhy);
@@ -300,6 +315,11 @@ namespace Orbweaver
                 return (BlindCall.Refuse, WorkingWhy);
             if (record is not null) return (BlindCall.Allow, null);
             if (hook == RelayRoster.Waiting) return (BlindCall.Refuse, HookWaitingWhy);
+            // CB-560: this session's question and approval dialogs reach the app as requests,
+            // and none is open (JudgeAsync refused one), so nothing the screen could hide
+            // from here is a dialog this check is for. Never zoomed: its only purpose was
+            // to see a dialog the hook now reports.
+            if (answersThroughHook) return (BlindCall.Allow, null);
             if (pane.Height <= 2 && pane.Panes > 1) return (BlindCall.Zoom, null);
             return (BlindCall.Allow, null);
         }
@@ -315,14 +335,15 @@ namespace Orbweaver
             Func<SessionStatus, Task<string?>>? capturePane,
             bool paneReadable,
             PaneProbe? probe,
-            Func<TimeSpan, Task> wait)
+            Func<TimeSpan, Task> wait,
+            IAskRequests? ask = null)
         {
             for (var spent = TimeSpan.Zero;
                  !verdict.Allowed && !verdict.FromWaitingRecord && spent < RetryWindow;
                  spent += RetryInterval)
             {
                 await wait(RetryInterval).ConfigureAwait(false);
-                verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe).ConfigureAwait(false);
+                verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe, ask).ConfigureAwait(false);
             }
 
             return verdict;
@@ -340,6 +361,28 @@ namespace Orbweaver
         // has awaited Release.
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> PaneLocks = new();
 
+        // CB-560: a key press answering an always-ask dialog (AskKeyAnswer) holds this pane from its first
+        // capture to the restore. The pane's lock above is not taken by an ordinary typed message, so the
+        // hold is also recorded here, and a message to a held pane is refused and kept.
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> Answering = new();
+        private static string PaneKey(SessionStatus status) => (status.TmuxSocket ?? "") + "|" + status.TmuxPane;
+        internal static bool IsAnswering(SessionStatus status) => Answering.ContainsKey(PaneKey(status));
+        internal static string AnsweringWhy => DialogWhy("an answer is being sent to this pane");
+
+        // Takes the pane's lock (the one the zoom takes) and marks the pane. Null when it is busy past `wait`.
+        internal static async Task<Func<Task>?> HoldForAnswerAsync(SessionStatus status, TimeSpan wait)
+        {
+            var gate = PaneLock(status);
+            if (!await gate.WaitAsync(wait).ConfigureAwait(false)) return null;
+            if (!Answering.TryAdd(PaneKey(status), true)) { gate.Release(); return null; }
+            var released = 0;
+            return () =>
+            {
+                if (Interlocked.Exchange(ref released, 1) == 0) { Answering.TryRemove(PaneKey(status), out _); gate.Release(); }
+                return Task.CompletedTask;
+            };
+        }
+
         internal static SemaphoreSlim PaneLock(SessionStatus status) =>
             PaneLocks.GetOrAdd((status.TmuxSocket ?? "") + "|" + status.TmuxPane, _ => new SemaphoreSlim(1, 1));
 
@@ -350,7 +393,8 @@ namespace Orbweaver
             bool paneReadable,
             PaneProbe probe,
             Func<TimeSpan, Task> wait,
-            Action<string, string>? log = null)
+            Action<string, string>? log = null,
+            IAskRequests? ask = null)
         {
             var gate = PaneLock(status);
             var timing = probe.Timing ?? PaneLockTiming.Default;
@@ -413,7 +457,7 @@ namespace Orbweaver
             {
                 // Whoever held the lock before us may have left the pane tall or zoomed. Judge
                 // again under the lock and zoom only if it still needs it.
-                verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe).ConfigureAwait(false);
+                verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe, ask).ConfigureAwait(false);
                 if (!verdict.NeedsZoom || verdict.Pane is not { } before)
                 {
                     await Restore().ConfigureAwait(false);
@@ -434,8 +478,8 @@ namespace Orbweaver
                     return null;
                 }
 
-                verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe).ConfigureAwait(false);
-                verdict = await RetryAsync(verdict, status, recordStatus, capturePane, paneReadable, probe, wait).ConfigureAwait(false);
+                verdict = await JudgeAsync(status, recordStatus, capturePane, paneReadable, probe, ask).ConfigureAwait(false);
+                verdict = await RetryAsync(verdict, status, recordStatus, capturePane, paneReadable, probe, wait, ask).ConfigureAwait(false);
             }
             catch (Exception)
             {
@@ -492,8 +536,27 @@ namespace Orbweaver
             Func<SessionStatus, string?> recordStatus,
             Func<SessionStatus, Task<string?>>? capturePane,
             bool paneReadable,
-            PaneProbe? probe = null)
+            PaneProbe? probe = null,
+            IAskRequests? ask = null)
         {
+            ask ??= AskRequests.Shared;
+
+            // CB-560: a key press answering a dialog holds this pane; nothing is typed into it meanwhile.
+            if (IsAnswering(status)) return new TypingVerdict(false, AnsweringWhy) { FromWaitingRecord = true };
+
+            // CB-560: a question or approval the hook reported is a dialog, and it is
+            // known without reading the pane at any size. It needs a person, so the wait
+            // never re-reads it (the same finality as a `waiting` record).
+            if (OpenRequest(ask, status.SessionId) is { } open)
+                return new TypingVerdict(false, AskOpenWhy(open)) { FromWaitingRecord = true };
+
+            // CB-560: a request the store just let go (a subagent's, a plan) may have its dialog up on
+            // the terminal before the record says so, and in a small pane the screen reads as nothing.
+            // Refused before anything is read, at any size. Not final like a `waiting` record: the wait
+            // may judge it again, and it clears by itself.
+            if (ask?.JustLetGo(status.SessionId) == true) return new TypingVerdict(false, LetGoWhy);
+
+            var answers = HookAnswers(ask, status);
             var record = recordStatus(status);
             var waiting = string.Equals(record, "waiting", StringComparison.Ordinal);
             if (waiting)
@@ -518,6 +581,9 @@ namespace Orbweaver
                 return new TypingVerdict(false, UnreadableWhy) { Diagnostic = "capture=threw:" + e.GetType().Name };
             }
 
+            // CB-560: a capture that fails outright is refused for a hook session too (after
+            // the retry window): with no screen the dialog marks have nothing to read, and a
+            // small pane still captures, so a pane's size is never what lands here.
             if (screen is null) return new TypingVerdict(false, UnreadableWhy) { Diagnostic = "capture=null" };
 
             var (reading, check) = PaneScreen.Read(screen);
@@ -545,8 +611,73 @@ namespace Orbweaver
                 PaneReading.Dialog => ChatTranscript.ParseDialog(screen)! is { Body: not null } overlay
                     ? new TypingVerdict(false, OverlayWhy(overlay.Title)) { Diagnostic = diagnostic }
                     : new TypingVerdict(false, DialogWhy(ChatTranscript.ParseDialog(screen)!.Title)) { Diagnostic = diagnostic },
-                _ => await UnreadableAsync(status, probe, diagnostic, shape, record, screen).ConfigureAwait(false),
+                _ => await UnreadableAsync(status, probe, diagnostic, shape, record, screen, answers).ConfigureAwait(false),
             };
+        }
+
+        // CB-560: whether this session's own process loaded the hook: the store's marker for the
+        // session, newer than when that process started, so a session resumed without the hook
+        // (same session id, new process) is never typed into blind. A process whose start cannot be
+        // read counts as not answering: today's rules, which only ever refuse more.
+        internal static bool HookAnswers(IAskRequests? ask, SessionStatus status)
+        {
+            if (ask is null || status.SessionPid <= 0 || string.IsNullOrEmpty(status.SessionId)) return false;
+
+            DateTimeOffset start;
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(status.SessionPid);
+                start = new DateTimeOffset(process.StartTime);
+            }
+            catch (Exception) { return false; }
+
+            return ask.Answers(status.SessionId, start);
+        }
+
+        // CB-560: why a typed message waits while a hook-reported request is open. Starts
+        // like DialogWhy so every surface that recognises a dialog refusal recognises this.
+        // Any open request counts, including one whose answer is written but not yet taken: the dialog is
+        // still up then, and OpenFor leaves such a request out.
+        private static AskRequest? OpenRequest(IAskRequests? ask, string sessionId) =>
+            ask?.AllOpenFor(sessionId) is { Count: > 0 } all ? all[0] : null;
+
+        internal const string LetGoWhy = "it is about to ask for approval";
+
+        internal static string AskOpenWhy(AskRequest request) =>
+            DialogWhy(request.Prompt.Title.Length <= 120 ? request.Prompt.Title : request.Prompt.Title[..120] + "…");
+
+        // CB-560: whether an allow on the hook path can be confirmed afterwards: a probe with a
+        // receipt seam whose transcript length reads (a file not there yet reads as 0).
+        private static bool HasReceipt(SessionStatus status, PaneProbe probe) =>
+            probe.Receipt is { } seams && BlindSendReceipt.Mark(status, seams) is not null;
+
+        // CB-560: a session that answers through the hook, with no request open, on a
+        // screen that is not a readable prompt (or none at all): JudgeBlind at whatever
+        // size, so the pane's size or a failed read is never the reason.
+        private static TypingVerdict HookBlind(
+            SessionStatus status, PaneProbe? probe, string diagnostic, string? record, string screen, PaneGeometry? pane)
+        {
+            // An allow must carry the blind-send receipt (a message that never arrived latches
+            // the pane), and only a probe carries one: without it there is nothing to confirm with.
+            if (probe is null) return new TypingVerdict(false, UnreadableWhy) { Diagnostic = diagnostic + " hook=answers probe=none", Pane = pane };
+
+            // A hook session always has a transcript to watch (the hook payload carries its path; a
+            // fresh session's file not existing yet reads as length 0, which still counts). A probe with
+            // no receipt seam, or a transcript that could not be read, leaves nothing to confirm the
+            // message arrived with, so the text is kept rather than typed unconfirmed.
+            if (!HasReceipt(status, probe))
+                return new TypingVerdict(false, UnreadableWhy) { Diagnostic = diagnostic + " hook=answers receipt=none", Pane = pane };
+
+            var mark = PaneScreen.ShortDialogEvidence(ChatTranscript.ScreenLines(screen).ToArray());
+            var latched = probe.Receipt is { } seams && BlindSendReceipt.IsLatched(status, seams);
+            var (call, why) = JudgeBlind(status.Source, record, status.State, mark,
+                pane ?? new PaneGeometry(0, 0, 0, false), latched, answersThroughHook: true);
+            diagnostic += string.Create(CultureInfo.InvariantCulture,
+                $" hook=answers record={record ?? "absent"} hook-state={status.State} marks={mark ?? "none"}"
+                + $"{(latched ? " latched" : "")} -> {(call == BlindCall.Allow ? "allowed" : "refused")}");
+
+            if (call == BlindCall.Allow) return BlindAllow(status, probe, diagnostic) with { Pane = pane };
+            return new TypingVerdict(false, why ?? UnreadableWhy) { Diagnostic = diagnostic, Pane = pane, Blind = true };
         }
 
         // CB-554: the screen read as neither prompt nor dialog. Say how big the pane
@@ -554,7 +685,8 @@ namespace Orbweaver
         // JudgeBlind decide (CB-554 reopened) instead of refusing: the pane's size is
         // never the answer.
         private static async Task<TypingVerdict> UnreadableAsync(
-            SessionStatus status, PaneProbe? probe, string diagnostic, string? shape, string? record, string screen)
+            SessionStatus status, PaneProbe? probe, string diagnostic, string? shape, string? record, string screen,
+            bool answers = false)
         {
             PaneGeometry? pane = null;
             if (probe is not null)
@@ -564,15 +696,24 @@ namespace Orbweaver
             }
 
             if (pane is { } g) diagnostic += " " + g.Describe();
+
+            // CB-560: the hook covers this session's dialogs, so at any size this is
+            // JudgeBlind's call and the pane's size is no reason to refuse.
+            if (answers && pane is not { TooShort: true }) return HookBlind(status, probe, diagnostic, record, screen, pane);
+
             if (pane is { TooShort: true } shortPane)
             {
                 var mark = PaneScreen.ShortDialogEvidence(ChatTranscript.ScreenLines(screen).ToArray());
                 var latched = probe!.Receipt is { } seams && BlindSendReceipt.IsLatched(status, seams);
-                var (call, why) = JudgeBlind(status.Source, record, status.State, mark, shortPane, latched);
+                var (call, why) = JudgeBlind(status.Source, record, status.State, mark, shortPane, latched, answers);
                 diagnostic += string.Create(CultureInfo.InvariantCulture,
                     $" panes={shortPane.Panes} record={record ?? "absent"} hook={status.State} marks={mark ?? "none"}"
                     + $"{(latched ? " latched" : "")} -> {call switch { BlindCall.Allow => "allowed", BlindCall.Zoom => "zoom", _ => "refused" }}");
 
+                // The hook path's allow always needs a receipt, whatever the pane's size; the older
+                // blind path (no hook) is left exactly as it was.
+                if (call == BlindCall.Allow && answers && !HasReceipt(status, probe!))
+                    return new TypingVerdict(false, UnreadableWhy) { Diagnostic = diagnostic + " receipt=none", Pane = pane };
                 if (call == BlindCall.Allow) return BlindAllow(status, probe, diagnostic) with { Pane = pane };
                 return new TypingVerdict(false, why ?? UnreadableWhy)
                 {

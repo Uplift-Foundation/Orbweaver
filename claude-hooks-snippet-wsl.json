@@ -37,6 +37,16 @@
             "command": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Users\\<YOUR_USERNAME>\\AppData\\Local\\Orbweaver\\OrbweaverHook.ps1\" -State idle"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Users\\<YOUR_USERNAME>\\AppData\\Local\\Orbweaver\\OrbweaverAsk.ps1\" -Mode hello",
+            "timeout": 10,
+            "async": true
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -45,6 +55,16 @@
           {
             "type": "command",
             "command": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Users\\<YOUR_USERNAME>\\AppData\\Local\\Orbweaver\\OrbweaverHook.ps1\" -State generating"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Users\\<YOUR_USERNAME>\\AppData\\Local\\Orbweaver\\OrbweaverAsk.ps1\" -Mode hello",
+            "timeout": 10,
+            "async": true
           }
         ]
       }
@@ -76,6 +96,18 @@
           {
             "type": "command",
             "command": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Users\\<YOUR_USERNAME>\\AppData\\Local\\Orbweaver\\OrbweaverHook.ps1\" -State ended"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:\\Users\\<YOUR_USERNAME>\\AppData\\Local\\Orbweaver\\OrbweaverAsk.ps1\" -Mode ask -Seconds 86400 -NoParentCheck",
+            "timeout": 86430
           }
         ]
       }

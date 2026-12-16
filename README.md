@@ -2539,23 +2539,24 @@ up actually runs, then open **that install's** `~/.claude/settings.json`
   the hook script into place and make it executable:
   ```bash
   mkdir -p ~/.claude/orbweaver
-  cp OrbweaverHook.sh ~/.claude/orbweaver/
-  chmod +x ~/.claude/orbweaver/OrbweaverHook.sh
+  cp OrbweaverHook.sh OrbweaverAsk.sh ~/.claude/orbweaver/
+  chmod +x ~/.claude/orbweaver/OrbweaverHook.sh ~/.claude/orbweaver/OrbweaverAsk.sh
   ```
-  The snippet references it via `$HOME`, so there's no username to replace.
+  The snippet references them via `$HOME`, so there's no username to replace.
 - **Claude Code running inside WSL** → `claude-hooks-snippet-wsl.json`. Only
   needed for a second Linux user account inside a distro — `install-windows-
   hooks.ps1 -Wsl`, the installer checkbox, and the app's Settings window (see
   "The scripted way" above) all handle a distro's *default* user
   automatically, and are the easier route for that case. For a second account:
-  copy `OrbweaverHook.ps1` to a local Windows folder (e.g.
+  copy `OrbweaverHook.ps1` and `OrbweaverAsk.ps1` to a local Windows folder (e.g.
   `%LOCALAPPDATA%\Orbweaver\`) and replace every `<YOUR_USERNAME>` in the
   snippet with your Windows username. `~/.claude/settings.json` here means
   the Linux user's home directory (e.g. `/home/<user>/.claude/settings.json`)
   — a completely separate file from any Windows-side config.
 - **Claude Code installed natively on Windows** (not through WSL) →
   `claude-hooks-snippet-windows.json`. Same `OrbweaverHook.ps1` copy and
-  `<YOUR_USERNAME>` replacement; `~/.claude/settings.json` here means
+  `<YOUR_USERNAME>` replacement (and `OrbweaverAsk.ps1` copied beside it);
+  `~/.claude/settings.json` here means
   `C:\Users\<YOUR_USERNAME>\.claude\settings.json`. One copy of the .ps1 is
   enough for both Windows-side variants — every install's hooks can point
   at the same file.
@@ -2610,6 +2611,52 @@ status file:
 Run `/hooks` inside Claude Code afterward to confirm all six events are
 registered — do this separately for each install, since `/hooks` only
 shows the config for the session you run it in.
+
+### Answering questions and approvals without the screen (Claude Code only)
+
+Orbweaver used to learn that a session was asking something by reading the
+terminal, which fails when the pane is too small to show the whole form. Claude
+Code's `PermissionRequest` hook hands the question over directly, so the Claude
+Code snippets and installers also wire a second script, `OrbweaverAsk.sh` (macOS)
+or `OrbweaverAsk.ps1` (Windows, and WSL through `powershell.exe`), installed
+beside the hook script:
+
+- `PermissionRequest` runs `OrbweaverAsk.sh ask 86400`, with a hook timeout of
+  86430 s. It hands the question to the running app and waits for the answer.
+  Whatever it prints on stdout is Claude Code's decision, so it prints exactly
+  one line, and only when Orbweaver answered that exact request. With no answer,
+  a bad one, no running Orbweaver, or after 24 hours, it prints nothing and exits
+  0, and the terminal form works as it always did. It ends itself when its
+  question is withdrawn (for instance because you answered in the terminal), when
+  Claude Code goes away, or when Orbweaver has been gone (not running, or not
+  responding) for 10 minutes, so an update or a relaunch does not lose an open
+  question. If Orbweaver is not running when the question is asked, it exits at
+  once. It also ends when the process that started it
+  is gone, except under WSL, where that process is a short-lived interop shim and
+  the WSL snippet passes `-NoParentCheck` (not yet measured there).
+- `SessionStart` and `UserPromptSubmit` run `OrbweaverAsk.sh hello`, which only
+  records that the session has the helper. They are `async`, so they never slow a
+  prompt.
+
+It is never wired into Codex or Grok Build, and `OrbweaverHook.*` is unchanged:
+it still prints nothing. The app refreshes an installed copy of the helper on
+startup. On a Mac it also runs the bundled installer's `--upgrade` mode, which
+adds only the helper's entries to a `settings.json` that already invokes the
+hook (under either its current or its pre-rename name), keeps everything else in
+the file, writes the previous file to `settings.json.orbweaver-pre-ask-backup`
+first and the new one atomically (and only if nothing else changed the file in the
+meantime; a symlinked `settings.json` is written through to its target), leaves a
+file it cannot parse exactly as it is, and does each file once (recorded in
+`ask-upgraded.txt` in Orbweaver's data folder), so entries you remove are not put
+back. It does not run in a copy of the app pointed at its own settings folder
+(`ORBWEAVER_SETTINGS_DIR`). On Windows the app does not edit `settings.json`: the
+setup's "wire hooks" task re-runs the Windows installer on every update, which is
+how the hooks are refreshed there. If you wired Windows or WSL by hand and did not
+choose that task, re-run `tools\install-windows-hooks.ps1` once to get the
+helper. A running
+session reads its hooks at start, so it picks the helper up on its next restart
+(**not yet measured:** whether a session that is already running notices a newly
+wired hook).
 
 ### Letting orbs message sessions that skip permission prompts
 

@@ -83,6 +83,11 @@ namespace Orbweaver
         internal const string HookScriptPowerShell = "OrbweaverHook.ps1";
         internal const string HookScriptShell = "OrbweaverHook.sh";
 
+        // The answer helper for Claude Code's PermissionRequest hook (CB-560),
+        // installed beside the hook script and wired for Claude Code only.
+        internal const string AskScriptPowerShell = "OrbweaverAsk.ps1";
+        internal const string AskScriptShell = "OrbweaverAsk.sh";
+
         // One per user across sessions (CB-206). The new name on its own would
         // let an old build and a new one run side by side during an upgrade —
         // the old one only knows Legacy.SingleInstanceMutexName — so the app

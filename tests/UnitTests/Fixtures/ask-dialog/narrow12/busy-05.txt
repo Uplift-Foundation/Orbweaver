@@ -1,0 +1,23 @@
+  true: a
+  general-p
+  urpose
+  agent
+  that runs
+  exactly
+  this Bash
+  command
+  and
+  nothing
+  else:
+  touch gap
+  -test.txt
+
+· Bootstr
+apping…
+
+────────────
+❯ 
+────────────
+  ⏸ manual
+  ◐ mediu…
+

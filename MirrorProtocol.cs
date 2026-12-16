@@ -1369,7 +1369,48 @@ namespace Orbweaver
                 ? AskFormTranscript.PendingPlan(TranscriptReader.TailLines(transcriptPath))
                 : null;
 
-        private static WirePrompt Bounded(AskForm form)
+        // CB-560: the prompt of a request the hook reported, on the same wire a screen-read
+        // one uses. No frame changes: `fp` is the request's step hash, which the far side
+        // only stores and echoes in ANSWER, and an approval is a plain dialog (options, no
+        // tabs, no cursor), so a build that predates the hook reads it as it reads any other.
+        internal static string CutNote(int hidden) =>
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"\n[cut: {hidden:N0} more characters not shown]");
+
+        // "Yes, and don't ask again for ..." in either apostrophe: the options that grant beyond this one call.
+        internal static bool IsStandingGrant(string label) =>
+            label.Replace('\u2019', '\'').Contains("don't ask again", StringComparison.OrdinalIgnoreCase);
+
+        internal static WirePrompt PromptFromRequest(AskRequest request)
+        {
+            var shown = AskPromptView.Display(request);
+
+            // A peer must never see a cut version of what it is about to grant or run as if it
+            // were whole. An approval's option whose label the wire would clip (a "don't ask
+            // again" carries the exact rule granted for good) is left out, so the peer is
+            // offered the options it can read in full and the rest stay at the terminal, and
+            // a title the wire would clip says so in its last line rather than ending mid-command.
+            if (request.Kind == AskRequest.PermissionKind)
+                shown = shown with { Options = shown.Options.Where(o => o.Label.Length <= MaxPromptText).ToList() };
+            if (shown.Title.Length > MaxPromptTitle)
+            {
+                // A peer that cannot see the whole request must not be able to grant anything for good
+                // on it, however short the grant's own label is.
+                shown = shown with { Options = shown.Options.Where(o => !IsStandingGrant(o.Label)).ToList() };
+                // The note says how much is missing, so it is sized for the largest count first.
+                var keep = MaxPromptTitle - CutNote(shown.Title.Length).Length;
+                shown = shown with { Title = shown.Title[..keep] + CutNote(shown.Title.Length - keep) };
+            }
+
+            var form = request.Form is { } f
+                ? f with { Prompt = shown }
+                : new AskForm(shown, Array.Empty<AskTab>(), -1, null, null);
+            var wire = Bounded(form, request.StepHash);
+            return request.Kind == AskRequest.PermissionKind && request.Plan is not null
+                ? wire with { PlanApproval = true, Plan = BoundedPlan(request.Plan) }
+                : wire;
+        }
+
+        private static WirePrompt Bounded(AskForm form, string? fingerprint = null)
         {
             var title = Clip(form.Prompt.Title, MaxPromptTitle);
             var options = form.Prompt.Options.Take(MaxPromptOptions)
@@ -1382,7 +1423,7 @@ namespace Orbweaver
 
             string? Known(string? key) => options.Any(o => o.Key == key) ? key : null;
 
-            return new WirePrompt(title, options, PromptFingerprint(title, options, form.CurrentTab, ticked, wireTabs),
+            return new WirePrompt(title, options, fingerprint ?? PromptFingerprint(title, options, form.CurrentTab, ticked, wireTabs),
                 wireTabs, form.CurrentTab, Known(form.FreeTextKey), Known(form.ChatAboutKey),
                 form.MultiSelect, ticked, form.HasSubmitRow, review,
                 Known(form.SubmitAnswersKey), Known(form.CancelKey), Known(form.CursorKey),
