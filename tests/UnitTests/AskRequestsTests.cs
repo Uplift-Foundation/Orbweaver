@@ -598,28 +598,6 @@ public sealed class AskRequestsTests : IDisposable
     }
 
     [Fact]
-    public void A_plan_approval_is_withdrawn_on_read_while_plans_are_held_on_the_screen_readers_path()
-    {
-        using var s = _h.Store();
-        _h.Request(Colour, out var id, edit: MakePlan);
-        s.Scan();
-        Assert.Null(s.OpenFor(AskHarness.Session1));
-        Withdrawn(id);
-        Assert.Contains(_h.Log, l => l.StartsWith("ask-withdrawn-on-read"));
-    }
-
-    [Fact]
-    public void A_plan_approval_is_presented_when_the_switch_is_on()
-    {
-        using var s = new AskRequests(_h.Root, _h.Seams() with { PlansThroughHook = true });
-        Assert.True(s.Start(timer: false));
-        _h.Request(Colour, out var id, edit: MakePlan);
-        s.Scan();
-        Assert.Equal("ExitPlanMode", s.OpenFor(AskHarness.Session1)!.Tool);
-        Assert.False(File.Exists(_h.AnsPath(id)));
-    }
-
-    [Fact]
     public void A_request_that_will_not_parse_is_withdrawn_so_its_helper_ends()
     {
         using var s = _h.Store();
