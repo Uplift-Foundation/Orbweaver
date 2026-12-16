@@ -42,7 +42,9 @@ namespace Orbweaver
             if (teammate == false) return null;
             var members = seams.Members(leadSessionId);
             // A heading cut off says nothing of whose it is. Only an approval is held to that: a question form's own
-            // option may happen to be called Yes.
+            // option may happen to be called Yes. This refuses the lead's own tall approval too, on purpose (ruled
+            // for CB-568): from the screen it cannot be told from a teammate's, its No still works, and the lead's own
+            // are normally answered through the hook's card rather than off the screen.
             if (teammate is null) return members is null || !AsksApproval(screen) ? null : (AskKeyAnswer.Unreadable, null);
 
             if (seams.RequestOpen(leadSessionId)) return (AskKeyAnswer.NotOnlyRequest, name);
