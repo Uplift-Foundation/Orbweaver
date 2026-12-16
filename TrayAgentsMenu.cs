@@ -4,54 +4,72 @@ using System.Linq;
 
 namespace Orbweaver
 {
-    // CB-436: the shape of the tray's "Agents (N)" submenu as plain data — rows,
-    // then a separator, then the Hide and Show hidden lists — decided with no
-    // NativeMenu, settings or manager behind it. TrayController.AgentsItem
-    // renders the specs.
+    // CB-570: the tray's "Hidden orbs (N)" submenu as plain data, decided with
+    // no NativeMenu, settings or manager behind it. Hiding happens on the orb
+    // itself (the flyout's Hide button and the orb's right-click menu), so the
+    // tray no longer lists every agent: it lists only what is hidden, so a
+    // hidden orb that needs you can be found and shown again, plus two bulk
+    // actions. TrayController.HiddenOrbsItem renders the specs.
     internal static class TrayAgentsMenu
     {
-        internal enum Kind { Row, Separator, HideList, ShowList, Entry }
+        internal enum Kind { HideAllIdle, Separator, Hidden, ShowAll, NoHidden }
 
-        internal sealed record Spec(Kind Kind, string Label, string? SessionId = null, IReadOnlyList<Spec>? Children = null);
+        internal sealed record Spec(Kind Kind, string Label, string? SessionId = null);
 
-        internal static IReadOnlyList<Spec> Build(
-            IReadOnlyList<TrayController.SessionEntry> sessions,
-            Func<string, bool> leadsATeam)
+        internal sealed record Menu(string Header, IReadOnlyList<Spec> Items);
+
+        private static readonly string[] Order = { "waiting", "generating", "idle" };
+
+        // Anything that is neither waiting nor generating reads as idle, which
+        // is what SessionLabel's text does too.
+        internal static string Group(TrayController.SessionEntry s) =>
+            s.Status.State is "waiting" or "generating" ? s.Status.State! : "idle";
+
+        // A remote (peer) row says where it lives, because a row that reads
+        // "Paperclip org — idle" is ambiguous between two machines.
+        internal static string RowLabel(TrayController.SessionEntry s, bool disambiguate)
+        {
+            var label = TrayController.SessionLabel(s, disambiguate);
+            return s.Status.Source == SessionSource.RemoteControl && s.Status.RemoteMachine.Length > 0
+                ? $"{label} — on {s.Status.RemoteMachine}"
+                : label;
+        }
+
+        internal static Menu Build(IReadOnlyList<TrayController.SessionEntry> sessions)
         {
             var ambiguous = sessions.GroupBy(TrayController.DisplayName)
                 .Where(g => g.Count() > 1)
                 .Select(g => g.Key)
                 .ToHashSet();
-            bool Dup(TrayController.SessionEntry s) => ambiguous.Contains(TrayController.DisplayName(s));
 
-            var specs = sessions
-                .Select(s => new Spec(Kind.Row, TrayController.SessionLabel(s, Dup(s)), s.SessionId))
+            var hidden = sessions.Where(s => s.Hidden)
+                .OrderBy(s => Array.IndexOf(Order, Group(s))) // stable: keeps the scan's order inside a group
                 .ToList();
+            var idleVisible = sessions.Count(s => !s.Hidden && Group(s) == "idle");
+            var needYou = hidden.Count(s => Group(s) == "waiting");
 
-            var visible = sessions.Where(s => !s.Hidden).ToList();
-            var hidden = sessions.Where(s => s.Hidden).ToList();
-            // Every session is visible or hidden, so at least one list follows.
-            specs.Add(new Spec(Kind.Separator, ""));
+            var header = hidden.Count == 0 ? "Hidden orbs (0)"
+                : needYou == 0 ? $"Hidden orbs ({hidden.Count})"
+                : $"Hidden orbs ({hidden.Count} · {needYou} need you)";
 
-            if (visible.Count > 0)
+            var items = new List<Spec>();
+            if (idleVisible > 0)
             {
-                specs.Add(new Spec(Kind.HideList, "Hide", null, visible.Select(s =>
-                {
-                    var name = TrayController.ShortName(s, Dup(s));
-                    return new Spec(Kind.Entry,
-                        leadsATeam(s.SessionId) ? $"{name} and its team" : name,
-                        s.SessionId);
-                }).ToList()));
+                items.Add(new Spec(Kind.HideAllIdle, $"Hide all idle orbs ({idleVisible})"));
+                items.Add(new Spec(Kind.Separator, ""));
             }
 
-            if (hidden.Count > 0)
+            if (hidden.Count == 0)
             {
-                specs.Add(new Spec(Kind.ShowList, $"Show hidden ({hidden.Count})", null, hidden
-                    .Select(s => new Spec(Kind.Entry, TrayController.ShortName(s, Dup(s)), s.SessionId))
-                    .ToList()));
+                items.Add(new Spec(Kind.NoHidden, "No hidden orbs"));
+                return new Menu(header, items);
             }
 
-            return specs;
+            items.AddRange(hidden.Select(s => new Spec(
+                Kind.Hidden, RowLabel(s, ambiguous.Contains(TrayController.DisplayName(s))), s.SessionId)));
+            items.Add(new Spec(Kind.Separator, ""));
+            items.Add(new Spec(Kind.ShowAll, $"Show all ({hidden.Count})"));
+            return new Menu(header, items);
         }
     }
 }

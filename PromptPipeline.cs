@@ -21,6 +21,10 @@ namespace Orbweaver
         // with a quiet "Answered at the desk" alert.
         void Resolved(string requestId, string sessionId, string by, string? pushPlaintext);
         void Refusal(string phoneId, string requestId, string sessionId, string code);
+        // CB-565: a refusal that also says why in words, for a refused always-ask Yes ("answer it at the
+        // terminal"). A sender with no place for the sentence sends the plain refusal.
+        void RefusalWhy(string phoneId, string requestId, string sessionId, string code, string why) =>
+            Refusal(phoneId, requestId, sessionId, code);
         // CB-401: one prompt, to one phone, with no push — the replay for a
         // phone that came online (or resynced) after the prompt was minted.
         // True when a frame was produced.
@@ -69,7 +73,14 @@ namespace Orbweaver
             // The press together with the screen it landed on. Null: capture,
             // then press, as two steps (tests mostly; production passes
             // TerminalFocuser.CaptureAndPress, a single invocation on tmux).
-            Func<SessionStatus, string, Func<string?, bool>, Task<(bool Pressed, string? Before)>>? CaptureAndPress = null);
+            Func<SessionStatus, string, Func<string?, bool>, Task<(bool Pressed, string? Before)>>? CaptureAndPress = null,
+            // CB-560: the questions and approvals the Claude Code hook reported. A session
+            // with one open is minted and answered through this, with no capture and no key.
+            // Null, or a session with nothing open: today's path, unchanged.
+            IAskRequests? Asks = null,
+            // CB-560: the key press for an always-ask approval's Allow (AskKeyAnswer); null where none
+            // is wired, and then such an Allow is refused rather than guessed.
+            AskKeyAnswer.Seams? AskKeys = null);
 
         // What one press did. Took: the key went into the approved dialog and
         // the dialog went away. NoEffect: the key failed or the dialog is still
@@ -111,6 +122,10 @@ namespace Orbweaver
             // CB-400: an overlay is a screen someone opened on purpose at the desk, so
             // it never buzzes a phone, going out and resolving with no push.
             internal bool Quiet;
+            // CB-568: what a screen-read card was read from, so a teammate's request heard later can be told
+            // apart from another dialog. Null on a card the store made, and on a quiet one: that never buzzed,
+            // so the request's card that replaces it must.
+            internal string? Screen;
         }
 
         private readonly Seams _seams;
@@ -129,6 +144,9 @@ namespace Orbweaver
             _seams = seams;
             _send = send;
             _machine = machine;
+            // A request opening, moving a step or closing is minted, replaced or settled at
+            // once, not at the next scan.
+            if (seams.Asks is { } asks) asks.Changed += sid => _ = OnAskChangedAsync(sid);
         }
 
         internal int PendingCount => _live.Count;
@@ -189,18 +207,22 @@ namespace Orbweaver
             try
             {
                 var present = snapshot.ToDictionary(s => s.SessionId, s => s.Status, StringComparer.Ordinal);
+                _present = present;
                 foreach (var (sid, live) in _live.ToList())
                 {
                     if (!present.TryGetValue(sid, out var status)) Settle(sid, live, "gone");
-                    else if (status.State != "waiting") Settle(sid, live, "desk");
+                    // A prompt minted from a hook request is over when its request is, not when
+                    // the session stops saying waiting: a subagent can ask while it says idle.
+                    else if (live.Pending.AskId is null && status.State != "waiting") Settle(sid, live, "desk");
                 }
 
                 foreach (var (sid, status) in snapshot)
                 {
+                    if (ReconcileAsk(sid, status)) continue;
                     if (status.State != "waiting") { lock (_skipped) _skipped.Remove(sid); continue; }
                     if (!status.IsLocalCli) { SaySkipped(sid, "not-local-cli"); continue; }
                     var screen = await _seams.Capture(status).ConfigureAwait(false);
-                    var (ask, askWhy) = AskFormTranscript.CallForWhy(screen, status.TranscriptPath);
+                    var (ask, askWhy) = AskFormTranscript.CallForSessionWhy(screen, status);
                     var fp = PromptFingerprint.Of(screen, ask);
                     _live.TryGetValue(sid, out var live);
                     if (live is not null)
@@ -251,6 +273,117 @@ namespace Orbweaver
                 _gate.Release();
                 Volatile.Write(ref _scanning, 0);
             }
+        }
+
+        // The statuses of the latest scan, for a request that opens between scans.
+        private IReadOnlyDictionary<string, SessionStatus> _present = new Dictionary<string, SessionStatus>();
+
+        // Under _gate. Brings a session's prompt in line with its open hook request: mints it,
+        // replaces it when the request moved a step or another took its place, settles it when
+        // none is left. True when the session has a request open (so the screen is not read).
+        private bool ReconcileAsk(string sid, SessionStatus status)
+        {
+            var request = _seams.Asks?.OpenFor(sid);
+            _live.TryGetValue(sid, out var live);
+            var reissue = false;
+            if (request is null)
+            {
+                if (live?.Pending.AskId is not null) Settle(sid, live, "desk");
+                return false;
+            }
+            if (live is not null)
+            {
+                live.Status = status;
+                var expired = _seams.Now().ToUnixTimeSeconds() >= live.Pending.ExpiresAt;
+                var same = live.Pending.AskId == request.Id && live.Pending.ScreenHash == request.StepHash;
+                if (same && !expired) return true;
+                // Another step, another request: the old card is over and a new one takes its
+                // place, with its push. A screen-read prompt for the same question (the scan got
+                // there first) is the same. The same request whose card ran out of time (a
+                // question left overnight) is minted again with a fresh id and lifetime but with
+                // no push, old card cleared quietly, so it stays answerable without pushing the
+                // phone at every expiry.
+                // CB-568: a teammate's dialog the scan read off the lead's pane before the store heard its
+                // mailbox (the mailbox is written first, but a scan can land in between). It is one request and
+                // its card has buzzed the phone once, so the store's card takes its place quietly, as a reissue
+                // does. Only when that screen is this request's dialog, read as a key would read it: any other is
+                // another request, and its card buzzes.
+                reissue = same || Shows(live.Screen, request, status);
+                if (reissue) live.Quiet = true;
+                Settle(sid, live, live.Pending.AskId is null ? "gone" : "desk");
+            }
+            lock (_skipped) _skipped.Remove(sid);
+            MintAsk(sid, status, request, quiet: reissue);
+            return true;
+        }
+
+        private static bool Shows(string? screen, AskRequest request, SessionStatus status) =>
+            screen is not null && TeammateAsk.Of(request) is { } ask && TeammateDialog.Read(screen, ask, status.Cwd).Shown is not null;
+
+        // A request opened, moved a step or closed for this session.
+        internal async Task OnAskChangedAsync(string sessionId)
+        {
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_present.TryGetValue(sessionId, out var status)) ReconcileAsk(sessionId, status);
+            }
+            catch (Exception ex)
+            {
+                _seams.Log($"warning ask-changed-failed {ex.GetType().Name}");
+            }
+            finally { _gate.Release(); }
+        }
+
+        // The phone's prompt for a hook request. Nothing is captured and no key is pressed:
+        // a question is its form from the store, an approval its tool and whole input, and an
+        // answer goes back through the store. A session no route can press keys to is no
+        // longer "Open on desk".
+        private void MintAsk(string sid, SessionStatus status, AskRequest request, bool quiet = false)
+        {
+            var now = _seams.Now();
+            var requestId = RelayLink.Ulid(now);
+            var expires = now.ToUnixTimeSeconds() + PromptFrames.Lifetime;
+            var cli = MirrorProtocol.CliFor(status.Source);
+            var form = request.Form;
+            var options = form is not null ? QuestionOptions(form) : AnswerGate.ClassifiedOptions(request);
+            if (form is null && options.Count < request.Prompt.Options.Count)
+                _seams.Log($"ask-option-left-out {request.Id[..Math.Min(8, request.Id.Length)]} too long for the phone to show whole");
+            // A plan approval names no tool and shows its question, then the plan being approved.
+            var tool = form is not null || request.Plan is not null ? "" : request.Tool;
+            var preview = request.Plan is not null ? request.Prompt.Title + "\n\n" + request.Plan : string.Join("\n", request.Preview);
+            var multi = form is { MultiSelect: true } && options.Count > 0;
+            var text = form is { MultiSelect: false, IsReview: false, FreeTextKey: not null } && options.Count > 0;
+            var prompt = PromptFrames.Prompt(requestId, sid, request.Kind, cli, tool, preview, options, request.StepHash, expires, multi, text, quiet: quiet);
+            var label = string.IsNullOrWhiteSpace(status.Title) ? _machine : $"{status.Title} on {_machine}";
+            var persona = _send.PersonaFor(sid);
+            var push = quiet ? null : PromptFrames.FitPush(requestId, sid, label, tool, form is null ? SummaryOf(tool) : AsksAQuestion, preview, expires, options, request.StepHash, persona);
+            var keys = form is null ? null : options.Select(o => o.Key).ToList();
+            var live = new Live
+            {
+                Pending = new PendingPrompt(requestId, sid, request.Kind, request.StepHash, expires, false, keys, multi, text, false, request.Id),
+                Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label, Quiet = quiet,
+            };
+            _live[sid] = live;
+            lock (_activityGate) _activity[sid] = new ActivityPrompt(requestId, tool, form is null ? AskCommand(request) : form.Prompt.Title);
+            if (quiet) _send.PromptQuiet(requestId, sid, prompt);
+            else _send.Prompt(requestId, sid, prompt, push?.Plaintext);
+            _seams.Log($"prompt {requestId} {request.StepHash} ask{(quiet ? " quiet" : push is null ? " no-e" : "")} "
+                + PushPersona.LogTagFor(persona, push is { PersonaDropped: false } && persona is not null));
+        }
+
+        // The line the activity frame shows for an approval: the first input value, which is
+        // the command for Bash and the path for a file tool. It follows the tool's name, and
+        // for a teammate's request the teammate's name comes before both. One with nothing to
+        // answer (TeammateWaitCards) knows of no command, and its lines are not to pass for one.
+        internal static string AskCommand(AskRequest request)
+        {
+            if (request.Prompt.Options.Count == 0) return "";
+            var first = request.Teammate is null ? 1 : 2;
+            if (request.Preview.Count <= first) return "";
+            var line = request.Preview[first];
+            var at = line.IndexOf(": ", StringComparison.Ordinal);
+            return at < 0 ? line : line[(at + 2)..];
         }
 
         // A pending prompt is over: tell every phone, unless the phone path
@@ -330,7 +463,7 @@ namespace Orbweaver
 
             // A question presses only what it offered (the gate's rule 7).
             var keys = form is null && !fp.Overlay && login is null ? null : options.Select(o => o.Key).ToList();
-            var live = new Live { Pending = new PendingPrompt(requestId, sid, kind, fp.Hash, expires, deskOnly, keys, multi, text, code), Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label, Quiet = quiet };
+            var live = new Live { Pending = new PendingPrompt(requestId, sid, kind, fp.Hash, expires, deskOnly, keys, multi, text, code), Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label, Quiet = quiet, Screen = quiet ? null : screen };
             _live[sid] = live;
             // Before the send, so the activity frame that goes ahead of this
             // prompt's push already names it.
@@ -512,9 +645,14 @@ namespace Orbweaver
                     Refuse(phoneId, answer, AnswerGate.NotPending);
                     return;
                 }
+                if (live?.Pending.AskId is { } askId)
+                {
+                    await AnswerAskAsync(phoneId, phoneIdPublic, answer, watchPublic, live, askId).ConfigureAwait(false);
+                    return;
+                }
                 var fresh = live is null ? null : await _seams.Capture(live.Status).ConfigureAwait(false);
                 var d = AnswerGate.Decide(live?.Pending, answer, fresh, phoneId, phoneIdPublic, _seams.Now(), _nonces, watchPublic,
-                    AskFormTranscript.CallFor(fresh, live?.Status.TranscriptPath));
+                    live is null ? AskFormTranscript.CallFor(fresh, (string?)null) : AskFormTranscript.CallForSession(fresh, live.Status));
                 if (!d.Press)
                 {
                     Refuse(phoneId, answer, d.Code!);
@@ -533,6 +671,16 @@ namespace Orbweaver
                         _send.ResolvedQuiet(answer.RequestId, answer.SessionId, "gone");
                         _seams.Log($"resolved {answer.RequestId} gone (unknown on answer)");
                     }
+                    return;
+                }
+
+                // CB-568: a teammate's dialog read off the screen, with no request to hold it to (TeammateScreen).
+                // Refused as the store's path refuses it, in the same words.
+                if (d.Key is { } chosen && d.Text is null && !d.IsLoginCode
+                    && TeammateScreen.Refusal(fresh, live!.Pending.SessionId, LabelOn(fresh, live.Status, chosen), Teammates) is { } no)
+                {
+                    _seams.Log($"refuse {answer.RequestId} screen-teammate {no.Why}");
+                    _send.RefusalWhy(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt, AskKeyAnswer.Explain(no.Why, no.Teammate));
                     return;
                 }
 
@@ -615,6 +763,95 @@ namespace Orbweaver
             finally { _gate.Release(); }
         }
 
+        // CB-560: the answer to a prompt minted from a hook request. The gate's rule 6 asks
+        // the store whether the request is still open at this step; the press is the store's
+        // AnswerAsync, which binds the answer to the one request and step and writes the
+        // verdict. Under _gate, like every answer.
+        private async Task AnswerAskAsync(string phoneId, byte[] phoneIdPublic, PhoneAnswer answer, byte[]? watchPublic, Live live, string askId)
+        {
+            var asks = _seams.Asks!;
+            var current = asks.OpenFor(live.Pending.SessionId);
+            if (current is not null && current.Id != askId) current = null;
+            var d = AnswerGate.DecideAsk(live.Pending, answer, current, phoneId, phoneIdPublic, _seams.Now(), _nonces, watchPublic);
+            if (!d.Press)
+            {
+                Refuse(phoneId, answer, d.Code!);
+                return;
+            }
+
+            var pending = live.Pending;
+            // An always-ask approval's Allow is not a verdict (the hook's allow is ignored for it): it is
+            // the dialog's own key, pressed by the shared procedure after it has checked the dialog is this
+            // request's. Taken ends the request with a withdrawn verdict. Anything else leaves the card for
+            // a retry, with an existing refusal code; the reason goes to the log. CB-568: on a teammate's
+            // approval No is a key as well, and no verdict of ours exists for any answer to it. CB-566: nor on a
+            // background subagent's, whose helper has gone.
+            var kind = AskKeyAnswer.KindOf(current!, d.Key);
+            if (current!.KeyOnly || (current.Detached ? kind is OptionKinds.Approve or OptionKinds.Deny : current.TerminalOnly && kind == OptionKinds.Approve))
+            {
+                pending.Answered = true;
+                var pressed = await AskKeyAnswer.AnswerAndWithdrawAsync(live.Status, current, kind, asks, _seams.AskKeys).ConfigureAwait(false);
+                if (pressed.Taken)
+                {
+                    Drop(answer.SessionId);
+                    SendResolved(live, answer.RequestId, answer.SessionId, "phone:" + phoneId);
+                    _seams.Log($"resolved {answer.RequestId} phone:{phoneId} key");
+                    return;
+                }
+                pending.Answered = false;
+                if (pressed.Pressed) pending.LastPress = Interlocked.Increment(ref _pressSeq);
+                _seams.Log(pressed.Why == AskKeyAnswer.KeyUnwired ? $"ask-key-unwired {answer.RequestId}" : $"ask-key-refused {answer.RequestId} {pressed.Why}");
+                _send.RefusalWhy(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt, AskKeyAnswer.Explain(pressed.Why, current.Teammate));
+                return;
+            }
+
+            // Rule 8: marked before the answer goes, so nothing decided after this line can
+            // answer this request again.
+            pending.Answered = true;
+            var given = d.Keys is { } ticks ? new AskAnswer(Keys: ticks)
+                : d.Text is { } typed ? new AskAnswer(Text: typed)
+                : answer.Action == "tell" ? new AskAnswer(Key: d.Key, Note: answer.Note)
+                : new AskAnswer(Key: d.Key);
+            _seams.Log($"answer-ask {answer.RequestId} {askId[..Math.Min(8, askId.Length)]}");
+            var outcome = await asks.AnswerAsync(askId, pending.ScreenHash, given).ConfigureAwait(false);
+            switch (outcome)
+            {
+                case AskOutcome.Took:
+                case AskOutcome.Advanced:
+                    Drop(answer.SessionId);
+                    SendResolved(live, answer.RequestId, answer.SessionId, "phone:" + phoneId);
+                    _seams.Log($"resolved {answer.RequestId} phone:{phoneId}");
+                    return;
+                case AskOutcome.NoEffect:
+                    // The verdict was written and nobody took it in five seconds, so the store took it
+                    // back by rename and the request is answerable again: the card stays and not
+                    // answered, so a retry is decided by the gate like any answer (CB-406).
+                    _seams.Log($"press-no-effect {answer.RequestId}");
+                    _send.Refusal(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt);
+                    pending.Answered = false;
+                    pending.LastPress = Interlocked.Increment(ref _pressSeq);
+                    return;
+                case AskOutcome.Refused:
+                    pending.Answered = false;
+                    Refuse(phoneId, answer, AnswerGate.ForbiddenOption);
+                    return;
+                default:
+                    // Changed: the step moved or the request is gone between the gate's look and the
+                    // answer. Nothing was written; the next Changed settles it for every phone.
+                    pending.Answered = false;
+                    _seams.Log($"settle-refused {answer.RequestId}");
+                    Refuse(phoneId, answer, AnswerGate.StalePrompt);
+                    return;
+            }
+        }
+
+        // CB-568: what a teammate's dialog read off the screen is checked against. A test sets its own.
+        internal TeammateScreen.Seams? Teammates { get; set; }
+
+        // The label of the option a key would press on this screen, as the mirror reads it.
+        private static string? LabelOn(string? screen, SessionStatus status, string key) =>
+            MirrorProtocol.PromptFromScreen(screen, AskFormTranscript.CallForSession(screen, status))?.Options.FirstOrDefault(o => o.Key == key)?.Label;
+
         private void Refuse(string phoneId, PhoneAnswer answer, string code)
         {
             _seams.Log($"refuse {answer.RequestId} {code}");
@@ -672,7 +909,7 @@ namespace Orbweaver
             {
                 await _seams.Delay(SettlePoll).ConfigureAwait(false);
                 var recapture = await _seams.Capture(status).ConfigureAwait(false);
-                var took = AnswerGate.PressTookEffect(pending, recapture, AskFormTranscript.CallFor(recapture, status.TranscriptPath))
+                var took = AnswerGate.PressTookEffect(pending, recapture, AskFormTranscript.CallForSession(recapture, status))
                     || (refusedAgain && LoginScreen.Read(recapture) is { Step: LoginStep.Url, FieldEmpty: true });
                 gone = took ? gone + 1 : 0;
                 if (gone >= 2) return PressOutcome.Took;
@@ -689,14 +926,14 @@ namespace Orbweaver
         private async Task<MirrorProtocol.WirePrompt?> ApprovedFormAsync(SessionStatus status, PendingPrompt pending)
         {
             var screen = await _seams.Capture(status).ConfigureAwait(false);
-            var ask = AskFormTranscript.CallFor(screen, status.TranscriptPath);
+            var ask = AskFormTranscript.CallForSession(screen, status);
             return PromptFingerprint.Of(screen, ask)?.Hash == pending.ScreenHash ? MirrorProtocol.PromptFromScreen(screen, ask) : null;
         }
 
         // A screen's fingerprint with the session's transcript to help read a
         // form on it (CB-327), the one way every look in this class takes it.
         private static PromptFingerprint? Fingerprint(SessionStatus status, string? screen) =>
-            PromptFingerprint.Of(screen, AskFormTranscript.CallFor(screen, status.TranscriptPath));
+            PromptFingerprint.Of(screen, AskFormTranscript.CallForSession(screen, status));
 
         private static PressOutcome OutcomeOf(string? code) => code switch
         {
@@ -722,7 +959,7 @@ namespace Orbweaver
                 if (code is not null) return OutcomeOf(code);
                 _seams.Log($"press {requestId} {key}");
                 var next = await _seams.Capture(status).ConfigureAwait(false);
-                if (MirrorProtocol.PromptFromScreen(next, AskFormTranscript.CallFor(next, status.TranscriptPath)) is not { } after) return PressOutcome.Changed;
+                if (MirrorProtocol.PromptFromScreen(next, AskFormTranscript.CallForSession(next, status)) is not { } after) return PressOutcome.Changed;
                 form = after;
             }
             if (!form.Checked!.OrderBy(k => k).SequenceEqual(wanted.OrderBy(k => k))) return PressOutcome.NoEffect;

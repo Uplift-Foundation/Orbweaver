@@ -1251,10 +1251,39 @@ namespace Orbweaver
         // answered from anywhere but the terminal. This, with ANSWER below, is
         // the way through: the far side reads its own screen, and presses only
         // a key it has just read there.
+        // CB-560: the app's store of questions and approvals the hook reported. Set by the
+        // host that owns one; null (a harness, or a build without it) means every session
+        // is read off its screen exactly as before.
+        // The seams a key-answered card (always-ask, a teammate's, a background subagent's) presses through. Null
+        // refuses every such answer as key-unwired, so a harness that forgot it cannot press a real key; the app's
+        // server gets AskKeyAnswerSeams.Real() from PeerMirrorHost.Serve.
+        internal AskKeyAnswer.Seams? AskKeySeams { get; set; }
+
+        internal IAskRequests? Ask { get => _ask ?? AskRequests.Shared; set => _ask = value; }
+        private IAskRequests? _ask;
+
+        // The request this machine holds open for a session, if any. While one is open the
+        // peer is served from it: no screen is captured and no key is pressed, so the
+        // pane's size, its terminal and whether it can be read at all stop mattering.
+        // CB-568: what a teammate's dialog read off the screen is checked against. A test sets its own.
+        internal TeammateScreen.Seams? Teammates { get; set; }
+
+        private AskRequest? OpenAsk(SessionStatus status) => Ask?.OpenFor(status.SessionId);
+
         private async Task PromptAsync(string fromPeer, MirrorProtocol.MirrorFrame frame)
         {
             var (status, name, refused) = await DialogSessionAsync(fromPeer, frame).ConfigureAwait(false);
             if (status is null) { AnswerLog("prompt", $"n={name} -> err code={refused}"); return; }
+
+            if (OpenAsk(status) is { } open)
+            {
+                var served = MirrorProtocol.PromptFromRequest(open);
+                AnswerLog("prompt", $"n={name} -> ok options={served.Options.Count} fp={served.Fingerprint} source=hook");
+                await SendTransferAsync(fromPeer, frame.Id, MirrorProtocol.EncodePrompt(served),
+                    new Dictionary<string, string> { [MirrorProtocol.FingerprintField] = served.Fingerprint }, sub: null)
+                    .ConfigureAwait(false);
+                return;
+            }
 
             var (prompt, callWhy) = await ReadPromptAsync(status).ConfigureAwait(false);
             // call=yes, or call=no:<fixed word> naming the condition that found none; never content.
@@ -1307,16 +1336,24 @@ namespace Orbweaver
             var wanted = frame.Get(MirrorProtocol.FingerprintField) ?? "";
             var text = frame.Payload is { Length: > 0 } bytes ? Encoding.UTF8.GetString(bytes) : null;
 
-            var code = _seams.PressKey is not { } press
-                ? MirrorProtocol.ErrUnsupported
-                : await FormAnswer.AnswerAsync(status, DialogCapture!, press, _seams.TypeLiteral,
-                    wanted, key, action, text, why => AnswerLog("answer", $"n={name} {why}")).ConfigureAwait(false);
+            string? code, askWhy = null, asker = null;
+            if (OpenAsk(status) is { } open)
+                code = await FormAnswer.AnswerAskAsync(Ask!, open, wanted, key, action, text, status, AskKeySeams,
+                    why => { (askWhy, asker) = (why, open.Teammate); AnswerLog("answer", $"n={name} always-ask {why}"); }).ConfigureAwait(false);
+            else
+                code = _seams.PressKey is not { } press
+                    ? MirrorProtocol.ErrUnsupported
+                    : await FormAnswer.AnswerAsync(status, DialogCapture!, press, _seams.TypeLiteral,
+                        wanted, key, action, text, why => AnswerLog("answer", $"n={name} {why}"),
+                        (why, teammate) => { (askWhy, asker) = (why, teammate); AnswerLog("answer", $"n={name} screen-teammate {why}"); },
+                        Teammates).ConfigureAwait(false);
 
             var what = action is null ? $"key={key}" : $"act={action}";
             if (code is not null)
             {
                 AnswerLog("answer", $"n={name} {what} -> err code={code}");
-                await ErrAsync(fromPeer, frame.Id, code, name).ConfigureAwait(false);
+                // A refused always-ask Yes says in words where to answer it.
+                await ErrAsync(fromPeer, frame.Id, code, askWhy is null ? name : AskKeyAnswer.Explain(askWhy, asker)).ConfigureAwait(false);
                 return;
             }
 
@@ -1336,14 +1373,17 @@ namespace Orbweaver
             string? code = null;
             SessionStatus? status = null;
 
+            var resolved = frame.Text("n") is null ? null : Resolve(name, _seams.Agents(), _seams.LocalSessions());
+
             if (frame.Payload is not null && !frame.PayloadVerified) code = MirrorProtocol.ErrBadHash;
-            else if (frame.Text("n") is null
-                     || Resolve(name, _seams.Agents(), _seams.LocalSessions()) is not { } resolved)
-                code = MirrorProtocol.ErrNoSession;
-            else if (!_seams.ReplyEnabled(resolved.Status.Source)) code = MirrorProtocol.ErrReplyOff;
-            else if (DialogCapture is null || !(DialogCanRead?.Invoke(resolved.Status) ?? true))
+            else if (resolved is null) code = MirrorProtocol.ErrNoSession;
+            else if (!_seams.ReplyEnabled(resolved.Value.Status.Source)) code = MirrorProtocol.ErrReplyOff;
+            // CB-560: a request the hook reported needs no pane, so one that cannot be read
+            // (no capture on this route, a terminal that cannot be captured) is not a refusal.
+            else if (OpenAsk(resolved.Value.Status) is null
+                     && (DialogCapture is null || !(DialogCanRead?.Invoke(resolved.Value.Status) ?? true)))
                 code = MirrorProtocol.ErrNoPane;
-            else status = resolved.Status;
+            else status = resolved.Value.Status;
 
             if (code is not null) await ErrAsync(fromPeer, frame.Id, code, name).ConfigureAwait(false);
             return (status, name, code);
@@ -1355,7 +1395,7 @@ namespace Orbweaver
             try { screen = await DialogCapture!(status).ConfigureAwait(false); }
             catch { screen = null; }
 
-            var (call, why) = AskFormTranscript.CallForWhy(screen, status.TranscriptPath);
+            var (call, why) = AskFormTranscript.CallForSessionWhy(screen, status);
             return (MirrorProtocol.WithPlan(MirrorProtocol.PromptFromScreen(screen, call), status.TranscriptPath), why);
         }
 
@@ -1440,15 +1480,22 @@ namespace Orbweaver
         // Nothing is a perfectly good answer and the caller turns it into "no
         // live view". See AgentRoster.Resolve for why an ambiguous name refuses
         // rather than picks.
+        //
+        // CB-568: the status it hands back names its own session. One read off its file does not, and everything
+        // after this finds a hook's or a teammate's open request by that name: an answer, and the typing gate on
+        // input and a slash command. Left empty, each missed the request and went ahead as if none were open.
         private static (string SessionId, SessionStatus Status)? Resolve(
             string name,
             IReadOnlyList<AgentRoster.Entry> agents,
             IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
         {
-            if (!name.StartsWith(RoutePrefix, StringComparison.Ordinal))
-                return Pick(name, agents, sessions);
+            var found = name.StartsWith(RoutePrefix, StringComparison.Ordinal) ? ByRoute(name[RoutePrefix.Length..], sessions) : Pick(name, agents, sessions);
+            if (found is { } r && r.Status.SessionId.Length == 0) r.Status.SessionId = r.SessionId;
+            return found;
+        }
 
-            var id = name[RoutePrefix.Length..];
+        private static (string SessionId, SessionStatus Status)? ByRoute(string id, IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
+        {
             var matched = sessions.Where(s => string.Equals(s.SessionId, id, StringComparison.Ordinal)).ToList();
             return matched.Count == 1 ? matched[0] : null;
         }
@@ -2768,7 +2815,7 @@ namespace Orbweaver
         private Task<(bool Typed, string? Refusal, string? Diagnostic)> GuardedTypeAsync(
             SessionStatus status, string text, string who) =>
             TypingGate.GuardedTypeAsync(status, text, _seams.TypeInto,
-                _seams.RecordStatus, _seams.CapturePane, _seams.CanReadPane, _seams.Shadow, InputLog, who, _seams.GateDelay, _seams.Probe);
+                _seams.RecordStatus, _seams.CapturePane, _seams.CanReadPane, _seams.Shadow, InputLog, who, _seams.GateDelay, _seams.Probe, Ask);
 
         // --- sending ------------------------------------------------------------
 

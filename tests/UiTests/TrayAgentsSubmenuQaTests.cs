@@ -5,9 +5,9 @@ using Xunit;
 
 namespace Orbweaver.Tests;
 
-// CB-355 edge cases around the tray's "Agents (N)" submenu: the shape of the
-// top level after Rebuild, and the submenu contents AgentsItem hands back.
-// Click handlers are never invoked — they reach TerminalFocuser.
+// CB-355 / CB-570: the tray's top level after Rebuild, and what stays top level
+// now that the Agents list is gone. Click handlers are never invoked except the
+// ones that run against a null SessionManager.Instance.
 [Collection("Settings")]
 public class TrayAgentsSubmenuQaTests
 {
@@ -23,44 +23,20 @@ public class TrayAgentsSubmenuQaTests
             .GetValue(tray)!;
 
     private static TrayController.SessionEntry Entry(
-        string id, string state = "idle", string title = "") =>
-        new(id, new SessionStatus { State = state, Title = title });
+        string id, string state = "idle", string title = "", bool hidden = false) =>
+        new(id, new SessionStatus { State = state, Title = title }, hidden);
 
     private static List<string> TopLabels(NativeMenu menu) =>
         menu.Items.OfType<NativeMenuItem>().Select(i => i.Header ?? "").ToList();
 
-    private static List<string> SubLabels(NativeMenuItem agents) =>
-        agents.Menu!.Items.OfType<NativeMenuItem>().Select(i => i.Header ?? "").ToList();
+    private static List<string> SubLabels(NativeMenuItem item) =>
+        item.Menu!.Items.OfType<NativeMenuItem>().Select(i => i.Header ?? "").ToList();
 
-    private static NativeMenuItem Agents(NativeMenu menu) =>
-        menu.Items.OfType<NativeMenuItem>().Single(i => (i.Header ?? "").StartsWith("Agents"));
-
-    [AvaloniaFact]
-    public void OneSessionIsCountedAsOneAndListedInsideTheSubmenu()
-    {
-        var item = TrayController.AgentsItem(new[] { Entry("id-1", title: "solo") }, _ => { });
-
-        Assert.Equal("Agents (1)", item.Header);
-        Assert.True(item.IsEnabled);
-        Assert.Equal(new[] { "solo — idle" }, SubLabels(item));
-    }
+    private static NativeMenuItem HiddenItem(NativeMenu menu) =>
+        menu.Items.OfType<NativeMenuItem>().Single(i => (i.Header ?? "").StartsWith("Hidden orbs"));
 
     [AvaloniaFact]
-    public void TheCountMatchesExactlyForManySessionsAndKeepsOrder()
-    {
-        var sessions = Enumerable.Range(1, 7)
-            .Select(n => Entry($"id-{n}", title: $"s{n}")).ToArray();
-
-        var item = TrayController.AgentsItem(sessions, _ => { });
-
-        Assert.Equal("Agents (7)", item.Header);
-        Assert.Equal(
-            Enumerable.Range(1, 7).Select(n => $"s{n} — idle").ToList(),
-            SubLabels(item));
-    }
-
-    [AvaloniaFact]
-    public void RebuildHasExactlyOneAgentsItemAtTopLevelAndNoSessionRowsBesideIt()
+    public void RebuildHasOneHiddenOrbsItemAtTopAndNoAgentRowsOrAgentsItem()
     {
         var tray = NewController();
         if (tray is null) return;
@@ -69,32 +45,41 @@ public class TrayAgentsSubmenuQaTests
         var menu = MenuOf(tray);
         var top = TopLabels(menu);
 
-        Assert.Single(top, h => h.StartsWith("Agents"));
-        Assert.Equal("Agents (2)", top[0]);
+        Assert.Single(top, h => h.StartsWith("Hidden orbs"));
+        Assert.Equal("Hidden orbs (0)", top[0]);
+        Assert.DoesNotContain(top, h => h.StartsWith("Agents"));
         Assert.DoesNotContain("first — idle", top);
-        Assert.DoesNotContain("second — needs you", top);
-        Assert.DoesNotContain("No sessions", top);
-        // CB-436: the rows are followed by the separator and the Hide list.
-        Assert.Equal(new[] { "first — idle", "second — needs you", "-", "Hide" }, SubLabels(Agents(menu)));
+        Assert.Equal(new[] { "Hide all idle orbs (1)", "-", "No hidden orbs" }, SubLabels(HiddenItem(menu)));
     }
 
     [AvaloniaFact]
-    public void EmptyRebuildShowsDisabledAgentsAtTopAndNoNoSessionsRow()
+    public void TheTopLevelDoesNotGrowWithTheNumberOfAgents()
     {
         var tray = NewController();
         if (tray is null) return;
 
-        var menu = MenuOf(tray);
-        var agents = Agents(menu);
-
-        Assert.Equal("Agents", agents.Header);
-        Assert.False(agents.IsEnabled);
-        Assert.Null(agents.Menu);
-        Assert.DoesNotContain("No sessions", TopLabels(menu));
+        tray.Update(Array.Empty<TrayController.SessionEntry>());
+        var empty = MenuOf(tray).Items.Count;
+        tray.Update(Enumerable.Range(0, 33).Select(n => Entry($"id-{n}", title: $"s{n}", hidden: n >= 18)).ToArray());
+        // 33 agents used to add 33 rows plus separators to a submenu behind
+        // "Agents (N)"; now the top level is the same size however many there are.
+        Assert.Equal(empty, MenuOf(tray).Items.Count);
+        Assert.Equal("Hidden orbs (15)", HiddenItem(MenuOf(tray)).Header);
     }
 
     [AvaloniaFact]
-    public void ThePermanentTopLevelItemsStayTopLevelAfterAgentsWithAndWithoutSessions()
+    public void EmptyRebuildShowsHiddenOrbsAtTopWithOnlyTheDisabledPlaceholder()
+    {
+        var tray = NewController();
+        if (tray is null) return;
+
+        var item = HiddenItem(MenuOf(tray));
+        Assert.Equal("Hidden orbs (0)", item.Header);
+        Assert.Equal(new[] { "No hidden orbs" }, SubLabels(item));
+    }
+
+    [AvaloniaFact]
+    public void ThePermanentTopLevelItemsStayTopLevelAfterHiddenOrbsWithAndWithoutSessions()
     {
         var tray = NewController();
         if (tray is null) return;
@@ -109,37 +94,20 @@ public class TrayAgentsSubmenuQaTests
         {
             tray.Update(sessions);
             var top = TopLabels(MenuOf(tray));
-            var agentsAt = top.FindIndex(h => h.StartsWith("Agents"));
-            Assert.Equal(0, agentsAt);
+            var at = top.FindIndex(h => h.StartsWith("Hidden orbs"));
+            Assert.Equal(0, at);
             foreach (var label in stayers)
             {
                 Assert.Contains(label, top);
-                Assert.True(top.IndexOf(label) > agentsAt, label);
+                Assert.True(top.IndexOf(label) > at, label);
             }
             // Quit stays last.
             Assert.Equal($"Quit {Brand.DisplayName}", top[^1]);
         }
     }
 
-    [AvaloniaFact]
-    public void GoingFromSessionsBackToNoneDropsTheSubmenu()
-    {
-        var tray = NewController();
-        if (tray is null) return;
-
-        tray.Update(new[] { Entry("id-1", title: "first") });
-        Assert.NotNull(Agents(MenuOf(tray)).Menu);
-
-        tray.Update(Array.Empty<TrayController.SessionEntry>());
-        var agents = Agents(MenuOf(tray));
-        Assert.Equal("Agents", agents.Header);
-        Assert.Null(agents.Menu);
-        Assert.False(agents.IsEnabled);
-    }
-
-    // CB-436: a Hide clicked while the menu is open reaches the scan before the
-    // menu closes. The open menu is left alone (no Show hidden under the
-    // pointer), and Closed replays the change so the next open is right.
+    // CB-436: a hide that reaches the scan while the menu is open is held back
+    // and replayed on close, so the open menu is not rebuilt under the pointer.
     [AvaloniaFact]
     public void AHideWhileTheMenuIsOpenIsHeldBackAndReplayedOnClose()
     {
@@ -147,23 +115,35 @@ public class TrayAgentsSubmenuQaTests
         if (tray is null) return;
         var menu = MenuOf(tray);
         tray.Update(new[] { Entry("id-1", title: "solo") });
-        Assert.Equal(new[] { "solo — idle", "-", "Hide" }, SubLabels(Agents(menu)));
+        Assert.Equal(new[] { "Hide all idle orbs (1)", "-", "No hidden orbs" }, SubLabels(HiddenItem(menu)));
         if (!Raise(menu, "RaiseOpening")) return;
 
-        tray.Update(new[] { new TrayController.SessionEntry("id-1", new SessionStatus { State = "idle", Title = "solo" }, Hidden: true) });
-        Assert.Equal(new[] { "solo — idle", "-", "Hide" }, SubLabels(Agents(menu)));
+        tray.Update(new[] { Entry("id-1", title: "solo", hidden: true) });
+        Assert.Equal("Hidden orbs (0)", HiddenItem(menu).Header);
 
         if (!Raise(menu, "RaiseClosed")) return;
-        Assert.Equal(new[] { "solo — idle (hidden)", "-", "Show hidden (1)" }, SubLabels(Agents(menu)));
+        var item = HiddenItem(menu);
+        Assert.Equal("Hidden orbs (1)", item.Header);
+        Assert.Equal(new[] { "solo — idle", "-", "Show all (1)" }, SubLabels(item));
 
-        // The entries are wired to the manager. No manager is started under the
-        // headless host, so these run the Rebuild lambdas against a null Instance
-        // (or a stale one, for which the id is unknown): nothing may throw.
-        Fire(Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => (i.Header ?? "").StartsWith("Show hidden"))
-            .Menu!.Items.OfType<NativeMenuItem>().Single());
+        // The rows and bulk items are wired to the manager. No manager is
+        // started under the headless host, so these run the Rebuild lambdas
+        // against a null Instance: nothing may throw.
+        foreach (var entry in item.Menu!.Items.OfType<NativeMenuItem>()) Fire(entry);
         tray.Update(new[] { Entry("id-1", title: "solo") });
-        Fire(Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Header == "Hide")
-            .Menu!.Items.OfType<NativeMenuItem>().Single());
+        foreach (var entry in HiddenItem(menu).Menu!.Items.OfType<NativeMenuItem>()) Fire(entry);
+    }
+
+    [AvaloniaFact]
+    public void AStateChangeRebuildsTheMenuAndTheNeedYouCountFollowsIt()
+    {
+        var tray = NewController();
+        if (tray is null) return;
+        var menu = MenuOf(tray);
+        tray.Update(new[] { Entry("id-1", title: "solo", hidden: true) });
+        Assert.Equal("Hidden orbs (1)", HiddenItem(menu).Header);
+        tray.Update(new[] { Entry("id-1", state: "waiting", title: "solo", hidden: true) });
+        Assert.Equal("Hidden orbs (1 · 1 need you)", HiddenItem(menu).Header);
     }
 
     private static void Fire(NativeMenuItem item) =>

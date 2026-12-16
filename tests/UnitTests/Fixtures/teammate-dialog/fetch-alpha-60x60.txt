@@ -1,0 +1,24 @@
+  agent before it does more. Tell me if you want that, or if
+  the a.txt contents matter to you.
+
+────────────────────────────────────────────────────────────
+ Fetch · from the tina agent                         1 of 2
+ Claude wants to fetch content from example.com
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ url: https://example.com/guides/watering/house-plants/a-
+ │ very-long-path-that-goes-on/and-on/until-it-wraps/in-any
+ │ -narrow-pane?page=1&sort=newest&ref=alpha
+ │ prompt: List every heading on the page (h1 through h6,
+ │ and any heading-styled text), in the exact order they
+ │ appear, and state the total count. Then report any date
+ │ of last change, last updated, or modified date shown on
+ │ the page, quoting it exactly. If none is shown, say so.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to allow Claude to fetch this content?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for example.com
+   3. No, and tell Claude what to do differently
+
+ enter to confirm · esc to cancel

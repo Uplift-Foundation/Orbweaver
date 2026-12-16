@@ -180,3 +180,133 @@ public class TurnSignalTrackerTests
         Assert.Equal(TurnSignal.None, tracker.Observe("a", "idle"));
     }
 }
+
+// CB-560: the sounds follow what the orb is drawn as, and an open hook request
+// draws it waiting. Every case here replays the scan's own call, in order: first
+// the session as it was (the baseline), then while the request is open, then after.
+public class AskTurnSoundsTests
+{
+    private static (TurnSignal Signal, string Shown) Scan(
+        AskTurnSounds sounds, TurnSignalTracker tracker, string real, bool askOpen)
+    {
+        var shown = SessionPresence.DisplayedState(real, askOpen);
+        return (sounds.Observe(tracker, "s", real, shown, askOpen), shown);
+    }
+
+    [Fact]
+    public void AnIdleSessionsRequestPlaysTheAttentionSoundOnce_AndClosingItIsSilent()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Assert.Equal(TurnSignal.None, Scan(sounds, tracker, "idle", false).Signal);          // baseline
+
+        Assert.Equal(TurnSignal.NeedsAttention, Scan(sounds, tracker, "idle", true).Signal);  // opens
+        Assert.Equal(TurnSignal.None, Scan(sounds, tracker, "idle", true).Signal);            // still open: not again
+
+        Assert.Equal(TurnSignal.None, Scan(sounds, tracker, "idle", false).Signal);           // closes: no false "finished"
+        Assert.Equal(TurnSignal.None, Scan(sounds, tracker, "idle", false).Signal);           // and stays quiet
+    }
+
+    [Fact]
+    public void ASessionThatWasWorkingWhenItOpened_PlaysTheFinishedSoundOnceWhenItClosesIdle()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "generating", false);
+
+        Assert.Equal(TurnSignal.NeedsAttention, Scan(sounds, tracker, "generating", true).Signal);
+        Assert.Equal(TurnSignal.Finished, Scan(sounds, tracker, "idle", false).Signal);       // the turn really did end
+        Assert.Equal(TurnSignal.None, Scan(sounds, tracker, "idle", false).Signal);           // once
+    }
+
+    [Fact]
+    public void ASessionThatStartedWorkingWhileTheRequestWasOpen_AlsoPlaysTheFinishedSound()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "idle", false);
+        Scan(sounds, tracker, "idle", true);
+        Scan(sounds, tracker, "generating", true);   // a prompt typed meanwhile
+
+        Assert.Equal(TurnSignal.Finished, Scan(sounds, tracker, "idle", false).Signal);
+    }
+
+    [Fact]
+    public void ASessionWhoseFileAlreadySaidWaiting_AndWhoseTurnEndsBeforeTheNextScan_StillPlaysTheFinishedSound()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "idle", false);
+        // The first scan with the request open finds the file already saying waiting.
+        Scan(sounds, tracker, "waiting", true);
+
+        // The request closes and the turn ends before the next scan: idle at close.
+        Assert.Equal(TurnSignal.Finished, Scan(sounds, tracker, "idle", false).Signal);
+    }
+
+    [Fact]
+    public void ASessionStillWorkingWhenTheRequestCloses_PlaysNothing()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "generating", false);
+        Scan(sounds, tracker, "generating", true);
+
+        Assert.Equal(TurnSignal.None, Scan(sounds, tracker, "generating", false).Signal);
+        // And its real finish afterwards is an ordinary one.
+        Assert.Equal(TurnSignal.Finished, Scan(sounds, tracker, "idle", false).Signal);
+    }
+
+    [Fact]
+    public void WithNoRequestAtAll_ItIsExactlyTheOrdinaryTracker()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Assert.Equal(TurnSignal.None, Scan(sounds, tracker, "idle", false).Signal);
+        Assert.Equal(TurnSignal.None, Scan(sounds, tracker, "generating", false).Signal);
+        Assert.Equal(TurnSignal.Finished, Scan(sounds, tracker, "idle", false).Signal);
+    }
+
+    [Fact]
+    public void WorkRememberedAcrossScans_StillCountsWhenTheSessionIsIdleAgainBeforeTheRequestCloses()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "idle", false);
+        Scan(sounds, tracker, "generating", true);   // worked while open
+        Scan(sounds, tracker, "idle", true);          // idle again, request still open: the memory stays
+
+        Assert.Equal(TurnSignal.Finished, Scan(sounds, tracker, "idle", false).Signal);
+    }
+
+    [Fact]
+    public void ARequestThatClosesOnASessionThatBeganWorkingWithoutAScan_PlaysNothingForThatAlone()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "idle", false);
+        Scan(sounds, tracker, "idle", true);          // opened while idle, never seen working
+
+        // It closes and the session is already generating: not idle, so no settle,
+        // and waiting to generating is not a signal.
+        Assert.Equal(TurnSignal.None, Scan(sounds, tracker, "generating", false).Signal);
+    }
+
+    [Fact]
+    public void ACloseWithNoRequestEverOpen_IsJustTheOrdinaryTracker_EvenWhenIdle()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "generating", false);
+        // No request was ever open, so nothing is settled: the ordinary finish plays.
+        Assert.Equal(TurnSignal.Finished, Scan(sounds, tracker, "idle", false).Signal);
+    }
+
+    [Fact]
+    public void ASessionNoLongerSeen_IsForgotten_SoAReusedIdStartsFresh()
+    {
+        var sounds = new AskTurnSounds(); var tracker = new TurnSignalTracker();
+        Scan(sounds, tracker, "idle", false);
+        Scan(sounds, tracker, "idle", true);
+
+        sounds.Prune(new HashSet<string>());
+        // Had it been remembered as "request open, never worked", this would settle quietly;
+        // forgotten, it is an ordinary idle scan, which also plays nothing, so check the
+        // difference through a working session instead.
+        Scan(sounds, tracker, "generating", false);
+        Assert.Equal(TurnSignal.Finished, Scan(sounds, tracker, "idle", false).Signal);
+
+        sounds.Prune(new HashSet<string> { "s" });   // seen: kept (no throw, nothing to drop)
+    }
+}

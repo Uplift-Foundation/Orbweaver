@@ -2373,7 +2373,79 @@ namespace Orbweaver
                 // and the whole point of the line is to say when that happened.
                 var link = PeerSessions.StatusText();
                 if (_peerLinkStatus.Text != link) _peerLinkStatus.Text = link;
+
+                TickPeerRows();
             }
+        }
+
+        // CB-564: the listing the peer rows are drawn from. A field rather than a
+        // direct call so a test can say what the link currently sees; production
+        // never reassigns it.
+        internal Func<IReadOnlyList<PeerSessions.Listed>> PeerListing = PeerSessions.Listing;
+
+        // One entry per machine row drawn, so a tick can reach the status text
+        // it owns. Cleared where the section is rebuilt, like _phoneStatus.
+        private readonly List<(string Machine, bool Paired, TextBlock Label)> _peerRowStatus = new();
+
+        // CB-564: the rows were built once, from whatever the listing said when
+        // the window opened, and never touched again — a machine that connected
+        // or appeared a minute later stayed "not reachable" until the window was
+        // closed and reopened, while the line above them kept ticking. A machine
+        // joining or leaving, or changing between paired and not, changes which
+        // controls a row has (Forget versus a code box), so that is a rebuild;
+        // anything else is only the text.
+        //
+        // A rebuild throws the pairing boxes away, so one is deferred while any
+        // of them has focus or text in it — a code half-typed from the other
+        // machine's screen must not vanish because a third machine woke up. The
+        // labels still tick meanwhile, and the first idle tick rebuilds.
+        private readonly List<TextBox> _peerInputs = new();
+
+        private void TickPeerRows()
+        {
+            var listing = PeerListing();
+
+            if (PeerRowsChanged(_peerRowStatus.Select(r => (r.Machine, r.Paired)), listing)
+                && !_peerInputs.Any(i => i.IsFocused || !string.IsNullOrEmpty(i.Text)))
+            {
+                Rebuild();
+                return;
+            }
+
+            foreach (var (machine, _, label) in _peerRowStatus)
+            {
+                var row = listing.FirstOrDefault(l => string.Equals(l.Machine, machine, StringComparison.OrdinalIgnoreCase));
+                if (row is null) continue;
+
+                var text = PeerSessions.RowStatus(row);
+                if (label.Text != text) label.Text = text;
+            }
+        }
+
+        // Pure: whether the machines drawn differ from the ones the link lists,
+        // by name (case-insensitively, as the listing sorts) and paired state.
+        internal static bool PeerRowsChanged(
+            IEnumerable<(string Machine, bool Paired)> drawn,
+            IReadOnlyList<PeerSessions.Listed> listing)
+        {
+            var have = drawn
+                .OrderBy(d => d.Machine, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (have.Count != listing.Count) return true;
+
+            var want = listing
+                .OrderBy(l => l.Machine, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            for (var i = 0; i < have.Count; i++)
+            {
+                if (!string.Equals(have[i].Machine, want[i].Machine, StringComparison.OrdinalIgnoreCase)
+                    || have[i].Paired != want[i].Paired)
+                    return true;
+            }
+
+            return false;
         }
 
         internal Control GatewayHostBox()
@@ -2723,6 +2795,8 @@ namespace Orbweaver
             // Rebuild() replaces the content tree, and a label left pointing at
             // the old one is written to once a second forever.
             _peerLinkStatus = null;
+            _peerRowStatus.Clear();
+            _peerInputs.Clear();
 
             var rows = new List<Control>
             {
@@ -2768,7 +2842,7 @@ namespace Orbweaver
                 + "a network that does not carry the announcements. Type its address and the "
                 + "code it is showing. Its name fills itself in once it answers."));
 
-            var listing = PeerSessions.Listing();
+            var listing = PeerListing();
 
             foreach (var machine in listing) rows.Add(PeerRow(machine));
 
@@ -3112,13 +3186,16 @@ namespace Orbweaver
                 VerticalAlignment = VerticalAlignment.Center
             };
 
-            right.Children.Add(new TextBlock
+            var status = new TextBlock
             {
                 Text = PeerSessions.RowStatus(machine),
                 FontSize = 11,
                 Opacity = 0.55,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+
+            right.Children.Add(status);
+            _peerRowStatus.Add((machine.Machine, machine.Paired, status));
 
             if (machine.Paired)
             {
@@ -3139,6 +3216,7 @@ namespace Orbweaver
                 var pair = new Button { Content = "Pair" };
                 pair.Click += (_, _) => OnPairClicked(machine.Machine, code.Text);
 
+                _peerInputs.Add(code);
                 right.Children.Add(code);
                 right.Children.Add(pair);
             }
@@ -3167,6 +3245,9 @@ namespace Orbweaver
                 Watermark = "code",
                 VerticalAlignment = VerticalAlignment.Center
             };
+
+            _peerInputs.Add(where);
+            _peerInputs.Add(code);
 
             var add = new Button { Content = "Add" };
             add.Click += (_, _) => OnAddByAddressClicked(where.Text, code.Text);

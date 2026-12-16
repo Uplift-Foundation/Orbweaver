@@ -872,6 +872,7 @@ namespace Orbweaver
         // through generating → idle must not have that transition also
         // observed by some other test's tracker running in the same process.
         private readonly TurnSignalTracker _turnSignals = new();
+        private readonly AskTurnSounds _askSounds = new();
 
         private TrayController? _tray;
 
@@ -1317,6 +1318,36 @@ namespace Orbweaver
         // scan test can hand over a record instead of reading this machine's
         // real ones. The default is the cached SessionPark read.
         internal Func<int, string, string?> RecordStatusOf { get; init; } = (pid, id) => SessionPark.RecordStatus(pid, id);
+
+        // CB-560: the store of questions and approvals that reached the app through
+        // Claude Code's PermissionRequest hook. A session with one open is drawn
+        // waiting (ForDisplay). A seam so a scan test can hand over a store.
+        internal Func<IAskRequests?> AskStore { get; init; } = () => AskRequests.Shared;
+        private IAskRequests? _askSubscribed;
+
+        // The status as the orb draws it: the same object when nothing changes, a
+        // copy with State "waiting" when a request is open. The manager's own copy
+        // (what the typing check, the transcript code and the pipeline read) is never
+        // touched.
+        internal static SessionStatus ForDisplay(SessionStatus status, bool askOpen)
+        {
+            var shown = SessionPresence.DisplayedState(status.State, askOpen);
+            if (shown == status.State) return status;
+            var copy = status.Copy();
+            copy.State = shown;
+            return copy;
+        }
+
+        // A request opening or closing is "scan now", through the debounce, rather
+        // than the next 2 s tick. Subscribed once per store, on the UI thread, since
+        // the store may be started after this manager is.
+        private void EnsureAskSubscribed()
+        {
+            var store = AskStore();
+            if (store is null || ReferenceEquals(store, _askSubscribed)) return;
+            _askSubscribed = store;
+            store.Changed += _ => Dispatcher.UIThread.Post(RequestScan);
+        }
 
         // Reads the record and promotes the state, for a Claude Code session
         // with a pid. Only `waiting` counts — see SessionPark.RecordStatus.
@@ -1998,6 +2029,9 @@ namespace Orbweaver
                 var status = read.Status;
 
                 status.Source = SourceOf(status);
+                // As the live scan does: the file never carries its own id, and a peer's server finds a hook's or a
+                // teammate's open request by it (CB-568). Left empty, it found none and read the screen instead.
+                status.SessionId = read.SessionId;
                 if (!EnabledFor(status.Source)) continue;
                 if (MachineNames.LooksLikeALeftoverRelay(status.Cwd)) continue;
 
@@ -3618,7 +3652,14 @@ namespace Orbweaver
                 // continues above, which is what makes CB-167's "husks can't
                 // chime" guarantee true by construction: a session that
                 // never reaches this line is never observed at all.
-                var turnSignal = _turnSignals.Observe(sessionId, status.State);
+                // CB-560: what the orb shows, and so what the chime is for, while a
+                // request is open; `status` itself stays the session's real state.
+                EnsureAskSubscribed();
+                var askOpen = AskStore()?.OpenFor(sessionId) is not null;
+                var shown = ForDisplay(status, askOpen);
+                // The way out of a request for a session that was idle all along is
+                // not a finished turn: settle to the real state, silently.
+                var turnSignal = _askSounds.Observe(_turnSignals, sessionId, status.State, shown.State, askOpen);
                 if (turnSignal != TurnSignal.None)
                 {
                     turnSoundEvents.Add(new TurnSoundEvent(
@@ -3647,7 +3688,7 @@ namespace Orbweaver
                     setChanged = true;
                 }
 
-                window!.UpdateFrom(status);
+                window!.UpdateFrom(shown);
 
                 if (paperclipBefore != null
                     && PaperclipFastPath.Line(sessionId, paperclipBefore, status.State,
@@ -3725,6 +3766,7 @@ namespace Orbweaver
             // than before it, though the two do not actually interact: this
             // just keeps every "after the loop, once" step grouped together.
             _turnSignals.Prune(seen);
+            _askSounds.Prune(seen);
 
             // QA (CB-167): a deferred signal still waiting out the rate
             // limit for a session that has just dropped out of `seen` — a
@@ -4164,12 +4206,18 @@ namespace Orbweaver
             // Claude Desktop chat sends through the same HttpClient and Keychain
             // consent surface as the cloud panels. Neither is touched until a
             // send, and "Show cloud sessions" gates that.
-            var chat = new LocalCliChatSession(sessionId, status,
-                cloudApi: CloudChatApi, credentialsFor: CloudChatCredentialsFor);
+            var chat = NewLocalChat(sessionId, status, CloudChatApi, CloudChatCredentialsFor);
             _chats[sessionId] = chat;
             chat.Start();
             return chat;
         }
+
+        // A local CLI's chat panel session, as the app makes one. CB-568: with the real terminal's key seams, which
+        // a teammate's card and a background subagent's (CB-566) are answered through. Without them the panel
+        // refused every one of those as key-unwired: only the phone had been given them.
+        internal static LocalCliChatSession NewLocalChat(string sessionId, SessionStatus status,
+            ICloudApi? cloudApi = null, Func<string?, ICloudCredentialSource>? credentialsFor = null) =>
+            new(sessionId, status, cloudApi: cloudApi, credentialsFor: credentialsFor) { KeySeams = AskKeyAnswerSeams.Real() };
 
         // Local chat sessions, by session id. Only ever populated by a click —
         // there is no reason to watch a transcript nobody is reading — and
@@ -5514,16 +5562,24 @@ namespace Orbweaver
         //
         // A no-op for an id with no orb, because there is nothing to describe:
         // the entry's title, badge and detail are read off the orb's status.
-        public void HideSession(string sessionId)
+        public void HideSession(string sessionId) => HideSessions(new[] { sessionId });
+
+        // CB-570: the tray's "Hide all idle". One scan for the batch rather
+        // than one per orb.
+        internal void HideSessions(IEnumerable<string> sessionIds)
         {
-            if (!_statuses.TryGetValue(sessionId, out var status)) return;
+            var any = false;
+            foreach (var id in sessionIds)
+            {
+                if (!_statuses.TryGetValue(id, out var status)) continue;
+                var peer = status.Source == SessionSource.RemoteControl
+                    ? RemoteControlSessions.Snapshot().FirstOrDefault(r => r.Key == id)?.Ref
+                    : null;
+                OrbweaverSettings.HideOrb(HiddenOrbs.Describe(id, status, DateTime.UtcNow, peer));
+                any = true;
+            }
 
-            var peer = status.Source == SessionSource.RemoteControl
-                ? RemoteControlSessions.Snapshot().FirstOrDefault(r => r.Key == sessionId)?.Ref
-                : null;
-
-            OrbweaverSettings.HideOrb(HiddenOrbs.Describe(sessionId, status, DateTime.UtcNow, peer));
-            _ = ScheduleScan();
+            if (any) _ = ScheduleScan();
         }
 
         public void RestoreHiddenOrb(string sessionId)
@@ -5541,6 +5597,21 @@ namespace Orbweaver
         {
             var target = HiddenOrbs.ExplicitHider(sessionId, OrbweaverSettings.HiddenOrbIds(), _hideLeads);
             if (target is not null) RestoreHiddenOrb(target);
+        }
+
+        // CB-570: the tray's "Show all (N)". Restores the explicit hide behind
+        // each listed session (deduped, so a lead covering members is restored
+        // once) and leaves any hidden entry with no live session alone, so the
+        // N in the label is what comes back.
+        internal void ShowHiddenSessions(IEnumerable<string> sessionIds)
+        {
+            var hiders = OrbweaverSettings.HiddenOrbIds();
+            var any = false;
+            foreach (var target in sessionIds
+                         .Select(id => HiddenOrbs.ExplicitHider(id, hiders, _hideLeads))
+                         .Where(t => t is not null).Distinct(StringComparer.OrdinalIgnoreCase))
+                any |= OrbweaverSettings.RestoreHiddenOrb(target!);
+            if (any) _ = ScheduleScan();
         }
 
         public void RestoreAllHiddenOrbs()

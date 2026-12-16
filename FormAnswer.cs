@@ -49,9 +49,9 @@ namespace Orbweaver
             Func<SessionStatus, string, Task<bool>> press,
             Func<SessionStatus, string, Task<bool>>? typeLiteral,
             string fingerprint, string? key, string? action, string? text,
-            Action<string>? diagnose = null)
+            Action<string>? diagnose = null, Action<string, string?>? refused = null, TeammateScreen.Seams? teammates = null)
         {
-            var prompt = await ReadAsync(capture, status).ConfigureAwait(false);
+            var (prompt, screen) = await ReadWithScreenAsync(capture, status).ConfigureAwait(false);
 
             if (prompt is null) return MirrorProtocol.ErrNoPrompt;
             if (prompt.Fingerprint != fingerprint) return MirrorProtocol.ErrPromptChanged;
@@ -79,7 +79,86 @@ namespace Orbweaver
 
             if (text is not null || prompt.Options.All(o => o.Key != key)) return MirrorProtocol.ErrBadKey;
 
+            // CB-568: a teammate's dialog on the screen, with no request to hold it to (TeammateScreen).
+            if (TeammateScreen.Refusal(screen, status.SessionId, prompt.Options.First(o => o.Key == key).Label, teammates) is { } no)
+            {
+                refused?.Invoke(no.Why, no.Teammate);
+                return MirrorProtocol.ErrTypeFailed;
+            }
+
             return await PressAsync(press, status, key!).ConfigureAwait(false);
+        }
+
+        // CB-560: the same answer, for a request the hook reported. Nothing is read off a
+        // screen and no key is pressed: the store holds the form, checks the step, and
+        // writes the verdict. This only turns the caller's choice (the shapes the mirror
+        // frame and the panel's click already have) into an AskAnswer, refusing here what
+        // FreeTextAsync above refuses on a screen, and returns the same codes.
+        internal static async Task<string?> AnswerAskAsync(
+            IAskRequests ask, AskRequest request, string stepHash, string? key, string? action, string? text,
+            SessionStatus? status = null, AskKeyAnswer.Seams? keySeams = null, Action<string>? onWhy = null)
+        {
+            AskAnswer answer;
+            if (action == MirrorProtocol.ActionCommit) answer = new AskAnswer(Commit: true);
+            else if (action is not null || key is null) return MirrorProtocol.ErrBadKey;
+            else if (text is null)
+            {
+                // The free-text row answers with text, never by its digit: that would be an empty answer.
+                if (request.Form is { } form && key == form.FreeTextKey) return MirrorProtocol.ErrBadKey;
+                answer = new AskAnswer(Key: key);
+            }
+            else if (!IsUsableFreeText(text)) return MirrorProtocol.ErrBadKey;
+            else if (request.Kind == AskRequest.PermissionKind) answer = new AskAnswer(Key: key, Note: text);
+            else if (request.Form is not { } typed || key != typed.FreeTextKey) return MirrorProtocol.ErrBadKey;
+            else if (typed.MultiSelect) return MirrorProtocol.ErrUnsupported;
+            else answer = new AskAnswer(Text: text);
+
+            // CB-568: nobody is waiting for a verdict on a teammate's approval. Yes and No are both the dialog's
+            // own keys, and a note has nowhere to go.
+            if (request.KeyOnly)
+                return answer.Note is not null || AskKeyAnswer.KindOf(request, answer.Key) is not { } kind ? MirrorProtocol.ErrBadKey
+                    : stepHash != request.StepHash ? MirrorProtocol.ErrPromptChanged
+                    : await AtTerminalAsync(ask, request, kind, status, keySeams, onWhy).ConfigureAwait(false);
+
+            // A background subagent's approval (CB-566): its helper has gone, so Yes and No are both the dialog's
+            // own keys. Anything else (a reason, a "don't ask again") is refused here, as there is no verdict.
+            // Its step is checked here as a teammate's is: the store is not asked, so nothing else would.
+            if (request.Detached && request.Kind == AskRequest.PermissionKind)
+            {
+                var chosen = answer.Note is null ? AskKeyAnswer.KindOf(request, answer.Key) : null;
+                return chosen is not (OptionKinds.Approve or OptionKinds.Deny) ? MirrorProtocol.ErrBadKey
+                    : stepHash != request.StepHash ? MirrorProtocol.ErrPromptChanged
+                    : await AtTerminalAsync(ask, request, chosen, status, keySeams, onWhy).ConfigureAwait(false);
+            }
+
+            // An approval a hook allow cannot answer: Allow is the dialog's own Enter, pressed by AskKeyAnswer
+            // after it has read the screen; a denial, with or without a note, is the ordinary verdict.
+            // The store is not asked, so the step is checked here: `request` is what is open now, and the
+            // person may have been looking at the one before it.
+            if (request.TerminalOnly && request.Kind == AskRequest.PermissionKind && answer.Note is null && AskKeyAnswer.IsAllow(request, answer.Key))
+                return stepHash != request.StepHash ? MirrorProtocol.ErrPromptChanged
+                    : await AtTerminalAsync(ask, request, OptionKinds.Approve, status, keySeams, onWhy).ConfigureAwait(false);
+
+            AskOutcome outcome;
+            try { outcome = await ask.AnswerAsync(request.Id, stepHash, answer).ConfigureAwait(false); }
+            catch { return MirrorProtocol.ErrTypeFailed; }
+
+            return outcome switch
+            {
+                AskOutcome.Took or AskOutcome.Advanced => null,
+                AskOutcome.Changed => MirrorProtocol.ErrPromptChanged,
+                AskOutcome.Refused => MirrorProtocol.ErrBadKey,
+                _ => MirrorProtocol.ErrTypeFailed,
+            };
+        }
+
+        private static async Task<string?> AtTerminalAsync(
+            IAskRequests ask, AskRequest request, string kind, SessionStatus? status, AskKeyAnswer.Seams? keySeams, Action<string>? onWhy)
+        {
+            var result = await AskKeyAnswer.AnswerAndWithdrawAsync(status, request, kind, ask, keySeams).ConfigureAwait(false);
+            if (result.Taken) return null;
+            onWhy?.Invoke(result.Why);
+            return MirrorProtocol.ErrTypeFailed;
         }
 
         // Whether the cursor is on a multi-select form's commit row: "❯    Submit" or "❯    Next".
@@ -126,7 +205,7 @@ namespace Orbweaver
             try { screen = await capture(status).ConfigureAwait(false); }
             catch { screen = null; }
 
-            return (MirrorProtocol.PromptFromScreen(screen, AskFormTranscript.CallFor(screen, status.TranscriptPath)), screen);
+            return (MirrorProtocol.PromptFromScreen(screen, AskFormTranscript.CallForSession(screen, status)), screen);
         }
 
         // CB-406: why a read-back refused, as numbers, never the text — so the

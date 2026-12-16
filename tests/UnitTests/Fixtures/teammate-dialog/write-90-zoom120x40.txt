@@ -1,0 +1,40 @@
+  59 line 59
+  60 line 60
+  61 line 61
+  62 line 62
+  63 line 63
+  64 line 64
+  65 line 65
+  66 line 66
+  67 line 67
+  68 line 68
+  69 line 69
+  70 line 70
+  71 line 71
+  72 line 72
+  73 line 73
+  74 line 74
+  75 line 75
+  76 line 76
+  77 line 77
+  78 line 78
+  79 line 79
+  80 line 80
+  81 line 81
+  82 line 82
+  83 line 83
+  84 line 84
+  85 line 85
+  86 line 86
+  87 line 87
+  88 line 88
+  89 line 89
+  90 line 90
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to create tall90.txt?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)
+   3. No
+ ↑ 63 more lines
+ tab to amend · esc to cancel

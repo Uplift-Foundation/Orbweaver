@@ -141,8 +141,7 @@ namespace Orbweaver
 
         private void Apply(IReadOnlyList<SessionEntry> sessions)
         {
-            var signature = string.Join("|",
-                                sessions.Select(s => $"{s.SessionId}:{s.Status.State}:{s.Status.Cwd}:{s.Status.Title}:{s.Hidden}"))
+            var signature = SessionsSignature(sessions)
                             + $"|orbs={SessionManager.Instance?.OrbsVisible}"
                             + $"|usage={SessionManager.Instance?.UsageOrbsVisible}"
                             + $"|muted={AudioMute.IsMuted}"
@@ -172,6 +171,12 @@ namespace Orbweaver
 
             Rebuild(sessions);
         }
+
+        // The session half of Apply's signature. The remote machine is in it
+        // because a hidden remote row's label names it.
+        internal static string SessionsSignature(IReadOnlyList<SessionEntry> sessions) =>
+            string.Join("|", sessions.Select(s =>
+                $"{s.SessionId}:{s.Status.State}:{s.Status.Cwd}:{s.Status.Title}:{s.Hidden}:{s.Status.RemoteMachine}"));
 
         private void UpdateIcon(IReadOnlyList<SessionEntry> sessions)
         {
@@ -209,68 +214,63 @@ namespace Orbweaver
             UpdateIcon(_lastSessions);
         }
 
-        // The "Agents (N)" entry that holds every session row. With onHide and
-        // onShow (CB-436) it also carries the Hide and Show hidden lists; without
-        // them it is just the rows.
-        internal static NativeMenuItem AgentsItem(
+        // CB-570: the "Hidden orbs (N)" entry. Orbs are hidden from the orb
+        // itself, so this lists only the hidden ones (click a row to show it
+        // again) with Hide all idle orbs and Show all. A callback left null
+        // leaves its item out.
+        internal static NativeMenuItem HiddenOrbsItem(
             IReadOnlyList<SessionEntry> sessions,
-            Action<SessionEntry> onClick,
-            Action<SessionEntry>? onHide = null,
             Action<SessionEntry>? onShow = null,
-            Func<string, bool>? leadsATeam = null)
+            Action<IReadOnlyList<SessionEntry>>? onHideAllIdle = null,
+            Action<IReadOnlyList<SessionEntry>>? onShowAll = null)
         {
-            if (sessions.Count == 0)
-            {
-                // Just "Agents", disabled, for everyone.
-                //
-                // This used to name Claude Code unless the OpenClaw feature was
-                // on, on the reasoning that naming the only kind of session
-                // that could exist is more helpful than a generic phrase. Codex
-                // retires that reasoning: it has no enable switch to test —
-                // wiring its hooks is the whole of turning it on, and that
-                // happens in Codex's config where this app cannot see it. So
-                // there is no longer any state in which "no Claude Code
-                // sessions" is known to be the whole truth, and naming one CLI
-                // while another is quietly running reads as a bug in the other.
-                return new NativeMenuItem("Agents") { IsEnabled = false };
-            }
-
             var byId = sessions.GroupBy(s => s.SessionId, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-            var specs = TrayAgentsMenu.Build(sessions, leadsATeam ?? (_ => false));
+            var built = TrayAgentsMenu.Build(sessions);
             var submenu = new NativeMenu();
-            foreach (var spec in specs)
+            for (var i = 0; i < built.Items.Count; i++)
             {
-                if (spec.Kind == TrayAgentsMenu.Kind.Separator)
+                var spec = built.Items[i];
+                switch (spec.Kind)
                 {
-                    if (onHide != null || onShow != null) submenu.Add(new NativeMenuItemSeparator());
-                    continue;
+                    case TrayAgentsMenu.Kind.Separator:
+                        // Only worth drawing between two things that render.
+                        if (submenu.Items.Count > 0 && Renders(built.Items[i + 1].Kind))
+                            submenu.Add(new NativeMenuItemSeparator());
+                        break;
+                    case TrayAgentsMenu.Kind.NoHidden:
+                        submenu.Add(new NativeMenuItem(spec.Label) { IsEnabled = false });
+                        break;
+                    case TrayAgentsMenu.Kind.Hidden:
+                        var row = new NativeMenuItem(spec.Label);
+                        var captured = byId[spec.SessionId!];
+                        if (onShow != null) row.Click += (_, _) => onShow(captured);
+                        submenu.Add(row);
+                        break;
+                    case TrayAgentsMenu.Kind.HideAllIdle:
+                        if (onHideAllIdle == null) break;
+                        var hideIdle = new NativeMenuItem(spec.Label);
+                        hideIdle.Click += (_, _) => onHideAllIdle(
+                            sessions.Where(s => !s.Hidden && TrayAgentsMenu.Group(s) == "idle").ToList());
+                        submenu.Add(hideIdle);
+                        break;
+                    default: // ShowAll
+                        if (onShowAll == null) break;
+                        var showAll = new NativeMenuItem(spec.Label);
+                        showAll.Click += (_, _) => onShowAll(sessions.Where(s => s.Hidden).ToList());
+                        submenu.Add(showAll);
+                        break;
                 }
 
-                if (spec.Kind == TrayAgentsMenu.Kind.Row)
+                bool Renders(TrayAgentsMenu.Kind next) => next switch
                 {
-                    var item = new NativeMenuItem(spec.Label);
-                    var captured = byId[spec.SessionId!];
-                    item.Click += (_, _) => onClick(captured);
-                    submenu.Add(item);
-                    continue;
-                }
-
-                var action = spec.Kind == TrayAgentsMenu.Kind.HideList ? onHide : onShow;
-                if (action == null) continue;
-                var list = new NativeMenu();
-                foreach (var child in spec.Children!)
-                {
-                    var entry = new NativeMenuItem(child.Label);
-                    var captured = byId[child.SessionId!];
-                    entry.Click += (_, _) => action(captured);
-                    list.Add(entry);
-                }
-
-                submenu.Add(new NativeMenuItem(spec.Label) { Menu = list });
+                    TrayAgentsMenu.Kind.HideAllIdle => onHideAllIdle != null,
+                    TrayAgentsMenu.Kind.ShowAll => onShowAll != null,
+                    _ => true,
+                };
             }
 
-            return new NativeMenuItem($"Agents ({sessions.Count})") { Menu = submenu };
+            return new NativeMenuItem(built.Header) { Menu = submenu };
         }
 
         private void Rebuild(IReadOnlyList<SessionEntry> sessions)
@@ -282,12 +282,11 @@ namespace Orbweaver
 
             // A submenu, not top-level rows: 17+ live sessions pushed Show
             // orbs, Settings and Quit off the bottom of the menu (CB-355).
-            menu.Add(AgentsItem(
+            menu.Add(HiddenOrbsItem(
                 sessions,
-                s => TerminalFocuser.Focus(s.Status, null, s.SessionId),
-                s => SessionManager.Instance?.HideSession(s.SessionId),
                 s => SessionManager.Instance?.ShowHiddenSession(s.SessionId),
-                id => SessionManager.Instance?.LeadsATeam(id) ?? false));
+                idle => SessionManager.Instance?.HideSessions(idle.Select(e => e.SessionId)),
+                hidden => SessionManager.Instance?.ShowHiddenSessions(hidden.Select(e => e.SessionId))));
 
             ClaudeDesktopSection.Append(menu);
 
@@ -530,7 +529,8 @@ namespace Orbweaver
                 "generating" => "working",
                 _ => "idle"
             };
-            return session.Hidden ? $"{folder} — {state} (hidden)" : $"{folder} — {state}";
+            // CB-570: no "(hidden)" suffix; the menu's Hidden section says it.
+            return $"{folder} — {state}";
         }
 
         // The name half of a label: truncated, and with the id prefix when the

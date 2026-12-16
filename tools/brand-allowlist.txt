@@ -42,10 +42,13 @@ StatusDirectory.cs	1	comment records what happened under the old name; rewriting
 TranscriptIdentity.cs	1	fixture: a real transcript line quoted verbatim, whose customTitle was the repo's old name (comment quoting a /rename line)
 UsagePoller.cs	1	comment records what happened under the old name; rewriting it would falsify the record (a folder under the old name that was never created)
 WslIntegration.cs	2	legacy arm: names the pre-rename thing a phase 2 migration recognises (a distro wired by an un-upgraded installer still names ClaudeBuddyHook.ps1)
+docs/cb-560-plan.md	1	names the pre-rename hook script the Mac upgrade must still recognise as a wired machine
 docs/windows-installer-verify.md	4	the brief installs the pre-rename v0.1.0-beta, whose wizard still says Claude Buddy
 docs/windows-profile-switcher.md	1	comment records what happened under the old name; rewriting it would falsify the record (the profile switcher's old product name)
 docs/windows-wsl-integration-verify.md	1	the repository checkout directory is still called Claude-Buddy
 tests/GlyphTests/GlyphSuite.cs	9	sample data: a repository path or session name; the GitHub repository keeps its name
+tests/IntegrationTests/AskUpgradeInstallerTests.cs	2	legacy fixtures for the phase 2/3 migrations: the old names each migration must recognise
+tests/IntegrationTests/AskUpgradeTests.cs	2	legacy fixtures for the phase 2/3 migrations: the old names each migration must recognise
 tests/IntegrationTests/ChatHeaderMetaStatusFileTests.cs	8	sample data: a repository path or session name; the GitHub repository keeps its name
 tests/IntegrationTests/DataDirMigrationTests.cs	14	legacy fixtures for the phase 2/3 migrations: the old names each migration must recognise
 tests/IntegrationTests/HookInstallerMigrationTests.cs	43	legacy fixtures for the phase 2/3 migrations: the old names each migration must recognise
@@ -121,8 +124,8 @@ tools/install-codex-hooks.sh	10	legacy arm: names the pre-rename thing a phase 2
 tools/install-grok-hooks.ps1	5	legacy arm: names the pre-rename thing a phase 2 migration recognises (the legacy hooks file removed on install)
 tools/install-grok-hooks.sh	10	legacy arm: names the pre-rename thing a phase 2 migration recognises (legacy hooks file, settings fallback) and the CLAUDE_BUDDY_ shim
 tools/install-hooks.sh	12	legacy arm: names the pre-rename thing a phase 2 migration recognises (legacy bundle candidates, log and settings fallback) and the CLAUDE_BUDDY_ shim
-tools/install-macos-hooks.sh	11	legacy arm: names the pre-rename thing a phase 2 migration recognises (legacy folder, strip pattern, settings fallback) and the CLAUDE_BUDDY_ shim
-tools/install-windows-hooks.ps1	16	legacy arm: names the pre-rename thing a phase 2 migration recognises (legacy folder, strip pattern, settings fallback) and the CLAUDE_BUDDY_ shim
+tools/install-macos-hooks.sh	12	legacy arm: names the pre-rename thing a phase 2 migration recognises (legacy folder, strip pattern, settings fallback) and the CLAUDE_BUDDY_ shim
+tools/install-windows-hooks.ps1	17	legacy arm: names the pre-rename thing a phase 2 migration recognises (legacy folder, strip pattern, settings fallback) and the CLAUDE_BUDDY_ shim
 tools/stop-installed-buddy.sh	6	legacy arm: stops the legacy executable path too, and the CLAUDE_BUDDY_ shim
 tools/test-build-macos-app.py	7	legacy fixtures: the three executable paths (legacy bundle, phase 2 bundle, current) the install tail must handle
 tests/TranscriptTests/Captures/cb373/real-w60/session-transcript-answered.jsonl	2	unedited real capture (CB-373): the session's agent listing names the legacy product in a teammate description

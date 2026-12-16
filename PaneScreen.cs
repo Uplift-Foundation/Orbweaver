@@ -334,6 +334,16 @@ namespace Orbweaver
                 if (line.Length >= 5 && line.Take(5).All(c => c == '▔')) return "rule";
                 if (IsSelectedOption(line)) return "option";
                 if (IsMoreLines(line)) return "more";
+                // CB-560: the unnumbered No / Yes dialog an always-ask tool's approval draws, which
+                // the numbered-option mark misses, and the key hint when a narrow pane has wrapped
+                // it so the row *starts* with the hint and has lost its ` · `. The wrapped start
+                // ("esc to ...") is read from the code and not measured. What a 12-column pane
+                // does to it IS measured (Claude Code 2.1.348, a background subagent's Bash dialog,
+                // fixtures ask-dialog/narrow12/*.txt): the cursor row has scrolled off, the scroll
+                // hint is cut to ` ↑ 55 more …` and the key hint to `  · esc to…`, and those are
+                // the only marks left. The reply "Press enter to continue or esc to close."
+                // starts with none of these, and stays clean.
+                if (IsSelectedYesNo(line) || StartsWithKeyHint(line) || IsCutKeyHint(line)) return line.StartsWith('❯') ? "yesno" : "hint";
                 if (line.Contains(" · ", StringComparison.Ordinal)
                     && (line.Contains("esc to ", StringComparison.OrdinalIgnoreCase)
                         || line.Contains("enter to ", StringComparison.OrdinalIgnoreCase))) return "hint";
@@ -352,6 +362,30 @@ namespace Orbweaver
             return digits > 0 && rest.Length > digits + 1 && rest[digits] == '.' && rest[digits + 1] == ' ';
         }
 
+        // `❯ No`, `❯ Yes`: the cursor on an unnumbered choice. Exact words, so a sentence that
+        // starts with them is not one.
+        private static bool IsSelectedYesNo(string line) =>
+            line.StartsWith('❯') && line[1..].Trim() is "Yes" or "No";
+
+        // `· esc to…`, `· enter to…`: the hint with its separator still leading the row and the rest
+        // cut off by a narrow pane. Nothing a reply says starts with the separator itself.
+        private static bool IsCutKeyHint(string line)
+        {
+            if (!line.StartsWith('·')) return false;
+            var rest = line[1..].TrimStart();
+            foreach (var key in new[] { "esc to", "enter to" })
+                if (rest.StartsWith(key, StringComparison.OrdinalIgnoreCase))
+                {
+                    var after = rest[key.Length..];
+                    return after.Length == 0 || after[0] is '…' or ' ';
+                }
+            return false;
+        }
+
+        private static bool StartsWithKeyHint(string line) =>
+            line.StartsWith("esc to ", StringComparison.OrdinalIgnoreCase)
+            || line.StartsWith("enter to ", StringComparison.OrdinalIgnoreCase);
+
         // `↑ 9 more lines`, `↓ 1 more line`: a dialog scrolled to fit.
         private static bool IsMoreLines(string line)
         {
@@ -359,7 +393,13 @@ namespace Orbweaver
             var rest = line[2..];
             var digits = 0;
             while (digits < rest.Length && char.IsAsciiDigit(rest[digits])) digits++;
-            return digits > 0 && rest[digits..].StartsWith(" more line", StringComparison.Ordinal);
+            if (digits == 0) return false;
+            var tail = rest[digits..];
+            if (tail.StartsWith(" more line", StringComparison.Ordinal)) return true;
+            // A narrow pane cuts the hint: ` ↑ 55 more …`, or part of "lines" and then the ellipsis.
+            if (!tail.StartsWith(" more", StringComparison.Ordinal) || !tail.TrimEnd().EndsWith('…')) return false;
+            var cut = tail[5..^1].Trim();
+            return cut.Length == 0 || "lines".StartsWith(cut, StringComparison.Ordinal);
         }
 
         // A box top's title: what is left once the rule characters and spaces at

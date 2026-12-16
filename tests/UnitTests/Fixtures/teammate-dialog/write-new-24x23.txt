@@ -1,0 +1,23 @@
+  3 a longer line that
+    has to wrap when th
+    e pane is only fort
+    y-five columns wide
+     or less
+  4 last
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to create
+ notes.md?
+ ❯ 1. Yes
+   2. Yes, and switch
+      to accept edits
+      (auto-approve
+      file edits and
+      common file
+      commands) for
+      this session
+      (shift+tab)
+   3. No
+ ↑ 9 more lines
+ tab to amend · esc to
+ cancel

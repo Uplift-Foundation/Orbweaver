@@ -2153,6 +2153,7 @@ namespace Orbweaver
                 _flyout.SettingsClicked += OpenSettings;
                 _flyout.SpeakClicked += OnSpeakClicked;
                 _flyout.ChatClicked += OpenChat;
+                _flyout.HideClicked += HideThisOrb;
 
                 // The flyout's own buttons are the user attending to this agent too:
                 // talking to it or having it read aloud. Chat already says so above.
@@ -2186,6 +2187,7 @@ namespace Orbweaver
                 && CliChatFormat.For(_lastStatus!.Source).ChatEnabled());
 
             _flyout.SetArranged(SessionManager.Instance?.IsArranged ?? false);
+            _flyout.SetHideTip(SessionManager.Instance?.LeadsATeam(SessionId) == true);
 
             // Speech is global rather than per-orb, so a flyout opening
             // while something is already being read has to show the stop
@@ -3299,7 +3301,12 @@ namespace Orbweaver
         // CB-276. Hide is a different thing from Dismiss: Dismiss clears the
         // orb until the session's next event, Hide keeps it away until the user
         // restores it in Settings.
-        internal void Hide_Click(object? sender, RoutedEventArgs e)
+        internal void Hide_Click(object? sender, RoutedEventArgs e) => HideThisOrb();
+
+        // The one place a hide starts, whether from the right-click menu or the
+        // flyout's button (CB-570). The scan takes the orb, and with it this
+        // flyout, away on its next pass.
+        internal void HideThisOrb()
         {
             SessionManager.Instance?.HideSession(SessionId);
         }

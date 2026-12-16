@@ -38,6 +38,13 @@
     <!-- CB-521: the scrubbed chat.subscribe records of the one real Muse send. -->
     <Content Include="Fixtures\muse\*" Link="MuseFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\pages\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\ask\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- CB-568: a real agent team's mailbox files, every change in order, signatures removed. -->
+    <Content Include="Fixtures\team-mailbox\*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\cb566\*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\plan-cb563\*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\ask-dialog\*.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\ask-dialog\narrow12\*.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-308: the real GitHub releases API responses and SHA256SUMS.txt, captured 2026-11-06. -->
     <Content Include="Fixtures\update\*" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-512: a real Claude Code transcript tail after an Escape interrupt. -->
@@ -58,6 +65,7 @@
     <Content Include="Fixtures\mcp-approval\*" Link="McpApprovalFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\headless-ask-form\*" Link="HeadlessAskFormFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\headless-ask-form-footer-cb508\*" Link="HeadlessAskFormFooterFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\teammate-dialog\*" Link="TeammateDialogFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\mcp-auth-approval\*" Link="McpAuthApprovalFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
@@ -86,6 +94,7 @@
          relay-probe holds a real desk's windows to are run here against windows the desk's own code built. -->
     <Compile Include="..\..\tools\relay-probe\PhoneFileTransfer.cs" Link="PhoneFileTransfer.cs" />
     <Compile Include="..\..\tools\relay-probe\PhoneEndFrame.cs" Link="PhoneEndFrame.cs" />
+    <Compile Include="..\..\tools\relay-probe\PhoneStateFrame.cs" Link="PhoneStateFrame.cs" />
     <Compile Include="..\..\tools\orb-probe\OrbProbeClient.cs" Link="OrbProbeClient.cs" />
     <Compile Include="..\GlyphTests\GlyphSuite.cs" />
     <Compile Include="..\TranscriptTests\TranscriptSuite.cs" />

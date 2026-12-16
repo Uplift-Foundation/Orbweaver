@@ -113,6 +113,13 @@ namespace Orbweaver
         // never sit in an environment. CI must never set it.
         internal const string PaperclipLive = "PAPERCLIP_LIVE";
 
+        // CB-560: opt-in gates on the live proofs that a real Claude Code session is
+        // answered from the chat panel and from a peer (AskRequestLiveProofTests,
+        // MirrorRoundTripTests.AskLive). ASK_LIVE=1 runs them; ASK_LIVE_KEEP=1 keeps
+        // the scratch folder for reading afterwards. CI must never set either.
+        internal const string AskLive = "ASK_LIVE";
+        internal const string AskLiveKeep = "ASK_LIVE_KEEP";
+
         // CB-552: opt-in gate on the live proof of CLI chat pictures
         // (CliPicturesLiveProofTests): a real transcript drawn by the real
         // session and panel on this machine. PICTURES_LIVE is the transcript and
@@ -142,6 +149,22 @@ namespace Orbweaver
         internal const string WatchdogSelftestHang = "WATCHDOG_SELFTEST_HANG";
         internal const string WatchdogReport = "WATCHDOG_REPORT";
 
+        // OrbweaverAsk.sh/.ps1's polling intervals (CB-560): how often it looks at
+        // the app, how long a frozen heartbeat is tolerated, how long it polls fast, and how long an
+        // absent app gets before the question is given up.
+        // Read only by those two scripts, and only so a test need not wait out 30 s
+        // per case. New in CB-560, so no older spelling.
+        internal const string AskCheckSeconds = "ASK_CHECK_SECONDS";
+        internal const string AskFrozenSeconds = "ASK_FROZEN_SECONDS";
+        internal const string AskFastSeconds = "ASK_FAST_SECONDS";
+        internal const string AskGraceSeconds = "ASK_GRACE_SECONDS";
+
+        // CB-568's desk-panel live proof (TeammateDeskLiveProofTests), test-only: PROOF=1 runs it, PANE is the lead's
+        // tmux pane id, ANSWER is yes or no. New in CB-568, so no older spelling.
+        internal const string TeammateLiveProof = "TEAMMATE_LIVE_PROOF";
+        internal const string TeammateLivePane = "TEAMMATE_LIVE_PANE";
+        internal const string TeammateLiveAnswer = "TEAMMATE_LIVE_ANSWER";
+
         internal static readonly IReadOnlyList<string> All =
         [
             SettingsDir, LogDir, StatusRoot, BundleRoot, ProfileRoot,
@@ -151,10 +174,12 @@ namespace Orbweaver
             Personas, TeamBuiltinRoles, TeamLiveNames, TeamWindowsUsers,
             ProbeScopes, ProbeCaps, ProbeAllowResolve,
             UpdateFeedUrl, UpdateCurrentVersion, NetworkTests, KeychainTests, RelayUrl, RelayTestHooks, OrbTestHooks, ActivityLog,
-            HookLookupTimeoutDs, PaperclipLive,
+            HookLookupTimeoutDs, PaperclipLive, AskLive, AskLiveKeep,
             PicturesLive, PicturesLiveCwd, PicturesLiveCli, PicturesLiveExpect, PicturesLiveExpectFirst, PicturesLiveOut,
             InstallPing, InternalInstall, InstallPingUrl,
+            AskCheckSeconds, AskFrozenSeconds, AskFastSeconds, AskGraceSeconds,
             TestStallSeconds, WatchdogSelftestHang, WatchdogReport,
+            TeammateLiveProof, TeammateLivePane, TeammateLiveAnswer,
         ];
 
         // Pure: the environment is a parameter, so the precedence is a test

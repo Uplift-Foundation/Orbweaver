@@ -120,13 +120,23 @@ namespace Orbweaver
         // Run's, so a test can aim the real installers at a scratch HOME.
         internal static HookInstallResult RunScript(
             string name, string? baseDirectory = null,
-            IReadOnlyDictionary<string, string?>? environment = null)
+            IReadOnlyDictionary<string, string?>? environment = null,
+            string[]? extraArguments = null)
         {
             var script = Resolve(name, baseDirectory);
             if (script is null) return Finish(name, HookInstallResult.NotFound(name));
 
-            return Run("/bin/bash", ScriptArguments(script), name, environment: environment);
+            return Run("/bin/bash", ScriptArguments(script).Concat(extraArguments ?? []).ToArray(),
+                name, environment: environment);
         }
+
+        // The macOS answer-helper upgrade (CB-560): add only the helper's
+        // entries to settings files that already invoke the hook, once per file. The
+        // limits live in the installer's --upgrade block.
+        // Excluded from coverage: binds RunScript to the shipped installer.
+        [ExcludeFromCodeCoverage]
+        public static HookInstallResult UpgradeClaudeCodeAsk() =>
+            RunScript("install-macos-hooks.sh", extraArguments: new[] { "--upgrade" });
 
         // Excluded from coverage: the only line that is not Resolve, Run or
         // PowerShellArguments names Windows PowerShell's exe, which only Windows

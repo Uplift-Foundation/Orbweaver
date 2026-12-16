@@ -193,6 +193,9 @@ namespace Orbweaver
             if (kind != "permission") return new(Option, null);
 
             var l = label.Trim();
+            // The CLI draws "don't" with either apostrophe; only the test below reads the straight one,
+            // so the scope (the signed text the phone showed) stays the label as written.
+            var straight = l.Replace('\u2019', '\'');
             // Grok's Windows auto-review dialog: "Always allow: <cmd>" and
             // "Never allow: <cmd>", the command being the scope it remembers.
             if (l.StartsWith("Always allow:", StringComparison.OrdinalIgnoreCase))
@@ -201,13 +204,13 @@ namespace Orbweaver
             if (l.StartsWith("No", StringComparison.OrdinalIgnoreCase))
             {
                 if (l.Contains("tell", StringComparison.OrdinalIgnoreCase)) return new(Tell, null);
-                if (l.Contains("don't ask again", StringComparison.OrdinalIgnoreCase)
+                if (straight.Contains("don't ask again", StringComparison.OrdinalIgnoreCase)
                     || l.Contains("never", StringComparison.OrdinalIgnoreCase)) return new(Never, null);
                 return new(Deny, null);
             }
             if (l.StartsWith("Yes", StringComparison.OrdinalIgnoreCase))
             {
-                if (l.Contains("don't ask again", StringComparison.OrdinalIgnoreCase)
+                if (straight.Contains("don't ask again", StringComparison.OrdinalIgnoreCase)
                     || l.Contains("always", StringComparison.OrdinalIgnoreCase)
                     || l.Contains("this session", StringComparison.OrdinalIgnoreCase))
                     return new(Always, ScopeOf(l));
@@ -420,8 +423,13 @@ namespace Orbweaver
         internal static string Resolved(string requestId, string sessionId, string by) =>
             new JsonObject { ["t"] = "resolved", ["request_id"] = requestId, ["session_id"] = sessionId, ["by"] = by }.ToJsonString(Json);
 
-        internal static string Refusal(string requestId, string sessionId, string code) =>
-            new JsonObject { ["t"] = "err", ["request_id"] = requestId, ["session_id"] = sessionId, ["code"] = code }.ToJsonString(Json);
+        // `why` is optional prose (CB-565) and absent from every frame that has none, so the old frames are unchanged.
+        internal static string Refusal(string requestId, string sessionId, string code, string? why = null)
+        {
+            var j = new JsonObject { ["t"] = "err", ["request_id"] = requestId, ["session_id"] = sessionId, ["code"] = code };
+            if (why is not null) j["why"] = why;
+            return j.ToJsonString(Json);
+        }
 
         // The sealed resolve's plaintext (accepted from surface D): t tells it
         // from the amber plaintext, which has none. Small, so no fitting.
