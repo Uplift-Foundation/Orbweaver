@@ -44,8 +44,18 @@ function Test-Reparse([string]$Path) {
 # elevated process's files are owned by the group).
 function Test-Owned([string]$Path, [bool]$IsDirectory) {
     try {
-        if ($IsDirectory) { $acl = [System.IO.Directory]::GetAccessControl($Path) }
-        else { $acl = [System.IO.File]::GetAccessControl($Path) }
+        # Directory/File.GetAccessControl exist only on .NET Framework (Windows
+        # PowerShell 5.1); under pwsh 7 the call throws, which would read as "not
+        # ours" for every path. Core has the same check as an extension method on
+        # DirectoryInfo/FileInfo. Not Get-Acl: a 5.1 started from pwsh can inherit
+        # pwsh's PSModulePath and fail to load the module.
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            if ($IsDirectory) { $acl = [System.IO.FileSystemAclExtensions]::GetAccessControl((New-Object System.IO.DirectoryInfo($Path))) }
+            else { $acl = [System.IO.FileSystemAclExtensions]::GetAccessControl((New-Object System.IO.FileInfo($Path))) }
+        } else {
+            if ($IsDirectory) { $acl = [System.IO.Directory]::GetAccessControl($Path) }
+            else { $acl = [System.IO.File]::GetAccessControl($Path) }
+        }
         $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
         $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
         if ($owner.Equals($me.User)) { return $true }
@@ -101,7 +111,14 @@ function Read-AppLine([string]$Dir) {
 
 function Get-ParentId {
     try {
-        $row = Get-WmiObject -Class Win32_Process -Filter "ProcessId=$PID" | Select-Object -First 1
+        # Get-WmiObject does not exist in pwsh 7 (the lookup would fail and the parent
+        # check be skipped without a word); Get-CimInstance is there. Windows
+        # PowerShell 5.1 keeps WMI, which is the measured start-up cost.
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            $row = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$PID" | Select-Object -First 1
+        } else {
+            $row = Get-WmiObject -Class Win32_Process -Filter "ProcessId=$PID" | Select-Object -First 1
+        }
         if ($row) { return [string]$row.ParentProcessId }
     } catch {}
     return ''

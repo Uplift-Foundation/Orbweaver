@@ -172,7 +172,9 @@ public class AskUpgradeTests : IDisposable
     public void TheHelperCandidates_AreClaudeCodesOnly_BesideTheHookScript()
     {
         var mac = HookFreshness.AskInstalledCandidates(false, "/home/me", "/unused");
-        Assert.Equal(new[] { Path.Combine("/home/me", ".claude", "orbweaver", "OrbweaverAsk.sh") }, mac);
+        // The app normalises the path to the platform's separators ("/home/me" is
+        // "\home\me" on Windows), so compare with one separator.
+        Assert.Equal(new[] { "/home/me/.claude/orbweaver/OrbweaverAsk.sh" }, mac.Select(p => p.Replace('\\', '/')));
 
         var win = HookFreshness.AskInstalledCandidates(true, @"C:\Users\me", @"C:\Users\me\AppData\Local");
         Assert.Single(win);
