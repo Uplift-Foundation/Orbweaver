@@ -70,7 +70,7 @@ namespace Orbweaver
             var own = CallForWhy(screen, status.TranscriptPath);
             if (own.Call is not null || string.IsNullOrEmpty(screen)) return own;
             // As for the lead's own call: a screen with no form footer is not a form, so nothing is looked up.
-            if (!HasFormFooter(screen)) return (null, NoFooter);
+            if (!HasFormFooter(screen)) return own;
             return TeammateQuestions.Shared?.PendingFor(status.SessionId) is { } theirs ? (theirs, TeammateCallFound) : own;
         }
 
