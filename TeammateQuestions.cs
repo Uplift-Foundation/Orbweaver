@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Orbweaver
 {
@@ -21,46 +22,65 @@ namespace Orbweaver
     // small to draw. Nothing new is typed: an answer goes through the same checked key path as any
     // form on a screen (FormAnswer, AnswerGate, TypingGate), after the form is seen on that screen.
     //
-    // Conservative on purpose. A note counts for a lead only when its session is one the app
-    // already knows belongs to that lead (SessionStatus.Lead), the teammate's own transcript
-    // still shows the call unanswered, and it is the only such note: two teammates asking at
-    // once, or a note nobody can place, leaves the screen's own reading exactly as it was.
+    // How a note is tied to a lead (measured on Claude Code 2.1.348, CB-562): the teammate's PreToolUse
+    // payload has no agent_name and the teammate has no session file, so nothing in either names its
+    // lead. What does is the teammate's own transcript: every row carries teamName and agentName, and
+    // the team is named "session-" plus the first eight characters of its lead's session id. The team's
+    // config.json under the config directory (<config>/teams/<team>/config.json, the config directory
+    // being three levels above the transcript) may also name the lead, as leadSessionId.
+    //
+    // Conservative on purpose. A note counts for a lead only when its transcript can be read, shows a
+    // team and a name, the team is that lead's, the transcript still shows the call unanswered, and it
+    // is the only such note: two teammates asking at once, or a note nobody can place, leaves the
+    // screen's own reading exactly as it was.
     internal sealed class TeammateQuestions
     {
         // The store the app runs, null until startup sets it; a test sets its own.
         internal static TeammateQuestions? Shared { get; set; }
 
-        // A note whose teammate transcript cannot be read is believed this long, and any note is
-        // deleted once it is older than a day.
-        internal static readonly TimeSpan UnverifiedFor = TimeSpan.FromMinutes(10);
+        // Any note is deleted once it is older than a day.
         internal static readonly TimeSpan KeptFor = TimeSpan.FromDays(1);
         internal const long MaxBytes = 1 << 20;
 
+        private static readonly Regex TeamShape = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", RegexOptions.Compiled);
+
         private readonly string _dir;
         private readonly Func<DateTimeOffset> _now;
-        private readonly Func<string, SessionStatus?> _statusFor;
         private readonly Func<string, IReadOnlyList<string>?> _tail;
+        private readonly Func<string, string, string?> _leadOfTeam;
 
-        internal TeammateQuestions(string statusDir, Func<DateTimeOffset> now, Func<string, SessionStatus?> statusFor,
-            Func<string, IReadOnlyList<string>?> tailLines)
+        internal TeammateQuestions(string statusDir, Func<DateTimeOffset> now, Func<string, IReadOnlyList<string>?> tailLines,
+            Func<string, string, string?> leadOfTeam)
         {
             _dir = Path.Combine(statusDir, "ask", "teammate");
             _now = now;
-            _statusFor = statusFor;
             _tail = tailLines;
+            _leadOfTeam = leadOfTeam;
         }
 
         [ExcludeFromCodeCoverage]
         internal static void StartShared(string statusDir)
         {
             Shared ??= new TeammateQuestions(statusDir, () => DateTimeOffset.UtcNow,
-                id => SessionManager.Instance?.StatusFor(id),
-                path => File.Exists(path) ? TranscriptReader.TailLines(path) : null);
+                path => File.Exists(path) ? TranscriptReader.TailLines(path) : null, LeadFromConfig);
+        }
+
+        // <config dir>/teams/<team>/config.json's leadSessionId, null when there is none to read.
+        [ExcludeFromCodeCoverage]
+        private static string? LeadFromConfig(string configDir, string team)
+        {
+            try
+            {
+                var file = Path.Combine(configDir, "teams", team, "config.json");
+                if (!File.Exists(file) || new FileInfo(file).Length > MaxBytes) return null;
+                using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                return doc.RootElement.ValueKind == JsonValueKind.Object ? Str(doc.RootElement, "leadSessionId") : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
         }
 
         // One recorded question, as the hook wrote it.
-        internal sealed record Note(string ToolUseId, string SessionId, string? TranscriptPath, string? Name,
-            long At, AskFormTranscript.Call Call);
+        internal sealed record Note(string ToolUseId, string SessionId, string? TranscriptPath, long At, AskFormTranscript.Call Call);
 
         // The question the lead's teammates have pending, when there is exactly one.
         internal AskFormTranscript.Call? PendingFor(string leadSessionId)
@@ -70,27 +90,45 @@ namespace Orbweaver
             foreach (var note in Notes())
             {
                 if (note.SessionId == leadSessionId) continue;
-                if (_statusFor(note.SessionId) is not { } member || member.Lead != leadSessionId) continue;
-                if (!StillAsking(note)) continue;
+                if (NameIfOpenFor(note, leadSessionId) is not { } name) continue;
                 if (found is not null) return null;
-                found = note.Call;
+                found = note.Call with { From = name };
             }
             return found;
         }
 
-        // The teammate's own transcript has the AskUserQuestion row while its form is open and a
-        // tool_result for it once answered. A transcript that cannot be read is no evidence either
-        // way, so the note is believed only for a short while.
-        private bool StillAsking(Note note)
+        // The teammate's name when this note is that lead's teammate's question and its own transcript
+        // has the AskUserQuestion row while the form is open (a tool_result for it once answered).
+        // A transcript that cannot be read is no evidence either way, so the note is not offered.
+        private string? NameIfOpenFor(Note note, string leadSessionId)
         {
-            IReadOnlyList<string>? rows = null;
-            if (!string.IsNullOrEmpty(note.TranscriptPath))
+            if (string.IsNullOrEmpty(note.TranscriptPath)) return null;
+            IReadOnlyList<string>? rows;
+            try { rows = _tail(note.TranscriptPath); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+            if (rows is null || rows.Count == 0) return null;
+            if (AskFormTranscript.PendingCall(rows)?.ToolUseId != note.ToolUseId) return null;
+            if (TeamOf(rows) is not var (team, name) || !TeamShape.IsMatch(team)) return null;
+            if (team == "session-" + leadSessionId[..Math.Min(8, leadSessionId.Length)]) return name;
+            var configDir = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(note.TranscriptPath)));
+            return !string.IsNullOrEmpty(configDir) && _leadOfTeam(configDir, team) == leadSessionId ? name : null;
+        }
+
+        // The team and name the latest row that has both carries.
+        private static (string Team, string Name)? TeamOf(IReadOnlyList<string> rows)
+        {
+            for (var i = rows.Count - 1; i >= 0; i--)
             {
-                try { rows = _tail(note.TranscriptPath); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { rows = null; }
+                try
+                {
+                    using var doc = JsonDocument.Parse(rows[i]);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object
+                        && Str(doc.RootElement, "teamName") is { Length: > 0 } team && Str(doc.RootElement, "agentName") is { Length: > 0 } name)
+                        return (team, name);
+                }
+                catch (JsonException) { }
             }
-            if (rows is null || rows.Count == 0) return _now().ToUnixTimeSeconds() - note.At < UnverifiedFor.TotalSeconds;
-            return AskFormTranscript.PendingCall(rows)?.ToolUseId == note.ToolUseId;
+            return null;
         }
 
         private List<Note> Notes()
@@ -131,8 +169,7 @@ namespace Orbweaver
                 if (Str(payload, "session_id") is not { } sid || !AskRequestFile.SessionShape.IsMatch(sid)) return null;
                 if (!payload.TryGetProperty("tool_input", out var input)
                     || AskFormTranscript.QuestionsOf(input) is not { Count: > 0 } questions) return null;
-                var name = Str(payload, "agent_name") is { Length: > 0 } n ? n : null;
-                return new Note(id, sid, Str(payload, "transcript_path"), name, when, new AskFormTranscript.Call(id, questions, name));
+                return new Note(id, sid, Str(payload, "transcript_path"), when, new AskFormTranscript.Call(id, questions));
             }
             catch (JsonException) { return null; }
         }
