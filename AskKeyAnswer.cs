@@ -41,7 +41,7 @@ namespace Orbweaver
             InputNotShown = "input-not-shown", NotOnlyRequest = "not-the-only-request", DialogChanged = "dialog-changed",
             NotOnYes = "highlight-not-on-yes", ZoomUnavailable = "zoom-unavailable", PressFailed = "press-failed",
             UnmeasuredLayout = "layout-not-measured", PaneBusy = "pane-busy", DidNotTake = "did-not-take",
-            OtherAgent = "another-agents-dialog", ServerMismatch = "server-mismatch", Closed = "request-closed";
+            OtherAgent = "another-agents-dialog", ServerMismatch = "server-mismatch", Closed = "request-closed", KeyUnwired = "key-unwired";
 
         internal static readonly TimeSpan Window = TimeSpan.FromSeconds(6), Poll = TimeSpan.FromMilliseconds(500);
 
@@ -62,10 +62,6 @@ namespace Orbweaver
             internal static readonly Result Done = new(true, true, "");
         }
 
-        // "Yes, and don't ask again ..." in either apostrophe: never the Allow this procedure answers.
-        internal static bool IsStandingGrant(string label) =>
-            label.Replace('\u2019', '\'').Contains("don't ask again", StringComparison.OrdinalIgnoreCase);
-
         // What to tell the person when the answer was not taken: the card stays, and the terminal is where to answer.
         internal static string Explain(string why) => why switch
         {
@@ -73,6 +69,29 @@ namespace Orbweaver
             DidNotTake => "The terminal did not take the answer. Check it there.",
             _ => "This could not be answered safely from here (" + why + "). Answer it at the terminal.",
         };
+
+        // The one path for the panel, a peer and the phone: Allow on an always-ask approval, built on the
+        // panel's. No status or no key seam refuses (never a fallback to the real keys, so a test that
+        // forgot a seam can not press one), an exception from the procedure is a refusal, and a taken
+        // answer ends the request with Withdraw, whose own failure does not undo it.
+        internal static async Task<Result> AllowAndWithdrawAsync(SessionStatus? status, AskRequest request, IAskRequests store, Seams? seams)
+        {
+            if (status is null) return Result.Refused(NoCapture);
+            if (seams is null) return Result.Refused(KeyUnwired);
+
+            Result result;
+            try { result = await AllowAsync(status, request, store, seams).ConfigureAwait(false); }
+            catch (Exception) { return Result.Refused(PressFailed); }
+
+            if (!result.Taken) return result;
+            try { store.Withdraw(request.Id); }
+            catch (Exception) { /* the dialog is gone; the store's own scan drops the request */ }
+            return result;
+        }
+
+        // Whether option `key` is the Allow this procedure answers: the classifier's Approve kind, never a label's text.
+        internal static bool IsAllow(AskRequest request, string? key) =>
+            key is not null && AnswerGate.ClassifiedOptions(request).FirstOrDefault(o => o.Key == key)?.Kind == OptionKinds.Approve;
 
         internal sealed record Field(string Name, IReadOnlyList<string> Rows);
 

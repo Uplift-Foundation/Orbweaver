@@ -225,25 +225,27 @@ namespace Orbweaver
             }
         }
 
-        // Same ownership rule as the over-rule withdrawal: an entry already Written was claimed by an answer.
+        // Same ownership rule as the over-rule withdrawal: an entry already Written was claimed by an answer,
+        // and is left alone.
         public void Withdraw(string requestId)
         {
             string? session = null;
-            bool claimed = false;
             Entry? withdrawn = null;
             lock (_gate)
             {
-                if (_open.Remove(requestId, out var e))
+                // A verdict that is written and not yet taken belongs to its answer: the request stays
+                // until the helper takes it or AnswerAsync takes it back after five seconds.
+                if (_open.TryGetValue(requestId, out var e) && !e.Written)
                 {
+                    _open.Remove(requestId);
                     withdrawn = e;
                     _closed.Add(requestId);
-                    claimed = !e.Written;
                     e.Written = true;
                     session = e.File.SessionId;
                 }
             }
             if (session is null) return;
-            if (claimed) TryWriteVerdict(requestId, AskPrompts.Envelope(requestId, "withdrawn"));
+            TryWriteVerdict(requestId, AskPrompts.Envelope(requestId, "withdrawn"));
             _seams.Log($"ask-withdrawn-after-key {requestId[..Math.Min(8, requestId.Length)]}");
             var also = new List<string> { session };
             RetireOlderTwins(withdrawn!, also);

@@ -21,6 +21,10 @@ namespace Orbweaver
         // with a quiet "Answered at the desk" alert.
         void Resolved(string requestId, string sessionId, string by, string? pushPlaintext);
         void Refusal(string phoneId, string requestId, string sessionId, string code);
+        // CB-565: a refusal that also says why in words, for a refused always-ask Yes ("answer it at the
+        // terminal"). A sender with no place for the sentence sends the plain refusal.
+        void RefusalWhy(string phoneId, string requestId, string sessionId, string code, string why) =>
+            Refusal(phoneId, requestId, sessionId, code);
         // CB-401: one prompt, to one phone, with no push — the replay for a
         // phone that came online (or resynced) after the prompt was minted.
         // True when a frame was produced.
@@ -756,17 +760,10 @@ namespace Orbweaver
             // a retry, with an existing refusal code; the reason goes to the log.
             if (current!.TerminalOnly && AnswerGate.ClassifiedOptions(current).FirstOrDefault(o => o.Key == d.Key)?.Kind == OptionKinds.Approve)
             {
-                if (_seams.AskKeys is not { } keys)
-                {
-                    _seams.Log($"ask-key-unwired {answer.RequestId}");
-                    Refuse(phoneId, answer, AnswerGate.StalePrompt);
-                    return;
-                }
                 pending.Answered = true;
-                var pressed = await AskKeyAnswer.AllowAsync(live.Status, current, asks, keys).ConfigureAwait(false);
+                var pressed = await AskKeyAnswer.AllowAndWithdrawAsync(live.Status, current, asks, _seams.AskKeys).ConfigureAwait(false);
                 if (pressed.Taken)
                 {
-                    asks.Withdraw(askId);
                     Drop(answer.SessionId);
                     SendResolved(live, answer.RequestId, answer.SessionId, "phone:" + phoneId);
                     _seams.Log($"resolved {answer.RequestId} phone:{phoneId} key");
@@ -774,8 +771,8 @@ namespace Orbweaver
                 }
                 pending.Answered = false;
                 if (pressed.Pressed) pending.LastPress = Interlocked.Increment(ref _pressSeq);
-                _seams.Log($"ask-key-refused {answer.RequestId} {pressed.Why}");
-                _send.Refusal(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt);
+                _seams.Log(pressed.Why == AskKeyAnswer.KeyUnwired ? $"ask-key-unwired {answer.RequestId}" : $"ask-key-refused {answer.RequestId} {pressed.Why}");
+                _send.RefusalWhy(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt, AskKeyAnswer.Explain(pressed.Why));
                 return;
             }
 

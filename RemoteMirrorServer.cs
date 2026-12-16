@@ -1331,10 +1331,10 @@ namespace Orbweaver
             var wanted = frame.Get(MirrorProtocol.FingerprintField) ?? "";
             var text = frame.Payload is { Length: > 0 } bytes ? Encoding.UTF8.GetString(bytes) : null;
 
-            string? code;
+            string? code, askWhy = null;
             if (OpenAsk(status) is { } open)
                 code = await FormAnswer.AnswerAskAsync(Ask!, open, wanted, key, action, text, status, AskKeySeams,
-                    why => AnswerLog("answer", $"n={name} always-ask {why}")).ConfigureAwait(false);
+                    why => { askWhy = why; AnswerLog("answer", $"n={name} always-ask {why}"); }).ConfigureAwait(false);
             else
                 code = _seams.PressKey is not { } press
                     ? MirrorProtocol.ErrUnsupported
@@ -1345,7 +1345,8 @@ namespace Orbweaver
             if (code is not null)
             {
                 AnswerLog("answer", $"n={name} {what} -> err code={code}");
-                await ErrAsync(fromPeer, frame.Id, code, name).ConfigureAwait(false);
+                // A refused always-ask Yes says in words where to answer it.
+                await ErrAsync(fromPeer, frame.Id, code, askWhy is null ? name : AskKeyAnswer.Explain(askWhy)).ConfigureAwait(false);
                 return;
             }
 

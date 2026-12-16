@@ -420,8 +420,13 @@ namespace Orbweaver
         internal static string Resolved(string requestId, string sessionId, string by) =>
             new JsonObject { ["t"] = "resolved", ["request_id"] = requestId, ["session_id"] = sessionId, ["by"] = by }.ToJsonString(Json);
 
-        internal static string Refusal(string requestId, string sessionId, string code) =>
-            new JsonObject { ["t"] = "err", ["request_id"] = requestId, ["session_id"] = sessionId, ["code"] = code }.ToJsonString(Json);
+        // `why` is optional prose (CB-565) and absent from every frame that has none, so the old frames are unchanged.
+        internal static string Refusal(string requestId, string sessionId, string code, string? why = null)
+        {
+            var j = new JsonObject { ["t"] = "err", ["request_id"] = requestId, ["session_id"] = sessionId, ["code"] = code };
+            if (why is not null) j["why"] = why;
+            return j.ToJsonString(Json);
+        }
 
         // The sealed resolve's plaintext (accepted from surface D): t tells it
         // from the amber plaintext, which has none. Small, so no fitting.
