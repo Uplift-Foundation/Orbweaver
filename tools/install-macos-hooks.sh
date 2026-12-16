@@ -64,6 +64,29 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# A settings file that is a symbolic link (a dotfiles folder, say) has to stay
+# one: renaming a temp file over the link replaces the link and leaves its
+# target unchanged (CB-561). So resolve the chain by hand, since stock macOS
+# has no `readlink -f`, and write beside the real file, which also keeps the
+# rename atomic on one filesystem.
+resolve_link() {
+  local p="$1" hops=0 t
+  while [[ -L "$p" ]]; do
+    hops=$((hops + 1))
+    if [[ $hops -gt 40 ]]; then return 1; fi
+    t="$(readlink "$p")"
+    if [[ "$t" != /* ]]; then t="$(dirname "$p")/$t"; fi
+    p="$t"
+  done
+  printf '%s' "$p"
+}
+
+# Before anything is written: a link that leads nowhere changes nothing.
+if ! TARGET="$(resolve_link "$SETTINGS")" || { [[ -L "$SETTINGS" ]] && [[ ! -f "$TARGET" ]]; }; then
+  echo "$SETTINGS is a symbolic link that does not lead to a file; nothing was changed." >&2
+  exit 1
+fi
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 # Alongside (installed app bundle) wins over one level up (repo checkout).
@@ -541,12 +564,12 @@ WIRE_ASK=$([[ -f "$ASK_INSTALLED" ]] && echo ask || echo noask)
 # Write via a temp file and mv, so an interrupted run can't leave a truncated
 # settings.json behind — losing the user's model and permissions to a failed
 # hook install would be a bad trade.
-TMP="$(mktemp "${TMPDIR:-/tmp}/orbweaver-settings.XXXXXX")"
+TMP="$(mktemp "$(dirname "$TARGET")/.orbweaver-settings.XXXXXX")"
 trap 'rm -f "$TMP"' EXIT
 
 # No BOM and no trailing newline games: System.Text.Json, which both Claude Code
 # and this app use, rejects a leading BOM as an invalid start of value.
-osascript -l JavaScript -e "$JXA" "$SETTINGS" "$MODE" "$WIRE_ASK" "$ASK_SECONDS" "$ASK_TIMEOUT" > "$TMP"
+osascript -l JavaScript -e "$JXA" "$TARGET" "$MODE" "$WIRE_ASK" "$ASK_SECONDS" "$ASK_TIMEOUT" > "$TMP"
 
 # Refuse to install anything that isn't valid JSON — better to keep the old file.
 if ! osascript -l JavaScript -e 'ObjC.import("Foundation"); function run(a){ JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0], $.NSUTF8StringEncoding, null))); return "ok" }' "$TMP" >/dev/null 2>&1; then
@@ -555,7 +578,7 @@ if ! osascript -l JavaScript -e 'ObjC.import("Foundation"); function run(a){ JSO
   exit 1
 fi
 
-mv "$TMP" "$SETTINGS"
+mv "$TMP" "$TARGET"
 trap - EXIT
 
 if [[ $UNINSTALL -eq 1 ]]; then
