@@ -1372,9 +1372,6 @@ namespace Orbweaver
             SessionStatus? status = null;
 
             var resolved = frame.Text("n") is null ? null : Resolve(name, _seams.Agents(), _seams.LocalSessions());
-            // CB-568: a status read off its file does not name its own session, and an open request is found by that
-            // name. Without it the request was missed and the dialog answered off the screen, past every check it has.
-            if (resolved is { } r && r.Status.SessionId.Length == 0) r.Status.SessionId = r.SessionId;
 
             if (frame.Payload is not null && !frame.PayloadVerified) code = MirrorProtocol.ErrBadHash;
             else if (resolved is null) code = MirrorProtocol.ErrNoSession;
@@ -1481,15 +1478,22 @@ namespace Orbweaver
         // Nothing is a perfectly good answer and the caller turns it into "no
         // live view". See AgentRoster.Resolve for why an ambiguous name refuses
         // rather than picks.
+        //
+        // CB-568: the status it hands back names its own session. One read off its file does not, and everything
+        // after this finds a hook's or a teammate's open request by that name: an answer, and the typing gate on
+        // input and a slash command. Left empty, each missed the request and went ahead as if none were open.
         private static (string SessionId, SessionStatus Status)? Resolve(
             string name,
             IReadOnlyList<AgentRoster.Entry> agents,
             IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
         {
-            if (!name.StartsWith(RoutePrefix, StringComparison.Ordinal))
-                return Pick(name, agents, sessions);
+            var found = name.StartsWith(RoutePrefix, StringComparison.Ordinal) ? ByRoute(name[RoutePrefix.Length..], sessions) : Pick(name, agents, sessions);
+            if (found is { } r && r.Status.SessionId.Length == 0) r.Status.SessionId = r.SessionId;
+            return found;
+        }
 
-            var id = name[RoutePrefix.Length..];
+        private static (string SessionId, SessionStatus Status)? ByRoute(string id, IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
+        {
             var matched = sessions.Where(s => string.Equals(s.SessionId, id, StringComparison.Ordinal)).ToList();
             return matched.Count == 1 ? matched[0] : null;
         }

@@ -407,6 +407,36 @@ public partial class MirrorRoundTripTests
         Assert.Equal(["before"], harness.Typed.Select(t => t.Text));
     }
 
+    // CB-568 (Hana): the same, for a status as a file gives it, with no SessionId. The typing gate finds an open
+    // request by that name, so the server names it on every frame that resolves a session, not only an answer.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStatusReadOffItsFileStillStopsTypingWhileARequestIsOpen(bool slash)
+    {
+        using var shared = new SharedStore();
+        var typed = new List<string>();
+        var harness = new Harness(_dir, wireSlash: slash);
+        if (slash)
+            harness.SlashHost = new MirrorSlashHost(new MirrorSlashHost.Seams(
+                _ => true, _ => false, _ => null,
+                _ => new[] { new SlashCommand("/ship-it", "") },
+                (_, line) => { typed.Add(line); return Task.FromResult(true); },
+                (_, _, _) => Task.FromResult(MirrorSlashHost.ControlVerdict.Done),
+                RecordStatus: harness.ReadRecord, CapturePane: harness.CaptureScreen, CanReadPane: _ => true));
+        harness.AddSession("ask", WriteTranscript($"ask-file-{slash}.jsonl", Conversation(2)));   // no SessionId
+        await harness.HandshakeAsync("ask");
+        var sid = harness.AgentsNow.Single(a => a.Name == "ask").SessionId;
+
+        shared.Store.Open(Question() with { SessionId = sid });
+        var outcome = await harness.Client.SendInputDetailedAsync("ask", slash ? "/ship-it" : "during", slash: slash);
+
+        if (slash) Assert.Equal(MirrorProtocol.ViaRefused, outcome.Via);
+        else Assert.Equal(MirrorProtocol.ErrNotAtPrompt, outcome.Error);
+        Assert.Empty(typed);
+        Assert.Empty(harness.Typed);
+    }
+
     [Fact]
     public async Task TheSlashHostsTypedArmAndTheRunHostAskTheSharedStoreToo()
     {
