@@ -2779,6 +2779,26 @@ public partial class MirrorRoundTripTests : IDisposable
         Assert.Contains(session.History, t => t.Text.Contains("Couldn't answer that", StringComparison.Ordinal));
     }
 
+    // CB-568: a refusal reaches a linked panel in words only when the far side had words for it. One carrying
+    // nothing but its code, and one carrying the session's name (every refusal from a far build before CB-568,
+    // and this build's own screen path), both say what they said before.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APanelRefusedWithNoSentenceSaysItCouldNotAnswerAsBefore(bool codeOnly)
+    {
+        var (session, harness) = await PanelOver("evidence", PaneFixtures.MiniAskForm, h =>
+        {
+            if (codeOnly) h.CodeOnlyAnswerRefusal = MirrorProtocol.ErrTypeFailed;
+            else h.PressFails = true;
+        });
+
+        await session.AnswerAsync(session.Prompt!.Options[1]);
+
+        Assert.Contains(session.History, t => t.Text == "Couldn't answer that on evidence.");
+        Assert.DoesNotContain(session.History, t => t.Text == "evidence" || t.Text == MirrorProtocol.ErrTypeFailed);
+    }
+
     // Nothing is waiting any more: the form was already answered, which is said
     // quietly and is not an error.
     [Fact]
@@ -4912,6 +4932,9 @@ public partial class MirrorRoundTripTests : IDisposable
         // A far side that refuses every INPUT with this code and no msg.
         public string? CodeOnlyInputRefusal { get; set; }
 
+        // The same for every ANSWER (CB-568: a refusal with nothing but its code).
+        public string? CodeOnlyAnswerRefusal { get; set; }
+
         // How many pictures the client has asked for.
         public int PictureAsks => ToServer.Count(line => line.Contains(";t=" + MirrorProtocol.Avatar + ";"));
 
@@ -5385,6 +5408,13 @@ public partial class MirrorRoundTripTests : IDisposable
             {
                 await Client.OnFrameAsync(FarRelay, MirrorProtocol.TryParseFrame(MirrorProtocol.BuildFrame(
                     MirrorProtocol.Err, frame.Id, new Dictionary<string, string> { ["code"] = code }))!);
+                return true;
+            }
+
+            if (CodeOnlyAnswerRefusal is { } answerCode && frame.Type == MirrorProtocol.Answer)
+            {
+                await Client.OnFrameAsync(FarRelay, MirrorProtocol.TryParseFrame(MirrorProtocol.BuildFrame(
+                    MirrorProtocol.Err, frame.Id, new Dictionary<string, string> { ["code"] = answerCode }))!);
                 return true;
             }
 

@@ -66,7 +66,11 @@ namespace Orbweaver
             var name = AgentTeam.SanitizeName(r.Teammate);
             var tool = Clean(r.Tool);
             var title = $"Allow {tool} for {name}?";
-            var options = new List<ChatPromptOption> { new("1", "Yes"), new("2", "No") };
+            // An Edit with replace_all changes places its dialog may not show, so no key is ever matched to it
+            // (TeammateDialog): its card has no buttons and is answered at the terminal, as the plan says.
+            var replaceAll = r.Tool == "Edit" && r.Input.ValueKind == JsonValueKind.Object
+                && r.Input.TryGetProperty("replace_all", out var all) && all.ValueKind == JsonValueKind.True;
+            var options = replaceAll ? new List<ChatPromptOption>() : new List<ChatPromptOption> { new("1", "Yes"), new("2", "No") };
             var preview = new List<string> { $"From teammate {name}" };
             preview.AddRange(PreviewOf(r.Tool, r.Input));
             return new AskRequest(id, leadSessionId, r.Tool, AskRequest.PermissionKind, null, new ChatPrompt(title, options), preview,

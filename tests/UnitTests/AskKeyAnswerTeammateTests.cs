@@ -600,4 +600,25 @@ public class AskKeyAnswerTeammateTests
     [InlineData("type-failed", "tina has stopped", "tina has stopped")]
     public void ALinkedMachineTakesTheFarSidesWordsOnlyWhenTheyAreASentence(string? error, string? reason, string? why) =>
         Assert.Equal(why, RemoteMirrorClient.AnswerWhyOf(error, reason, "evidence"));
+
+    // ---- an Edit with replace_all (plan section 3) ----
+
+    internal static AskRequest ReplaceAllRequest(bool all = true) => ReplaceAll(all);
+
+    private static AskRequest ReplaceAll(bool all) => AskPrompts.BuildTeammate("tm-ra", "lead",
+        new TeamMailbox.Request("ra", "tina", "Edit", "toolu_ra", "", System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            file_path = Cwd + "/a.txt", old_string = "x", new_string = "y", replace_all = all,
+        }), null, null), DateTimeOffset.UnixEpoch);
+
+    // No key is ever matched to it, so its card offers none: no Yes or No that could never work.
+    [Fact]
+    public void AnEditWithReplaceAllGetsACardWithNoYesOrNo()
+    {
+        Assert.Empty(ReplaceAll(true).Prompt.Options);
+        Assert.Equal("", PromptPipeline.AskCommand(ReplaceAll(true)));
+        Assert.Equal(["Yes", "No"], ReplaceAll(false).Prompt.Options.Select(o => o.Label));   // the control
+        Assert.Equal(["Yes", "No"], AskPrompts.BuildTeammate("tm-x", "lead", new TeamMailbox.Request("x", "tina", "Bash", "toolu_x", "",
+            System.Text.Json.JsonSerializer.SerializeToElement(new { replace_all = true }), null, null), DateTimeOffset.UnixEpoch).Prompt.Options.Select(o => o.Label));
+    }
 }

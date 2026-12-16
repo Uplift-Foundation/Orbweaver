@@ -121,6 +121,7 @@ public class TeammateAskRequestsTests
     [InlineData("perm-1\n", "toolu_1", "tina")]
     [InlineData("perm-1", "../x", "tina")]
     [InlineData("perm-1", "toolu_1", "../tina")]
+    [InlineData("perm-1", "toolu_1", "a234567890b234567890c234567890d234567890e234567890")]   // 50: the card would cut it to 48
     public void AnIdOrANameOfAnotherShapeIsNotTakenAndHoldsTyping(string id, string call, string who)
     {
         var team = new Team();
@@ -129,6 +130,15 @@ public class TeammateAskRequestsTests
         team.Ticks(1);
         Assert.Empty(team.Open);
         Assert.Equal(["warning team-ask-unusable"], team.Log);
+    }
+
+    [Fact]
+    public void ANameOfFortyEightIsTakenWhole()
+    {
+        var team = new Team();
+        team.Hear(Ask("perm-1", "a234567890b234567890c234567890d234567890e2345678"));
+        Assert.Equal(["tm-perm-1"], team.Open);
+        Assert.False(team.Store.JustLetGo(LeadId));
     }
 
     [Fact]

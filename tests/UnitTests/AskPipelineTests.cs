@@ -736,6 +736,24 @@ public class AskPipelineTests
         Assert.Empty(_sent.Refusals);
     }
 
+    // CB-568: an Edit with replace_all goes to the phone with nothing to answer, and an answer sent anyway presses
+    // nothing and ends nothing.
+    [Fact]
+    public async Task A_teammates_replace_all_Edit_reaches_the_phone_with_no_options_and_an_answer_presses_nothing()
+    {
+        var request = AskKeyAnswerTeammateTests.ReplaceAllRequest() with { SessionId = "s1" };
+        var pane = new KeyPane(TeammateDialogTests.Screen("edit-110x50")) { AnyKeyEnds = true };
+        var p = MakeKeyed(pane);
+        _asks.Open(request);
+        await p.OnScannedAsync(Snap());
+        Assert.Equal(0, Wire().GetProperty("options").GetArrayLength());
+        await Send(AnswerTo(action: "approve"), p);
+        await Send(AnswerTo(action: "deny"), p);
+        Assert.Empty(pane.Keys);
+        Assert.Empty(_asks.Withdrawn);
+        Assert.Empty(_sent.Resolved);
+    }
+
     // CB-568: the scan read a teammate's dialog off the lead's pane before the store heard its mailbox. That is
     // one request, so one push: the store's card takes the screen card's place quietly. The control is a
     // dialog for another tool on the screen, which is not this request, and the store's card for it does buzz.

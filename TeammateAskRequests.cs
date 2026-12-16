@@ -110,7 +110,9 @@ namespace Orbweaver
             {
                 foreach (var r in mail.Requests)
                 {
-                    if (!IdShape.IsMatch(r.RequestId) || !IdShape.IsMatch(r.ToolUseId) || !IdShape.IsMatch(r.Teammate)) { unusable = true; continue; }
+                    if (!IdShape.IsMatch(r.RequestId) || !IdShape.IsMatch(r.ToolUseId) || !IdShape.IsMatch(r.Teammate)
+                        // A name the card would cut (past 48) never matches its own dialog's heading.
+                        || AgentTeam.SanitizeName(r.Teammate) != r.Teammate) { unusable = true; continue; }
                     if (_open.Any(e => e.Asked.RequestId == r.RequestId)) continue;
                     var now = _seams.Now();
                     var entry = new Entry
