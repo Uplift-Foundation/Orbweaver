@@ -1891,7 +1891,9 @@ namespace Orbweaver
         // CB-568: what a teammate's dialog read off the screen is checked against. A test sets its own.
         internal TeammateScreen.Seams? Teammates { get; init; }
 
-        // The seams the always-ask key press uses; null is the real terminal's.
+        // The seams a key-answered card (always-ask, a teammate's, a background subagent's) presses through. Null
+        // refuses every such answer as key-unwired, so a test that forgot it cannot press a real key; the app's
+        // sessions get AskKeyAnswerSeams.Real() from SessionManager.NewLocalChat.
         internal AskKeyAnswer.Seams? KeySeams { get; init; }
 
         private readonly object _askLock = new();

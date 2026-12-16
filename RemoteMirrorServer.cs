@@ -1254,7 +1254,9 @@ namespace Orbweaver
         // CB-560: the app's store of questions and approvals the hook reported. Set by the
         // host that owns one; null (a harness, or a build without it) means every session
         // is read off its screen exactly as before.
-        // The seams the always-ask key press uses; null is the real terminal's.
+        // The seams a key-answered card (always-ask, a teammate's, a background subagent's) presses through. Null
+        // refuses every such answer as key-unwired, so a harness that forgot it cannot press a real key; the app's
+        // server gets AskKeyAnswerSeams.Real() from PeerMirrorHost.Serve.
         internal AskKeyAnswer.Seams? AskKeySeams { get; set; }
 
         internal IAskRequests? Ask { get => _ask ?? AskRequests.Shared; set => _ask = value; }

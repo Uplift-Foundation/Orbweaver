@@ -168,7 +168,12 @@ namespace Orbweaver
                 var seams = RemoteMirrorServer.AllAccountSeams(
                     accounts, SendFrameAsync, localSessions);
 
-                _server = new RemoteMirrorServer(label, seams with { PeerAllowed = MayAsk, EndOffered = () => EndOffered });
+                // CB-568: with the real terminal's key seams, or a teammate's card and a background subagent's
+                // (CB-566) are refused key-unwired from every linked machine.
+                _server = new RemoteMirrorServer(label, seams with { PeerAllowed = MayAsk, EndOffered = () => EndOffered })
+                {
+                    AskKeySeams = AskKeyAnswerSeams.Real(),
+                };
             }
         }
 

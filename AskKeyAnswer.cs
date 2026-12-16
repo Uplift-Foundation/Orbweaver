@@ -110,6 +110,8 @@ namespace Orbweaver
         internal static async Task<Result> AnswerAndWithdrawAsync(SessionStatus? status, AskRequest request, string? kind, IAskRequests store, Seams? seams)
         {
             if (kind != OptionKinds.Approve && !(kind == OptionKinds.Deny && (request.KeyOnly || request.Detached))) return Result.Refused(NoKeyForIt);
+            // A stopped teammate's Yes is refused in its own words whatever else is missing: nothing needs the pane.
+            if (request.KeyOnly && kind == OptionKinds.Approve && store.TeammateStopped(request.Id)) return Result.Refused(HasStopped);
             if (status is null) return Result.Refused(NoCapture);
             if (seams is null) return Result.Refused(KeyUnwired);
 
