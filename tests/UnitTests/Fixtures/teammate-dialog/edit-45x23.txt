@@ -1,0 +1,23 @@
+
+
+─────────────────────────────────────────────
+ Edit file · from the tina agent
+ notes.md
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ 1  # Notes
+ 2  first line with  two spaces
+ 3  a longer line that has to wrap when the p
+    ane is only forty-five columns wide or le
+    ss
+ 4 -last
+ 4 +the end, replaced by an edit
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to make this edit to notes.md?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits
+      (auto-approve file edits and common
+      file commands) for this session
+      (shift+tab)
+   3. No
+
+ tab to amend · esc to cancel

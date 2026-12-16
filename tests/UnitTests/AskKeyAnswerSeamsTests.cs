@@ -11,9 +11,9 @@ public class AskKeyAnswerSeamsTests
     private sealed class FakePane
     {
         public bool Zoomed, ToggleFails, ToggleDoesNothing, GeometryNull, GeometryThrows, ToggleThrows;
-        public int Toggles;
+        public int Toggles, Panes = 2;
         public PaneProbe Probe => new(
-            _ => GeometryThrows ? throw new InvalidOperationException("x") : Task.FromResult<PaneGeometry?>(GeometryNull ? null : new PaneGeometry(20, 8, 1, Zoomed)),
+            _ => GeometryThrows ? throw new InvalidOperationException("x") : Task.FromResult<PaneGeometry?>(GeometryNull ? null : new PaneGeometry(20, 8, 1, Zoomed, Panes)),
             _ =>
             {
                 Toggles++;
@@ -93,7 +93,7 @@ public class AskKeyAnswerSeamsTests
         var pane = new FakePane();
         await AskKeyAnswerSeams.ZoomAsync(pane.Probe, Status);
         var reads = 0;
-        var probe = new PaneProbe(s => ++reads == 1 ? Task.FromResult<PaneGeometry?>(new PaneGeometry(20, 8, 1, true)) : Task.FromResult<PaneGeometry?>(null), pane.Probe.Toggle);
+        var probe = new PaneProbe(s => ++reads == 1 ? Task.FromResult<PaneGeometry?>(new PaneGeometry(20, 8, 1, true, 2)) : Task.FromResult<PaneGeometry?>(null), pane.Probe.Toggle);
         var toggles = pane.Toggles;
 
         await AskKeyAnswerSeams.UnzoomAsync(probe, Status);
@@ -178,5 +178,31 @@ public class AskKeyAnswerSeamsTests
         await seams.Delay!(TimeSpan.FromMilliseconds(60));
 
         Assert.True(clock.ElapsedMilliseconds >= 40);
+    }
+
+    // tmux cannot zoom the only pane of a window and goes on saying it is not zoomed (measured). It is as large as
+    // it gets, so it is read as it is and not called a pane that could not be zoomed.
+    [Fact]
+    public async Task APaneAloneInItsWindowIsAlreadyFullSizeAndIsNotToggled()
+    {
+        var alone = new FakePane { Panes = 1, ToggleDoesNothing = true };
+        var lease = await AskKeyAnswerSeams.ZoomAsync(alone.Probe, Status);
+        await lease!();
+        Assert.Equal(0, alone.Toggles);
+
+        Assert.Null(await AskKeyAnswerSeams.ZoomAsync(new FakePane { ToggleDoesNothing = true }.Probe, Status));
+    }
+
+    // CB-568: the app's key goes through the press that says what screen it landed on.
+    [Fact]
+    public async Task TheBuiltSeamsPassThePressWithItsScreenThrough()
+    {
+        Task<string?> Capture(SessionStatus? _) => Task.FromResult<string?>("s");
+        Task<bool> Press(SessionStatus? _, string key) => Task.FromResult(key == "Enter");
+        var with = AskKeyAnswerSeams.Build(new FakePane().Probe, Capture, Press, TimeSpan.Zero, (_, key, same) => Task.FromResult((same("x"), (string?)key)));
+
+        Assert.Equal((true, "3"), await with.PressOn!(Status, "3", look => look == "x"));
+        Assert.Null(AskKeyAnswerSeams.Build(new FakePane().Probe, Capture, Press, TimeSpan.Zero).PressOn);
+        Assert.NotNull(AskKeyAnswerSeams.Real().PressOn);
     }
 }

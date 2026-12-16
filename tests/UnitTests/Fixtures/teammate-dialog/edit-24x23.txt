@@ -1,0 +1,23 @@
+    as to wrap when the
+    pane is only forty-f
+    ive columns wide or
+    less
+ 4 -last
+ 4 +the end, replaced by
+   + an edit
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to make
+ this edit to notes.md?
+ ❯ 1. Yes
+   2. Yes, and switch
+      to accept edits
+      (auto-approve
+      file edits and
+      common file
+      commands) for
+      this session
+      (shift+tab)
+   3. No
+ ↑ 9 more lines
+ tab to amend · esc to
+ cancel

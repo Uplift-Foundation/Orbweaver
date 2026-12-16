@@ -1,0 +1,40 @@
+     t should live in a smaller nursery pot that can be lifted out for watering and draining.
+  49
+  50 - Terracotta: dries fast, good for succulents and cacti.
+  51 - Plastic: retains moisture, good for thirsty tropical species.
+  52 - Glazed ceramic: moderate drying, attractive but needs drainage.
+  53
+  54 ## Water Quality and Temperature
+  55
+  56 Most houseplants tolerate ordinary tap water, but water that is very cold or very hot can shock roots. Letting tap
+      water sit overnight allows some chlorine to dissipate, and room-temperature water is gentler on sensitive species
+      such as calatheas and ferns.
+  57
+  58 Rainwater is often ideal when available. Plants native to acidic environments, including some ferns and carnivorou
+     s species, prefer soft or distilled water, because heavy mineral build-up in the soil can eventually harm their ro
+     ots.
+  59
+  60 ## Common Mistakes to Avoid
+  61
+  62 Watering on a fixed weekly schedule is the most frequent error. Plants do not follow calendars, and the same routi
+     ne that suits one pot in one window may drown another.
+  63
+  64 Leaving the pot standing in water is another common problem. Even a plant that needs regular watering should never
+      sit in a saucer full of runoff for hours, because the roots will rot.
+  65
+  66 Finally, avoid watering the leaves of plants that do not need it, particularly fuzzy-leaved species, since moistur
+     e trapped on the foliage can encourage fungal disease.
+  67
+  68 ## Quick Summary
+  69
+  70 Check the soil before you water, water thoroughly when it is dry, drain completely, and adjust your routine with t
+     he seasons. Paying attention to these few habits will prevent most of the problems that houseplant owners encounte
+     r.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to create guide.md?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)
+   3. No
+ ↑ 66 more lines
+ tab to amend · esc to cancel

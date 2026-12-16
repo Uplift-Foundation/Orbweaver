@@ -1,0 +1,29 @@
+  since they're writing to your
+  project directory on their own.
+
+─────────────────────────────────
+ Bash        · from the tina
+ command     agent
+ Write spaced printf output to
+ spaces.txt
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ printf "%s\n"  "a  b   c    d
+ │      e"   one two   three
+ │  four     five      six  /pri
+ │ vate/tmp/cb568/dlg/proj/a-ver
+ │ y-long-path-name-that-goes-on
+ │ /and-on-and-on/until-it-must-
+ │ be-cut-somewhere.txt   tail
+ │  words   here > /private/tmp/
+ │ cb568/dlg/proj/spaces.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and switch to auto
+      mode · auto mode handles
+      these prompts for you
+   3. No
+
+ tab to amend · esc to cancel

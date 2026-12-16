@@ -1,0 +1,18 @@
+  its report when it finishes. I haven't done
+  anything else.
+
+─────────────────────────────────────────────
+ Bash command · from the tina agent
+ Create empty file plain.txt via touch
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch /private/tmp/cb568/dlg/proj/plain.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and switch to auto mode · auto
+      mode handles these prompts for you
+   3. No
+
+ tab to amend · esc to cancel

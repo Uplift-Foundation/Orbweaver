@@ -106,13 +106,20 @@ namespace Orbweaver
             else if (typed.MultiSelect) return MirrorProtocol.ErrUnsupported;
             else answer = new AskAnswer(Text: text);
 
+            // CB-568: nobody is waiting for a verdict on a teammate's approval. Yes and No are both the dialog's
+            // own keys, and a note has nowhere to go.
+            if (request.KeyOnly)
+                return answer.Note is not null || AskKeyAnswer.KindOf(request, answer.Key) is not { } kind ? MirrorProtocol.ErrBadKey
+                    : stepHash != request.StepHash ? MirrorProtocol.ErrPromptChanged
+                    : await AtTerminalAsync(ask, request, kind, status, keySeams, onWhy).ConfigureAwait(false);
+
             // An approval a hook allow cannot answer: Allow is the dialog's own Enter, pressed by AskKeyAnswer
             // after it has read the screen; a denial, with or without a note, is the ordinary verdict.
             // The store is not asked, so the step is checked here: `request` is what is open now, and the
             // person may have been looking at the one before it.
             if (request.TerminalOnly && request.Kind == AskRequest.PermissionKind && answer.Note is null && AskKeyAnswer.IsAllow(request, answer.Key))
                 return stepHash != request.StepHash ? MirrorProtocol.ErrPromptChanged
-                    : await AllowAtTerminalAsync(ask, request, status, keySeams, onWhy).ConfigureAwait(false);
+                    : await AtTerminalAsync(ask, request, OptionKinds.Approve, status, keySeams, onWhy).ConfigureAwait(false);
 
             AskOutcome outcome;
             try { outcome = await ask.AnswerAsync(request.Id, stepHash, answer).ConfigureAwait(false); }
@@ -127,10 +134,10 @@ namespace Orbweaver
             };
         }
 
-        private static async Task<string?> AllowAtTerminalAsync(
-            IAskRequests ask, AskRequest request, SessionStatus? status, AskKeyAnswer.Seams? keySeams, Action<string>? onWhy)
+        private static async Task<string?> AtTerminalAsync(
+            IAskRequests ask, AskRequest request, string kind, SessionStatus? status, AskKeyAnswer.Seams? keySeams, Action<string>? onWhy)
         {
-            var result = await AskKeyAnswer.AllowAndWithdrawAsync(status, request, ask, keySeams).ConfigureAwait(false);
+            var result = await AskKeyAnswer.AnswerAndWithdrawAsync(status, request, kind, ask, keySeams).ConfigureAwait(false);
             if (result.Taken) return null;
             onWhy?.Invoke(result.Why);
             return MirrorProtocol.ErrTypeFailed;

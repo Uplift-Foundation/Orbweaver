@@ -1,0 +1,19 @@
+  Do you know why she was writing that file? If you want her to retry, or want the permission changed, tell me
+  and I'll pass it on. Otherwise she can stay stopped.
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command · from the tina agent
+ Create 12 long-*.txt files and log each to index.txt
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ for f in alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima; do touch
+ │  "/private/tmp/cb568/dlg/proj/long-$f.txt" && echo "made  $f" >> /private/tmp/cb568/dlg/proj/index.txt;
+ │  done; wc -l /private/tmp/cb568/dlg/proj/index.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and switch to auto mode · auto mode handles these prompts for you
+   3. No
+
+ tab to amend · esc to cancel

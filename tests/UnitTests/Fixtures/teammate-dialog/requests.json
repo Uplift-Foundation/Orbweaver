@@ -1,0 +1,208 @@
+{
+  "bash-short": {
+    "agent": "tina",
+    "tool": "Bash",
+    "input": {
+      "command": "touch /private/tmp/cb568/dlg/proj/short.txt",
+      "description": "Create empty short.txt in project directory"
+    }
+  },
+  "bash-long": {
+    "agent": "tina",
+    "tool": "Bash",
+    "input": {
+      "command": "for f in alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima; do touch \"/private/tmp/cb568/dlg/proj/long-$f.txt\" && echo \"made  $f\" >> /private/tmp/cb568/dlg/proj/index.txt; done; wc -l /private/tmp/cb568/dlg/proj/index.txt",
+      "description": "Create 12 long-*.txt files and log each to index.txt"
+    }
+  },
+  "bash-multi": {
+    "agent": "tina",
+    "tool": "Bash",
+    "input": {
+      "command": "cat > /private/tmp/cb568/dlg/proj/multi.sh <<EOF\n#!/bin/sh\n    echo \"four  spaces in front and a line that is long enough to wrap in a pane of forty-five columns\"\n\necho done\nEOF",
+      "description": "Write multi.sh with the specified five lines"
+    }
+  },
+  "queue-1of2": {
+    "agent": "tina",
+    "tool": "Bash",
+    "input": {
+      "command": "touch /private/tmp/cb568/dlg/proj/par-one.txt",
+      "description": "Create par-one.txt in project directory"
+    }
+  },
+  "queue-2of3": {
+    "agent": "omar",
+    "tool": "Bash",
+    "input": {
+      "command": "touch /private/tmp/cb568/dlg/proj/by-omar.txt",
+      "description": "Create empty by-omar.txt in the project directory"
+    }
+  },
+  "queue-3of3": {
+    "agent": "tina",
+    "tool": "Bash",
+    "input": {
+      "command": "touch /private/tmp/cb568/dlg/proj/par-two.txt",
+      "description": "Create par-two.txt in project directory"
+    }
+  },
+  "spaces": {
+    "agent": "tina",
+    "tool": "Bash",
+    "input": {
+      "command": "printf \"%s\\n\"  \"a  b   c    d     e\"   one two   three    four     five      six  /private/tmp/cb568/dlg/proj/a-very-long-path-name-that-goes-on/and-on-and-on/until-it-must-be-cut-somewhere.txt   tail  words   here > /private/tmp/cb568/dlg/proj/spaces.txt",
+      "description": "Write spaced printf output to spaces.txt"
+    }
+  },
+  "write-new": {
+    "agent": "tina",
+    "tool": "Write",
+    "input": {
+      "file_path": "/private/tmp/cb568/dlg/proj/notes.md",
+      "content": "# Notes\nfirst line with  two spaces\na longer line that has to wrap when the pane is only forty-five columns wide or less\nlast\n"
+    }
+  },
+  "edit": {
+    "agent": "tina",
+    "tool": "Edit",
+    "input": {
+      "file_path": "/private/tmp/cb568/dlg/proj/notes.md",
+      "old_string": "last",
+      "new_string": "the end, replaced by an edit",
+      "replace_all": false
+    }
+  },
+  "write-outside": {
+    "agent": "tina",
+    "tool": "Write",
+    "input": {
+      "file_path": "/private/tmp/cb568/dlg/outside/o.txt",
+      "content": "hello\n"
+    }
+  },
+  "write-over": {
+    "agent": "tina",
+    "tool": "Write",
+    "input": {
+      "file_path": "/private/tmp/cb568/dlg/proj/notes.md",
+      "content": "# Notes\nonly this now\n"
+    }
+  },
+  "write-tall": {
+    "agent": "omar",
+    "tool": "Write",
+    "input": {
+      "file_path": "/private/tmp/cb568/dlg/proj/tall.txt",
+      "content": "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30\nline 31\nline 32\nline 33\nline 34\nline 35\nline 36\nline 37\nline 38\nline 39\nline 40\nline 41\nline 42\nline 43\nline 44\nline 45\nline 46\nline 47\nline 48\nline 49\nline 50\nline 51\nline 52\nline 53\nline 54\nline 55\nline 56\nline 57\nline 58\nline 59\nline 60\nline 61\nline 62\nline 63\nline 64\nline 65\nline 66\nline 67\nline 68\nline 69\nline 70\nline 71\nline 72\nline 73\nline 74\nline 75\nline 76\nline 77\nline 78\nline 79\nline 80\nline 81\nline 82\nline 83\nline 84\nline 85\nline 86\nline 87\nline 88\nline 89\nline 90"
+    }
+  },
+  "bash-odd": {
+    "agent": "tina",
+    "tool": "Bash",
+    "input": {
+      "command": "printf \"A\\tB é 日本語 👍 → done\" > /private/tmp/cb568/dlg/proj/odd.txt",
+      "description": "Write odd.txt with tab and Unicode text"
+    }
+  },
+  "webfetch": {
+    "agent": "tina",
+    "tool": "WebFetch",
+    "input": {
+      "url": "https://example.com/some/page",
+      "prompt": "What is the title of this page? Reply with only the title text."
+    }
+  },
+  "mcp-args": {
+    "agent": "tina",
+    "tool": "mcp__playwright__browser_navigate",
+    "input": {
+      "url": "about:blank"
+    }
+  },
+  "mcp-noargs": {
+    "agent": "omar",
+    "tool": "mcp__nocodb__list_bases",
+    "input": {}
+  },
+  "write-tab": {
+    "agent": "tina",
+    "tool": "Write",
+    "input": {
+      "file_path": "/private/tmp/cb568/dlg/proj/Makefile",
+      "content": "all:\n\techo hi\n"
+    }
+  },
+  "bash-tab": {
+    "agent": "omar",
+    "tool": "Bash",
+    "input": {
+      "command": "cat > /private/tmp/cb568/dlg/proj/mk2 <<EOF\nall:\n\techo hi    there\nEOF",
+      "description": "Write mk2 makefile with tab-indented recipe into project dir"
+    }
+  },
+  "longname": {
+    "agent": "christabel-worthington",
+    "tool": "Bash",
+    "input": {
+      "command": "touch /private/tmp/cb568/dlg/proj/cw.txt",
+      "description": "Create empty file cw.txt in the proj directory"
+    }
+  },
+  "bash-tall": {
+    "agent": "tina",
+    "tool": "Bash",
+    "input": {
+      "command": "cat > /private/tmp/cb568/dlg/proj/rows.txt <<EOF\nrow 1\nrow 2\nrow 3\nrow 4\nrow 5\nrow 6\nrow 7\nrow 8\nrow 9\nrow 10\nrow 11\nrow 12\nrow 13\nrow 14\nrow 15\nrow 16\nrow 17\nrow 18\nrow 19\nrow 20\nrow 21\nrow 22\nrow 23\nrow 24\nrow 25\nrow 26\nrow 27\nrow 28\nrow 29\nrow 30\nrow 31\nrow 32\nrow 33\nrow 34\nrow 35\nrow 36\nrow 37\nrow 38\nrow 39\nrow 40\nEOF",
+      "description": "Write rows.txt with 40 numbered rows"
+    }
+  },
+  "write-90": {
+    "agent": "tina",
+    "tool": "Write",
+    "input": {
+      "file_path": "/private/tmp/cb568/dlg/proj/tall90.txt",
+      "content": "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30\nline 31\nline 32\nline 33\nline 34\nline 35\nline 36\nline 37\nline 38\nline 39\nline 40\nline 41\nline 42\nline 43\nline 44\nline 45\nline 46\nline 47\nline 48\nline 49\nline 50\nline 51\nline 52\nline 53\nline 54\nline 55\nline 56\nline 57\nline 58\nline 59\nline 60\nline 61\nline 62\nline 63\nline 64\nline 65\nline 66\nline 67\nline 68\nline 69\nline 70\nline 71\nline 72\nline 73\nline 74\nline 75\nline 76\nline 77\nline 78\nline 79\nline 80\nline 81\nline 82\nline 83\nline 84\nline 85\nline 86\nline 87\nline 88\nline 89\nline 90"
+    }
+  },
+  "guide": {
+    "agent": "tina",
+    "tool": "Write",
+    "input": {
+      "file_path": "/private/tmp/cb568/dlg/proj/guide.md",
+      "content": "# A Practical Guide to Watering House Plants\n\nWatering is the most common task in houseplant care, and it is also the one most often done wrong. Most plants are lost to too much water rather than too little, because saturated soil starves roots of oxygen and invites rot. This guide covers how to tell when a plant needs water, how much to give, and how to adjust for light, season, and pot type.\n\n## Checking Whether a Plant Needs Water\n\nBefore reaching for the watering can, check the plant itself rather than following a fixed calendar. A schedule ignores the many variables that change how quickly soil dries out.\n\n- Push a finger about two centimetres into the soil and feel for moisture.\n- Lift the pot; a dry pot feels noticeably lighter than a freshly watered one.\n- Look at the leaves for limp or curling foliage, which can signal thirst.\n- Note whether the soil has pulled away from the pot edges, a sign of severe dryness.\n\n### Signs of Overwatering\n\nOverwatering often looks like underwatering at first, so it helps to know the difference. Yellowing lower leaves, a soft or mushy stem base, a sour smell from the soil, and fungus gnats are all warning signs that the roots are sitting in too much water.\n\n## How Much Water to Give\n\nWhen you do water, the goal is to saturate the root ball evenly and then let the excess drain away completely. A light sprinkle wets only the top layer and encourages shallow roots that dry out quickly.\n\nPour water slowly over the soil surface until it begins to run out of the drainage holes at the bottom. Allow the pot to drain for ten to fifteen minutes, then empty any water collected in a saucer or decorative cover so the roots do not sit in it.\n\n```text\nBasic watering routine:\n1. Check soil moisture two centimetres down.\n2. If dry, water thoroughly until runoff appears.\n3. Drain for 10 to 15 minutes.\n4. Empty the saucer.\n5. Wait until the soil is dry again before the next check.\n```\n\n## Adjusting for Light and Season\n\nA plant in bright, warm light uses water faster than one in a dim corner, so the same plant may need watering every few days in summer and only every few weeks in winter. Growth slows in cooler months, and most houseplants need noticeably less water during that period.\n\n| Season | Typical Light | Suggested Check Frequency | Notes |\n|--------|---------------|---------------------------|-------|\n| Spring | Increasing | Every 3 to 5 days | Plants begin active growth |\n| Summer | Bright and warm | Every 2 to 4 days | Highest water demand |\n| Autumn | Decreasing | Every 5 to 7 days | Reduce as light fades |\n| Winter | Low | Every 10 to 14 days | Water sparingly |\n\n## Choosing the Right Pot and Soil\n\nPot material affects how fast water leaves the soil. Terracotta is porous and dries quickly, which suits plants that dislike wet feet. Glazed ceramic and plastic retain moisture longer, so they need less frequent watering and extra care to avoid soggy roots.\n\nAlways choose a pot with drainage holes. A decorative container without holes can be used as a cover, but the plant should live in a smaller nursery pot that can be lifted out for watering and draining.\n\n- Terracotta: dries fast, good for succulents and cacti.\n- Plastic: retains moisture, good for thirsty tropical species.\n- Glazed ceramic: moderate drying, attractive but needs drainage.\n\n## Water Quality and Temperature\n\nMost houseplants tolerate ordinary tap water, but water that is very cold or very hot can shock roots. Letting tap water sit overnight allows some chlorine to dissipate, and room-temperature water is gentler on sensitive species such as calatheas and ferns.\n\nRainwater is often ideal when available. Plants native to acidic environments, including some ferns and carnivorous species, prefer soft or distilled water, because heavy mineral build-up in the soil can eventually harm their roots.\n\n## Common Mistakes to Avoid\n\nWatering on a fixed weekly schedule is the most frequent error. Plants do not follow calendars, and the same routine that suits one pot in one window may drown another.\n\nLeaving the pot standing in water is another common problem. Even a plant that needs regular watering should never sit in a saucer full of runoff for hours, because the roots will rot.\n\nFinally, avoid watering the leaves of plants that do not need it, particularly fuzzy-leaved species, since moisture trapped on the foliage can encourage fungal disease.\n\n## Quick Summary\n\nCheck the soil before you water, water thoroughly when it is dry, drain completely, and adjust your routine with the seasons. Paying attention to these few habits will prevent most of the problems that houseplant owners encounter.\n"
+    }
+  },
+  "read-b": {
+    "agent": "tina",
+    "tool": "Bash",
+    "input": {
+      "command": "cat /private/tmp/cb568/dlg/outside/b.txt",
+      "description": "Print contents of b.txt in outside folder"
+    }
+  },
+  "fetch-alpha": {
+    "agent": "tina",
+    "tool": "WebFetch",
+    "input": {
+      "url": "https://example.com/guides/watering/house-plants/a-very-long-path-that-goes-on/and-on/until-it-wraps/in-any-narrow-pane?page=1&sort=newest&ref=alpha",
+      "prompt": "List every heading on the page (h1 through h6, and any heading-styled text), in the exact order they appear, and state the total count. Then report any date of last change, last updated, or modified date shown on the page, quoting it exactly. If none is shown, say so."
+    }
+  },
+  "fetch-bravo": {
+    "agent": "tina",
+    "tool": "WebFetch",
+    "input": {
+      "url": "https://example.com/guides/watering/house-plants/a-very-long-path-that-goes-on/and-on/until-it-wraps/in-any-narrow-pane?page=1&sort=newest&ref=bravo",
+      "prompt": "List every heading on the page (h1 through h6, and any heading-like text), in order, with its level, and state the total count. Also report any date of last change, last updated, or modified date shown on the page, quoting it exactly. If none, say no change date is shown."
+    }
+  },
+  "read-a": {
+    "agent": "tina",
+    "tool": "Bash",
+    "input": {
+      "command": "cat /private/tmp/cb568/dlg/outside/a.txt",
+      "description": "Print contents of a.txt in outside folder"
+    }
+  }
+}

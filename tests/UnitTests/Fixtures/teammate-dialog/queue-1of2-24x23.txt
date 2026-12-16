@@ -1,0 +1,23 @@
+ Bash     · from the
+ command  tina agent
+ Create par-one.txt in
+ project directory
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch /private/tmp/cb5
+ 68/dlg/proj/par-one.tx
+ t
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to
+ proceed?
+ ❯ 1. Yes
+   2. Yes, and switch
+      to auto mode ·
+      auto mode handles
+      these prompts
+      for you
+   3. No
+ ↑ 1 more line
+ tab to amend · esc to
+ cancel
