@@ -26,7 +26,6 @@ namespace Orbweaver.Tests;
 [Collection("Settings")]
 public class TeammateDeskLiveProofTests
 {
-    private static string? Env(string name) => Environment.GetEnvironmentVariable("ORBWEAVER_TEAMMATE_LIVE_" + name);
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly List<string> _log = new();
 
@@ -51,9 +50,9 @@ public class TeammateDeskLiveProofTests
     [AvaloniaFact]
     public async Task TheDeskPanelAnswersARealTeammatesCard()
     {
-        Assert.SkipUnless(Env("PROOF") == "1", "a live proof that presses a real key into a real lead pane; set ORBWEAVER_TEAMMATE_LIVE_PROOF=1 (see the comment at the top of this file)");
-        var pane = Env("PANE") ?? throw new InvalidOperationException("set ORBWEAVER_TEAMMATE_LIVE_PANE to the lead's tmux pane id");
-        var yes = (Env("ANSWER") ?? "yes").Equals("yes", StringComparison.OrdinalIgnoreCase);
+        Assert.SkipUnless(BrandEnv.Get(BrandEnv.TeammateLiveProof) == "1", "a live proof that presses a real key into a real lead pane; set ORBWEAVER_TEAMMATE_LIVE_PROOF=1 (see the comment at the top of this file)");
+        var pane = BrandEnv.Get(BrandEnv.TeammateLivePane) ?? throw new InvalidOperationException("set ORBWEAVER_TEAMMATE_LIVE_PANE to the lead's tmux pane id");
+        var yes = (BrandEnv.Get(BrandEnv.TeammateLiveAnswer) ?? "yes").Equals("yes", StringComparison.OrdinalIgnoreCase);
         var reply = OrbweaverSettings.ClaudeCodeReplyEnabled;
         var shared = AskRequests.Shared;
         var screen = TeammateScreen.Shared;

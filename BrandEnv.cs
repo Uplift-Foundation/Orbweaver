@@ -159,6 +159,12 @@ namespace Orbweaver
         internal const string AskFastSeconds = "ASK_FAST_SECONDS";
         internal const string AskGraceSeconds = "ASK_GRACE_SECONDS";
 
+        // CB-568's desk-panel live proof (TeammateDeskLiveProofTests), test-only: PROOF=1 runs it, PANE is the lead's
+        // tmux pane id, ANSWER is yes or no. New in CB-568, so no older spelling.
+        internal const string TeammateLiveProof = "TEAMMATE_LIVE_PROOF";
+        internal const string TeammateLivePane = "TEAMMATE_LIVE_PANE";
+        internal const string TeammateLiveAnswer = "TEAMMATE_LIVE_ANSWER";
+
         internal static readonly IReadOnlyList<string> All =
         [
             SettingsDir, LogDir, StatusRoot, BundleRoot, ProfileRoot,
@@ -173,6 +179,7 @@ namespace Orbweaver
             InstallPing, InternalInstall, InstallPingUrl,
             AskCheckSeconds, AskFrozenSeconds, AskFastSeconds, AskGraceSeconds,
             TestStallSeconds, WatchdogSelftestHang, WatchdogReport,
+            TeammateLiveProof, TeammateLivePane, TeammateLiveAnswer,
         ];
 
         // Pure: the environment is a parameter, so the precedence is a test
