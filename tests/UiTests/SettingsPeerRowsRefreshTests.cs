@@ -119,6 +119,28 @@ public class SettingsPeerRowsRefreshTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void AFocusedEmptyBoxDefersTheRebuildUntilFocusLeaves()
+    {
+        var listing = new List<PeerSessions.Listed> { Mini(false, paired: false) };
+        var window = WindowShowing(() => listing.ToList());
+        window.Show();
+        var before = Status(window);
+        var box = Inputs(window).First(i => i.Watermark == "code");
+        Assert.True(box.Focus());
+        Assert.True(box.IsFocused);
+
+        listing.Add(new PeerSessions.Listed("air", Paired: false, Connected: false, Seen: true));
+        window.OnStatusTick(null, EventArgs.Empty);
+        Assert.Same(before, Status(window));
+
+        window.FocusManager!.Focus(null);
+        Assert.False(box.IsFocused);
+        window.OnStatusTick(null, EventArgs.Empty);
+
+        Assert.NotSame(before, Status(window));
+    }
+
+    [AvaloniaFact]
     public void ClearingTheBoxLetsTheNextTickRebuild()
     {
         var listing = new List<PeerSessions.Listed> { Mini(false, paired: false) };
