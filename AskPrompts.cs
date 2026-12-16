@@ -120,6 +120,8 @@ namespace Orbweaver
                 StepHash(f.Id, 0, title, options.Select(o => o.Label), string.Join("\n", preview)), plan);
             // An always-ask tool: Allow is only ever a key press at the terminal (AskKeyAnswer), compared
             // to the payload's own input, so the request carries the server and that input.
+            // A background subagent's approval (CB-566) is answered only by key press, Yes and No both.
+            if (f.Detached) return request with { Detached = true, McpServer = f.McpServer, ToolInput = f.ToolInput };
             return f.TerminalOnly ? request with { TerminalOnly = true, McpServer = f.McpServer, ToolInput = f.ToolInput } : request;
         }
 

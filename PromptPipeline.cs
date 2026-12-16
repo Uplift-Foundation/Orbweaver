@@ -758,10 +758,12 @@ namespace Orbweaver
             // the dialog's own key, pressed by the shared procedure after it has checked the dialog is this
             // request's. Taken ends the request with a withdrawn verdict. Anything else leaves the card for
             // a retry, with an existing refusal code; the reason goes to the log.
-            if (current!.TerminalOnly && AnswerGate.ClassifiedOptions(current).FirstOrDefault(o => o.Key == d.Key)?.Kind == OptionKinds.Approve)
+            // A background subagent's approval (CB-566) has no verdict to give: its No is a key press too.
+            var chosen = AnswerGate.ClassifiedOptions(current!).FirstOrDefault(o => o.Key == d.Key)?.Kind;
+            if (current!.Detached ? chosen is OptionKinds.Approve or OptionKinds.Deny : current.TerminalOnly && chosen == OptionKinds.Approve)
             {
                 pending.Answered = true;
-                var pressed = await AskKeyAnswer.AllowAndWithdrawAsync(live.Status, current, asks, _seams.AskKeys).ConfigureAwait(false);
+                var pressed = await AskKeyAnswer.AnswerAndWithdrawAsync(live.Status, current, asks, _seams.AskKeys, chosen == OptionKinds.Deny).ConfigureAwait(false);
                 if (pressed.Taken)
                 {
                     Drop(answer.SessionId);
