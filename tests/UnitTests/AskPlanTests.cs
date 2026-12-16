@@ -3,78 +3,112 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Orbweaver;
 using Xunit;
 
 namespace Orbweaver.Tests;
 
-// CB-563: a plan approval (ExitPlanMode) is answered through the PermissionRequest hook. The plan is
-// tool_input.plan, so no screen is read and a 24x23 pane changes nothing. The mode before plan mode is not in the
-// payload; it is read from the transcript's permission-mode rows, and a plan whose prior mode is not known
-// stays on the screen reader's path. Fixtures here are built, not captured: the real capture is pending (draft PR).
+// CB-563: a plan approval (ExitPlanMode) is answered through the PermissionRequest hook, with no screen read.
+// The fixtures are the real capture (Fixtures/plan-cb563, README there): the CLI 2.1.348 at pane widths 24 and 80,
+// A started in plan mode, B in default mode then EnterPlanMode. What it showed, and these tests hold to: the hook
+// payload has permission_mode "plan" and tool_input {} (no plan text, no prior mode); the transcript's
+// permission-mode rows are plan,plan for A and auto,plan for B; the choices are two, whose words depend on the start mode.
 [Collection("AskShared")]
 public sealed class AskPlanTests : IDisposable
 {
     private readonly AskHarness _h = new();
     public void Dispose() => _h.Dispose();
 
-    private const string Colour = "in-1797372478-41197", Transcript = "/tmp/plan-session.jsonl";
+    private const string Transcript = "/tmp/plan-session.jsonl";
 
-    private static string Row(string mode) => "{\"type\":\"permission-mode\",\"permissionMode\":\"" + mode + "\",\"sessionId\":\"s\"}";
+    private static string Fx(string name) =>
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "plan-cb563", name)).Trim();
 
-    private static string LongPlan() => string.Join("\n", Enumerable.Range(1, 120).Select(i => $"{i}. Step {i} of the plan, written out in full"));
+    // The capture printed each row's members without the braces; a line is those members in braces.
+    private static List<string> Rows(string which) =>
+        Fx($"rows-{which}.txt").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => "{" + l.Trim() + "}").ToList();
 
-    private static string MakePlan(string payload)
+    private static string Flat(string s) => Regex.Replace(s, @"\s+", " ");
+
+    private static string SessionOf(string which) => JsonDocument.Parse(Fx($"payload-{which}.json")).RootElement.GetProperty("session_id").GetString()!;
+
+    private AskRequests StoreFor(string which, IEnumerable<string>? rows = null)
     {
-        var n = System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
-        n["tool_name"] = "ExitPlanMode";
-        n["tool_input"] = new System.Text.Json.Nodes.JsonObject { ["plan"] = LongPlan() };
-        return n.ToJsonString();
-    }
-
-    private AskRequests StoreWith(params string[] modes)
-    {
-        _h.Facts[AskHarness.Session1] = new AskOverRule.Facts(false, false, false, Transcript);
-        _h.Transcripts[Transcript] = modes.Select(Row).ToList();
+        _h.Facts[SessionOf(which)] = new AskOverRule.Facts(false, false, false, Transcript);
+        _h.Transcripts[Transcript] = (rows ?? Rows(which)).ToList();
         var s = _h.Store();
-        _h.Request(Colour, out _, edit: MakePlan);
+        _h.Request("in-1797372478-41197", out _, edit: _ => Fx($"payload-{which}.json"));
         s.Scan();
         return s;
     }
 
-    private async Task<string> Answer(AskRequests s, string label)
+    private async Task<string> Answer(AskRequests s, string which, string label)
     {
-        var open = s.OpenFor(AskHarness.Session1)!;
+        var open = s.OpenFor(SessionOf(which))!;
         var id = Directory.GetFiles(_h.AskDir, "*.req.json").Select(f => Path.GetFileName(f)[..32]).Single();
-        var key = open.Prompt.Options.Single(o => o.Label.StartsWith(label, StringComparison.Ordinal)).Key;
+        var key = open.Prompt.Options.Single(o => o.Label == label).Key;
         _h.OnDelay = _ => _h.HelperEnds(id);
         Assert.Equal(AskOutcome.Took, await s.AnswerAsync(id, open.StepHash, new AskAnswer(Key: key)));
         return File.ReadAllText(_h.AnsPath(id));
     }
 
-    [Fact]
-    public void The_full_plan_and_its_choices_reach_the_panel_model_with_no_screen_read()
+    private const string AYes = "Yes, and switch to default (ask each time) for this session", BYes = "Yes, and use auto mode";
+
+    [Theory]
+    [InlineData("A24")]
+    [InlineData("A80")]
+    [InlineData("B24")]
+    [InlineData("B80")]
+    public void The_captured_payload_carries_neither_the_plan_nor_the_prior_mode(string which)
     {
-        using var s = StoreWith("default", "plan");
-        var r = s.OpenFor(AskHarness.Session1)!;
-        Assert.Equal(LongPlan(), r.Prompt.Plan);
-        Assert.Equal(LongPlan(), r.Plan);
-        Assert.True(r.Prompt.PlanApproval);
-        Assert.Equal(new[] { "Yes, and auto-accept edits for the rest of this session", "Yes, and approve each edit myself", "No, keep planning",
-            "No, and tell Claude what to do differently" }, r.Prompt.Options.Select(o => o.Label));
+        var root = JsonDocument.Parse(Fx($"payload-{which}.json")).RootElement;
+        Assert.Equal("plan", root.GetProperty("permission_mode").GetString());
+        Assert.Equal("ExitPlanMode", root.GetProperty("tool_name").GetString());
+        Assert.Equal(JsonValueKind.Object, root.GetProperty("tool_input").ValueKind);
+        Assert.Empty(root.GetProperty("tool_input").EnumerateObject());
     }
 
     [Theory]
-    [InlineData("Yes, and auto-accept edits", "acceptEdits")]
-    [InlineData("Yes, and approve each edit", "default")]
-    public async Task A_yes_choice_allows_with_the_input_and_sets_its_own_mode(string label, string mode)
+    [InlineData("B24")]
+    [InlineData("B80")]
+    public void A_plan_entered_from_auto_mode_reaches_the_panel_model_with_the_captured_choices(string which)
     {
-        using var s = StoreWith("default", "plan");
-        var decision = JsonDocument.Parse((await Answer(s, label)).Split('\n', StringSplitOptions.RemoveEmptyEntries).Last())
+        Assert.Equal("auto", AskPrompts.PriorModeOf(Rows(which)));
+        using var s = StoreFor(which);
+        var r = s.OpenFor(SessionOf(which))!;
+        Assert.True(r.Prompt.PlanApproval);
+        Assert.Null(r.Prompt.Plan);   // the payload holds no plan text
+        Assert.Equal(new[] { BYes, "No" }, r.Prompt.Options.Select(o => o.Label));
+        // The words are the ones the CLI drew (the 24-column pane wraps them).
+        var pane = Flat(Fx($"pane-{which}.txt"));
+        Assert.All(r.Prompt.Options, o => Assert.Contains(o.Label == "No" ? "2. No" : "1. " + o.Label, pane));
+    }
+
+    [Theory]
+    [InlineData("A24")]
+    [InlineData("A80")]
+    public void A_plan_in_a_session_that_began_in_plan_mode_is_offered_with_the_captured_choices(string which)
+    {
+        Assert.Equal("plan", AskPrompts.PriorModeOf(Rows(which)));
+        using var s = StoreFor(which);
+        var r = s.OpenFor(SessionOf(which))!;
+        Assert.True(r.Prompt.PlanApproval);
+        Assert.Equal(new[] { AYes, "No" }, r.Prompt.Options.Select(o => o.Label));
+        var pane = Flat(Fx($"pane-{which}.txt"));
+        Assert.All(r.Prompt.Options, o => Assert.Contains(o.Label == "No" ? "2. No" : "1. " + o.Label, pane));
+    }
+
+    [Theory]
+    [InlineData("B80", BYes, "auto")]
+    [InlineData("A80", AYes, "default")]
+    public async Task Yes_allows_and_sets_the_mode_the_choice_names(string which, string label, string mode)
+    {
+        using var s = StoreFor(which);
+        var decision = JsonDocument.Parse((await Answer(s, which, label)).Split('\n', StringSplitOptions.RemoveEmptyEntries).Last())
             .RootElement.GetProperty("hookSpecificOutput").GetProperty("decision");
         Assert.Equal("allow", decision.GetProperty("behavior").GetString());
-        Assert.Equal(LongPlan(), decision.GetProperty("updatedInput").GetProperty("plan").GetString());
         var set = decision.GetProperty("updatedPermissions")[0];
         Assert.Equal("setMode", set.GetProperty("type").GetString());
         Assert.Equal(mode, set.GetProperty("mode").GetString());
@@ -82,65 +116,44 @@ public sealed class AskPlanTests : IDisposable
     }
 
     [Fact]
-    public async Task No_keep_planning_denies_with_the_fixed_words_and_sets_no_mode()
+    public async Task No_denies_with_the_fixed_words_and_sets_no_mode()
     {
-        using var s = StoreWith("default", "plan");
-        var text = await Answer(s, "No, keep planning");
+        using var s = StoreFor("B80");
+        var text = await Answer(s, "B80", "No");
         Assert.Contains("\"behavior\":\"deny\"", text);
         Assert.Contains(AskPrompts.DeclinedText, text);
         Assert.DoesNotContain("setMode", text);
     }
 
     [Fact]
-    public void The_choice_that_turns_off_prompts_is_spelled_out_never_first_and_never_preselected()
+    public void Negative_control_the_same_transcript_without_the_approval_gives_no_prompt()
     {
-        using var s = StoreWith("bypassPermissions", "plan");
-        var r = s.OpenFor(AskHarness.Session1)!;
-        var bypass = r.Prompt.Options.Single(o => o.Label == AskPrompts.BypassLabel);
-        Assert.Contains("turn off permission prompts", bypass.Label);
-        Assert.Contains("without asking you", bypass.Label);
-        Assert.NotEqual(r.Prompt.Options[0].Key, bypass.Key);
-    }
-
-    [Fact]
-    public async Task The_prompt_disabling_choice_sets_bypassPermissions()
-    {
-        using var s = StoreWith("bypassPermissions", "plan");
-        var text = await Answer(s, "Yes, and turn off permission prompts");
-        Assert.Contains("\"mode\":\"bypassPermissions\"", text);
-    }
-
-    [Fact]
-    public void The_prompt_disabling_choice_is_not_offered_when_the_session_was_not_in_bypass()
-    {
-        using var s = StoreWith("acceptEdits", "plan");
-        Assert.DoesNotContain(s.OpenFor(AskHarness.Session1)!.Prompt.Options, o => o.Label == AskPrompts.BypassLabel);
+        _h.Facts[SessionOf("B80")] = new AskOverRule.Facts(false, false, false, Transcript);
+        _h.Transcripts[Transcript] = Rows("B80");
+        using var s = _h.Store();
+        s.Scan();
+        Assert.Null(s.OpenFor(SessionOf("B80")));
     }
 
     [Theory]
-    [InlineData("plan")]                   // started in plan mode: nothing says what came before
-    [InlineData("default")]                // the newest row is not plan
-    [InlineData("default", "plan", "acceptEdits")]
-    public void An_unknown_prior_mode_falls_back_to_the_screen_readers_path(params string[] modes)
+    [InlineData("default")]                // choices for a start mode nobody captured are not guessed
+    [InlineData("acceptEdits")]
+    [InlineData("bypassPermissions")]
+    public void A_prior_mode_that_was_not_captured_stays_on_the_screen_readers_path(string prior)
     {
-        using var s = StoreWith(modes);
-        Assert.Null(s.OpenFor(AskHarness.Session1));
+        using var s = StoreFor("B80", new[] { "{\"type\":\"permission-mode\",\"permissionMode\":\"" + prior + "\"}", Rows("B80").Last() });
+        Assert.Null(s.OpenFor(SessionOf("B80")));
         Assert.Contains(_h.Log, l => l.StartsWith("ask-withdrawn-on-read"));
     }
 
     [Fact]
-    public void A_plan_with_no_transcript_known_falls_back()
+    public void The_newest_row_not_being_plan_or_no_transcript_gives_no_prior_mode()
     {
-        using var s = _h.Store();
-        _h.Request(Colour, out _, edit: MakePlan);
-        s.Scan();
-        Assert.Null(s.OpenFor(AskHarness.Session1));
-    }
-
-    [Fact]
-    public void The_prior_mode_is_the_last_mode_before_the_plan_rows()
-    {
-        Assert.Equal("acceptEdits", AskPrompts.PriorModeOf(new[] { Row("default"), "not json", Row("acceptEdits"), Row("plan"), Row("plan") }));
+        Assert.Null(AskPrompts.PriorModeOf(Rows("B80").Take(1)));
         Assert.Null(AskPrompts.PriorModeOf(Array.Empty<string>()));
+        using var s = _h.Store();
+        _h.Request("in-1797372478-41197", out _, edit: _ => Fx("payload-B80.json"));
+        s.Scan();
+        Assert.Null(s.OpenFor(SessionOf("B80")));
     }
 }
