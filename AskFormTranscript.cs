@@ -35,7 +35,10 @@ namespace Orbweaver
         internal sealed record CallQuestion(string Question, string Header, bool MultiSelect, IReadOnlyList<string> Options);
 
         // The latest AskUserQuestion the transcript has asked and not had answered.
-        internal sealed record Call(string ToolUseId, IReadOnlyList<CallQuestion> Questions);
+        //
+        // From is set only on a call the hook reported for an agent-team teammate (CB-562): its
+        // name, so the form drawn in the lead's pane is shown as that teammate's.
+        internal sealed record Call(string ToolUseId, IReadOnlyList<CallQuestion> Questions, string? From = null);
 
         internal const string ToolName = "AskUserQuestion";
 
@@ -53,6 +56,21 @@ namespace Orbweaver
         // content of the screen or the transcript. "found" is the one that says there is one.
         internal const string CallFound = "found", NoScreen = "no-screen", NoTranscriptPath = "no-transcript-path",
             NoFooter = "no-footer", TranscriptMissing = "transcript-missing", NoPendingCall = "no-pending-call";
+
+        // The same for a session's own status. A teammate's AskUserQuestion is drawn in the LEAD's
+        // pane but written to the teammate's transcript, so the lead's own transcript has no such
+        // call; when it has none, the one question the lead's teammates have recorded stands in
+        // (CB-562, TeammateQuestions). The lead's own call always wins.
+        internal static Call? CallForSession(string? screen, SessionStatus status) => CallForSessionWhy(screen, status).Call;
+
+        internal const string TeammateCallFound = "found-teammate";
+
+        internal static (Call? Call, string Why) CallForSessionWhy(string? screen, SessionStatus status)
+        {
+            var own = CallForWhy(screen, status.TranscriptPath);
+            if (own.Call is not null || own.Why is NoScreen or NoFooter) return own;
+            return own;
+        }
 
         // CallFor with the condition that decided it, so a report that "the form was not
         // offered" can say whether the screen, the path, the file or the transcript's last
@@ -151,7 +169,7 @@ namespace Orbweaver
             return plan;
         }
 
-        private static List<CallQuestion>? QuestionsOf(JsonElement input)
+        internal static List<CallQuestion>? QuestionsOf(JsonElement input)
         {
             if (input.ValueKind != JsonValueKind.Object || !input.TryGetProperty("questions", out var qs)
                 || qs.ValueKind != JsonValueKind.Array) return null;
@@ -214,7 +232,7 @@ namespace Orbweaver
 
             return form with
             {
-                Prompt = form.Prompt with { Title = question.Question, Options = options },
+                Prompt = form.Prompt with { Title = TitleOf(call, question), Options = options },
                 Tabs = TabsFor(call, form.Tabs),
                 CurrentTab = index,
                 MultiSelect = question.MultiSelect,
@@ -310,9 +328,12 @@ namespace Orbweaver
             foreach (var r in run)
                 if (cleaned[r.Line].StartsWith('❯')) cursor = r.Key.ToString();
 
-            return new AskForm(new ChatPrompt(question.Question, options), TabsFor(call, Array.Empty<AskTab>()), index,
+            return new AskForm(new ChatPrompt(TitleOf(call, question), options), TabsFor(call, Array.Empty<AskTab>()), index,
                 typeRow.Key.ToString(), last.Key.ToString(), CursorKey: cursor);
         }
+
+        private static string TitleOf(Call call, CallQuestion question) =>
+            question.Question;
 
         // The one question in the call the screen can be showing: as many choices
         // as the screen has, and every label the screen drew a beginning of. Two
