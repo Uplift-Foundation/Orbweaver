@@ -68,8 +68,10 @@ namespace Orbweaver
         internal static (Call? Call, string Why) CallForSessionWhy(string? screen, SessionStatus status)
         {
             var own = CallForWhy(screen, status.TranscriptPath);
-            if (own.Call is not null || own.Why is NoScreen or NoFooter) return own;
-            return own;
+            if (own.Call is not null || string.IsNullOrEmpty(screen)) return own;
+            // As for the lead's own call: a screen with no form footer is not a form, so nothing is looked up.
+            if (!HasFormFooter(screen)) return (null, NoFooter);
+            return TeammateQuestions.Shared?.PendingFor(status.SessionId) is { } theirs ? (theirs, TeammateCallFound) : own;
         }
 
         // CallFor with the condition that decided it, so a report that "the form was not
@@ -333,7 +335,7 @@ namespace Orbweaver
         }
 
         private static string TitleOf(Call call, CallQuestion question) =>
-            question.Question;
+            call.From is { Length: > 0 } from ? $"{from} asks: {question.Question}" : question.Question;
 
         // The one question in the call the screen can be showing: as many choices
         // as the screen has, and every label the screen drew a beginning of. Two
