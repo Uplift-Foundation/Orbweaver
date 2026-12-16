@@ -633,6 +633,21 @@ public class AskPipelineTests
         Assert.Equal(OptionKinds.Mode, AnswerGate.ClassifiedOptions(Approval() with { Prompt = new ChatPrompt("t", [new ChatPromptOption("1", "Yes", Mode: true)]) })[0].Kind);
     }
 
+    [Theory]
+    [InlineData("Yes, and don't ask again for ls (saved to this session)")]
+    [InlineData("Yes, and don\u2019t ask again for ls (saved to this session)")]
+    [InlineData("Yes, and don\u2019t ask again")]
+    [InlineData("Yes, and don't ask again")]
+    public void A_standing_grant_is_never_a_plain_approve_in_either_apostrophe(string label)
+    {
+        var req = Approval() with { Prompt = new ChatPrompt("Allow Bash?", [new ChatPromptOption("1", "Yes"), new ChatPromptOption("2", label)]) };
+        Assert.Equal(OptionKinds.Always, OptionKinds.Classify("permission", label).Kind);
+        Assert.Equal(OptionKinds.Approve, AnswerGate.ClassifiedOptions(req)[0].Kind);
+        Assert.Equal(OptionKinds.Always, AnswerGate.ClassifiedOptions(req)[1].Kind);
+        Assert.True(AskKeyAnswer.IsAllow(req, "1"));
+        Assert.False(AskKeyAnswer.IsAllow(req, "2"));
+    }
+
     // ---- an always-ask approval: Allow is the terminal's own key, never a verdict ----
 
     private sealed class KeyPane(string screen)
