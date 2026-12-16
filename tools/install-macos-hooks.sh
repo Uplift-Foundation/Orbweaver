@@ -81,8 +81,9 @@ resolve_link() {
   printf '%s' "$p"
 }
 
-# Before anything is written: a link that leads nowhere changes nothing.
-if ! TARGET="$(resolve_link "$SETTINGS")" || { [[ -L "$SETTINGS" ]] && [[ ! -f "$TARGET" ]]; }; then
+# Before anything is written: a link that leads nowhere changes nothing. (--upgrade
+# has its own rule for one: leave it alone, exit 0, record nothing.)
+if [[ $UPGRADE -eq 0 ]] && { ! TARGET="$(resolve_link "$SETTINGS")" || { [[ -L "$SETTINGS" ]] && [[ ! -f "$TARGET" ]]; }; }; then
   echo "$SETTINGS is a symbolic link that does not lead to a file; nothing was changed." >&2
   exit 1
 fi
