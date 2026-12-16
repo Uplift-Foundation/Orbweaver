@@ -42,7 +42,7 @@ public class TrayAgentsSubmenuQaTests
 
         Assert.Equal("Agents (1)", item.Header);
         Assert.True(item.IsEnabled);
-        Assert.Equal(new[] { "solo — idle" }, SubLabels(item));
+        Assert.Equal(new[] { "Idle", "solo — idle" }, SubLabels(item));
     }
 
     [AvaloniaFact]
@@ -56,7 +56,7 @@ public class TrayAgentsSubmenuQaTests
         Assert.Equal("Agents (7)", item.Header);
         Assert.Equal(
             Enumerable.Range(1, 7).Select(n => $"s{n} — idle").ToList(),
-            SubLabels(item));
+            SubLabels(item).Where(l => l.EndsWith("— idle")).ToList());
     }
 
     [AvaloniaFact]
@@ -74,8 +74,10 @@ public class TrayAgentsSubmenuQaTests
         Assert.DoesNotContain("first — idle", top);
         Assert.DoesNotContain("second — needs you", top);
         Assert.DoesNotContain("No sessions", top);
-        // CB-436: the rows are followed by the separator and the Hide list.
-        Assert.Equal(new[] { "first — idle", "second — needs you", "-", "Hide" }, SubLabels(Agents(menu)));
+        // CB-570: grouped under headers, with the bulk item last (no callback
+        // in a bare controller means no Hide all idle only if unwired; it is wired).
+        Assert.Equal(new[] { "Needs you", "second — needs you", "Idle", "first — idle", "-", "Hide all idle" },
+            SubLabels(Agents(menu)));
     }
 
     [AvaloniaFact]
@@ -137,9 +139,9 @@ public class TrayAgentsSubmenuQaTests
         Assert.False(agents.IsEnabled);
     }
 
-    // CB-436: a Hide clicked while the menu is open reaches the scan before the
-    // menu closes. The open menu is left alone (no Show hidden under the
-    // pointer), and Closed replays the change so the next open is right.
+    // CB-436: a hide clicked while the menu is open reaches the scan before the
+    // menu closes. The open menu is left alone, and Closed replays the change
+    // so the next open is right.
     [AvaloniaFact]
     public void AHideWhileTheMenuIsOpenIsHeldBackAndReplayedOnClose()
     {
@@ -147,23 +149,25 @@ public class TrayAgentsSubmenuQaTests
         if (tray is null) return;
         var menu = MenuOf(tray);
         tray.Update(new[] { Entry("id-1", title: "solo") });
-        Assert.Equal(new[] { "solo — idle", "-", "Hide" }, SubLabels(Agents(menu)));
+        Assert.Equal(new[] { "Idle", "solo — idle", "-", "Hide all idle" }, SubLabels(Agents(menu)));
         if (!Raise(menu, "RaiseOpening")) return;
 
         tray.Update(new[] { new TrayController.SessionEntry("id-1", new SessionStatus { State = "idle", Title = "solo" }, Hidden: true) });
-        Assert.Equal(new[] { "solo — idle", "-", "Hide" }, SubLabels(Agents(menu)));
+        Assert.Equal(new[] { "Idle", "solo — idle", "-", "Hide all idle" }, SubLabels(Agents(menu)));
 
         if (!Raise(menu, "RaiseClosed")) return;
-        Assert.Equal(new[] { "solo — idle (hidden)", "-", "Show hidden (1)" }, SubLabels(Agents(menu)));
+        Assert.Equal(new[] { "Hidden (1)", "solo — idle", "-", "Show all (1)" }, SubLabels(Agents(menu)));
 
         // The entries are wired to the manager. No manager is started under the
-        // headless host, so these run the Rebuild lambdas against a null Instance
-        // (or a stale one, for which the id is unknown): nothing may throw.
-        Fire(Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => (i.Header ?? "").StartsWith("Show hidden"))
-            .Menu!.Items.OfType<NativeMenuItem>().Single());
+        // headless host, so these run the Rebuild lambdas against a null Instance:
+        // nothing may throw.
+        Fire(Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Header == "Show all (1)"));
+        var row = Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Menu != null);
+        foreach (var entry in row.Menu!.Items.OfType<NativeMenuItem>()) Fire(entry);
         tray.Update(new[] { Entry("id-1", title: "solo") });
-        Fire(Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Header == "Hide")
-            .Menu!.Items.OfType<NativeMenuItem>().Single());
+        Fire(Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Header == "Hide all idle"));
+        foreach (var entry in Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Menu != null)
+                     .Menu!.Items.OfType<NativeMenuItem>()) Fire(entry);
     }
 
     private static void Fire(NativeMenuItem item) =>

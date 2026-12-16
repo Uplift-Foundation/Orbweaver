@@ -5562,16 +5562,24 @@ namespace Orbweaver
         //
         // A no-op for an id with no orb, because there is nothing to describe:
         // the entry's title, badge and detail are read off the orb's status.
-        public void HideSession(string sessionId)
+        public void HideSession(string sessionId) => HideSessions(new[] { sessionId });
+
+        // CB-570: the tray's "Hide all idle". One scan for the batch rather
+        // than one per orb.
+        internal void HideSessions(IEnumerable<string> sessionIds)
         {
-            if (!_statuses.TryGetValue(sessionId, out var status)) return;
+            var any = false;
+            foreach (var id in sessionIds)
+            {
+                if (!_statuses.TryGetValue(id, out var status)) continue;
+                var peer = status.Source == SessionSource.RemoteControl
+                    ? RemoteControlSessions.Snapshot().FirstOrDefault(r => r.Key == id)?.Ref
+                    : null;
+                OrbweaverSettings.HideOrb(HiddenOrbs.Describe(id, status, DateTime.UtcNow, peer));
+                any = true;
+            }
 
-            var peer = status.Source == SessionSource.RemoteControl
-                ? RemoteControlSessions.Snapshot().FirstOrDefault(r => r.Key == sessionId)?.Ref
-                : null;
-
-            OrbweaverSettings.HideOrb(HiddenOrbs.Describe(sessionId, status, DateTime.UtcNow, peer));
-            _ = ScheduleScan();
+            if (any) _ = ScheduleScan();
         }
 
         public void RestoreHiddenOrb(string sessionId)

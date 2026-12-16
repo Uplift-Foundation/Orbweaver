@@ -442,9 +442,9 @@ public class HiddenOrbsTests
         new("6a6fcb43-fa28", new SessionStatus { Title = "t", State = state }, hidden);
 
     [Fact]
-    public void AHiddenTrayEntryWearsTheMarkerAfterItsLiveState()
+    public void AHiddenTrayEntryKeepsItsLiveStateAndNoMarker()
     {
-        Assert.Equal("t — needs you (hidden)", TrayController.SessionLabel(Entry("waiting", true), false));
+        Assert.Equal("t — needs you", TrayController.SessionLabel(Entry("waiting", true), false));
         Assert.Equal("t — needs you", TrayController.SessionLabel(Entry("waiting", false), false));
     }
 

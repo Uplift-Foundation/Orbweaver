@@ -330,7 +330,7 @@ public class HiddenOrbScanTests : IDisposable
 
         var hidden = Field<List<(string SessionId, SessionStatus Status)>>(m, "_hidden").Single();
         Assert.Equal("waiting", hidden.Status.State);
-        Assert.Equal("project — needs you (hidden)",
+        Assert.Equal("project — needs you",
             TrayController.SessionLabel(new TrayController.SessionEntry(hidden.SessionId, hidden.Status, Hidden: true), false));
     }
 
@@ -543,11 +543,11 @@ public class HiddenOrbScanTests : IDisposable
     }
 
     [Fact]
-    public void OnlyTheHiddenEntryCarriesTheMarker()
+    public void NoEntryCarriesAHiddenSuffixAnyMore()
     {
         var s = new SessionStatus { State = "idle", Cwd = "/a/proj" };
         Assert.DoesNotContain("(hidden)", TrayController.SessionLabel(new TrayController.SessionEntry("v", s), false));
-        Assert.EndsWith("(hidden)", TrayController.SessionLabel(new TrayController.SessionEntry("h", s, Hidden: true), false));
+        Assert.DoesNotContain("(hidden)", TrayController.SessionLabel(new TrayController.SessionEntry("h", s, Hidden: true), false));
     }
 
     // ---- CB-436: the tray's Hide / Show path ------------------------------
@@ -559,24 +559,57 @@ public class HiddenOrbScanTests : IDisposable
         var m = NewManager();
         m.ScanAndUpdate();
 
-        var item = TrayController.AgentsItem(m.TrayEntries(), _ => { },
-            e => m.HideSession(e.SessionId), e => m.ShowHiddenSession(e.SessionId), m.LeadsATeam);
-        var hideList = item.Menu!.Items.OfType<NativeMenuItem>().Single(c => c.Header == "Hide");
-        var lead = hideList.Menu!.Items.OfType<NativeMenuItem>().Single(c => (c.Header ?? "").EndsWith("and its team"));
-        Fire(lead);
+        NativeMenuItem Menu() => TrayController.AgentsItem(m.TrayEntries(), _ => { },
+            e => m.HideSession(e.SessionId), e => m.ShowHiddenSession(e.SessionId), m.LeadsATeam,
+            idle => m.HideSessions(idle.Select(e => e.SessionId)), m.RestoreAllHiddenOrbs);
+        NativeMenuItem Row(NativeMenuItem agents, string startsWith) =>
+            agents.Menu!.Items.OfType<NativeMenuItem>().Single(c => (c.Header ?? "").StartsWith(startsWith));
+        NativeMenuItem Toggle(NativeMenuItem row) =>
+            row.Menu!.Items.OfType<NativeMenuItem>().Single(c => (c.Header ?? "").StartsWith("Show orb"));
+
+        IEnumerable<NativeMenuItem> Rows(NativeMenuItem agents) =>
+            agents.Menu!.Items.OfType<NativeMenuItem>().Where(c => c.Menu != null);
+        var leadToggle = Rows(Menu()).Select(Toggle).Single(t => t.Header == "Show orb (and its team)");
+        Assert.Equal("Show orb (and its team)", leadToggle.Header);
+        Assert.True(leadToggle.IsChecked);
+        Fire(leadToggle);
         m.ScanAndUpdate();
 
         Assert.All(m.TrayEntries(), e => Assert.True(e.Hidden));
-        var after = TrayController.AgentsItem(m.TrayEntries(), _ => { },
-            e => m.HideSession(e.SessionId), e => m.ShowHiddenSession(e.SessionId), m.LeadsATeam);
-        Assert.DoesNotContain(after.Menu!.Items.OfType<NativeMenuItem>(), c => c.Header == "Hide");
+        var after = Menu();
+        Assert.DoesNotContain(after.Menu!.Items.OfType<NativeMenuItem>(), c => c.Header == "Hide all idle");
 
         // Show on an inherited member (no entry of its own) restores the lead and the team.
-        var show = after.Menu.Items.OfType<NativeMenuItem>().Single(c => (c.Header ?? "").StartsWith("Show hidden"));
-        Fire(show.Menu!.Items.OfType<NativeMenuItem>().First());
+        var memberToggle = Rows(after).Select(Toggle).First(t => t.Header == "Show orb");
+        Assert.False(memberToggle.IsChecked);
+        Fire(memberToggle);
         m.ScanAndUpdate();
         Assert.Equal(new[] { RcA, RcB, RcLead }, Orbs(m));
         Assert.Empty(OrbweaverSettings.HiddenOrbIds());
+
+        // Bulk: hide every idle orb in one go, then Show all brings them back.
+        var hideIdle = Row(Menu(), "Hide all idle");
+        Fire(hideIdle);
+        m.ScanAndUpdate();
+        Assert.NotEmpty(OrbweaverSettings.HiddenOrbIds());
+        Fire(Row(Menu(), "Show all ("));
+        m.ScanAndUpdate();
+        Assert.Empty(OrbweaverSettings.HiddenOrbIds());
+        Assert.Equal(new[] { RcA, RcB, RcLead }, Orbs(m));
+    }
+
+    [AvaloniaFact]
+    public void HideSessionsSkipsUnknownIdsAndHidesTheKnownOnesInOneBatch()
+    {
+        PublishFarTeam();
+        var m = NewManager();
+        m.ScanAndUpdate();
+        m.HideSessions(new[] { "no-such-session" });
+        Assert.Empty(OrbweaverSettings.HiddenOrbIds());
+
+        m.HideSessions(new[] { "no-such-session", RcA, RcB });
+        m.ScanAndUpdate();
+        Assert.Equal(new[] { RcLead }, Orbs(m));
     }
 
     [AvaloniaFact]

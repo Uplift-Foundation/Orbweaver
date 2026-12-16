@@ -50,8 +50,9 @@ public class TrayAgentsItemTests
         Assert.Equal("Agents (3)", item.Header);
         Assert.True(item.IsEnabled);
         Assert.Equal(
-            new[] { "first — idle", "second — needs you", "third — working" },
-            Children(item).Select(c => c.Header).ToArray());
+            new[] { "Needs you", "second — needs you", "Working", "third — working", "Idle", "first — idle" },
+            item.Menu!.Items.Select(i => (i as NativeMenuItem)?.Header ?? "-").ToArray());
+        Assert.False(Children(item)[0].IsEnabled);
     }
 
     [AvaloniaFact]
@@ -65,33 +66,33 @@ public class TrayAgentsItemTests
         }, _ => { });
 
         Assert.Equal(
-            new[] { "evidence (aaaa) — idle", "evidence (bbbb) — idle", "unique — idle" },
+            new[] { "Idle", "evidence (aaaa) — idle", "evidence (bbbb) — idle", "unique — idle" },
             Children(item).Select(c => c.Header).ToArray());
     }
 
+    private static List<NativeMenuItem> Rows(NativeMenuItem item) =>
+        Children(item).Where(c => c.Menu != null).ToList();
+
     [AvaloniaFact]
-    public void ClickingAChildPassesThatSessionToTheCallback()
+    public void FocusTerminalPassesThatSessionToTheCallbackAndTheRowItselfDoesNothing()
     {
         var a = Entry("id-1", "first");
         var b = Entry("id-2", "second");
         var clicked = new List<TrayController.SessionEntry>();
         var item = TrayController.AgentsItem(new[] { a, b }, clicked.Add);
 
-        var children = Children(item);
-        Click(children[1]);
-
+        var rows = Rows(item);
+        Click(Children(rows[1])[0]);
         Assert.Equal(new[] { b }, clicked);
-        Click(children[0]);
+        Click(Children(rows[0])[0]);
         Assert.Equal(new[] { b, a }, clicked);
+        Assert.Equal("Focus terminal", Children(rows[0])[0].Header);
+        // No hide/show callbacks: Focus is the only entry.
+        Assert.Single(Children(rows[0]));
     }
 
-    // ---- CB-436: Hide and Show hidden lists ------------------------------
-
-    private static NativeMenuItem Sub(NativeMenuItem item, string header) =>
-        Children(item).Single(c => c.Header == header || (c.Header ?? "").StartsWith(header));
-
     [AvaloniaFact]
-    public void HideAndShowEntriesInvokeTheirOwnCallbacksAndNeverTheRowOne()
+    public void ShowOrbIsACheckboxThatHidesWhenCheckedAndShowsWhenNot()
     {
         var visible = Entry("id-1", "first");
         var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
@@ -99,38 +100,50 @@ public class TrayAgentsItemTests
         var item = TrayController.AgentsItem(new[] { visible, hidden }, e => rows.Add(e.SessionId),
             e => hides.Add(e.SessionId), e => shows.Add(e.SessionId));
 
-        Click(Children(Sub(item, "Hide"))[0]);
-        Click(Children(Sub(item, "Show hidden"))[0]);
+        var r = Rows(item);
+        var onToggle = Children(r[0])[1]; var offToggle = Children(r[1])[1];
+        Assert.Equal(MenuItemToggleType.CheckBox, onToggle.ToggleType);
+        Assert.True(onToggle.IsChecked);
+        Assert.False(offToggle.IsChecked);
+        Click(onToggle);
+        Click(offToggle);
 
         Assert.Equal(new[] { "id-1" }, hides);
         Assert.Equal(new[] { "id-2" }, shows);
         Assert.Empty(rows);
-        Assert.Equal("Show hidden (1)", Sub(item, "Show hidden").Header);
+        Assert.Equal("Hidden (1)", Children(item).Single(c => (c.Header ?? "").StartsWith("Hidden")).Header);
+    }
+
+    [AvaloniaFact]
+    public void ALeadWordingAndTheBulkItemsReachTheMenuAndRunTheirCallbacks()
+    {
+        var idleA = Entry("id-1", "first");
+        var idleB = Entry("id-3", "third");
+        var busy = Entry("id-4", "busy", "generating");
+        var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
+        IReadOnlyList<TrayController.SessionEntry>? idleSeen = null; var showAll = 0;
+        var item = TrayController.AgentsItem(new[] { idleA, hidden, idleB, busy }, _ => { },
+            _ => { }, _ => { }, id => id == "id-1", idle => idleSeen = idle, () => showAll++);
+
+        Assert.Equal("Show orb (and its team)", Children(Rows(item).Single(r => r.Header == "first — idle"))[1].Header);
+        Click(Children(item).Single(c => c.Header == "Hide all idle"));
+        Click(Children(item).Single(c => c.Header == "Show all (1)"));
+
+        Assert.Equal(new[] { "id-1", "id-3" }, idleSeen!.Select(e => e.SessionId).ToArray());
+        Assert.Equal(1, showAll);
         Assert.Single(item.Menu!.Items.OfType<NativeMenuItemSeparator>());
     }
 
     [AvaloniaFact]
-    public void ClickingARowStillOnlyOpensItAndTheLeadWordingReachesTheMenu()
-    {
-        var a = Entry("id-1", "first");
-        var rows = new List<string>(); var hides = new List<string>();
-        var item = TrayController.AgentsItem(new[] { a }, e => rows.Add(e.SessionId),
-            e => hides.Add(e.SessionId), _ => { }, id => id == "id-1");
-
-        Click(Children(item)[0]);
-        Assert.Equal(new[] { "id-1" }, rows);
-        Assert.Empty(hides);
-        Assert.Equal("first and its team", Children(Sub(item, "Hide"))[0].Header);
-    }
-
-    [AvaloniaFact]
-    public void WithoutHideOrShowCallbacksOnlyRowsAreBuilt()
+    public void WithoutCallbacksNoToggleOrBulkItemsAreBuilt()
     {
         var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
         var item = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { });
-        Assert.Equal(2, item.Menu!.Items.Count);
+        Assert.DoesNotContain(Children(item), c => (c.Header ?? "").StartsWith("Hide all") || (c.Header ?? "").StartsWith("Show all"));
+        Assert.All(Rows(item), r => Assert.Single(Children(r)));
         var onlyHide = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { }, onHide: _ => { });
-        Assert.Contains(Children(onlyHide), c => c.Header == "Hide");
-        Assert.DoesNotContain(Children(onlyHide), c => (c.Header ?? "").StartsWith("Show hidden"));
+        var r2 = Rows(onlyHide);
+        Assert.Equal(2, Children(r2[0]).Count);   // visible: checked toggle uses onHide
+        Assert.Single(Children(r2[1]));            // hidden: unchecked toggle needs onShow
     }
 }
