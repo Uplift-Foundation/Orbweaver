@@ -331,6 +331,39 @@ public class AskKeyAnswerTeammateTests
         Assert.True((await Answer(Up(), Request("bash-short"), true, held)).Taken);
     }
 
+    // The store the app has, hearing the request from the mailbox and reading both transcripts, in place of the
+    // one in memory. Only the transcripts differ between the key going in and not.
+    [Theory]
+    [InlineData("bash-short", "bash-short-110x50", "open", false, "")]
+    [InlineData("bash-short", "bash-short-110x50", "unseen", false, AskKeyAnswer.NotConfirmed)]
+    [InlineData("bash-short", "bash-short-110x50", "answered", false, AskKeyAnswer.Closed)]
+    [InlineData("bash-short", "bash-short-110x50", "open", true, "")]             // it says whose it is
+    [InlineData("write-90", "write-90-44x40", "open", false, "")]
+    [InlineData("write-90", "write-90-44x40", "unseen", false, AskKeyAnswer.NotConfirmed)]
+    [InlineData("write-90", "write-90-44x40", "open", true, AskKeyAnswer.LeadBusy)]    // and this one does not
+    public async Task TheRealStoresTwoLooksDecideWhetherTheKeyGoesIn(string name, string screen, string call, bool leadCalls, string why)
+    {
+        static string Call(string id) => $$$"""{"message":{"id":"m","content":[{"type":"tool_use","id":"{{{id}}}"}]}}""";
+        static string Outcome(string id) => $$$"""{"message":{"content":[{"type":"tool_result","tool_use_id":"{{{id}}}"}]}}""";
+        var ask = Ask(name);
+        var team = new Orbweaver.Tests.TeammateAskRequestsTests.Team();
+        team.Hear(new TeamMailbox.Request("perm-1", ask.Agent, ask.Tool, "toolu_1", "", ask.Input, null, team.Now));
+        var lead = Assert.Single(team.Changes);
+        team.Sessions["session-1/" + ask.Agent] = "mate";
+        team.Facts["mate"] = new AskOverRule.Facts(false, false, false, "mate.jsonl");
+        team.Facts[lead] = new AskOverRule.Facts(false, false, false, "lead.jsonl");
+        team.Transcripts["mate.jsonl"] = call switch { "open" => [Call("toolu_1")], "unseen" => [Call("toolu_0")], _ => [Call("toolu_1"), Outcome("toolu_1")] };
+        team.Transcripts["lead.jsonl"] = leadCalls ? [Call("toolu_lead")] : [Call("toolu_lead"), Outcome("toolu_lead")];
+        var pane = new Pane(Screen(screen)) { Zoomed = Screen(screen) };
+
+        var result = await AskKeyAnswer.AnswerAndWithdrawAsync(Lead, team.Store.OpenFor(lead)!, OptionKinds.Deny, new AskRequestSources(team.Store), pane.Seams);
+
+        Assert.Equal((why.Length == 0, why), (result.Taken, result.Why));
+        Assert.Equal(why.Length == 0 ? ["3"] : [], pane.Keys);
+        // A taken answer ends the card, and so does one the teammate already has. Any other refusal keeps it.
+        Assert.Equal(why is "" or AskKeyAnswer.Closed ? 0 : 1, team.Store.AllOpenFor(lead).Count);
+    }
+
     // ---- what the store hears after the key ----
 
     [Fact]
