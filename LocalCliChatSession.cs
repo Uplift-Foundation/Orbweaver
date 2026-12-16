@@ -1998,7 +1998,7 @@ namespace Orbweaver
                 // a bordered pane too, and showing it as an overlay would offer Escape where
                 // it has answers. (OverlayScreen.Read already steps aside for a numbered
                 // dialog; this is the form's half of that.)
-                var formAsk = screen is null ? null : AskFormTranscript.CallFor(screen, _status.TranscriptPath);
+                var formAsk = screen is null ? null : AskFormTranscript.CallForSession(screen, _status);
                 var isForm = screen is not null && AskFormTranscript.ReadForm(screen, formAsk) is not null;
 
                 // CB-412: `/login`, before the overlay and the dialog readers, which
@@ -2078,7 +2078,7 @@ namespace Orbweaver
                 // that is not a form falls through to the ordinary reading.
                 // CB-327: the transcript's pending AskUserQuestion supplies the
                 // form's words where a narrow or short pane could not draw them.
-                var ask = AskFormTranscript.CallFor(screen, _status.TranscriptPath);
+                var ask = AskFormTranscript.CallForSession(screen, _status);
                 var parsed = screen is null ? null : ReadPrompt(screen, ask);
 
                 // The fingerprint of a form as it was shown, so an answer to it

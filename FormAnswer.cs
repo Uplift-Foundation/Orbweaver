@@ -113,6 +113,17 @@ namespace Orbweaver
                     : stepHash != request.StepHash ? MirrorProtocol.ErrPromptChanged
                     : await AtTerminalAsync(ask, request, kind, status, keySeams, onWhy).ConfigureAwait(false);
 
+            // A background subagent's approval (CB-566): its helper has gone, so Yes and No are both the dialog's
+            // own keys. Anything else (a reason, a "don't ask again") is refused here, as there is no verdict.
+            // Its step is checked here as a teammate's is: the store is not asked, so nothing else would.
+            if (request.Detached && request.Kind == AskRequest.PermissionKind)
+            {
+                var chosen = answer.Note is null ? AskKeyAnswer.KindOf(request, answer.Key) : null;
+                return chosen is not (OptionKinds.Approve or OptionKinds.Deny) ? MirrorProtocol.ErrBadKey
+                    : stepHash != request.StepHash ? MirrorProtocol.ErrPromptChanged
+                    : await AtTerminalAsync(ask, request, chosen, status, keySeams, onWhy).ConfigureAwait(false);
+            }
+
             // An approval a hook allow cannot answer: Allow is the dialog's own Enter, pressed by AskKeyAnswer
             // after it has read the screen; a denial, with or without a note, is the ordinary verdict.
             // The store is not asked, so the step is checked here: `request` is what is open now, and the
@@ -187,7 +198,7 @@ namespace Orbweaver
             try { screen = await capture(status).ConfigureAwait(false); }
             catch { screen = null; }
 
-            return (MirrorProtocol.PromptFromScreen(screen, AskFormTranscript.CallFor(screen, status.TranscriptPath)), screen);
+            return (MirrorProtocol.PromptFromScreen(screen, AskFormTranscript.CallForSession(screen, status)), screen);
         }
 
         // CB-406: why a read-back refused, as numbers, never the text — so the

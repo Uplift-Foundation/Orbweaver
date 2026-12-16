@@ -1,0 +1,23 @@
+ touch /var/folders/z6/
+ lf4_w7x14_97rhr4vbm0sk
+ p80000gn/T//cb566cap/c
+ b566-probe
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to
+ proceed?
+ ❯ 1. Yes
+   2. Yes, and always
+      allow access to
+      /var/folders/z6/l
+      f4_w7x14_97rhr4vb
+      m0skp80000gn/T/cb
+      566cap from this
+      project
+   3. Yes, and switch
+      to auto mode ·
+      auto mode handles
+      these prompts
+      for you
+   4. No
+ ↑ 6 more lines
+ tab t… · esc to cancel

@@ -222,7 +222,7 @@ namespace Orbweaver
                     if (status.State != "waiting") { lock (_skipped) _skipped.Remove(sid); continue; }
                     if (!status.IsLocalCli) { SaySkipped(sid, "not-local-cli"); continue; }
                     var screen = await _seams.Capture(status).ConfigureAwait(false);
-                    var (ask, askWhy) = AskFormTranscript.CallForWhy(screen, status.TranscriptPath);
+                    var (ask, askWhy) = AskFormTranscript.CallForSessionWhy(screen, status);
                     var fp = PromptFingerprint.Of(screen, ask);
                     _live.TryGetValue(sid, out var live);
                     if (live is not null)
@@ -652,7 +652,7 @@ namespace Orbweaver
                 }
                 var fresh = live is null ? null : await _seams.Capture(live.Status).ConfigureAwait(false);
                 var d = AnswerGate.Decide(live?.Pending, answer, fresh, phoneId, phoneIdPublic, _seams.Now(), _nonces, watchPublic,
-                    AskFormTranscript.CallFor(fresh, live?.Status.TranscriptPath));
+                    live is null ? AskFormTranscript.CallFor(fresh, (string?)null) : AskFormTranscript.CallForSession(fresh, live.Status));
                 if (!d.Press)
                 {
                     Refuse(phoneId, answer, d.Code!);
@@ -774,9 +774,10 @@ namespace Orbweaver
             // the dialog's own key, pressed by the shared procedure after it has checked the dialog is this
             // request's. Taken ends the request with a withdrawn verdict. Anything else leaves the card for
             // a retry, with an existing refusal code; the reason goes to the log. CB-568: on a teammate's
-            // approval No is a key as well, and no verdict of ours exists for any answer to it.
+            // approval No is a key as well, and no verdict of ours exists for any answer to it. CB-566: nor on a
+            // background subagent's, whose helper has gone.
             var kind = AskKeyAnswer.KindOf(current!, d.Key);
-            if (current!.KeyOnly || (current.TerminalOnly && kind == OptionKinds.Approve))
+            if (current!.KeyOnly || (current.Detached ? kind is OptionKinds.Approve or OptionKinds.Deny : current.TerminalOnly && kind == OptionKinds.Approve))
             {
                 pending.Answered = true;
                 var pressed = await AskKeyAnswer.AnswerAndWithdrawAsync(live.Status, current, kind, asks, _seams.AskKeys).ConfigureAwait(false);
@@ -891,7 +892,7 @@ namespace Orbweaver
             {
                 await _seams.Delay(SettlePoll).ConfigureAwait(false);
                 var recapture = await _seams.Capture(status).ConfigureAwait(false);
-                var took = AnswerGate.PressTookEffect(pending, recapture, AskFormTranscript.CallFor(recapture, status.TranscriptPath))
+                var took = AnswerGate.PressTookEffect(pending, recapture, AskFormTranscript.CallForSession(recapture, status))
                     || (refusedAgain && LoginScreen.Read(recapture) is { Step: LoginStep.Url, FieldEmpty: true });
                 gone = took ? gone + 1 : 0;
                 if (gone >= 2) return PressOutcome.Took;
@@ -908,14 +909,14 @@ namespace Orbweaver
         private async Task<MirrorProtocol.WirePrompt?> ApprovedFormAsync(SessionStatus status, PendingPrompt pending)
         {
             var screen = await _seams.Capture(status).ConfigureAwait(false);
-            var ask = AskFormTranscript.CallFor(screen, status.TranscriptPath);
+            var ask = AskFormTranscript.CallForSession(screen, status);
             return PromptFingerprint.Of(screen, ask)?.Hash == pending.ScreenHash ? MirrorProtocol.PromptFromScreen(screen, ask) : null;
         }
 
         // A screen's fingerprint with the session's transcript to help read a
         // form on it (CB-327), the one way every look in this class takes it.
         private static PromptFingerprint? Fingerprint(SessionStatus status, string? screen) =>
-            PromptFingerprint.Of(screen, AskFormTranscript.CallFor(screen, status.TranscriptPath));
+            PromptFingerprint.Of(screen, AskFormTranscript.CallForSession(screen, status));
 
         private static PressOutcome OutcomeOf(string? code) => code switch
         {
@@ -941,7 +942,7 @@ namespace Orbweaver
                 if (code is not null) return OutcomeOf(code);
                 _seams.Log($"press {requestId} {key}");
                 var next = await _seams.Capture(status).ConfigureAwait(false);
-                if (MirrorProtocol.PromptFromScreen(next, AskFormTranscript.CallFor(next, status.TranscriptPath)) is not { } after) return PressOutcome.Changed;
+                if (MirrorProtocol.PromptFromScreen(next, AskFormTranscript.CallForSession(next, status)) is not { } after) return PressOutcome.Changed;
                 form = after;
             }
             if (!form.Checked!.OrderBy(k => k).SequenceEqual(wanted.OrderBy(k => k))) return PressOutcome.NoEffect;

@@ -45,13 +45,13 @@ internal sealed class AskHarness : IDisposable
 
     // The helper's write: a request file around a payload byte for byte.
     internal string Request(string fixture, out string id, int pid = 41197, long? at = null, long? deadline = null,
-        Func<string, string>? edit = null)
+        Func<string, string>? edit = null, bool detached = false)
     {
         id = (++_ids).ToString("x32");
         var payload = Fixture(fixture).Trim();
         if (edit is not null) payload = edit(payload);
         var a = at ?? Now.ToUnixTimeSeconds();
-        var json = $"{{\"v\":1,\"id\":\"{id}\",\"pid\":{pid},\"at\":{a},\"deadline\":{deadline ?? a + 86400},\"payload\":{payload}}}";
+        var json = $"{{\"v\":1,\"id\":\"{id}\",\"pid\":{pid},\"at\":{a},\"deadline\":{deadline ?? a + 86400},{(detached ? "\"detached\":true," : "")}\"payload\":{payload}}}";
         Directory.CreateDirectory(AskDir);
         File.WriteAllText(Path.Combine(AskDir, id + ".req.json"), json);
         return json;

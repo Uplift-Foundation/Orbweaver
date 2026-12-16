@@ -21,9 +21,6 @@ namespace Orbweaver
         Func<string, IReadOnlyList<string>> TailLines,
         int AppPid,
         Action<string> Log,
-        // ExitPlanMode is withdrawn on read until QA reports that a hook allow can carry the
-        // plan's mode with it (a plain allow drops the session into default mode). One switch.
-        bool PlansThroughHook = false,
         // Always-ask MCP tools (TerminalOnly) are withdrawn on read until AskKeyAnswer has passed
         // review: off, the prompt stays on today's screen path; on, the card comes from the request
         // and Yes calls AskKeyAnswer. One switch, like plans.
@@ -32,7 +29,9 @@ namespace Orbweaver
         // 2.1.348, while our hook is held the subagent's dialog appears nowhere in the terminal, and
         // without the hook it is up within 3 s. So nobody could answer it where it matters. Off, an
         // agent_id request is withdrawn on read (no card, no push, nothing in AllOpenFor); on, it is
-        // held and answered like any other. Follow-up: CB-566.
+        // held and answered like any other. CB-566: a request the helper marked detached (its helper
+        // writes it and exits at once, so the terminal dialog is never held) is kept as a card whatever
+        // this says; it is answered only by a key press, never by a verdict.
         bool HoldSubagentRequests = false);
 
     // CB-560: the app's end of the PermissionRequest hook. Owns <status dir>/ask: writes
@@ -70,6 +69,9 @@ namespace Orbweaver
         // Ids whose file may still be on disk but which are over (answered, withdrawn or
         // unreadable): not adopted again. Forgotten once the file is gone.
         private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
+        // Requests whose helper has already exited (CB-566): nobody reads a verdict for them, so "writing"
+        // one removes the request file instead, which is how the store lets them go.
+        private readonly HashSet<string> _detachedIds = new(StringComparer.Ordinal);
         private long _seq, _beat;
         private readonly Dictionary<string, int> _goneStrikes = new();
         private DateTimeOffset _nextBeat, _nextOver;
@@ -355,10 +357,12 @@ namespace Orbweaver
                     }
                 }
                 _closed.RemoveWhere(id => !onDisk.Contains(id));
+                _detachedIds.RemoveWhere(id => !onDisk.Contains(id));
                 var dropped = new List<Entry>();
                 foreach (var (id, e) in _open.ToList())
                 {
-                    if (onDisk.Contains(id) && _seams.PidAlive(e.File.Pid) && _seams.Now().ToUnixTimeSeconds() < e.File.Deadline) continue;
+                    if (onDisk.Contains(id) && (e.File.Detached || _seams.PidAlive(e.File.Pid)) && _seams.Now().ToUnixTimeSeconds() < e.File.Deadline) continue;
+                    if (e.File.Detached) TryDelete(Path.Combine(_dir, id + ".req.json"));
                     _open.Remove(id);
                     _closed.Add(id);
                     changed.Add(e.File.SessionId);
@@ -388,11 +392,24 @@ namespace Orbweaver
                 var file = AskRequestFile.Parse(File.ReadAllText(path), id);
                 if (file is null) { result = AdoptResult.Withdraw; return null; }
                 session = file.SessionId;
-                if (!_seams.PidAlive(file.Pid) || _seams.Now().ToUnixTimeSeconds() >= file.Deadline) return null;
+                if (file.Detached) _detachedIds.Add(id);
+                if (_seams.Now().ToUnixTimeSeconds() >= file.Deadline)
+                {
+                    if (file.Detached) TryDelete(path);
+                    return null;
+                }
+                // A detached request outlives its helper by design: only its deadline and its question
+                // ending close it.
+                if (!file.Detached && !_seams.PidAlive(file.Pid)) return null;
                 // A request that cannot be shown whole, or a plan while plans are held on the
                 // screen reader's path, is never offered.
-                if ((file.Tool == "ExitPlanMode" && !_seams.PlansThroughHook) || (file.TerminalOnly && !_seams.AlwaysAskTools)
-                    || (file.AgentId is not null && !_seams.HoldSubagentRequests)
+                // CB-563: a plan is offered only when the transcript says what mode the session was in
+                // before plan mode and that is one whose choices were captured; otherwise it stays on
+                // the screen reader's path, as before.
+                if (file.IsPlan) file = file with { PriorMode = PriorModeOf(file) };
+                if ((file.IsPlan && !AskPrompts.PlanOffered(file.PriorMode)) || (file.TerminalOnly && !file.Detached && !_seams.AlwaysAskTools)
+                    || (file.AgentId is not null && !file.Detached && !_seams.HoldSubagentRequests)
+                    || (file.Detached && file.IsQuestion)
                     || AskPrompts.Build(file, 0) is null)
                 {
                     result = AdoptResult.Withdraw;
@@ -406,6 +423,16 @@ namespace Orbweaver
                 result = AdoptResult.Retry;
                 return null;
             }
+        }
+
+        private string? PriorModeOf(AskRequestFile f)
+        {
+            try
+            {
+                var path = f.TranscriptFor(_seams.Facts(f.SessionId).TranscriptPath);
+                return path is null ? null : AskPrompts.PriorModeOf(_seams.TailLines(path));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         }
 
         // ---------------------------------------------------------------- ending
@@ -479,6 +506,9 @@ namespace Orbweaver
             lock (_gate)
             {
                 if (!_open.TryGetValue(requestId, out e!)) return AskOutcome.Changed;
+                // Its helper is gone, so a verdict would reach nobody: the answer is the key press
+                // (AskKeyAnswer), made by the caller and ended with Withdraw.
+                if (e.File.Detached) return AskOutcome.Refused;
                 if (e.Written) return AskOutcome.NoEffect;
                 var current = Show(e);
                 if (current is null || current.StepHash != stepHash) return AskOutcome.Changed;
@@ -595,6 +625,13 @@ namespace Orbweaver
         // overwrite, so an answer that lost is reported as lost and never as taken.
         private bool TryWriteVerdict(string id, string content)
         {
+            bool detached;
+            lock (_gate) detached = _detachedIds.Contains(id);
+            if (detached)
+            {
+                TryDelete(Path.Combine(_dir, id + ".req.json"));
+                return true;
+            }
             var path = Path.Combine(_dir, id + ".ans");
             if (File.Exists(path)) return false;
             try { WriteAtomic(path, content, overwrite: false); return true; }

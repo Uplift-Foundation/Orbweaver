@@ -125,6 +125,38 @@ fi
 [ -n "$DIR" ] || DIR="${TMPDIR:-/tmp/}"
 DIR="${DIR%/}/orbweaver"
 
+# CB-562: a tmux agent-team teammate's question never reaches PermissionRequest, so the
+# form it draws in the LEAD's pane is findable only by reading that screen, and a small lead
+# pane hides it. PreToolUse does fire in the teammate's own session, before the form is drawn,
+# with the whole question. Record it and return at once: nothing here answers, waits or
+# decides (a hook that waited here would hide the form from the terminal). The app matches
+# the note to the lead's waiting form (TeammateQuestions). Every AskUserQuestion is noted,
+# the lead's own included; the app ignores a note whose session is not a teammate's.
+# Whatever fails is skipped in silence, like everything else in this script.
+if [ "$STATE" = "generating" ] && [ "$AGENT" = "claude" ] \
+    && [ "${#PAYLOAD}" -le 200000 ] \
+    && printf '%s' "$PAYLOAD" | grep -q '"tool_name"[[:space:]]*:[[:space:]]*"AskUserQuestion"'; then
+    case "$TOOL_USE_ID" in
+        ''|*[!A-Za-z0-9_-]*) ;;
+        *)
+            [ -d "$DIR" ] || mkdir -p "$DIR" 2>/dev/null
+            if [ "${#TOOL_USE_ID}" -le 128 ] && [ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -O "$DIR" ]; then
+                NOTE_DIR="$DIR/ask/teammate"
+                ( umask 077
+                  [ -d "$DIR/ask" ] || mkdir -m 700 "$DIR/ask"
+                  [ -d "$DIR/ask" ] && [ ! -L "$DIR/ask" ] && [ -O "$DIR/ask" ] || exit 1
+                  [ -d "$NOTE_DIR" ] || mkdir -m 700 "$NOTE_DIR"
+                  [ -d "$NOTE_DIR" ] && [ ! -L "$NOTE_DIR" ] && [ -O "$NOTE_DIR" ] || exit 1
+                  NOTE="$NOTE_DIR/$TOOL_USE_ID.note.json"
+                  [ ! -L "$NOTE" ] || exit 1
+                  printf '{"v":1,"at":%s,"payload":%s}\n' "$(date +%s)" "$PAYLOAD" > "$NOTE.tmp.$$" \
+                      && mv -f "$NOTE.tmp.$$" "$NOTE" ) 2>/dev/null
+                rm -f "$DIR/ask/teammate/$TOOL_USE_ID.note.json.tmp.$$" 2>/dev/null
+            fi
+            ;;
+    esac
+fi
+
 # Whether to give a session a colour when it has none.
 #
 # A marker file the app writes beside the status files, not a flag in the hook

@@ -1388,7 +1388,7 @@ namespace Orbweaver
             try { screen = await DialogCapture!(status).ConfigureAwait(false); }
             catch { screen = null; }
 
-            var (call, why) = AskFormTranscript.CallForWhy(screen, status.TranscriptPath);
+            var (call, why) = AskFormTranscript.CallForSessionWhy(screen, status);
             return (MirrorProtocol.WithPlan(MirrorProtocol.PromptFromScreen(screen, call), status.TranscriptPath), why);
         }
 

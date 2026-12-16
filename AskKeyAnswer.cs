@@ -102,13 +102,14 @@ namespace Orbweaver
             AnswerAndWithdrawAsync(status, request, OptionKinds.Approve, store, seams);
 
         // The one path for the panel, a peer and the phone: an answer only the dialog's own key can give, built
-        // on the panel's. kind is the classifier's: Approve, or Deny where no hook is waiting for one (KeyOnly).
+        // on the panel's. kind is the classifier's: Approve, or Deny where no hook is waiting for one: a
+        // teammate's (KeyOnly, CB-568) or a background subagent's whose helper has gone (Detached, CB-566).
         // No status or no key seam refuses (never a fallback to the real keys, so a test that forgot a seam can
         // not press one), an exception from the procedure is a refusal, and a taken answer ends the request with
         // Withdraw, whose own failure does not undo it.
         internal static async Task<Result> AnswerAndWithdrawAsync(SessionStatus? status, AskRequest request, string? kind, IAskRequests store, Seams? seams)
         {
-            if (kind != OptionKinds.Approve && !(kind == OptionKinds.Deny && request.KeyOnly)) return Result.Refused(NoKeyForIt);
+            if (kind != OptionKinds.Approve && !(kind == OptionKinds.Deny && (request.KeyOnly || request.Detached))) return Result.Refused(NoKeyForIt);
             if (status is null) return Result.Refused(NoCapture);
             if (seams is null) return Result.Refused(KeyUnwired);
 
@@ -116,7 +117,7 @@ namespace Orbweaver
             try
             {
                 result = await (request.KeyOnly ? AnswerTeammateAsync(status, request, kind == OptionKinds.Approve, store, seams)
-                    : AllowAsync(status, request, store, seams)).ConfigureAwait(false);
+                    : AnswerHookDialogAsync(status, request, store, seams, kind == OptionKinds.Approve)).ConfigureAwait(false);
             }
             catch (Exception) { return Result.Refused(PressFailed); }
 
@@ -148,11 +149,17 @@ namespace Orbweaver
         }
 
         internal static Task<Result> AllowAsync(SessionStatus status, AskRequest request, IAskRequests store, Seams seams) =>
-            AnswerAsync(status, true, seams, screen =>
+            AnswerHookDialogAsync(status, request, store, seams, yes: true);
+
+        // An always-ask approval's dialog. CB-566: on a background subagent's card No is a key press too, the
+        // dialog's own No row by its digit, "2" (what a person pressing No at the terminal does), after the same
+        // checks. The dialog must be this request's whatever the answer; only Yes needs the highlight on Yes.
+        private static Task<Result> AnswerHookDialogAsync(SessionStatus status, AskRequest request, IAskRequests store, Seams seams, bool yes) =>
+            AnswerAsync(status, yes, seams, screen =>
             {
                 var (block, why) = Parse(screen);
                 if (block is null) return (null, why);
-                return Matches(block, request) is { } mismatch ? (null, mismatch) : (new Shown(block.YesHighlighted, "", block.Signature, screen), "");
+                return Matches(block, request) is { } mismatch ? (null, mismatch) : (new Shown(block.YesHighlighted, "2", block.Signature, screen), "");
             }, _ => OnlyRequestProblem(store, request), _ => true, () => null);
 
         // Yes or No to one teammate's approval, in its lead's pane.

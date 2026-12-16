@@ -170,6 +170,8 @@ namespace Orbweaver
             // CB-560: the app's one store, when the caller named none. Every typed path
             // reaches this method, so a path added later cannot forget to ask it.
             ask ??= AskRequests.Shared;
+            // CB-566: what the store knows is read at the moment it is asked, as the key press does.
+            ask?.Refresh();
             if (IsAnswering(status)) return (false, AnsweringWhy, null);
             try
             {
@@ -540,6 +542,7 @@ namespace Orbweaver
             IAskRequests? ask = null)
         {
             ask ??= AskRequests.Shared;
+            ask?.Refresh();
 
             // CB-560: a key press answering a dialog holds this pane; nothing is typed into it meanwhile.
             if (IsAnswering(status)) return new TypingVerdict(false, AnsweringWhy) { FromWaitingRecord = true };

@@ -280,6 +280,28 @@ public class AskHelperTests
         Assert.Equal(deny + "\n", run.Finish().Out.Replace("\r\n", "\n"));
     }
 
+    // CB-566: a background subagent's request is left for the app and the helper exits at once, however the app is
+    // doing: while a hook is held Claude Code shows no dialog, so waiting (or waiting out a hung app's grace period)
+    // would hide the terminal's own. The control: the same payload without an agent_id is held.
+    private static void ASubagentsRequestIsLeftForTheAppAndTheHelperExitsAtOnce(Launcher how)
+    {
+        using var w = new World();                       // a frozen heartbeat: a live pid that never beats
+        var sub = Payload.Replace("\"tool_input\"", "\"agent_id\":\"a1b2c3d4e5f6a7b8c\",\"tool_input\"");
+        var run = w.Start(how, "ask", "300", sub);
+        AssertSilent(run.Finish(10));
+        var req = Assert.Single(Directory.GetFiles(w.Ask, "*.req.json"));
+        var doc = JsonDocument.Parse(File.ReadAllText(req)).RootElement;
+        Assert.True(doc.GetProperty("detached").GetBoolean());
+        Assert.Equal("a1b2c3d4e5f6a7b8c", doc.GetProperty("payload").GetProperty("agent_id").GetString());
+        File.Delete(req);
+
+        var (held, mainReq, id) = Ask(w, how);           // control: a main session's request is held
+        Assert.False(held.Process.WaitForExit(1500), "a main session's request must be held");
+        Assert.False(JsonDocument.Parse(File.ReadAllText(mainReq)).RootElement.TryGetProperty("detached", out _));
+        w.Answer(id, Answer(id), null);
+        held.Finish();
+    }
+
     private static void RequestFileCarriesThePayloadByteForByte(Launcher how)
     {
         using var w = new World();
@@ -725,6 +747,7 @@ public class AskHelperTests
     [UnixFact] public void Sh_BadTimingSettings_FallBackToTheDefaults() => BadTimingSettingsFallBackToTheDefaults(Sh());
     [UnixFact] public void Sh_ArgumentsThatAreNotASaneDeadline_AreRefused() => ArgumentsThatAreNotASaneDeadlineAreRefused(Sh());
     [UnixFact] public void Sh_APayloadThatIsNotAJsonObject_IsRefused() => APayloadThatIsNotAJsonObjectIsRefused(Sh());
+    [UnixFact] public void Sh_ASubagentsRequest_IsLeftForTheAppAndTheHelperExitsAtOnce() => ASubagentsRequestIsLeftForTheAppAndTheHelperExitsAtOnce(Sh());
     [UnixFact] public void Sh_AnUnknownMode_DoesNothing() => AnUnknownModeDoesNothing(Sh());
 
     [UnixFact] public void Sh_Hello_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Sh(), "hello", "seen");
@@ -802,6 +825,8 @@ public class AskHelperTests
 
     [WindowsPowerShellFact] public void Ps51_Answer_IsPrintedAndEverythingIsCleanedUp() => AnswerIsPrintedAndEverythingIsCleanedUp(Ps(W51));
     [AskPwshFact] public void Pwsh_Answer_IsPrintedAndEverythingIsCleanedUp() => AnswerIsPrintedAndEverythingIsCleanedUp(Ps("pwsh"));
+    [WindowsPowerShellFact] public void Ps51_ASubagentsRequest_IsLeftForTheAppAndTheHelperExitsAtOnce() => ASubagentsRequestIsLeftForTheAppAndTheHelperExitsAtOnce(Ps(W51));
+    [AskPwshFact] public void Pwsh_ASubagentsRequest_IsLeftForTheAppAndTheHelperExitsAtOnce() => ASubagentsRequestIsLeftForTheAppAndTheHelperExitsAtOnce(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_Deny_WithAMessageIsPrinted() => DenyWithAMessageIsPrinted(Ps(W51));
     [AskPwshFact] public void Pwsh_Deny_WithAMessageIsPrinted() => DenyWithAMessageIsPrinted(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_RequestFile_CarriesThePayloadByteForByte() => RequestFileCarriesThePayloadByteForByte(Ps(W51));

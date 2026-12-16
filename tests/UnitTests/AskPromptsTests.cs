@@ -442,20 +442,21 @@ public class AskPromptsTests
     {
         var plan = "Step one\\nStep two";
         var f = File(Bash, edit: p => p.Replace("\"tool_name\":\"Bash\"", "\"tool_name\":\"ExitPlanMode\"")
-            .Replace("\"command\":\"touch spike-allowed.txt\"", "\"plan\":\"" + plan + "\""));
+            .Replace("\"command\":\"touch spike-allowed.txt\"", "\"plan\":\"" + plan + "\"")) with { PriorMode = "auto" };
         Assert.True(f.IsPlan);
         var r = AskPrompts.Build(f, 0)!;
         Assert.True(r.Prompt.PlanApproval);
         Assert.Equal("Step one\nStep two", r.Plan);
         Assert.Equal("Step one\nStep two", r.Prompt.Plan);
         Assert.True(AskFormTranscript.IsPlanApproval(r.Prompt.Title));
-        Assert.Equal(new[] { "Yes", "No" }, AskPrompts.PermissionOptions(f).Where(o => o.Kind is OptionKinds.Approve or OptionKinds.Deny).Select(o => o.Label));
+        var labels = AskPrompts.PermissionOptions(f).Where(o => o.Kind is OptionKinds.Approve or OptionKinds.Deny).Select(o => o.Label).ToArray();
+        Assert.Equal(new[] { "Yes, and use auto mode", "No" }, labels);
     }
 
     [Fact]
     public void A_plan_with_no_text_still_asks()
     {
-        var f = File(Bash, edit: p => p.Replace("\"tool_name\":\"Bash\"", "\"tool_name\":\"ExitPlanMode\""));
+        var f = File(Bash, edit: p => p.Replace("\"tool_name\":\"Bash\"", "\"tool_name\":\"ExitPlanMode\"")) with { PriorMode = "plan" };
         Assert.Null(AskPrompts.Build(f, 0)!.Plan);
     }
 

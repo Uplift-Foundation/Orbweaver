@@ -206,6 +206,8 @@ namespace Orbweaver
                     // CB-560: the store of hook-reported questions and approvals, before the
                     // relay so its prompt pipeline finds it. A directory, a timer and no window.
                     AskRequests.StartShared();
+                    // CB-562: what the hook recorded of an agent-team teammate's question.
+                    TeammateQuestions.StartShared(StatusDirectory.Path());
                     RelayService.ServeEarly();
                 },
 

@@ -76,6 +76,9 @@ namespace Orbweaver
         // ToolInput the payload's own input, the one thing a dialog's field rows are compared to.
         internal bool TerminalOnly { get; init; }
         internal string? McpServer { get; init; }
+        // CB-566: a background subagent's approval. Its helper has already exited (the terminal's own dialog
+        // is never held), so no verdict can reach Claude Code: Yes and No are both key presses at the terminal.
+        internal bool Detached { get; init; }
         internal System.Text.Json.JsonElement? ToolInput { get; init; }
 
         // CB-568: the agent-team teammate this is for, whose dialog Claude Code draws in the lead's

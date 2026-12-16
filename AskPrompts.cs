@@ -143,17 +143,61 @@ namespace Orbweaver
                 StepHash(f.Id, 0, title, options.Select(o => o.Label), string.Join("\n", preview)), plan);
             // An always-ask tool: Allow is only ever a key press at the terminal (AskKeyAnswer), compared
             // to the payload's own input, so the request carries the server and that input.
+            // A background subagent's approval (CB-566) is answered only by key press, Yes and No both.
+            if (f.Detached) return request with { Detached = true, McpServer = f.McpServer, ToolInput = f.ToolInput };
             return f.TerminalOnly ? request with { TerminalOnly = true, McpServer = f.McpServer, ToolInput = f.ToolInput } : request;
         }
 
         // Entry is the suggestion this option forwards as updatedPermissions, for "don't
         // ask again" options; null for the others.
-        internal sealed record PermissionOption(string Key, string Label, string Kind, string? Scope, JsonElement? Entry = null);
+        // PlanMode is the mode a plan choice leaves the session in (CB-563), sent as a setMode.
+        internal sealed record PermissionOption(string Key, string Label, string Kind, string? Scope, JsonElement? Entry = null, string? PlanMode = null);
+
+        // The mode before plan mode, from the transcript's permission-mode rows, given that the newest row
+        // is plan: the last earlier row that is not plan, or "plan" when every row is plan (a session
+        // started in plan mode). Null when the newest row is not plan or the lines hold no row. The payload
+        // does not carry it (CB-563), so this is the only place it is learned, and it never guesses.
+        internal static string? PriorModeOf(IEnumerable<string> lines)
+        {
+            var modes = new List<string>();
+            foreach (var line in lines)
+            {
+                if (!line.Contains("permission-mode", StringComparison.Ordinal)) continue;
+                var one = PeerInbound.LastPermissionMode([line]);
+                if (one is not null) modes.Add(one);
+            }
+            if (modes.Count == 0 || modes[^1] != "plan") return null;
+            for (var i = modes.Count - 2; i >= 0; i--)
+                if (modes[i] != "plan") return modes[i];
+            return "plan";
+        }
+
+        // The Yes the CLI draws for a plan, as captured on 2.1.348 (Fixtures/plan-cb563): leaving a plan
+        // that began in plan mode switches to default; leaving one entered from auto mode returns to auto.
+        // A prior mode nobody captured has no entry, and then the plan is not offered through the hook.
+        private static readonly Dictionary<string, (string Label, string Mode)> PlanYes = new()
+        {
+            ["plan"] = ("Yes, and switch to default (ask each time) for this session", "default"),
+            ["auto"] = ("Yes, and use auto mode", "auto"),
+        };
+
+        internal static bool PlanOffered(string? priorMode) => priorMode is not null && PlanYes.ContainsKey(priorMode);
+
+        private static List<PermissionOption> PlanOptions(AskRequestFile f)
+        {
+            var (label, mode) = PlanYes[f.PriorMode!];
+            return
+            [
+                new("1", label, OptionKinds.Approve, null, null, mode),
+                new("2", "No", OptionKinds.Deny, null),
+            ];
+        }
 
         // Yes, then one option per usable suggestion, then No and No-and-tell. Which
         // suggestions are usable, and their words, is Usable below. Numbered in that order.
         internal static IReadOnlyList<PermissionOption> PermissionOptions(AskRequestFile f)
         {
+            if (f.IsPlan) return PlanOptions(f);
             var list = new List<PermissionOption> { new("1", "Yes", OptionKinds.Approve, null) };
             foreach (var (entry, label) in UsableSuggestions(f.Suggestions))
                 list.Add(new((list.Count + 1).ToString(), label, OptionKinds.Always, OptionKinds.ScopeOf(label), entry));
@@ -313,7 +357,7 @@ namespace Orbweaver
 
         // An approval's answer: which option, for "don't ask again" the suggestion it
         // forwards, and for a refusal the reason. Null is Refused.
-        internal sealed record Decision(Choice Choice, string? Note, JsonElement? Entry = null);
+        internal sealed record Decision(Choice Choice, string? Note, JsonElement? Entry = null, string? PlanMode = null);
 
         internal static Decision? Decide(AskRequestFile f, AskAnswer a)
         {
@@ -325,7 +369,7 @@ namespace Orbweaver
                 case OptionKinds.Approve:
                 case OptionKinds.Always:
                     return a.Note is not null ? null
-                        : option.Kind == OptionKinds.Approve ? new Decision(Choice.Allow, null) : new Decision(Choice.Always, null, option.Entry);
+                        : option.Kind == OptionKinds.Approve ? new Decision(Choice.Allow, null, null, option.PlanMode) : new Decision(Choice.Always, null, option.Entry);
                 default:
                     if (a.Note is { } n && (n.Trim().Length == 0 || Encoding.UTF8.GetByteCount(n) > MaxNoteBytes)) return null;
                     if (option.Kind == OptionKinds.Tell && a.Note is null) return null;
@@ -387,7 +431,18 @@ namespace Orbweaver
                 w.WritePropertyName("updatedInput");
                 f.ToolInput.WriteTo(w);
             }
-            if (d.Choice == Choice.Always && d.Entry is { } entry)
+            if (d.PlanMode is { } mode)
+            {
+                w.WritePropertyName("updatedPermissions");
+                w.WriteStartArray();
+                w.WriteStartObject();
+                w.WriteString("type", "setMode");
+                w.WriteString("mode", mode);
+                w.WriteString("destination", "session");
+                w.WriteEndObject();
+                w.WriteEndArray();
+            }
+            else if (d.Choice == Choice.Always && d.Entry is { } entry)
             {
                 w.WritePropertyName("updatedPermissions");
                 w.WriteStartArray();
