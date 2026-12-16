@@ -33,7 +33,7 @@ A second source behind IAskRequests, not new entries in AskRequests. AskRequests
 ## 2. Every way a request ends
 
 Ends it (each one alone is enough):
-a. A `permission_response` with the same request_id AND tool_use_id seen in `inboxes/<teammate>.json`. success or error both end it. We never check lead_sig and never read lead_tools.
+a. A `permission_response` with the same request_id AND tool_use_id seen in `inboxes/<teammate>.json`. success or error both end it. We never check the lead's signature and never read its list of tools.
 b. A tool_result whose tool_use_id is this request's in the teammate's own transcript. Match by id, not by AskOverRule's input match. A denied call also writes a result: ASSUMED, QA to confirm from log/transcripts.
 c. An `idle_notification` from the same teammate with a timestamp newer than the request: its turn is over, so the call is. ASSUMED (seen once after a deny).
 d. The lead's process is gone (config `leadProcess.pid` dead, or AskSessionFacts says ProcessDead/StatusGone for the lead), or the teammate's session process is gone. Two looks in a row, 2 s apart, like _goneStrikes.
