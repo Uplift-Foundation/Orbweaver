@@ -717,10 +717,10 @@ public class AskPipelineTests
     }
 
     [Fact]
-    public async Task An_always_ask_Yes_whose_key_press_throws_is_refused_and_does_not_escape()
+    public async Task An_always_ask_Yes_whose_key_procedure_throws_is_refused_and_does_not_escape()
     {
         var pane = new KeyPane(Dialog());
-        var seams = pane.Seams with { Press = (_, _) => throw new InvalidOperationException("tmux gone") };
+        var seams = pane.Seams with { Hold = _ => throw new InvalidOperationException("tmux gone") };
         var p = new PromptPipeline(new PromptPipeline.Seams(
             _ => Task.FromResult<string?>(null), (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true),
             () => _now, _ => Task.CompletedTask, _log.Add, Asks: _asks, AskKeys: seams), _sent, "Test Mac");
