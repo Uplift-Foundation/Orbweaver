@@ -166,4 +166,17 @@ public class AskKeyAnswerSeamsTests
     [Fact]
     public void TheRealSeamsAreBuiltFromTheTerminalsOwnFunctions() =>
         Assert.NotNull(AskKeyAnswerSeams.Real().Hold);
+
+    // The waits between looks are real in the app. They were missing, so a six-second wait for the dialog to go
+    // was thirteen looks in a row and over before the session had redrawn.
+    [Fact]
+    public async Task TheBuiltSeamsReallyWait()
+    {
+        var seams = AskKeyAnswerSeams.Build(new FakePane().Probe, _ => Task.FromResult<string?>("s"), (_, _) => Task.FromResult(true), TimeSpan.Zero);
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        await seams.Delay!(TimeSpan.FromMilliseconds(60));
+
+        Assert.True(clock.ElapsedMilliseconds >= 40);
+    }
 }

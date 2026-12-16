@@ -368,6 +368,22 @@ public class AskKeyAnswerTests
         Assert.Equal((1, 1), (zoom.Zooms, zoom.Releases));
     }
 
+    // The session redraws a moment after the zoom. A look taken before that still shows the small pane.
+    [Fact]
+    public async Task APaneThatHasNotRedrawnYetAfterTheZoomIsReadAgain()
+    {
+        var small = Small55();
+        var pane = new Pane(small);
+        pane.CaptureOverride = n => n is 2 or 3 ? small : null;   // 1 is the look before the zoom
+        var zoom = new Zoomer(pane, Full("sz"));
+
+        var result = await Allow(pane, Request(input: "{\"text\":\"sz\"}"), zoom: zoom.Zoom);
+
+        Assert.True(result.Taken);
+        Assert.Equal(["Enter"], pane.Keys);
+        Assert.Equal((1, 1), (zoom.Zooms, zoom.Releases));
+    }
+
     [Fact]
     public async Task ASmallPaneThatCannotBeZoomedIsRefused()
     {
