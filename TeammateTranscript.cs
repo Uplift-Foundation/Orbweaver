@@ -14,6 +14,14 @@ namespace Orbweaver
             // The id is rare and the rows are long, so almost none is parsed.
             lines.Where(l => l.Contains(toolUseId, StringComparison.Ordinal)).SelectMany(Calls).Any(c => c.IsResult && c.Id == toolUseId);
 
+        // This call is there and has no result. False also when it is not there at all: these rows
+        // are the end of a file, and what is not in them has not been seen.
+        internal static bool IsOpen(IEnumerable<string> lines, string toolUseId)
+        {
+            var seen = lines.Where(l => l.Contains(toolUseId, StringComparison.Ordinal)).SelectMany(Calls).Where(c => c.Id == toolUseId).ToList();
+            return seen.Count > 0 && !seen.Any(c => c.IsResult);
+        }
+
         // Whether a call in its latest message that made any is still without a result: a call
         // waiting for approval, or one that is running, which a transcript cannot tell apart.
         // The whole message, because it can carry several calls and any of them may be the one.

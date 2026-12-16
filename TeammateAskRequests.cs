@@ -275,6 +275,21 @@ namespace Orbweaver
             }
         }
 
+        // The last two looks before a key goes in, each read now. False is "not seen to be so",
+        // and then no key is pressed.
+        //
+        // The teammate's transcript has this very call, with no result.
+        public bool StillAsked(string requestId) =>
+            Shown(requestId) is { } e && _seams.SessionOf(e.Team, e.Asked.Teammate) is { } mate
+                && _seams.Facts(mate).TranscriptPath is { } path && TeammateTranscript.IsOpen(Tail(path), e.Asked.ToolUseId);
+
+        // The lead is not waiting on a call of its own, whose dialog would be in the same pane.
+        public bool LeadHasNoOpenCall(string requestId) =>
+            Shown(requestId) is { } e && _seams.Facts(e.Shown!.SessionId).TranscriptPath is { } path
+                && Tail(path) is { Count: > 0 } rows && !TeammateTranscript.HasOpenCall(rows);
+
+        private Entry? Shown(string requestId) { lock (_gate) return _open.Find(e => e.Shown?.Id == requestId); }
+
         // There is no verdict to write: Yes and No are keys, and a caller that came here with
         // one has missed KeyOnly. Refused, so a mistake presses and grants nothing.
         public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer)

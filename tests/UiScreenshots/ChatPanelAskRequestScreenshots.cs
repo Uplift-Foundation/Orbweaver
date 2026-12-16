@@ -38,6 +38,34 @@ public class ChatPanelAskRequestScreenshots : IDisposable
                 new("1", "Yes"), new("2", "No"), new("3", "No, and tell Claude what to do differently", FreeText: true)]),
             ["rm -rf build && git clean -fdx"], "h1", null));
 
+    // CB-568: on the lead's panel, for a teammate, as the store builds it: whose it is, the
+    // whole command, and only the two answers the dialog's own keys can give.
+    [AvaloniaFact]
+    public void ATeammatesApprovalNamesTheTeammateAndShowsTheWholeCommand()
+    {
+        var input = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            command = "git fetch origin && git rebase origin/develop && dotnet test tests/UnitTests --filter \"FullyQualifiedName~Orbs\"",
+            description = "Bring the branch up to date and run the orb tests",
+        });
+        Capture("chat-panel-ask-teammate.png", AskPrompts.BuildTeammate("tm-1", "lead",
+            new TeamMailbox.Request("1", "tina", "Bash", "toolu_1", "", input, null, null), DateTimeOffset.UnixEpoch));
+    }
+
+    // CB-568: the card for a request nobody heard, with no command and no buttons.
+    [AvaloniaFact]
+    public void ATeammateWaitingUnheardIsSaidInWordsOnly()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var config = new TeamConfig("lead", 1, [new("tina", "tmux"), new("omar", "tmux")]);
+        var cards = new TeammateWaitCards(new TeammateWaitSeams(() => now, () => [("team", config)], _ => true, _ => false,
+            (_, _) => ["{\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\"}]}}"], _ => TeammateWaitCards.Screen.MayShow, _ => { }));
+        cards.Pass();
+        now += TimeSpan.FromSeconds(2);
+        cards.Pass();
+        Capture("chat-panel-ask-teammate-unheard.png", cards.OpenFor("lead")!);
+    }
+
     [AvaloniaFact]
     public void AQuestionIsDrawnFromTheStore()
     {
