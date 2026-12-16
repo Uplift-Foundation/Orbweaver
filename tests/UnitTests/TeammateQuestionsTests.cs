@@ -20,7 +20,7 @@ public sealed class TeammateQuestionsTests : IDisposable
 
     private TeammateQuestions Store() => new(_root, () => _now,
         p => _transcripts.TryGetValue(p, out var rows) ? rows : null,
-        (configDir, team) => _configLeads.GetValueOrDefault(configDir + "|" + team));
+        (configDir, team) => Path.GetFileName(configDir) == "cfg" ? _configLeads.GetValueOrDefault(team) : null);
 
     // The lead of the recording: its team is named "session-" and the first eight characters of its id.
     private const string Lead = "1ef8dd00-407f-4ba6-87ba-b090124d9f26";
@@ -113,7 +113,7 @@ public sealed class TeammateQuestionsTests : IDisposable
     {
         Teammate("mate-1", "toolu_a", team: "launch-crew");
         Assert.Null(Store().PendingFor(Lead));
-        _configLeads["/cfg|launch-crew"] = Lead;
+        _configLeads["launch-crew"] = Lead;
         Assert.Equal("tina", Store().PendingFor(Lead)!.From);
     }
 
@@ -121,7 +121,7 @@ public sealed class TeammateQuestionsTests : IDisposable
     public void A_team_name_that_is_a_path_is_never_looked_up_or_offered()
     {
         Teammate("mate-1", "toolu_a", team: "../x");
-        _configLeads["/cfg|../x"] = Lead;
+        _configLeads["../x"] = Lead;
         Assert.Null(Store().PendingFor(Lead));
     }
 
