@@ -193,6 +193,9 @@ namespace Orbweaver
             if (kind != "permission") return new(Option, null);
 
             var l = label.Trim();
+            // The CLI draws "don't" with either apostrophe; only the test below reads the straight one,
+            // so the scope (the signed text the phone showed) stays the label as written.
+            var straight = l.Replace('\u2019', '\'');
             // Grok's Windows auto-review dialog: "Always allow: <cmd>" and
             // "Never allow: <cmd>", the command being the scope it remembers.
             if (l.StartsWith("Always allow:", StringComparison.OrdinalIgnoreCase))
@@ -201,13 +204,13 @@ namespace Orbweaver
             if (l.StartsWith("No", StringComparison.OrdinalIgnoreCase))
             {
                 if (l.Contains("tell", StringComparison.OrdinalIgnoreCase)) return new(Tell, null);
-                if (l.Contains("don't ask again", StringComparison.OrdinalIgnoreCase)
+                if (straight.Contains("don't ask again", StringComparison.OrdinalIgnoreCase)
                     || l.Contains("never", StringComparison.OrdinalIgnoreCase)) return new(Never, null);
                 return new(Deny, null);
             }
             if (l.StartsWith("Yes", StringComparison.OrdinalIgnoreCase))
             {
-                if (l.Contains("don't ask again", StringComparison.OrdinalIgnoreCase)
+                if (straight.Contains("don't ask again", StringComparison.OrdinalIgnoreCase)
                     || l.Contains("always", StringComparison.OrdinalIgnoreCase)
                     || l.Contains("this session", StringComparison.OrdinalIgnoreCase))
                     return new(Always, ScopeOf(l));
