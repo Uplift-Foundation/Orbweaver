@@ -88,4 +88,12 @@ public class TeamConfigTests
 
         Assert.Equal([P(known, "teams"), P("home", ".claude-b", "teams"), P("home", ".claude-new", "teams")], folders);
     }
+
+    [Fact]
+    public void AProcessSaysWhenItStartedAndOneThatIsNotThereSaysNothing()
+    {
+        var mine = TeammateSessions.StartedAt(Environment.ProcessId)!.Value;
+        Assert.InRange(mine, DateTimeOffset.Now.AddHours(-6), DateTimeOffset.Now.AddSeconds(2));
+        Assert.Null(TeammateSessions.StartedAt(int.MaxValue));
+    }
 }

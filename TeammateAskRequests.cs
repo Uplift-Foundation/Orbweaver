@@ -15,6 +15,8 @@ namespace Orbweaver
         Func<string, TeamConfig?> Config,
         Func<string, bool> TeamExists,
         Func<int, bool> PidAlive,
+        // When that process started, or null when that cannot be told.
+        Func<int, DateTimeOffset?> StartedAt,
         // What the app knows of a session, the lead's or a teammate's.
         Func<string, AskOverRule.Facts> Facts,
         // The lead's own record says a dialog is up (SessionPark: only a yes means anything).
@@ -56,6 +58,10 @@ namespace Orbweaver
         // that is kept aside for its lead to say it is waiting.
         internal static readonly TimeSpan FreshFor = TimeSpan.FromSeconds(10), AsideFor = TimeSpan.FromSeconds(30);
 
+        // A process that started later than this after a request is not the one it was written to.
+        // Start times are to the second.
+        internal static readonly TimeSpan StartSlack = TimeSpan.FromSeconds(2);
+
         private static readonly Regex IdShape = new("^[A-Za-z0-9_-]{1,80}\\z", RegexOptions.CultureInvariant);
 
         private sealed class Entry
@@ -73,7 +79,11 @@ namespace Orbweaver
             internal AskRequest? Shown;
             // The team's config as last read: one that cannot be read now has not changed whose this is.
             internal TeamConfig? Config;
-            internal DateTimeOffset? TeamGone, LeadGone, TeammateGone;
+            internal DateTimeOffset? TeamGone, LeadGone, TeammateDone;
+            // The teammate's session and transcript as last known. Both come from its status file,
+            // which is cleared away some time after the process stops, and a request outlives that.
+            internal string? Mate, MateTranscript;
+            internal bool LeadChecked;
         }
 
         private readonly TeammateAskSeams _seams;
@@ -167,6 +177,13 @@ namespace Orbweaver
             // A lead that died leaves its last requests in the file. They are never shown, not
             // even for the moment it takes to be sure.
             if (leadGone) return;
+            // And its process number may belong to something else by now. Asked once, and only of one
+            // that was not heard as it was written: a running lead empties its mailbox in a second.
+            if (e.Late && !e.LeadChecked)
+            {
+                e.LeadChecked = true;
+                if (config.LeadPid > 0 && _seams.StartedAt(config.LeadPid) is { } started && started - e.At > StartSlack) { End(e, "lead-replaced"); return; }
+            }
 
             if (e.NotShown is { } why)
             {
@@ -176,11 +193,14 @@ namespace Orbweaver
             }
 
             // A teammate the app has no session for yet is unknown, never over.
-            if (_seams.SessionOf(e.Team, e.Asked.Teammate) is { } session)
+            if (MateOf(e, facts) is { } mate)
             {
-                var mate = facts(session);
-                if (mate.TranscriptPath is { } path && TeammateTranscript.HasResult(Tail(path), e.Asked.ToolUseId)) { End(e, "answered-in-transcript"); return; }
-                if (Gone(ref e.TeammateGone, mate.StatusGone || mate.ProcessDead)) { End(e, "teammate-gone"); return; }
+                if (e.MateTranscript is { } path && TeammateTranscript.HasResult(Tail(path), e.Asked.ToolUseId)) { End(e, "answered-in-transcript"); return; }
+                // A teammate that stopped while asking leaves its dialog on the lead's screen, and the
+                // lead stuck behind it until somebody answers (measured on 2.1.348). So the card stays
+                // for as long as the lead says it is waiting. This is the one place where the lead not
+                // saying so helps to close one, and only together with the stopped process.
+                if (Gone(ref e.TeammateDone, HasStopped(mate) && !_seams.LeadWaiting(config))) { End(e, "teammate-gone"); return; }
             }
 
             if (e.Shown is not null) return;
@@ -195,6 +215,18 @@ namespace Orbweaver
             }
             Changed?.Invoke(config.LeadSessionId);
         }
+
+        // What the app knows of the teammate that asked, or null while it has no session for it.
+        private AskOverRule.Facts? MateOf(Entry e, Func<string, AskOverRule.Facts> facts)
+        {
+            e.Mate = _seams.SessionOf(e.Team, e.Asked.Teammate) ?? e.Mate;
+            if (e.Mate is not { } session) return null;
+            var mate = facts(session);
+            e.MateTranscript = mate.TranscriptPath ?? e.MateTranscript;
+            return mate;
+        }
+
+        private static bool HasStopped(AskOverRule.Facts mate) => mate.StatusGone || mate.ProcessDead;
 
         private bool Gone(ref DateTimeOffset? since, bool gone)
         {
@@ -280,8 +312,13 @@ namespace Orbweaver
         //
         // The teammate's transcript has this very call, with no result.
         public bool StillAsked(string requestId) =>
-            Shown(requestId) is { } e && _seams.SessionOf(e.Team, e.Asked.Teammate) is { } mate
-                && _seams.Facts(mate).TranscriptPath is { } path && TeammateTranscript.IsOpen(Tail(path), e.Asked.ToolUseId);
+            Shown(requestId) is { } e && MateOf(e, _seams.Facts) is not null
+                && e.MateTranscript is { } path && TeammateTranscript.IsOpen(Tail(path), e.Asked.ToolUseId);
+
+        // The teammate that asked is not running any more, so a Yes could start nothing. No still
+        // clears the dialog off its lead's screen.
+        public bool TeammateStopped(string requestId) =>
+            Shown(requestId) is { } e && MateOf(e, _seams.Facts) is { } mate && HasStopped(mate);
 
         // The lead is not waiting on a call of its own, whose dialog would be in the same pane.
         public bool LeadHasNoOpenCall(string requestId) =>

@@ -11,8 +11,8 @@ public class TeamMailboxTests
 {
     internal sealed record Recorded(string File, string Text);
 
-    internal static IReadOnlyList<Recorded> Recording() =>
-        File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "Fixtures", "team-mailbox", "recorded-2.1.348.jsonl"))
+    internal static IReadOnlyList<Recorded> Recording(string name = "recorded-2.1.348") =>
+        File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "Fixtures", "team-mailbox", name + ".jsonl"))
             .Where(l => l.Length > 0)
             .Select(l =>
             {

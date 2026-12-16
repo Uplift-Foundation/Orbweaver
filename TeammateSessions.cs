@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
@@ -119,6 +120,20 @@ namespace Orbweaver
             return null;
         }
 
+        // When a process started, or null when it is not running or will not say. Not known: whether
+        // this is right on a Mac that has slept since, where .NET may count only the time awake. It
+        // would then look younger, and a request found in the mailbox after a sleep could be turned
+        // away; the card for a request nobody heard is what is left then.
+        internal static DateTimeOffset? StartedAt(int pid)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(pid);
+                return new DateTimeOffset(process.StartTime);
+            }
+            catch (Exception) { return null; }
+        }
+
         // Excluded from coverage: the real clock, the real timer and this machine's own
         // folders, handed to classes that are tested with theirs. Kept for the life of the
         // app, like the stores it feeds. `hook` is the store of the hook's own requests.
@@ -129,7 +144,7 @@ namespace Orbweaver
             var sessions = new TeammateSessions(() => ReadStatusFiles(statusDirs), p => AgentTeamFiles.ReadHead(p, AgentTeamFiles.HeadBytes));
             static bool Waiting(TeamConfig c) => SessionPark.RecordStatus(c.LeadPid, c.LeadSessionId) == "waiting";
             var watch = new TeamMailboxWatch(TeamMailboxWatch.Real(configs, alive, log));
-            var store = new TeammateAskRequests(new TeammateAskSeams(() => DateTimeOffset.UtcNow, configs.Read, TeamConfig.Reader.Exists, alive,
+            var store = new TeammateAskRequests(new TeammateAskSeams(() => DateTimeOffset.UtcNow, configs.Read, TeamConfig.Reader.Exists, alive, StartedAt,
                 id => AskSessionFacts.Read(statusDirs, id, alive), Waiting, sessions.SessionOf, TranscriptReader.TailLines,
                 files => { foreach (var f in files) watch.Reread(f); }, work => Task.Run(work), log));
             watch.Said += store.Hear;

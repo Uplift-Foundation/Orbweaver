@@ -18,6 +18,8 @@ public class TeammateAskRequestsTests
         // Configs that are there and cannot be read.
         internal readonly HashSet<string> Unreadable = [];
         internal readonly HashSet<int> Dead = [];
+        internal readonly Dictionary<int, DateTimeOffset> Started = new();
+        internal int StartsAsked;
         internal readonly Dictionary<string, AskOverRule.Facts> Facts = new();
         internal readonly Dictionary<string, string> Sessions = new();
         internal readonly Dictionary<string, List<string>> Transcripts = new();
@@ -32,6 +34,7 @@ public class TeammateAskRequestsTests
         {
             Store = new TeammateAskRequests(new TeammateAskSeams(() => Now, f => Unreadable.Contains(f) ? null : Configs.GetValueOrDefault(f),
                 f => Unreadable.Contains(f) || Configs.GetValueOrDefault(f) is not null, p => !Dead.Contains(p),
+                p => { StartsAsked++; return Started.TryGetValue(p, out var at) ? at : null; },
                 s => Facts.GetValueOrDefault(s) ?? new AskOverRule.Facts(false, false, false, null),
                 _ => Waiting, (team, who) => Sessions.GetValueOrDefault(Path.GetFileName(team) + "/" + who),
                 p => TailFails is { } ex ? throw ex : Transcripts[p], f => { Reread.AddRange(f); OnReread?.Invoke(); }, Later.Add, Log.Add));
@@ -173,6 +176,33 @@ public class TeammateAskRequestsTests
 
         team.Hear(Folder + "2", Ask("elsewhere"));
         Assert.Single(team.Store.AllOpenFor("other"));
+    }
+
+    // Found lying there, with the number of the process it was written to in use by a later one.
+    [Theory]
+    [InlineData(3, false)]
+    [InlineData(1, true)]
+    [InlineData(-3600, true)]
+    [InlineData(null, true)]
+    public void ALeftoverWhoseLeadsProcessNumberWasTakenOverIsNotShown(int? startedAfter, bool shown)
+    {
+        var team = new Team { Waiting = true };
+        if (startedAfter is { } s) team.Started[100] = At.AddSeconds(s);
+        team.Hear(Folder, new TeamMailbox.Mail([Ask()], [], []) { Found = true });
+        team.Ticks(3);
+        Assert.Equal(shown, team.Open.Count == 1);
+        Assert.Equal(!shown, team.Log[^1].EndsWith(" lead-replaced"));
+        Assert.Equal(1, team.StartsAsked);
+    }
+
+    [Fact]
+    public void OneHeardAsItWasWrittenIsNotHeldUpByAskingWhenItsLeadStarted()
+    {
+        var team = new Team();
+        team.Started[100] = At.AddHours(1);
+        team.Hear(Ask());
+        Assert.Single(team.Open);
+        Assert.Equal(0, team.StartsAsked);
     }
 
     // Left in the mailbox by a lead that died: never shown, not even for a moment.
@@ -371,6 +401,63 @@ public class TeammateAskRequestsTests
         Assert.EndsWith(" " + why, team.Log[^1]);
     }
 
+    // Measured by QA on 2.1.348: kill a teammate while it asks and its dialog stays on the lead's
+    // screen, with the lead stuck behind it until somebody answers.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AStoppedTeammatesCardStaysWhileItsLeadSaysItIsWaiting(bool statusFileCleared)
+    {
+        var team = new Team { Waiting = true };
+        team.Sessions["session-1/tina"] = TinaId;
+        team.Hear(Ask());
+        Assert.False(team.Store.TeammateStopped("tm-perm-1"));
+
+        Stop(team, statusFileCleared);
+        team.Ticks(1000);
+        Assert.Equal(["tm-perm-1"], team.Open);
+        Assert.Equal([LeadId], team.Changes);
+        Assert.True(team.Store.TeammateStopped("tm-perm-1"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AStoppedTeammatesCardClosesWhenItsLeadIsNotWaitingOnTwoLooksInARow(bool statusFileCleared)
+    {
+        var team = new Team { Waiting = true };
+        team.Sessions["session-1/tina"] = TinaId;
+        team.Hear(Ask());
+        Stop(team, statusFileCleared);
+        team.Ticks(1);
+
+        team.Waiting = false; team.Ticks(1);
+        team.Waiting = true; team.Ticks(1);
+        team.Waiting = false; team.Ticks(1);
+        Assert.Single(team.Open);
+        team.Ticks(1);
+        Assert.Empty(team.Open);
+        Assert.EndsWith(" teammate-gone", team.Log[^1]);
+        Assert.False(team.Store.TeammateStopped("tm-perm-1"));
+    }
+
+    // Its process is gone, and its status file either still says so or has been cleared away. Then
+    // the app has no session for it any more, which on its own means nothing.
+    private static void Stop(Team team, bool statusFileCleared)
+    {
+        if (statusFileCleared) team.Sessions.Clear();
+        team.Facts[TinaId] = new AskOverRule.Facts(statusFileCleared, false, !statusFileCleared, null);
+    }
+
+    [Fact]
+    public void ATeammateTheAppHasNoSessionForHasNotStopped()
+    {
+        var team = new Team();
+        team.Hear(Ask());
+        Assert.False(team.Store.TeammateStopped("tm-perm-1"));
+        Assert.False(team.Store.TeammateStopped("tm-perm-2"));
+    }
+
     [Fact]
     public void OurOwnKeyPressEndsIt()
     {
@@ -430,6 +517,37 @@ public class TeammateAskRequestsTests
         Assert.Equal(["tm-first", "tm-second"], team.Open);
     }
 
+    // QA's recording of one message with two fetches: the second request came 0.4 s after the first,
+    // the lead emptied its mailbox after each, and the first was refused. Each is one card under one
+    // id for as long as it is open, and closing one leaves the other.
+    [Fact]
+    public void TwoRecordedRequestsFromOneTeammateAreTwoCardsAndCloseOneByOne()
+    {
+        var team = new Team();
+        var session = Path.Combine("cfg", "teams", "session-00000004");
+        team.Configs[session] = new TeamConfig(LeadId, 100, []);
+        var files = new Dictionary<string, string>();
+        using var watch = new TeamMailboxWatch(new TeamMailboxWatch.Seams((_, _, _, _) => throw new InvalidOperationException(), _ => true, _ => [],
+            f => files.GetValueOrDefault(f), () => 0, _ => { }, team.Log.Add));
+        watch.Said += team.Hear;
+
+        var seen = new List<string>();
+        foreach (var (file, text) in TeamMailboxTests.Recording("two-from-one-teammate-2.1.348"))
+        {
+            var path = Path.Combine(["cfg", "teams", .. file.Split('/')]);
+            files[path] = text;
+            if (TeamMailbox.Parse(text)!.Requests is [{ At: { } at }]) team.Now = at;
+            watch.Heard(path);
+            team.Ticks(1);
+            seen.Add(string.Join(" ", team.Store.AllOpenFor(LeadId).Select(r => r.Id[^7..] + "/" + r.Teammate)));
+        }
+
+        Assert.Equal(["", "", "gmltm8w/tina", "gmltm8w/tina", "gmltm8w/tina 34dbxdm/tina", "gmltm8w/tina 34dbxdm/tina", "34dbxdm/tina", "34dbxdm/tina"], seen);
+        Assert.Equal("url: https://beta-cb568.example.invalid/", team.Store.OpenFor(LeadId)!.Preview[2]);
+        // Two opened and one closed, and nothing said of either in between.
+        Assert.Equal([LeadId, LeadId, LeadId], team.Changes);
+    }
+
     [Fact]
     public void ATranscriptThatCannotBeReadEndsNothing()
     {
@@ -484,7 +602,7 @@ public class TeammateAskRequestsTests
         team.Sessions["session-1/tina"] = TinaId;
         team.Facts[TinaId] = new AskOverRule.Facts(false, false, false, "tina.jsonl");
         team.Transcripts["tina.jsonl"] = [];
-        var store = new TeammateAskRequests(new TeammateAskSeams(() => team.Now, f => team.Configs[f], _ => true, _ => true,
+        var store = new TeammateAskRequests(new TeammateAskSeams(() => team.Now, f => team.Configs[f], _ => true, _ => true, _ => null,
             s => team.Facts.GetValueOrDefault(s) ?? new(false, false, false, null), _ => false, (_, _) => TinaId,
             _ => { team.OnReread!(); return []; }, _ => { }, work => team.Later.Add(work), team.Log.Add));
         var changes = new List<string>();
@@ -533,6 +651,11 @@ public class TeammateAskRequestsTests
         Assert.True(team.Store.StillAsked("tm-perm-1"));
         Assert.False(team.Store.StillAsked("tm-perm-2"));
 
+        // Her process stopped and her status file was cleared away: the transcript is still read.
+        team.Sessions.Clear();
+        team.Facts[TinaId] = new AskOverRule.Facts(StatusGone: true, false, false, null);
+        Assert.True(team.Store.StillAsked("tm-perm-1"));
+
         team.Transcripts["tina.jsonl"].Add(result);
         Assert.False(team.Store.StillAsked("tm-perm-1"));
         team.TailFails = new IOException();
@@ -571,7 +694,7 @@ public class TeammateAskRequestsTests
     [Fact]
     public void WithNobodyListeningItStillOpensAndCloses()
     {
-        var store = new TeammateAskRequests(new TeammateAskSeams(() => At, _ => new TeamConfig(LeadId, 0, []), _ => true, _ => true,
+        var store = new TeammateAskRequests(new TeammateAskSeams(() => At, _ => new TeamConfig(LeadId, 0, []), _ => true, _ => true, _ => null,
             _ => new(false, false, false, null), _ => false, (_, _) => null, _ => [], _ => { }, work => work(), _ => { }));
         store.Hear(Folder, new TeamMailbox.Mail([Ask()], [], []));
         Assert.Single(store.AllOpenFor(LeadId));
