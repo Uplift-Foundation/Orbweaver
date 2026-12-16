@@ -331,6 +331,18 @@ limits. An earlier line in this plan, that such an approval leaves the
 record `busy` and fires no Notification, was one measurement taken under
 our own hold and described the hold, not Claude Code.
 
+**Nothing is typed for five seconds after a request is let go.** On the
+shipped path the subagent's dialog was on screen about 0.4 s before the
+session record said `waiting` (one trial at cbf52a1ff, 100 ms samples), and
+in a 12x23 pane the screen read as Unknown with no dialog mark, so for that
+moment the typing check would have allowed text, and an Enter, into an
+approval. Two things close it, each on its own: the store says
+`JustLetGo(session)` for 5 s and every typing path refuses on it, the
+phone's included, and the two marks a 12-column pane leaves of that dialog
+(` ↑ 55 more …`, ` · esc to…`) now count as a dialog. Over 95 samples of one
+real run the marks are found in all 49 with the dialog up and in none of the
+46 idle or busy ones.
+
 Considered and not built: holding for a fixed short time and then
 releasing (any hold freezes the terminal, and a short one still strands a
 phone), and a manual release from the panel's "Answer in the terminal"

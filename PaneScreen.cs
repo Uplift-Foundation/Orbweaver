@@ -339,7 +339,7 @@ namespace Orbweaver
                 // it so the row *starts* with the hint and has lost its ` · `. The wrapped start
                 // ("esc to ...") is read from the code and not measured. What a 12-column pane
                 // does to it IS measured (Claude Code 2.1.348, a background subagent's Bash dialog,
-                // fixtures ask-dialog/narrow12-*.txt): the cursor row has scrolled off, the scroll
+                // fixtures ask-dialog/narrow12/*.txt): the cursor row has scrolled off, the scroll
                 // hint is cut to ` ↑ 55 more …` and the key hint to `  · esc to…`, and those are
                 // the only marks left. The reply "Press enter to continue or esc to close."
                 // starts with none of these, and stays clean.

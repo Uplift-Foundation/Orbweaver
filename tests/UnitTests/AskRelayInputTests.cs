@@ -47,6 +47,34 @@ public class AskRelayInputTests
         finally { AskRequests.Shared = before; }
     }
 
+    // The store let a subagent's request go a moment ago: its dialog may be up before the session record
+    // says so, and the pane read here still shows an ordinary prompt. Once the store stops saying so the
+    // same text goes through, which is what shows the refusal came from that and nothing else.
+    [Fact]
+    public async Task Just_after_a_request_is_let_go_text_from_a_phone_is_refused_and_then_typed_once_that_passes()
+    {
+        var before = AskRequests.Shared;
+        try
+        {
+            var store = new InMemoryAskRequests();
+            store.LetGo.Add("s1");
+            AskRequests.Shared = store;
+            var (input, typed) = Input();
+
+            var refused = await input.TypeAsync(Status(), "hello");
+            Assert.False(refused.Typed);
+            Assert.Equal(RelayReplies.NotAtPrompt, refused.Code);
+            Assert.Equal(TypingGate.LetGoWhy, refused.Why);
+            Assert.Empty(typed);
+
+            store.LetGo.Clear();
+            var sent = await input.TypeAsync(Status(), "hello");
+            Assert.True(sent.Typed, sent.Code + " / " + sent.Why);
+            Assert.Equal(["hello"], typed);
+        }
+        finally { AskRequests.Shared = before; }
+    }
+
     [Fact]
     public async Task With_none_open_the_same_text_is_typed()
     {
