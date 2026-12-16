@@ -24,7 +24,7 @@ namespace Orbweaver.Tests;
 [Collection("Settings")]
 public class TrayMenuTests
 {
-    private const string AgentsEmpty = "Agents";
+    private const string HiddenEmpty = "Hidden orbs (0)";
     private const string ResetAll = "Reset all sessions to idle";
     private const string ShowOrbs = "Show orbs";
     private const string Quit = $"Quit {Brand.DisplayName}";
@@ -64,17 +64,17 @@ public class TrayMenuTests
     private static List<string> Labels(NativeMenu menu) =>
         menu.Items.OfType<NativeMenuItem>().Select(item => item.Header ?? "").ToList();
 
-    // The session rows live in the "Agents (N)" submenu since CB-355.
-    private static List<string> AgentLabels(NativeMenu menu) =>
+    // CB-570: the tray lists only hidden orbs, in the "Hidden orbs (N)" submenu.
+    private static List<string> HiddenLabels(NativeMenu menu) =>
         Labels(menu.Items.OfType<NativeMenuItem>()
-            .First(i => i.Header == "Agents" || (i.Header ?? "").StartsWith("Agents (")).Menu!);
+            .First(i => (i.Header ?? "").StartsWith("Hidden orbs")).Menu!);
 
     private static NativeMenuItem? Item(NativeMenu menu, string header) =>
         menu.Items.OfType<NativeMenuItem>().FirstOrDefault(i => i.Header == header);
 
     private static TrayController.SessionEntry Entry(
-        string id, string state = "idle", string title = "", string cwd = "") =>
-        new(id, new SessionStatus { State = state, Title = title, Cwd = cwd });
+        string id, string state = "idle", string title = "", string cwd = "", bool hidden = false) =>
+        new(id, new SessionStatus { State = state, Title = title, Cwd = cwd }, hidden);
 
     [AvaloniaFact]
     public void WithNothingRunningTheMenuSaysSoAndOffersNothingToReset()
@@ -88,8 +88,8 @@ public class TrayMenuTests
         // "no Claude Code sessions" is known to be the whole truth — Codex has
         // no enable switch this app can see — and naming one CLI while another
         // is quietly running reads as a bug in the other.
-        Assert.Contains(AgentsEmpty, Labels(menu));
-        Assert.False(Item(menu, AgentsEmpty)!.IsEnabled);
+        Assert.Contains(HiddenEmpty, Labels(menu));
+        Assert.Equal(new[] { "No hidden orbs" }, HiddenLabels(menu));
         Assert.False(Item(menu, ResetAll)!.IsEnabled);
 
         // The permanent controls are there regardless: there is no Dock icon and
@@ -100,23 +100,25 @@ public class TrayMenuTests
     }
 
     [AvaloniaFact]
-    public void EverySessionGetsARowGroupedByStateAndResetTurnsOn()
+    public void HiddenOrbsAreListedNeedsYouFirstAndResetTurnsOn()
     {
         var tray = NewController();
         if (tray is null) return;
 
         tray.Update(new[]
         {
-            Entry("id-1", title: "first"),
-            Entry("id-2", state: "waiting", title: "second"),
+            Entry("id-1", title: "first", hidden: true),
+            Entry("id-2", state: "waiting", title: "second", hidden: true),
+            Entry("id-3", title: "shown"),
         });
 
-        var labels = AgentLabels(MenuOf(tray));
+        var labels = HiddenLabels(MenuOf(tray));
 
-        Assert.DoesNotContain(AgentsEmpty, Labels(MenuOf(tray)));
-        Assert.Contains("Agents (2)", Labels(MenuOf(tray)));
-        // CB-570: grouped under headers, needs you before idle.
-        Assert.Equal(new[] { "Needs you", "second — needs you", "Idle", "first — idle" }, labels.Take(4).ToArray());
+        Assert.DoesNotContain(HiddenEmpty, Labels(MenuOf(tray)));
+        Assert.Contains("Hidden orbs (2 · 1 need you)", Labels(MenuOf(tray)));
+        // CB-570: only hidden orbs are listed, needs you before idle, then the
+        // bulk actions. The visible one is on screen, not in the tray.
+        Assert.Equal(new[] { "Hide all idle orbs (1)", "-", "second — needs you", "first — idle", "-", "Show all (2)" }, labels);
         Assert.True(Item(MenuOf(tray), ResetAll)!.IsEnabled);
     }
 
@@ -131,12 +133,12 @@ public class TrayMenuTests
 
         tray.Update(new[]
         {
-            Entry("aaaa1111-0000", title: "evidence"),
-            Entry("bbbb2222-0000", title: "evidence"),
-            Entry("cccc3333-0000", title: "unique"),
+            Entry("aaaa1111-0000", title: "evidence", hidden: true),
+            Entry("bbbb2222-0000", title: "evidence", hidden: true),
+            Entry("cccc3333-0000", title: "unique", hidden: true),
         });
 
-        var labels = AgentLabels(MenuOf(tray));
+        var labels = HiddenLabels(MenuOf(tray));
 
         Assert.Contains("evidence (aaaa) — idle", labels);
         Assert.Contains("evidence (bbbb) — idle", labels);
@@ -151,7 +153,7 @@ public class TrayMenuTests
         var tray = NewController();
         if (tray is null) return;
 
-        var sessions = new[] { Entry("id-1", title: "first") };
+        var sessions = new[] { Entry("id-1", title: "first", hidden: true) };
         tray.Update(sessions);
 
         var menu = MenuOf(tray);
@@ -163,9 +165,9 @@ public class TrayMenuTests
         // A state change is news, and does rebuild — which is also what proves
         // the assertion above was about the gate and not about Update never
         // doing anything.
-        tray.Update(new[] { Entry("id-1", state: "waiting", title: "first") });
+        tray.Update(new[] { Entry("id-1", state: "waiting", title: "first", hidden: true) });
         Assert.DoesNotContain(Sentinel, Labels(menu));
-        Assert.Contains("first — needs you", AgentLabels(menu));
+        Assert.Contains("first — needs you", HiddenLabels(menu));
     }
 
     [AvaloniaFact]
@@ -175,23 +177,23 @@ public class TrayMenuTests
         if (tray is null) return;
 
         var menu = MenuOf(tray);
-        tray.Update(new[] { Entry("id-1", title: "first") });
+        tray.Update(new[] { Entry("id-1", title: "first", hidden: true) });
 
         if (!TryRaise(menu, "RaiseOpening")) return;   // see TryRaise
 
         menu.Add(new NativeMenuItem(Sentinel));
-        tray.Update(new[] { Entry("id-1", state: "waiting", title: "first") });
+        tray.Update(new[] { Entry("id-1", state: "waiting", title: "first", hidden: true) });
 
         // Held: the menu somebody is looking at is left exactly as it was.
         Assert.Contains(Sentinel, Labels(menu));
-        Assert.DoesNotContain("first — needs you", Labels(menu));
+        Assert.DoesNotContain("first — needs you", HiddenLabels(menu));
 
         if (!TryRaise(menu, "RaiseClosed")) return;
 
         // Replayed on close. _lastSignature was deliberately left stale so the
         // change could not be swallowed by the gate above.
         Assert.DoesNotContain(Sentinel, Labels(menu));
-        Assert.Contains("first — needs you", AgentLabels(menu));
+        Assert.Contains("first — needs you", HiddenLabels(menu));
     }
 
     [AvaloniaFact]

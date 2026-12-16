@@ -16,6 +16,7 @@ namespace Orbweaver
         // the buttons feel detached from the orb they belong to.
         internal const double ArcRadius = 56;
         internal const double ButtonHalf = 12;
+        internal const int WideArcFrom = 6;
 
         private DispatcherTimer? _flyTimer;
         private PixelPoint _flyFrom;
@@ -39,6 +40,7 @@ namespace Orbweaver
         public event Action? SettingsClicked;
         public event Action? SpeakClicked;
         public event Action? ChatClicked;
+        public event Action? HideClicked;
 
         // Where the orb's centre maps to in this window's DIP space.
         // Computed by LayoutArc, read by OrbWindow.EnsureFlyoutShown to
@@ -53,6 +55,7 @@ namespace Orbweaver
             // Drawn rather than typed — see SymbolMarks.
             SettingsMark.Data = StreamGeometry.Parse(SymbolMarks.Gear);
             ChatMark.Data = StreamGeometry.Parse(SymbolMarks.Keyboard);
+            HideMark.Data = StreamGeometry.Parse(SymbolMarks.EyeSlash);
 
             LayoutArc();
             LabelButtons();
@@ -87,6 +90,12 @@ namespace Orbweaver
                 ChatClicked?.Invoke();
             };
 
+            HideButton.PointerPressed += (_, e) =>
+            {
+                e.Handled = true;
+                HideClicked?.Invoke();
+            };
+
             Opened += (_, _) =>
             {
                 this.ShowOnAllSpaces();
@@ -117,7 +126,7 @@ namespace Orbweaver
         // are derived from how many that turns out to be.
         private Grid[] ArcButtons => new[]
         {
-            ArrangeButton, SettingsButton, SpeakButton, MicButton, ChatButton
+            ArrangeButton, SettingsButton, SpeakButton, MicButton, ChatButton, HideButton
         };
 
         // What each button is, in the compact form of the bubble the orb's own
@@ -146,6 +155,7 @@ namespace Orbweaver
             Label(SpeakButton, "Read aloud");
             Label(MicButton, "Dictate");
             Label(ChatButton, "Chat");
+            SetHideTip(false);
 
             static void Label(Control button, string text)
             {
@@ -153,6 +163,17 @@ namespace Orbweaver
                 ToolTip.SetPlacement(button, PlacementMode.Bottom);
                 ToolTip.SetShowDelay(button, 250);
             }
+        }
+
+        // CB-570: "Hide this orb", or "...and its team" for a lead, decided
+        // by the orb before it shows the flyout (HiddenOrbs.MenuHeader, the
+        // same words as the right-click menu). The one caption that is longer
+        // than a word or two, because it has to say what happens to the team.
+        public void SetHideTip(bool leadsATeam)
+        {
+            ToolTip.SetTip(HideButton, OrbWindow.ThoughtBubble(HiddenOrbs.MenuHeader(leadsATeam), null, compact: true));
+            ToolTip.SetPlacement(HideButton, PlacementMode.Bottom);
+            ToolTip.SetShowDelay(HideButton, 250);
         }
 
         private void LayoutArc()
@@ -170,11 +191,16 @@ namespace Orbweaver
             // the old shape unrepresentable rather than merely inconvenient:
             // it needed one branch per combination, and got them wrong in the
             // combinations nobody had on screen while writing it.
-            const double FromAngle = 140.0;
-            const double ToAngle = 40.0;
-
             var buttons = ArcButtons.Where(b => b.IsVisible).ToArray();
             if (buttons.Length == 0) return;
+
+            // CB-570: six buttons (Mic and Chat both on, plus Hide) at 100 degrees
+            // are 20 degrees apart, which at ArcRadius 56 is a 19.5 DIP chord
+            // between centres: the 24 DIP buttons overlap. Five is 25 degrees
+            // and 24.2 DIP, which just clears. So six open the arc to 130
+            // degrees (26 apart, 25.2 DIP) and the others are as they were.
+            var FromAngle = buttons.Length >= WideArcFrom ? 155.0 : 140.0;
+            var ToAngle = 180.0 - FromAngle;
 
             var angles = new double[buttons.Length];
             for (int i = 0; i < buttons.Length; i++)

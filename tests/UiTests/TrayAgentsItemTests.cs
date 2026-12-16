@@ -5,17 +5,19 @@ using Xunit;
 
 namespace Orbweaver.Tests;
 
-// CB-355: the session rows moved out of the tray's top level into one
-// "Agents (N)" submenu, because 17+ sessions pushed Show orbs, Settings and
-// Quit off the screen. AgentsItem is the pure builder; these pin its shape
-// without a TrayController, so no click ever reaches TerminalFocuser.
+// CB-570: the tray's "Hidden orbs (N)" entry. HiddenOrbsItem is the pure
+// builder; these pin its shape without a TrayController, so no click ever
+// reaches TerminalFocuser or a real SessionManager.
 public class TrayAgentsItemTests
 {
-    private static TrayController.SessionEntry Entry(string id, string title, string state = "idle") =>
-        new(id, new SessionStatus { State = state, Title = title });
+    private static TrayController.SessionEntry Entry(string id, string title, string state = "idle", bool hidden = false) =>
+        new(id, new SessionStatus { State = state, Title = title }, hidden);
 
     private static List<NativeMenuItem> Children(NativeMenuItem item) =>
         item.Menu!.Items.OfType<NativeMenuItem>().ToList();
+
+    private static string[] Headers(NativeMenuItem item) =>
+        Children(item).Select(c => c.Header ?? "").ToArray();
 
     // NativeMenuItem exposes no public way to fire Click; the platform exporter
     // calls this internal bridge method when the user picks the item.
@@ -27,147 +29,110 @@ public class TrayAgentsItemTests
         m.Invoke(item, null);
     }
 
-    [AvaloniaFact]
-    public void NoSessionsGivesADisabledAgentsItemWithNoSubmenu()
-    {
-        var item = TrayController.AgentsItem(Array.Empty<TrayController.SessionEntry>(), _ => { });
-
-        Assert.Equal("Agents", item.Header);
-        Assert.False(item.IsEnabled);
-        Assert.Null(item.Menu);
-    }
+    private static readonly Action<IReadOnlyList<TrayController.SessionEntry>> NoBulk = _ => { };
 
     [AvaloniaFact]
-    public void SessionsGoInASubmenuLabelledWithTheCountInOrder()
+    public void NothingRunningGivesOneDisabledNoHiddenOrbsRow()
     {
-        var item = TrayController.AgentsItem(new[]
-        {
-            Entry("id-1", "first"),
-            Entry("id-2", "second", "waiting"),
-            Entry("id-3", "third", "generating"),
-        }, _ => { });
+        var item = TrayController.HiddenOrbsItem(Array.Empty<TrayController.SessionEntry>(), _ => { }, NoBulk, NoBulk);
 
-        Assert.Equal("Agents (3)", item.Header);
+        Assert.Equal("Hidden orbs (0)", item.Header);
         Assert.True(item.IsEnabled);
-        Assert.Equal(
-            new[] { "Needs you", "second — needs you", "Working", "third — working", "Idle", "first — idle" },
-            item.Menu!.Items.Select(i => (i as NativeMenuItem)?.Header ?? "-").ToArray());
+        Assert.Equal(new[] { "No hidden orbs" }, Headers(item));
         Assert.False(Children(item)[0].IsEnabled);
     }
 
     [AvaloniaFact]
-    public void CollidingNamesKeepTheirIdSuffixInsideTheSubmenu()
+    public void OnlyHiddenAgentsAreListedNeedsYouFirstWithBulkActionsAroundThem()
     {
-        var item = TrayController.AgentsItem(new[]
+        var item = TrayController.HiddenOrbsItem(new[]
         {
-            Entry("aaaa1111", "evidence"),
-            Entry("bbbb2222", "evidence"),
-            Entry("cccc3333", "unique"),
-        }, _ => { });
+            Entry("v", "visible"),
+            Entry("h1", "idle-one", hidden: true),
+            Entry("h2", "needy", "waiting", hidden: true),
+        }, _ => { }, NoBulk, NoBulk);
 
+        Assert.Equal("Hidden orbs (2 · 1 need you)", item.Header);
         Assert.Equal(
-            new[] { "Idle", "evidence (aaaa) — idle", "evidence (bbbb) — idle", "unique — idle" },
-            Children(item).Select(c => c.Header).ToArray());
-    }
-
-    private static List<NativeMenuItem> Rows(NativeMenuItem item) =>
-        Children(item).Where(c => c.Menu != null).ToList();
-
-    [AvaloniaFact]
-    public void FocusTerminalPassesThatSessionToTheCallbackAndTheRowItselfDoesNothing()
-    {
-        var a = Entry("id-1", "first");
-        var b = Entry("id-2", "second");
-        var clicked = new List<TrayController.SessionEntry>();
-        var item = TrayController.AgentsItem(new[] { a, b }, clicked.Add);
-
-        var rows = Rows(item);
-        Click(Children(rows[1])[0]);
-        Assert.Equal(new[] { b }, clicked);
-        Click(Children(rows[0])[0]);
-        Assert.Equal(new[] { b, a }, clicked);
-        Assert.Equal("Focus terminal", Children(rows[0])[0].Header);
-        // No hide/show callbacks: Focus is the only entry.
-        Assert.Single(Children(rows[0]));
+            new[] { "Hide all idle orbs (1)", "-", "needy — needs you", "idle-one — idle", "-", "Show all (2)" },
+            Headers(item));
+        Assert.All(Children(item), c => Assert.Null(c.Menu)); // plain rows, no submenus
+        Assert.Equal(2, item.Menu!.Items.OfType<NativeMenuItemSeparator>().Count());
     }
 
     [AvaloniaFact]
-    public void ShowOrbIsACheckboxThatHidesWhenCheckedAndShowsWhenNot()
+    public void ClickingAHiddenRowShowsThatSessionOnly()
     {
-        var visible = Entry("id-1", "first");
-        var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
-        var rows = new List<string>(); var hides = new List<string>(); var shows = new List<string>();
-        var item = TrayController.AgentsItem(new[] { visible, hidden }, e => rows.Add(e.SessionId),
-            e => hides.Add(e.SessionId), e => shows.Add(e.SessionId));
+        var shown = new List<string>();
+        var item = TrayController.HiddenOrbsItem(new[]
+        {
+            Entry("h1", "first", hidden: true), Entry("h2", "second", hidden: true),
+        }, e => shown.Add(e.SessionId), NoBulk, NoBulk);
 
-        var r = Rows(item);
-        var onToggle = Children(r[0])[1]; var offToggle = Children(r[1])[1];
-        Assert.Equal(MenuItemToggleType.CheckBox, onToggle.ToggleType);
-        Assert.True(onToggle.IsChecked);
-        Assert.False(offToggle.IsChecked);
-        Click(onToggle);
-        Click(offToggle);
-
-        Assert.Equal(new[] { "id-1" }, hides);
-        Assert.Equal(new[] { "id-2" }, shows);
-        Assert.Empty(rows);
-        Assert.Equal("Hidden (1)", Children(item).Single(c => (c.Header ?? "").StartsWith("Hidden")).Header);
+        Click(Children(item).Single(c => c.Header == "second — idle"));
+        Assert.Equal(new[] { "h2" }, shown);
+        Click(Children(item).Single(c => c.Header == "first — idle"));
+        Assert.Equal(new[] { "h2", "h1" }, shown);
     }
 
     [AvaloniaFact]
-    public void ALeadWordingAndTheBulkItemsReachTheMenuAndRunTheirCallbacks()
+    public void HideAllIdleHandsOverOnlyVisibleIdleSessionsAndShowAllOnlyHiddenOnes()
     {
-        var idleA = Entry("id-1", "first");
-        var idleB = Entry("id-3", "third");
-        var busy = Entry("id-4", "busy", "generating");
-        var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
-        IReadOnlyList<TrayController.SessionEntry>? idleSeen = null; IReadOnlyList<TrayController.SessionEntry>? shownAll = null; var showAll = 0;
-        var item = TrayController.AgentsItem(new[] { idleA, hidden, idleB, busy }, _ => { },
-            _ => { }, _ => { }, id => id == "id-1", idle => idleSeen = idle, h => { shownAll = h; showAll++; });
+        IReadOnlyList<TrayController.SessionEntry>? idleSeen = null, shownAll = null;
+        var item = TrayController.HiddenOrbsItem(new[]
+        {
+            Entry("a", "a"), Entry("b", "b", "waiting"), Entry("c", "c", "generating"), Entry("d", "d"),
+            Entry("h", "hid", hidden: true),
+        }, _ => { }, idle => idleSeen = idle, hidden => shownAll = hidden);
 
-        Assert.Equal("Show orb (and its team)", Children(Rows(item).Single(r => r.Header == "first — idle"))[1].Header);
-        Click(Children(item).Single(c => c.Header == "Hide all idle"));
+        Click(Children(item).Single(c => c.Header == "Hide all idle orbs (2)"));
         Click(Children(item).Single(c => c.Header == "Show all (1)"));
 
-        Assert.Equal(new[] { "id-1", "id-3" }, idleSeen!.Select(e => e.SessionId).ToArray());
-        Assert.Equal(1, showAll);
-        Assert.Equal(new[] { "id-2" }, shownAll!.Select(e => e.SessionId).ToArray());
-        Assert.Single(item.Menu!.Items.OfType<NativeMenuItemSeparator>());
+        Assert.Equal(new[] { "a", "d" }, idleSeen!.Select(e => e.SessionId).ToArray());
+        Assert.Equal(new[] { "h" }, shownAll!.Select(e => e.SessionId).ToArray());
     }
 
     [AvaloniaFact]
-    public void WithoutCallbacksNoToggleOrBulkItemsAreBuilt()
+    public void NothingHiddenButIdleVisibleKeepsHideAllIdleAndTheDisabledPlaceholder()
     {
-        var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
-        var item = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { });
-        Assert.DoesNotContain(Children(item), c => (c.Header ?? "").StartsWith("Hide all") || (c.Header ?? "").StartsWith("Show all"));
-        Assert.All(Rows(item), r => Assert.Single(Children(r)));
-        var onlyHide = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { }, onHide: _ => { });
-        var r2 = Rows(onlyHide);
-        Assert.Equal(2, Children(r2[0]).Count);   // visible: checked toggle uses onHide
-        Assert.Single(Children(r2[1]));            // hidden: unchecked toggle needs onShow
+        var item = TrayController.HiddenOrbsItem(new[] { Entry("a", "a") }, _ => { }, NoBulk, NoBulk);
+        Assert.Equal(new[] { "Hide all idle orbs (1)", "-", "No hidden orbs" }, Headers(item));
+        Assert.False(Children(item)[^1].IsEnabled);
     }
 
     [AvaloniaFact]
-    public void HeadersAreDisabledAndOldHideListsAreGone()
+    public void WithoutCallbacksTheBulkItemsAndTheirSeparatorsAreOmittedAndRowsDoNothing()
     {
-        var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
-        var item = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { },
-            _ => { }, _ => { }, null, _ => { }, _ => { });
-        Assert.False(Children(item)[0].IsEnabled);
-        Assert.Equal(new[] { "Idle", "Hidden (1)" }, Children(item).Where(c => !c.IsEnabled).Select(c => c.Header).ToArray());
-        Assert.DoesNotContain(Children(item), c => c.Header == "Hide" || (c.Header ?? "").StartsWith("Show hidden"));
+        var sessions = new[] { Entry("a", "a"), Entry("h", "hid", hidden: true) };
+        var item = TrayController.HiddenOrbsItem(sessions);
+        Assert.Equal(new[] { "hid — idle" }, Headers(item));
+        Click(Children(item)[0]); // no onShow: a click must be harmless
+
+        var onlyHide = TrayController.HiddenOrbsItem(sessions, null, NoBulk);
+        Assert.Equal(new[] { "Hide all idle orbs (1)", "-", "hid — idle" }, Headers(onlyHide));
+        var onlyShowAll = TrayController.HiddenOrbsItem(sessions, null, null, NoBulk);
+        Assert.Equal(new[] { "hid — idle", "-", "Show all (1)" }, Headers(onlyShowAll));
+        var nothing = TrayController.HiddenOrbsItem(new[] { Entry("a", "a") });
+        Assert.Equal(new[] { "No hidden orbs" }, Headers(nothing));
     }
 
     [AvaloniaFact]
-    public void BulkHideAllIdleHandsOverOnlyVisibleIdleSessions()
+    public void ARemoteHiddenRowNamesItsMachine()
     {
-        var hiddenIdle = new TrayController.SessionEntry("h", new SessionStatus { Title = "hid" }, true);
-        IReadOnlyList<TrayController.SessionEntry>? seen = null;
-        var item = TrayController.AgentsItem(
-            new[] { Entry("a", "a"), Entry("b", "b", "waiting"), hiddenIdle, Entry("c", "c", "generating") },
-            _ => { }, _ => { }, _ => { }, null, idle => seen = idle, _ => { });
-        Click(Children(item).Single(c => c.Header == "Hide all idle"));
-        Assert.Equal(new[] { "a" }, seen!.Select(e => e.SessionId).ToArray());
+        var far = new TrayController.SessionEntry("far",
+            new SessionStatus { Title = "Paperclip org", Source = SessionSource.RemoteControl, RemoteMachine = "macmini" }, true);
+        var item = TrayController.HiddenOrbsItem(new[] { far }, _ => { }, NoBulk, NoBulk);
+        Assert.Contains("Paperclip org — idle — on macmini", Headers(item));
+    }
+
+    [AvaloniaFact]
+    public void EighteenVisibleAndFifteenHiddenGiveSeventeenRowsInTheSubmenu()
+    {
+        var sessions = Enumerable.Range(0, 18).Select(n => Entry($"v{n}", $"v{n}"))
+            .Concat(Enumerable.Range(0, 15).Select(n => Entry($"h{n}", $"h{n}", hidden: true))).ToArray();
+        var item = TrayController.HiddenOrbsItem(sessions, _ => { }, NoBulk, NoBulk);
+
+        Assert.Equal("Hidden orbs (15)", item.Header);
+        Assert.Equal(17, item.Menu!.Items.Count(i => i is not NativeMenuItemSeparator));
     }
 }
