@@ -30,7 +30,8 @@ internal sealed class AskHarness : IDisposable
     internal AskSeams Seams() => new(() => Now, p => Alive.Contains(p),
         d => { Delays++; OnDelay?.Invoke(d); return Task.CompletedTask; },
         s => Facts.TryGetValue(s, out var f) ? f : new AskOverRule.Facts(false, false, false, null),
-        p => Transcripts.TryGetValue(p, out var l) ? l : new List<string>(), 4242, Log.Add);
+        p => Transcripts.TryGetValue(p, out var l) ? l : new List<string>(), 4242, Log.Add,
+        HoldSubagentRequests: true);   // the shipped default is off; the subagent tests run with it on
 
     internal AskRequests Store(bool start = true)
     {

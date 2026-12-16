@@ -527,4 +527,16 @@ public class AskTypingGateTests
         Assert.False(TypingGate.HookAnswers(null, Status()));
         Assert.True(TypingGate.HookAnswers(Hooked(), Status()));
     }
+
+    [Fact]
+    public async Task AfterASubagentsRequestIsLetGoTheGateStillRefusesWhileTheRecordSaysWaitingEvenOnASmallPane()
+    {
+        // The store holds nothing for it (OpenFor and AllOpenFor are empty), so the refusal can only
+        // come from the session record: the subagent's dialog is on the terminal's screen.
+        var store = Hooked();
+        Assert.Empty(store.AllOpenFor("s1"));
+        var pane = new Pane { Record = "waiting", Geometry = new PaneGeometry(40, 8, 1, false), Screen = PaneFixtures.MacPromptAfterEsc };
+        var verdict = await pane.Judge(store, probe: true);
+        Assert.False(verdict.Allowed);
+    }
 }

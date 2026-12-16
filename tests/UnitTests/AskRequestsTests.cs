@@ -1442,4 +1442,58 @@ public sealed class AskRequestsTests : IDisposable
         Assert.False(File.Exists(_h.AnsPath(id)));
     }
 
+    // ---- a background subagent's request is let go the moment it is read (the shipped default)
+
+    private AskRequests ShippedStore()
+    {
+        var s = new AskRequests(_h.Root, _h.Seams() with { HoldSubagentRequests = false });
+        Assert.True(s.Start(timer: false));
+        return s;
+    }
+
+    [Fact]
+    public void With_the_shipped_default_a_subagents_request_is_withdrawn_on_the_first_scan_and_raises_no_event()
+    {
+        Assert.False(new AskSeams(() => default, _ => true, _ => Task.CompletedTask, _ => default!, _ => [], 1, _ => { }).HoldSubagentRequests);
+        using var s = ShippedStore();
+        var events = new List<string>(); s.Changed += events.Add;
+        _h.Request(Colour, out var sub, edit: p => AsAgent(p, "a1b2c3d4e5f6a7b8c"));
+        s.Scan();
+        Withdrawn(sub);
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+        Assert.Empty(events);
+    }
+
+    [Fact]
+    public void A_main_session_request_in_the_same_scan_is_still_opened()
+    {
+        using var s = ShippedStore();
+        _h.Request(Colour, out var sub, edit: p => AsAgent(p, "a1b2c3d4e5f6a7b8c"));
+        _h.Request(Colour, out var main);
+        s.Scan();
+        Withdrawn(sub);
+        Assert.Equal(main, s.OpenFor(AskHarness.Session1)!.Id);
+        Assert.False(File.Exists(_h.AnsPath(main)));
+    }
+
+    [Fact]
+    public void A_subagent_request_already_in_the_folder_when_the_app_starts_is_let_go_at_once()
+    {
+        _h.Request(Colour, out var sub, edit: p => AsAgent(p, "a1b2c3d4e5f6a7b8c"));
+        using var s = ShippedStore();                              // a restart: the file is already there
+        s.Scan();
+        Withdrawn(sub);
+        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+    }
+
+    [Fact]
+    public void With_the_switch_on_a_subagents_request_is_held_like_any_other()
+    {
+        using var s = _h.Store();                                  // the harness runs with it on
+        _h.Request(Colour, out var sub, edit: p => AsAgent(p, "a1b2c3d4e5f6a7b8c"));
+        s.Scan();
+        Assert.Equal(sub, s.OpenFor(AskHarness.Session1)!.Id);
+    }
+
 }

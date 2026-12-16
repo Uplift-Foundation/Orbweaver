@@ -99,6 +99,24 @@ public sealed class AskRoundTripTests : IDisposable
     private const string Open = "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"";
 
     [UnixFact]
+    public void The_real_helper_given_a_subagents_payload_exits_zero_with_empty_output_once_the_store_lets_it_go()
+    {
+        var store = Store();
+        using var helper = StartHelper(Payload("Bash", "{\"command\":\"ls\"}", ",\"agent_id\":\"a1b2c3d4e5f6a7b8c\""));
+        var stdout = helper.StandardOutput.ReadToEndAsync();
+        var stderr = helper.StandardError.ReadToEndAsync();
+        try
+        {
+            Assert.True(helper.WaitForExit(30000), "the helper did not end after its withdrawn verdict");
+            Assert.Equal(0, helper.ExitCode);
+            Assert.Equal("", stdout.Result);
+            Assert.Equal("", stderr.Result);
+            Assert.Null(store.OpenFor(Session));
+        }
+        finally { if (!helper.HasExited) helper.Kill(true); }
+    }
+
+    [UnixFact]
     public async Task A_plain_allow_prints_exactly_the_bare_allow()
     {
         var output = await RoundTrip(Payload("Bash", "{\"command\":\"ls\"}"), new AskAnswer(Key: "1"));

@@ -27,7 +27,13 @@ namespace Orbweaver
         // Always-ask MCP tools (TerminalOnly) are withdrawn on read until AskKeyAnswer has passed
         // review: off, the prompt stays on today's screen path; on, the card comes from the request
         // and Yes calls AskKeyAnswer. One switch, like plans.
-        bool AlwaysAskTools = false);
+        bool AlwaysAskTools = false,
+        // A background subagent's request is let go the moment it is read: measured on Claude Code
+        // 2.1.348, while our hook is held the subagent's dialog appears nowhere in the terminal, and
+        // without the hook it is up within 3 s. So nobody could answer it where it matters. Off, an
+        // agent_id request is withdrawn on read (no card, no push, nothing in AllOpenFor); on, it is
+        // held and answered like any other. Follow-up: CB-566.
+        bool HoldSubagentRequests = false);
 
     // CB-560: the app's end of the PermissionRequest hook. Owns <status dir>/ask: writes
     // .app, adopts the helpers' requests, drops and withdraws them, writes each verdict
@@ -353,6 +359,7 @@ namespace Orbweaver
                 // A request that cannot be shown whole, or a plan while plans are held on the
                 // screen reader's path, is never offered.
                 if ((file.Tool == "ExitPlanMode" && !_seams.PlansThroughHook) || (file.TerminalOnly && !_seams.AlwaysAskTools)
+                    || (file.AgentId is not null && !_seams.HoldSubagentRequests)
                     || AskPrompts.Build(file, 0) is null)
                 {
                     result = AdoptResult.Withdraw;
