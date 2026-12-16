@@ -39,6 +39,8 @@
     <Content Include="Fixtures\muse\*" Link="MuseFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\pages\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\ask\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- CB-568: a real agent team's mailbox files, every change in order, signatures removed. -->
+    <Content Include="Fixtures\team-mailbox\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\ask-dialog\*.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\ask-dialog\narrow12\*.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-308: the real GitHub releases API responses and SHA256SUMS.txt, captured 2026-11-06. -->
