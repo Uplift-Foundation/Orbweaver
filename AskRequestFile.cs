@@ -12,7 +12,7 @@ namespace Orbweaver
     // is never adopted, so nothing is ever shown (or answered) from a half-read
     // request.
     internal sealed record AskRequestFile(string Id, int Pid, long At, long Deadline, string SessionId, string Tool,
-        JsonElement ToolInput, JsonElement? Suggestions, string? TranscriptPath, string? AgentId = null, string? McpServer = null)
+        JsonElement ToolInput, JsonElement? Suggestions, string? TranscriptPath, string? AgentId = null, string? McpServer = null, bool Detached = false)
     {
         internal const long MaxBytes = 1 << 20;
 
@@ -43,9 +43,14 @@ namespace Orbweaver
                 if (!payload.TryGetProperty("tool_input", out var input) || input.ValueKind != JsonValueKind.Object) return null;
                 JsonElement? suggestions = payload.TryGetProperty("permission_suggestions", out var s) && s.ValueKind == JsonValueKind.Array
                     ? s.Clone() : null;
+                // CB-566: a background subagent's helper writes the request and exits at once, so its card
+                // outlives it. Only a request that really carries an agent_id can be detached.
+                var agentId = Str(payload, "agent_id") is { Length: > 0 } agent ? agent : null;
+                var detached = agentId is not null && root.TryGetProperty("detached", out var d) && d.ValueKind == JsonValueKind.True;
                 return new AskRequestFile(idFromName, (int)pid, at, deadline, sid, tool, input.Clone(), suggestions, Str(payload, "transcript_path"),
-                    Str(payload, "agent_id") is { Length: > 0 } agent ? agent : null,
-                    payload.TryGetProperty("mcp_server", out var mcp) && mcp.ValueKind == JsonValueKind.Object && Str(mcp, "name") is { Length: > 0 } server ? server : null);
+                    agentId,
+                    payload.TryGetProperty("mcp_server", out var mcp) && mcp.ValueKind == JsonValueKind.Object && Str(mcp, "name") is { Length: > 0 } server ? server : null,
+                    detached);
             }
             catch (JsonException) { return null; }
         }
