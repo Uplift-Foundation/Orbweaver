@@ -33,6 +33,10 @@ namespace Orbweaver
 
         public bool JustLetGo(string sessionId) => _sources.Any(s => s.JustLetGo(sessionId));
 
+        public bool StillAsked(string requestId) => _sources.Any(s => s.StillAsked(requestId));
+
+        public bool LeadHasNoOpenCall(string requestId) => _sources.Any(s => s.LeadHasNoOpenCall(requestId));
+
         public void Withdraw(string requestId) { foreach (var s in _sources) s.Withdraw(requestId); }
 
         public void Refresh() { foreach (var s in _sources) s.Refresh(); }

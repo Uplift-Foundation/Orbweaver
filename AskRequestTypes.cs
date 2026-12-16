@@ -39,6 +39,17 @@ namespace Orbweaver
         // says so, so nothing is typed meanwhile. Never opens a card and never raises Changed.
         bool JustLetGo(string sessionId);
 
+        // CB-568: the last two questions before a key is pressed for a teammate's request. Both are read from a
+        // transcript at the moment they are asked, and false means "not seen to be so": no key then. False by
+        // default, so a store that cannot look never lets one through.
+        //
+        // The teammate's own transcript holds this tool call and no result for it.
+        bool StillAsked(string requestId) => false;
+
+        // The lead's own transcript does not end in a call of its own without a result, so a dialog in its pane
+        // that names nobody is not the lead's.
+        bool LeadHasNoOpenCall(string requestId) => false;
+
         // Session id: a request opened, moved a step, or closed.
         event Action<string>? Changed;
 

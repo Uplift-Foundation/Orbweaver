@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Orbweaver.UnitTests;
 using Xunit;
 using static Orbweaver.RelayCrypto;
 
@@ -677,12 +678,12 @@ public class AskPipelineTests
     {
         public string Screen = screen;
         public readonly List<string> Keys = new();
-        public bool EnterIgnored;
+        public bool EnterIgnored, AnyKeyEnds;
         public Task<string?> Capture(SessionStatus _) => Task.FromResult<string?>(Screen);
         public Task<bool> Press(SessionStatus _, string key)
         {
             Keys.Add(key);
-            if (key == "Enter" && !EnterIgnored) Screen = "\n❯ \n";
+            if ((key == "Enter" || AnyKeyEnds) && !EnterIgnored) Screen = "\n❯ \n";
             return Task.FromResult(true);
         }
         public AskKeyAnswer.Seams Seams => new(Capture, Press, _ => Task.FromResult<Func<Task>?>(() => Task.CompletedTask));
@@ -714,6 +715,40 @@ public class AskPipelineTests
         Assert.Equal(new[] { "m1" }, _asks.Withdrawn);      // the helper is told to end
         Assert.Equal($"phone:{PhoneId}", Assert.Single(_sent.Resolved).By);
         Assert.Empty(_sent.Refusals);
+    }
+
+    // CB-568: on a teammate's approval the phone's No is a key as much as its Yes is.
+    [Theory]
+    [InlineData("approve", "Enter")]
+    [InlineData("deny", "3")]
+    public async Task A_teammates_Yes_and_No_are_both_the_terminals_keys(string action, string key)
+    {
+        var request = AskKeyAnswerTeammateTests.Request("bash-short") with { SessionId = "s1" };
+        var pane = new KeyPane(TeammateDialogTests.Screen("bash-short-110x50")) { AnyKeyEnds = true };
+        var p = MakeKeyed(pane);
+        _asks.Open(request);
+        await p.OnScannedAsync(Snap());
+        await Send(AnswerTo(action: action), p);
+        Assert.Equal(new[] { key }, pane.Keys);
+        Assert.Empty(_asks.Answered);                       // no verdict exists for a teammate
+        Assert.Equal(new[] { request.Id }, _asks.Withdrawn);
+        Assert.Single(_sent.Resolved);
+        Assert.Empty(_sent.Refusals);
+    }
+
+    [Fact]
+    public async Task A_teammates_No_whose_dialog_is_not_in_front_presses_nothing_and_says_who_is()
+    {
+        var pane = new KeyPane(TeammateDialogTests.Screen("queue-2of3-110x50"));      // omar's
+        var p = MakeKeyed(pane);
+        _asks.Open(AskKeyAnswerTeammateTests.Request("bash-short") with { SessionId = "s1" });     // tina's
+        await p.OnScannedAsync(Snap());
+        await Send(AnswerTo(action: "deny"), p);
+        Assert.Empty(pane.Keys);
+        Assert.Empty(_asks.Answered);
+        Assert.Empty(_asks.Withdrawn);
+        Assert.Contains("in front of this one", Assert.Single(_sent.Whys));
+        Assert.False(p.PendingFor("s1")!.Answered);
     }
 
     [Fact]

@@ -761,11 +761,13 @@ namespace Orbweaver
             // An always-ask approval's Allow is not a verdict (the hook's allow is ignored for it): it is
             // the dialog's own key, pressed by the shared procedure after it has checked the dialog is this
             // request's. Taken ends the request with a withdrawn verdict. Anything else leaves the card for
-            // a retry, with an existing refusal code; the reason goes to the log.
-            if (current!.TerminalOnly && AnswerGate.ClassifiedOptions(current).FirstOrDefault(o => o.Key == d.Key)?.Kind == OptionKinds.Approve)
+            // a retry, with an existing refusal code; the reason goes to the log. CB-568: on a teammate's
+            // approval No is a key as well, and no verdict of ours exists for any answer to it.
+            var kind = AskKeyAnswer.KindOf(current!, d.Key);
+            if (current!.KeyOnly || (current.TerminalOnly && kind == OptionKinds.Approve))
             {
                 pending.Answered = true;
-                var pressed = await AskKeyAnswer.AllowAndWithdrawAsync(live.Status, current, asks, _seams.AskKeys).ConfigureAwait(false);
+                var pressed = await AskKeyAnswer.AnswerAndWithdrawAsync(live.Status, current, kind, asks, _seams.AskKeys).ConfigureAwait(false);
                 if (pressed.Taken)
                 {
                     Drop(answer.SessionId);

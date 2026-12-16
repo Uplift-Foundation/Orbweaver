@@ -1,0 +1,20 @@
+  don't have its result yet. I haven't done
+  anything else.
+
+─────────────────────────────────────────────
+ Bash       · from the
+ command    christabel-worthington agent
+ Create empty file cw.txt in the proj
+ directory
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch /private/tmp/cb568/dlg/proj/cw.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and switch to auto mode · auto
+      mode handles these prompts for you
+   3. No
+
+ tab to amend · esc to cancel

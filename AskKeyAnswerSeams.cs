@@ -15,7 +15,7 @@ namespace Orbweaver
         internal static AskKeyAnswer.Seams Real(PaneProbe? probe = null)
         {
             probe ??= PaneProbe.Real;
-            return Build(probe, TerminalFocuser.CapturePane, TerminalFocuser.PressKey, HoldWait);
+            return Build(probe, TerminalFocuser.CapturePane, TerminalFocuser.PressKey, HoldWait, TerminalFocuser.CaptureAndPress);
         }
 
         // The seams over fakes, so the zoom's own rules are testable without a tmux.
@@ -23,24 +23,27 @@ namespace Orbweaver
             PaneProbe probe,
             Func<SessionStatus?, Task<string?>> capture,
             Func<SessionStatus?, string, Task<bool>> press,
-            TimeSpan holdWait) =>
+            TimeSpan holdWait,
+            Func<SessionStatus?, string, Func<string?, bool>, Task<(bool Pressed, string? Before)>>? pressOn = null) =>
             new(s => capture(s), (s, k) => press(s, k),
                 s => TypingGate.HoldForAnswerAsync(s, holdWait),
                 s => ZoomAsync(probe, s),
-                t => Task.Delay(t));
+                t => Task.Delay(t))
+            { PressOn = pressOn is null ? null : async (s, k, same) => await pressOn(s, k, same).ConfigureAwait(false) };
 
         // A failed read of the pane's geometry never says which way it is zoomed, so nothing here toggles on
         // one: it reads again, up to Reads times, and flips the pane only when a successful read says to.
         internal const int Reads = 3;
 
         // null when it cannot be zoomed (no geometry, or the pane did not end up zoomed); a lease that puts it
-        // back when it can. A pane already zoomed is left as it is and has nothing to put back. Whatever the
+        // back when it can. A pane already zoomed is left as it is and has nothing to put back, and so is one that
+        // is alone in its window: tmux has nothing to zoom there and says it is not zoomed. Whatever the
         // toggle reported, an undo is sent only when a successful read says the pane is zoomed.
         internal static async Task<Func<Task>?> ZoomAsync(PaneProbe probe, SessionStatus status)
         {
             var before = await ReadAsync(probe, status).ConfigureAwait(false);
             if (before is null) return null;
-            if (before.Value.Zoomed) return () => Task.CompletedTask;
+            if (before.Value.Zoomed || before.Value.Panes == 1) return () => Task.CompletedTask;
 
             await SafeToggle(probe, status).ConfigureAwait(false);   // its own report proves nothing either way
             if (await ReadAsync(probe, status).ConfigureAwait(false) is not { Zoomed: true })

@@ -93,7 +93,15 @@ namespace Orbweaver
         public bool JustLetGo(string sessionId) { lock (_gate) return LetGo.Contains(sessionId); }
 
         internal int Refreshes;
-        public void Refresh() { lock (_gate) Refreshes++; }
+        public void Refresh() { lock (_gate) Refreshes++; OnRefresh?.Invoke(Refreshes); }
+
+        // What a test has happen between two looks, by the number of the refresh.
+        internal Action<int>? OnRefresh;
+
+        // What the transcripts say before a key for a teammate (CB-568).
+        internal bool Unanswered = true, LeadClear = true;
+        public bool StillAsked(string requestId) => Unanswered;
+        public bool LeadHasNoOpenCall(string requestId) => LeadClear;
 
         public bool Answers(string sessionId, DateTimeOffset processStart)
         {
