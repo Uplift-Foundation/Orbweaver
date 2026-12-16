@@ -768,10 +768,13 @@ builds against a fake of it.
 - A multi-question form ends on the review step and writes nothing before
   Submit. Cancel is a deny with `interrupt: true`, which is what the
   terminal's Cancel does (measured); its message is not passed on, and a deny
-  with only a message lets Claude carry on. Whether a plain `No` on an
-  approval should also interrupt, and what that does to a background
-  subagent, is being measured **(Ines)**; until then `No` is the deny with
-  its message.
+  with only a message lets Claude carry on. A plain `No` on an approval
+  from the main session is also a deny with `interrupt: true`: measured on
+  2.1.348, the terminal's plain No stops the turn, which a deny without
+  interrupt does not. `No` with a reason carries the reason and does not
+  interrupt. A subagent's plain `No` stays a deny without interrupt, since
+  what interrupt stops there has not been measured; as built those
+  requests are withdrawn on read anyway.
 
 **C. Panel, peers and typing (celeste-ngata).**
 
