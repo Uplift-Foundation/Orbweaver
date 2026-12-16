@@ -57,7 +57,8 @@ namespace Orbweaver
             OtherAgent = "another-agents-dialog", ServerMismatch = "server-mismatch", Closed = "request-closed", KeyUnwired = "key-unwired",
             NotFirst = "another-request-is-first", OptionsDiffer = "options-not-plain", LandedElsewhere = "landed-on-another-screen",
             NotMeasured = "dialog-not-measured", TooTall = "too-tall-to-check", OtherDialog = "another-dialog-may-be-open",
-            LeadBusy = "lead-may-be-asking", NotConfirmed = "not-confirmed-unanswered", NoKeyForIt = "no-key-for-this-answer";
+            LeadBusy = "lead-may-be-asking", NotConfirmed = "not-confirmed-unanswered", NoKeyForIt = "no-key-for-this-answer",
+            HasStopped = "teammate-has-stopped";
 
         internal static readonly TimeSpan Window = TimeSpan.FromSeconds(6), Poll = TimeSpan.FromMilliseconds(500), Redraw = TimeSpan.FromSeconds(2);
 
@@ -84,8 +85,10 @@ namespace Orbweaver
         }
 
         // What to tell the person when the answer was not taken: the card stays, and the terminal is where to answer.
-        internal static string Explain(string why) => why switch
+        // `teammate` is whose request it was, for the one sentence that names it. The code alone goes to the log.
+        internal static string Explain(string why, string? teammate = null) => why switch
         {
+            HasStopped => (teammate ?? "The teammate") + " has stopped, so this can't run. Choose No to clear it.",
             UnmeasuredLayout => "This approval opens on No on purpose, so it can only be answered at the terminal.",
             DidNotTake => "The terminal did not take the answer. Check it there.",
             NotFirst => "Another teammate's approval is in front of this one at the terminal. Answer that one first.",
@@ -155,6 +158,8 @@ namespace Orbweaver
         // Yes or No to one teammate's approval, in its lead's pane.
         private static Task<Result> AnswerTeammateAsync(SessionStatus lead, AskRequest request, bool yes, IAskRequests store, Seams seams)
         {
+            // Said before the pane is touched, whatever its dialog looks like, and asked again before the key.
+            if (yes && store.TeammateStopped(request.Id)) return Task.FromResult(Result.Refused(HasStopped));
             if (TeammateAsk.Of(request) is not { } ask) return Task.FromResult(Result.Refused(NotMeasured));
             IReadOnlyList<AskRequest> open = [];
 
@@ -183,6 +188,7 @@ namespace Orbweaver
                 if (others.Any(o => o.KeyOnly && (TeammateAsk.Of(o) is not { } other || TeammateDialog.Read(shown.Screen, other, lead.Cwd).Shown is not null)))
                     return NotOnlyRequest;
                 if (shown.Alone && !store.LeadHasNoOpenCall(request.Id)) return LeadBusy;
+                if (yes && store.TeammateStopped(request.Id)) return HasStopped;
                 return store.StillAsked(request.Id) ? null : NotConfirmed;
             }
 

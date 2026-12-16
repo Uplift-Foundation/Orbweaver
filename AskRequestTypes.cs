@@ -50,6 +50,10 @@ namespace Orbweaver
         // that names nobody is not the lead's.
         bool LeadHasNoOpenCall(string requestId) => false;
 
+        // The teammate that asked is not running any more. Its dialog stays up and holds the lead, so the card
+        // does too: No clears it, and a Yes could start nothing. False when that is not known.
+        bool TeammateStopped(string requestId) => false;
+
         // Session id: a request opened, moved a step, or closed.
         event Action<string>? Changed;
 

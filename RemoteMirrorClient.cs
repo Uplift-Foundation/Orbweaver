@@ -1263,8 +1263,13 @@ namespace Orbweaver
         // Take one option of the dialog Fingerprint names. Null on success,
         // otherwise the far side's code — ErrPromptChanged means the screen
         // moved on and nothing was pressed, so ask FetchPromptAsync again.
-        public Task<string?> AnswerPromptAsync(string name, string key, string fingerprint) =>
-            SendAnswerAsync(name, fingerprint, key, action: null, text: null);
+        public async Task<string?> AnswerPromptAsync(string name, string key, string fingerprint) =>
+            (await AnswerPromptDetailedAsync(name, key, fingerprint).ConfigureAwait(false)).Code;
+
+        // The same, with the far side's sentence when it refused in words (CB-568: an approval the terminal
+        // would not take says why, and a linked machine's panel shows that sentence as the desk's does).
+        internal Task<(string? Code, string? Why)> AnswerPromptDetailedAsync(string name, string key, string fingerprint) =>
+            SendAnswerDetailedAsync(name, fingerprint, key, action: null, text: null);
 
         // The "Type something" option with this text. Refused here, before
         // anything is sent, when the text is empty, blank or more than one
@@ -1285,13 +1290,16 @@ namespace Orbweaver
         public Task<string?> CommitPromptAsync(string name, string fingerprint) =>
             SendAnswerAsync(name, fingerprint, key: null, MirrorProtocol.ActionCommit, text: null);
 
-        private async Task<string?> SendAnswerAsync(string name, string fingerprint, string? key, string? action, string? text)
+        private async Task<string?> SendAnswerAsync(string name, string fingerprint, string? key, string? action, string? text) =>
+            (await SendAnswerDetailedAsync(name, fingerprint, key, action, text).ConfigureAwait(false)).Code;
+
+        private async Task<(string? Code, string? Why)> SendAnswerDetailedAsync(string name, string fingerprint, string? key, string? action, string? text)
         {
             var what = action is null ? $"key={key}" : $"act={action}";
             if (RelayFor(name) is not { } relay)
             {
                 Log("answer", $"n={name} {what} -> err code={MirrorProtocol.ErrNoSession}");
-                return MirrorProtocol.ErrNoSession;
+                return (MirrorProtocol.ErrNoSession, null);
             }
 
             var fields = new Dictionary<string, string>
@@ -1308,8 +1316,13 @@ namespace Orbweaver
 
             var error = AnswerErrorOf(reply.Ok, reply.ErrCode);
             Log("answer", $"n={name} {what} -> " + (error is null ? "ok" : $"err code={error}"));
-            return error;
+            return (error, AnswerWhyOf(error, reply.Reason, name));
         }
+
+        // A refusal's msg is the session's name unless the far side had a sentence for the person (an always-ask
+        // or teammate approval it would not press). A far build that predates that sends the name, so it reads as none.
+        internal static string? AnswerWhyOf(string? error, string? reason, string name) =>
+            error is not null && reason is { Length: > 0 } r && r != error && r != name ? r : null;
 
         // CB-306: the INPUT's fields, with the slash flag only when it is set,
         // so an ordinary send is byte-for-byte the frame it always was.

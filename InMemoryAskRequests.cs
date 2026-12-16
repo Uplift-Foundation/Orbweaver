@@ -99,9 +99,10 @@ namespace Orbweaver
         internal Action<int>? OnRefresh;
 
         // What the transcripts say before a key for a teammate (CB-568).
-        internal bool Unanswered = true, LeadClear = true;
+        internal bool Unanswered = true, LeadClear = true, Stopped;
         public bool StillAsked(string requestId) => Unanswered;
         public bool LeadHasNoOpenCall(string requestId) => LeadClear;
+        public bool TeammateStopped(string requestId) => Stopped;
 
         public bool Answers(string sessionId, DateTimeOffset processStart)
         {

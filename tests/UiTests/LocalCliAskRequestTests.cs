@@ -435,4 +435,41 @@ public class LocalCliAskRequestTests : IDisposable
         Assert.Equal(new AskAnswer(Key: "1"), store.Answered.Single().Item3);
         Assert.Empty(keys.Keys);
     }
+
+    // ---- CB-568 rule 2d: a teammate that has stopped ----
+
+    private static AskRequest StoppedTeammates() => AskPrompts.BuildTeammate("tm-1", "s1",
+        new TeamMailbox.Request("1", "tina", "Bash", "toolu_1", "",
+            System.Text.Json.JsonDocument.Parse("{\"command\":\"touch short.txt\"}").RootElement.Clone(), null, null),
+        DateTimeOffset.UnixEpoch);
+
+    // Its Yes presses nothing, reads nothing, and says so by name; the card stays for No. The control is the
+    // same card for a teammate still running, whose Yes goes on to read the pane.
+    [AvaloniaFact]
+    public async Task YesForAStoppedTeammateSaysItHasStoppedByNameAndTheCardStays()
+    {
+        var captures = 0;
+        var keys = new KeyPane("");
+        var seams = keys.Seams with { Capture = st => { captures++; return keys.Seams.Capture(st); } };
+        var (session, store, pane) = Make(request: StoppedTeammates(), keySeams: seams);
+        store.Stopped = true;
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+
+        Click(panel, Button(panel, "Yes"));
+        await PumpUntil(() => Notes(session).Any(n => n.Contains("stopped")));
+
+        Assert.Contains("tina has stopped, so this can't run. Choose No to clear it.", Notes(session));
+        Assert.Equal(0, captures);
+        Assert.Empty(keys.Keys);
+        Assert.Empty(store.Withdrawn);
+        Assert.NotNull(store.OpenFor("s1"));
+        Assert.Equal((0, 0), (pane.Captures, pane.Presses));
+
+        store.Stopped = false;
+        await PumpUntil(() => session.Prompt is not null);
+        Click(panel, Button(panel, "Yes"));
+        await PumpUntil(() => captures > 0);
+        Assert.Empty(keys.Keys);   // nothing on that screen is tina's dialog
+    }
 }

@@ -215,6 +215,46 @@ public partial class MirrorRoundTripTests
         Assert.Contains(log, l => l.Contains("always-ask input-not-shown"));
     }
 
+    // CB-568 rule 2d over the real client and server: a stopped teammate's Yes from a linked machine presses
+    // nothing, and the panel there shows the far side's own sentence, word for word. The control is the same Yes
+    // for a teammate still running, which goes on to read the far pane.
+    [Fact]
+    public async Task AYesFromAPeerForAStoppedTeammateShowsTheFarSidesSentenceAndPressesNothing()
+    {
+        var (harness, store, _) = await AskHarness();
+        var (captures, keys) = (0, new List<string>());
+        harness.Server.AskKeySeams = new AskKeyAnswer.Seams(_ => { captures++; return Task.FromResult<string?>("\n❯ \n"); },
+            (_, k) => { keys.Add(k); return Task.FromResult(true); },
+            _ => Task.FromResult<Func<Task>?>(() => Task.CompletedTask), Delay: _ => Task.CompletedTask);
+        store.Open(AskPrompts.BuildTeammate("tm-1", AskSid,
+            new TeamMailbox.Request("1", "tina", "Bash", "toolu_1", "",
+                System.Text.Json.JsonDocument.Parse("{\"command\":\"touch short.txt\"}").RootElement.Clone(), null, null),
+            DateTimeOffset.UnixEpoch));
+        store.Stopped = true;
+        var session = new RemoteControlChatSession("rc:.claude:ask", ".claude", "ask") { ClientSeam = () => harness.Client };
+
+        async Task AnswerYes()
+        {
+            var wire = (await harness.Client.FetchPromptAsync("ask")).Prompt!;
+            session.ApplyReply(new RemoteControlChatSession.PromptReply(
+                RemoteControlChatSession.PromptReplyKind.Prompt, AskFormView.FromWire(wire), wire.Fingerprint));
+            await session.AnswerAsync(session.Prompt!.Options.Single(o => o.Label == "Yes"));
+        }
+
+        await AnswerYes();
+        Assert.Contains(session.History, t => t.Text == "tina has stopped, so this can't run. Choose No to clear it.");
+        Assert.Equal(0, captures);
+        Assert.Empty(keys);
+        Assert.Empty(harness.Pressed);
+        Assert.NotNull(store.OpenFor(AskSid));
+
+        store.Stopped = false;
+        await AnswerYes();
+        Assert.True(captures > 0);
+        Assert.Empty(keys);   // nothing on that screen is tina's dialog
+        Assert.Contains(session.History, t => t.Text.Contains("Answer it at the terminal", StringComparison.Ordinal));
+    }
+
     // ---- the controls: a far build without the store, and a store with nothing open ----
 
     [Fact]

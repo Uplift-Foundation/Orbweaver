@@ -1956,7 +1956,7 @@ namespace Orbweaver
             }
 
             // An always-ask approval the terminal would not take: say why, and that it is answered there.
-            Note(why is not null ? AskKeyAnswer.Explain(why) : FormRefusalNote(code));
+            Note(why is not null ? AskKeyAnswer.Explain(why, request.Teammate) : FormRefusalNote(code));
             ShowAsk();
         }
 

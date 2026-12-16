@@ -778,7 +778,7 @@ namespace Orbweaver
                 pending.Answered = false;
                 if (pressed.Pressed) pending.LastPress = Interlocked.Increment(ref _pressSeq);
                 _seams.Log(pressed.Why == AskKeyAnswer.KeyUnwired ? $"ask-key-unwired {answer.RequestId}" : $"ask-key-refused {answer.RequestId} {pressed.Why}");
-                _send.RefusalWhy(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt, AskKeyAnswer.Explain(pressed.Why));
+                _send.RefusalWhy(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt, AskKeyAnswer.Explain(pressed.Why, current.Teammate));
                 return;
             }
 

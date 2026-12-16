@@ -37,6 +37,8 @@ namespace Orbweaver
 
         public bool LeadHasNoOpenCall(string requestId) => _sources.Any(s => s.LeadHasNoOpenCall(requestId));
 
+        public bool TeammateStopped(string requestId) => _sources.Any(s => s.TeammateStopped(requestId));
+
         public void Withdraw(string requestId) { foreach (var s in _sources) s.Withdraw(requestId); }
 
         public void Refresh() { foreach (var s in _sources) s.Refresh(); }

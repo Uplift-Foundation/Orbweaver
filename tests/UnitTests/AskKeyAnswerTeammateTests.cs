@@ -553,4 +553,51 @@ public class AskKeyAnswerTeammateTests
         Assert.Contains("opens on No", AskKeyAnswer.Explain(AskKeyAnswer.UnmeasuredLayout));
         Assert.DoesNotContain("opens on No", AskKeyAnswer.Explain(AskKeyAnswer.NotMeasured));   // a tool nobody measured is not that
     }
+
+    // ---- a teammate that has stopped (rule 2d) ----
+
+    // Its dialog still holds the lead, so the card stays and No clears it. Yes could start nothing, so it is
+    // refused before the pane is so much as read.
+    [Fact]
+    public async Task YesForAStoppedTeammatePressesNothingAndReadsNothingWhileNoStillClearsIt()
+    {
+        var pane = new Pane(Screen("bash-short-110x50"));
+        var store = Store(Request("bash-short"));
+        store.Stopped = true;
+
+        await Refused(AskKeyAnswer.HasStopped, pane, Request("bash-short"), yes: true, store);
+        Assert.Equal(0, pane.Captures);
+
+        Assert.Equal(AskKeyAnswer.Result.Done, await Answer(pane, Request("bash-short"), false, store));
+        Assert.Equal(["3"], pane.Keys);
+    }
+
+    // Stopped between the two looks: asked again before the key, and nothing goes.
+    [Fact]
+    public async Task ATeammateThatStopsBetweenTheTwoLooksIsRefusedBeforeTheKey()
+    {
+        var store = Store(Request("bash-short"));
+        var pane = new Pane(Screen("bash-short-110x50")) { On = n => { if (n == 2) store.Stopped = true; return null; } };
+
+        await Refused(AskKeyAnswer.HasStopped, pane, Request("bash-short"), yes: true, store);
+        Assert.Equal(2, pane.Captures);
+    }
+
+    [Fact]
+    public void WhatThePersonIsToldAboutAStoppedTeammateNamesIt()
+    {
+        Assert.Equal("tina has stopped, so this can't run. Choose No to clear it.", AskKeyAnswer.Explain(AskKeyAnswer.HasStopped, "tina"));
+        Assert.Equal("The teammate has stopped, so this can't run. Choose No to clear it.", AskKeyAnswer.Explain(AskKeyAnswer.HasStopped));
+    }
+
+    // A linked machine shows the far side's sentence only when it is one: an older far build sends the session's name.
+    [Theory]
+    [InlineData(null, "tina has stopped", null)]
+    [InlineData("type-failed", null, null)]
+    [InlineData("type-failed", "", null)]
+    [InlineData("type-failed", "type-failed", null)]
+    [InlineData("type-failed", "evidence", null)]
+    [InlineData("type-failed", "tina has stopped", "tina has stopped")]
+    public void ALinkedMachineTakesTheFarSidesWordsOnlyWhenTheyAreASentence(string? error, string? reason, string? why) =>
+        Assert.Equal(why, RemoteMirrorClient.AnswerWhyOf(error, reason, "evidence"));
 }

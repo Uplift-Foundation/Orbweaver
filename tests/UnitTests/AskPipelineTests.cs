@@ -736,6 +736,26 @@ public class AskPipelineTests
         Assert.Empty(_sent.Refusals);
     }
 
+    // CB-568 rule 2d: a stopped teammate's Yes says so by name, in the words the desk panel uses; its No still goes.
+    [Theory]
+    [InlineData("approve", new string[0])]
+    [InlineData("deny", new[] { "3" })]
+    public async Task A_stopped_teammates_Yes_presses_nothing_and_names_it_while_No_still_clears_it(string action, string[] keys)
+    {
+        var request = AskKeyAnswerTeammateTests.Request("bash-short") with { SessionId = "s1" };
+        var pane = new KeyPane(TeammateDialogTests.Screen("bash-short-110x50")) { AnyKeyEnds = true };
+        var p = MakeKeyed(pane);
+        _asks.Open(request);
+        _asks.Stopped = true;
+        await p.OnScannedAsync(Snap());
+        await Send(AnswerTo(action: action), p);
+        Assert.Equal(keys, pane.Keys);
+        if (keys.Length > 0) { Assert.Equal(new[] { request.Id }, _asks.Withdrawn); return; }
+        Assert.Empty(_asks.Withdrawn);
+        Assert.Equal("tina has stopped, so this can't run. Choose No to clear it.", Assert.Single(_sent.Whys));
+        Assert.Contains(_log, l => l.StartsWith("ask-key-refused") && l.EndsWith(AskKeyAnswer.HasStopped));
+    }
+
     [Fact]
     public async Task A_teammates_No_whose_dialog_is_not_in_front_presses_nothing_and_says_who_is()
     {
