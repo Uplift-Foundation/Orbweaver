@@ -89,6 +89,13 @@ if (args.Contains("--prompt-desktop"))
     List<string> All(string name) => args.Select((a, i) => (a, i)).Where(x => x.a == name && x.i + 1 < args.Length).Select(x => args[x.i + 1]).ToList();
     var pane = Arg("--pane", "");
     if (pane.Length == 0) { Console.WriteLine("--pane %N (or --pane - with --term-program/--term-id or --pid) is required"); return 2; }
+    // CB-560: without a scratch folder this would be a second store in the live ask folder: two processes
+    // writing one heartbeat and adopting the same requests, and this one deleting the heartbeat on exit.
+    if (args.Contains("--asks") && string.IsNullOrEmpty(BrandEnv.Get(BrandEnv.StatusRoot)))
+    {
+        Console.WriteLine("--asks needs ORBWEAVER_STATUS_ROOT set to a scratch folder; refusing to run in the live one");
+        return 2;
+    }
     var source = Arg("--cli", "claude") switch { "codex" => SessionSource.Codex, "grok" => SessionSource.Grok, _ => SessionSource.ClaudeCode };
     // Or a non-tmux terminal: --term-program iTerm.app|WezTerm|kitty|Apple_Terminal
     // --term-id <session GUID / pane id / window id> [--tty /dev/ttysNNN]
