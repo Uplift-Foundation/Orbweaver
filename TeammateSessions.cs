@@ -103,7 +103,9 @@ namespace Orbweaver
             string? screen;
             try { screen = await capture(lead).ConfigureAwait(false); }
             catch (Exception) { screen = null; }
-            var offered = PromptFingerprint.Of(screen, AskFormTranscript.CallFor(screen, lead.TranscriptPath));
+            // CallForSession (CB-562): a teammate's question form is drawn in the lead's pane, and its call is in
+            // the teammate's transcript, not the lead's. Read as the other surfaces read it, so the card never hides it.
+            var offered = PromptFingerprint.Of(screen, AskFormTranscript.CallForSession(screen, lead));
             return offered is null || offered.Prompt.Options.Count == 0 ? TeammateWaitCards.Screen.MayShow : TeammateWaitCards.Screen.NoCard;
         }
 
