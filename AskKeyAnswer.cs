@@ -187,9 +187,10 @@ namespace Orbweaver
             {
                 if (!StillOpen()) return Closed;
                 var others = open.Where(o => o.Id != request.Id).ToList();
-                // A request that was let go, or an always-ask one of the lead's own, has a dialog in this pane too,
-                // in an order nobody knows. One the hook holds has none: it keeps its own way of being answered.
-                if (store.JustLetGo(request.SessionId) || others.Any(o => o.TerminalOnly && !o.KeyOnly)) return OtherDialog;
+                // A request that was let go, an always-ask one of the lead's own, or a background subagent's whose
+                // helper has gone (Detached, CB-566), has a dialog in this pane too, in an order nobody knows. One the
+                // hook holds has none: it keeps its own way of being answered.
+                if (store.JustLetGo(request.SessionId) || others.Any(o => (o.TerminalOnly || o.Detached) && !o.KeyOnly)) return OtherDialog;
                 if (shown.Alone && others.Count > 0) return NotOnlyRequest;
                 // Exactly one open request may pass for what is on the screen. One that cannot be compared might.
                 if (others.Any(o => o.KeyOnly && (TeammateAsk.Of(o) is not { } other || TeammateDialog.Read(shown.Screen, other, lead.Cwd).Shown is not null)))

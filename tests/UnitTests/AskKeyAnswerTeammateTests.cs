@@ -324,6 +324,7 @@ public class AskKeyAnswerTeammateTests
         Pane Up() => new(Screen("bash-short-110x50"));
 
         await Refused(AskKeyAnswer.OtherDialog, Up(), Request("bash-short"), true, held with { TerminalOnly = true });
+        await Refused(AskKeyAnswer.OtherDialog, Up(), Request("bash-short"), true, held with { Detached = true });   // CB-566: its helper has gone
         var store = Store(Request("bash-short"));
         store.LetGo.Add("lead");
         await Refused(AskKeyAnswer.OtherDialog, Up(), Request("bash-short"), true, store);
