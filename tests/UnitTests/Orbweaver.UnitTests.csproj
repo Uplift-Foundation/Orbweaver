@@ -39,11 +39,8 @@
     <Content Include="Fixtures\muse\*" Link="MuseFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\pages\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\ask\*.json" CopyToOutputDirectory="PreserveNewest" />
-<<<<<<< HEAD
     <Content Include="Fixtures\cb566\*" CopyToOutputDirectory="PreserveNewest" />
-=======
     <Content Include="Fixtures\plan-cb563\*" CopyToOutputDirectory="PreserveNewest" />
->>>>>>> d87a98ecd (Add the real plan-approval capture as fixtures and test on it (CB-563))
     <Content Include="Fixtures\ask-dialog\*.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\ask-dialog\narrow12\*.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- CB-308: the real GitHub releases API responses and SHA256SUMS.txt, captured 2026-11-06. -->
