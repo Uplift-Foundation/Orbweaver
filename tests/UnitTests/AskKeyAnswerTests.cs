@@ -662,6 +662,47 @@ public class AskDialogMarksOnRealCapturesTests
     public void ARealSmallOrFullDialogCaptureCarriesADialogMark(string name) =>
         Assert.NotNull(PaneScreen.ShortDialogEvidence(ChatTranscript.ScreenLines(Fixture(name)).ToArray()));
 
+    private static string[] Narrow12(string name) =>
+        ChatTranscript.ScreenLines(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ask-dialog", "narrow12", name + ".txt"))).ToArray();
+
+    // Claude Code 2.1.348, a background subagent's Bash dialog in a 12x23 pane: the cursor row has scrolled
+    // off and the two marks left are cut short. Without reading them the pane looked like nothing.
+    [Fact]
+    public void ADialogInA12ColumnPaneIsRecognisedFromItsTwoCutMarks() =>
+        Assert.Equal("more", PaneScreen.ShortDialogEvidence(Narrow12("waiting-subagent-bash")));
+
+    [Fact]
+    public void TheCutScrollHintAndTheCutKeyHintEachCountOnTheirOwn()
+    {
+        Assert.Equal("more", PaneScreen.ShortDialogEvidence([" ↑ 55 more …"]));
+        Assert.Equal("more", PaneScreen.ShortDialogEvidence([" ↓ 3 more…"]));
+        Assert.Equal("more", PaneScreen.ShortDialogEvidence([" ↑ 9 more li…"]));
+        Assert.Equal("hint", PaneScreen.ShortDialogEvidence(["  · esc to…"]));
+        Assert.Equal("hint", PaneScreen.ShortDialogEvidence(["  · enter to…"]));
+        Assert.Equal("hint", PaneScreen.ShortDialogEvidence(["· esc to cancel"]));
+    }
+
+    [Theory]
+    [InlineData(" ↑ 55 more things…")]       // not a prefix of "lines"
+    [InlineData(" ↑ more …")]                // no number
+    [InlineData(" ↑ 55 moreover…")]          // not the word
+    [InlineData("  · escape to…")]           // not the key
+    [InlineData("  · esc tomorrow")]         // not the hint
+    [InlineData("  · enter")]                // cut before "to"
+    [InlineData("Press enter to continue or esc to close.")]
+    public void NearMissesOfTheCutMarksCarryNone(string line) =>
+        Assert.Null(PaneScreen.ShortDialogEvidence([line]));
+
+    [Fact]
+    public void TheIdleAndEveryBusyFrameOfThatSameRunCarryNone()
+    {
+        Assert.Null(PaneScreen.ShortDialogEvidence(Narrow12("idle")));
+        var busy = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ask-dialog", "narrow12"), "busy-*.txt");
+        Assert.Equal(15, busy.Length);
+        foreach (var f in busy)
+            Assert.Null(PaneScreen.ShortDialogEvidence(ChatTranscript.ScreenLines(File.ReadAllText(f)).ToArray()));
+    }
+
     [Fact]
     public void AnIdlePromptCarriesNone() =>
         Assert.Null(PaneScreen.ShortDialogEvidence(ChatTranscript.ScreenLines("\n❯ \n").ToArray()));
