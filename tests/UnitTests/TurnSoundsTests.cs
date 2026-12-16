@@ -42,7 +42,23 @@ public class TurnSoundsTests : IDisposable
         await TurnSounds.ChimesEnqueuedSoFar();
     }
 
-    public TurnSoundsTests() => TurnSounds.ResetForTests();
+    public TurnSoundsTests()
+    {
+        TurnSounds.ResetForTests();
+        QuietWorld();
+    }
+
+    // CB-567: Deliver reads process-wide state this class never sets, and a
+    // live sound is dropped when the app is muted (and speech left playing
+    // changes which sound is chosen). A previous class sharing the process can
+    // leave either behind, and then the first live Glass is never recorded:
+    // "The collection was empty" on Windows. Every case starts from a world
+    // where neither holds, stated here rather than assumed.
+    private static void QuietWorld()
+    {
+        TextToSpeech.Enter(TextToSpeech.SpeakState.Idle);
+        if (OrbweaverSettings.Muted) OrbweaverSettings.Muted = false;
+    }
 
     public void Dispose()
     {
@@ -55,6 +71,7 @@ public class TurnSoundsTests : IDisposable
         // in this class, or in another class sharing the process, never
         // finds speechBusy true for a reason that has nothing to do with it.
         TextToSpeech.Enter(TextToSpeech.SpeakState.Idle);
+        if (OrbweaverSettings.Muted) OrbweaverSettings.Muted = false;
     }
 
     private static TurnSoundEvent Finished(string key, string sessionId) =>
@@ -559,6 +576,8 @@ public class TurnSoundsTests : IDisposable
     [Fact]
     public async Task ADeferredAttentionIsDroppedWhenItsSessionHasMovedOffWaitingWithoutAManualReset()
     {
+        QuietWorld();
+        TurnSounds.ManualPendingForTests = true; // CB-463: only FireDueAndDrainAsync fires it
         var played = new List<string>();
         ChimePlayer.PlayForTests = path => { lock (played) played.Add(path); };
 
@@ -579,6 +598,35 @@ public class TurnSoundsTests : IDisposable
         {
             Assert.Single(played); // just A's live Glass — B's Ping never played
         }
+    }
+
+    // CB-567, forced on purpose: the bad order the test above used to be at the
+    // mercy of. Mute left on by another class means A's live sound is never
+    // recorded, so the same scenario ends with nothing played; this is the
+    // failure CI saw, made deterministic. The test above passes only because
+    // it starts from QuietWorld.
+    [Fact]
+    public async Task ALiveSoundIsNotRecordedWhileMuteLeftByAnotherClassIsStillOn()
+    {
+        var played = new List<string>();
+        ChimePlayer.PlayForTests = path => { lock (played) played.Add(path); };
+
+        OrbweaverSettings.TurnSoundsEnabled = true;
+        OrbweaverSettings.TurnFinishedSound = null;
+        OrbweaverSettings.Muted = true;
+
+        var start = DateTime.UtcNow;
+        TurnSounds.Deliver(new[] { Finished("key-a", "session-a") }, NoSummary, start);
+        await FireDueAndDrainAsync(start);
+
+        lock (played) Assert.Empty(played);
+
+        QuietWorld();
+        TurnSounds.ResetForTests();
+        TurnSounds.Deliver(new[] { Finished("key-a", "session-a") }, NoSummary, start);
+        await FireDueAndDrainAsync(start);
+
+        lock (played) Assert.Single(played);
     }
 
     // The negative control the test above needs: currentStateFor reporting

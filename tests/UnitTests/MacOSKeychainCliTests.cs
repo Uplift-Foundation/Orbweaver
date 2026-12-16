@@ -555,10 +555,15 @@ public class MacOSKeychainCliTests
             new FakeInner(_ => throw new InvalidOperationException("boom")), TimeSpan.FromSeconds(5)).Check("/k"));
     }
 
+    // Same race as the ACL twin above: the bound is a timeout, so under load the
+    // twenty checks can all give up before the pool thread they queued has entered
+    // the inner probe, and a count taken straight after the loop sees 0 (CI,
+    // CB-567). The fake signals when it is entered and the count waits for that.
     [Fact]
     public void AtMostOneProbeIsEverInFlightWhileSecuritydIsWedged()
     {
         using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
         var calls = 0;
         var inFlight = 0;
         var mostInFlight = 0;
@@ -566,6 +571,7 @@ public class MacOSKeychainCliTests
             new FakeInner(_ =>
             {
                 Interlocked.Increment(ref calls);
+                entered.Set();
                 var now = Interlocked.Increment(ref inFlight);
                 int seen;
                 while (now > (seen = Volatile.Read(ref mostInFlight))
@@ -577,7 +583,8 @@ public class MacOSKeychainCliTests
         try
         {
             for (var i = 0; i < 20; i++) Assert.Equal(KeychainLockState.Unknown, probe.Check("/k"));
-            Assert.Equal(1, calls);   // one parked thread, not twenty
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(30)), "the first probe never started");
+            Assert.Equal(1, Volatile.Read(ref calls));   // one parked thread, not twenty
         }
         finally { release.Set(); }
 
