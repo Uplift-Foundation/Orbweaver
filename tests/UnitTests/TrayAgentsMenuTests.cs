@@ -109,6 +109,24 @@ public class TrayAgentsMenuTests
     }
 
     [Fact]
+    public void TheDeletedAgentsListLeavesNoHeaderFocusOrToggleKinds()
+    {
+        var kinds = Enum.GetNames<TrayAgentsMenu.Kind>();
+        Assert.DoesNotContain(kinds, k => k is "Header" or "Focus" or "Toggle" or "Row");
+        Assert.DoesNotContain(Labels(Build(E("a", "a"), E("h", "h", hidden: true))), l => l.StartsWith("Agents"));
+    }
+
+    [Fact]
+    public void TwoRemoteMachinesEachNameTheirOwn()
+    {
+        static TrayController.SessionEntry Far(string id, string machine) => new(id,
+            new SessionStatus { Title = "org", Source = SessionSource.RemoteControl, RemoteMachine = machine }, true);
+        var m = TrayAgentsMenu.Build(new[] { Far("a", "macmini"), Far("b", "windows") });
+        Assert.Contains("org — idle — on macmini", Labels(m));
+        Assert.Contains("org — idle — on windows", Labels(m));
+    }
+
+    [Fact]
     public void ARemoteRowNamesItsMachineAndALocalOneDoesNot()
     {
         var remote = new TrayController.SessionEntry("far",

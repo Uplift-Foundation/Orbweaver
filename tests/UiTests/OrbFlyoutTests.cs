@@ -37,8 +37,8 @@ public class OrbFlyoutTests
     {
         const double ArcRadius = 56;
         const double ButtonHalf = 12;
-        const double FromAngle = 140.0;
-        const double ToAngle = 40.0;
+        var FromAngle = visibleButtonCount >= 6 ? 155.0 : 140.0;
+        var ToAngle = 180.0 - FromAngle;
 
         var angles = new double[visibleButtonCount];
         for (var i = 0; i < visibleButtonCount; i++)
@@ -104,7 +104,7 @@ public class OrbFlyoutTests
     }
 
     [AvaloniaFact]
-    public void SetChatVisibleOnTopOfMicShowsAllSixButtonsOnTheSameBoundingBox()
+    public void SetChatVisibleOnTopOfMicShowsAllSixButtonsOnAWiderArc()
     {
         var flyout = new OrbFlyout();
 
@@ -113,11 +113,12 @@ public class OrbFlyoutTests
 
         flyout.SetChatVisible(true);
 
+        // Six opens the arc wider (see LayoutArc), so the box is the six-button
+        // one, not the four-button one.
         var expected = ExpectedArcOrigin(6);
         Assert.Equal(expected.OriginX, flyout.ArcOriginX, precision: 6);
         Assert.Equal(expected.OriginY, flyout.ArcOriginY, precision: 6);
-        Assert.Equal(fourButtonOrigin.Item1, flyout.ArcOriginX, precision: 6);
-        Assert.Equal(fourButtonOrigin.Item2, flyout.ArcOriginY, precision: 6);
+        Assert.NotEqual(fourButtonOrigin.Item1, flyout.ArcOriginX);
     }
 
     [AvaloniaFact]
@@ -323,6 +324,33 @@ public class OrbFlyoutTests
         var mark = flyout.FindControl<Avalonia.Controls.Shapes.Path>("HideMark")!;
         Assert.NotNull(mark.Data);
         Assert.True(mark.Data!.Bounds.Width > 10);
+    }
+
+    // CB-570: no two arc buttons may overlap, for every count the flyout can
+    // show (four by default, up to six with Mic and Chat on). Centre-to-centre
+    // distance must clear a button's 24 DIP diameter.
+    [AvaloniaTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void NoTwoArcButtonsOverlapForAnyCombinationOfOptionalButtons(bool mic, bool chat)
+    {
+        var flyout = new OrbFlyout();
+        flyout.SetMicVisible(mic);
+        flyout.SetChatVisible(chat);
+
+        var buttons = new[] { "ArrangeButton", "SettingsButton", "SpeakButton", "MicButton", "ChatButton", "HideButton" }
+            .Select(n => flyout.FindControl<Control>(n)!).Where(b => b.IsVisible).ToList();
+        Assert.Equal(4 + (mic ? 1 : 0) + (chat ? 1 : 0), buttons.Count);
+
+        for (var i = 0; i < buttons.Count; i++)
+        for (var j = i + 1; j < buttons.Count; j++)
+        {
+            var a = CenterOf(buttons[i]); var b = CenterOf(buttons[j]);
+            var dist = Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
+            Assert.True(dist >= 24, $"{buttons[i].Name} and {buttons[j].Name} are {dist:F1} apart");
+        }
     }
 
     // --- the speak button's three looks ----------------------------------

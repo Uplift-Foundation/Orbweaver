@@ -111,7 +111,9 @@ public class HiddenOrbsUiTests : IDisposable
             .GetField("_statuses", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(manager)!;
         statuses["s1"] = new SessionStatus { State = "idle", Title = "fix the tray", Cwd = "/x" };
 
-        PressFlyoutHide(Orb("s1"));
+        var shown = Orb("s1");
+        PressFlyoutHide(shown);
+        PressFlyoutHide(shown); // a rapid second press must not hide twice
 
         var entry = Assert.Single(OrbweaverSettings.HiddenOrbList());
         Assert.Equal("s1", entry.SessionId);

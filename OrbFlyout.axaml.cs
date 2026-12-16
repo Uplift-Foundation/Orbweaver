@@ -16,6 +16,7 @@ namespace Orbweaver
         // the buttons feel detached from the orb they belong to.
         internal const double ArcRadius = 56;
         internal const double ButtonHalf = 12;
+        internal const int WideArcFrom = 6;
 
         private DispatcherTimer? _flyTimer;
         private PixelPoint _flyFrom;
@@ -190,11 +191,16 @@ namespace Orbweaver
             // the old shape unrepresentable rather than merely inconvenient:
             // it needed one branch per combination, and got them wrong in the
             // combinations nobody had on screen while writing it.
-            const double FromAngle = 140.0;
-            const double ToAngle = 40.0;
-
             var buttons = ArcButtons.Where(b => b.IsVisible).ToArray();
             if (buttons.Length == 0) return;
+
+            // CB-570: six buttons (Mic and Chat both on, plus Hide) at 100 degrees
+            // are 20 degrees apart, which at ArcRadius 56 is a 19.5 DIP chord
+            // between centres: the 24 DIP buttons overlap. Five is 25 degrees
+            // and 24.2 DIP, which just clears. So six open the arc to 130
+            // degrees (26 apart, 25.2 DIP) and the others are as they were.
+            var FromAngle = buttons.Length >= WideArcFrom ? 155.0 : 140.0;
+            var ToAngle = 180.0 - FromAngle;
 
             var angles = new double[buttons.Length];
             for (int i = 0; i < buttons.Length; i++)

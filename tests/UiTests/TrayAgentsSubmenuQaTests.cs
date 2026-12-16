@@ -53,6 +53,21 @@ public class TrayAgentsSubmenuQaTests
     }
 
     [AvaloniaFact]
+    public void TheTopLevelDoesNotGrowWithTheNumberOfAgents()
+    {
+        var tray = NewController();
+        if (tray is null) return;
+
+        tray.Update(Array.Empty<TrayController.SessionEntry>());
+        var empty = MenuOf(tray).Items.Count;
+        tray.Update(Enumerable.Range(0, 33).Select(n => Entry($"id-{n}", title: $"s{n}", hidden: n >= 18)).ToArray());
+        // 33 agents used to add 33 rows plus separators to a submenu behind
+        // "Agents (N)"; now the top level is the same size however many there are.
+        Assert.Equal(empty, MenuOf(tray).Items.Count);
+        Assert.Equal("Hidden orbs (15)", HiddenItem(MenuOf(tray)).Header);
+    }
+
+    [AvaloniaFact]
     public void EmptyRebuildShowsHiddenOrbsAtTopWithOnlyTheDisabledPlaceholder()
     {
         var tray = NewController();
