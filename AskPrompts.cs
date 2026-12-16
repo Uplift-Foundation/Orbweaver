@@ -130,13 +130,10 @@ namespace Orbweaver
         // PlanMode is the mode a plan choice leaves the session in (CB-563), sent as a setMode.
         internal sealed record PermissionOption(string Key, string Label, string Kind, string? Scope, JsonElement? Entry = null, string? PlanMode = null);
 
-        internal const string BypassLabel =
-            "Yes, and turn off permission prompts: Claude will make every edit and run every command for the rest of this session without asking you";
-
-        // The mode before plan mode: the mode of the last permission-mode row that is not plan, given
-        // that the newest row is plan. Null when the newest row is not plan, when no earlier row
-        // names a mode (a session started in plan mode), or when the lines hold none. The payload does
-        // not carry it (CB-563), so this is the only place it is learned, and it never guesses.
+        // The mode before plan mode, from the transcript's permission-mode rows, given that the newest row
+        // is plan: the last earlier row that is not plan, or "plan" when every row is plan (a session
+        // started in plan mode). Null when the newest row is not plan or the lines hold no row. The payload
+        // does not carry it (CB-563), so this is the only place it is learned, and it never guesses.
         internal static string? PriorModeOf(IEnumerable<string> lines)
         {
             var modes = new List<string>();
@@ -149,22 +146,28 @@ namespace Orbweaver
             if (modes.Count == 0 || modes[^1] != "plan") return null;
             for (var i = modes.Count - 2; i >= 0; i--)
                 if (modes[i] != "plan") return modes[i];
-            return null;
+            return "plan";
         }
 
-        // A plan's choices. Each one's result is set by its own setMode, so none depends on the mode
-        // before plan mode, except that the choice that turns off prompts exists only when the session
-        // was running without them. It is never first and the cursor is never on it.
+        // The Yes the CLI draws for a plan, as captured on 2.1.348 (Fixtures/plan-cb563): leaving a plan
+        // that began in plan mode switches to default; leaving one entered from auto mode returns to auto.
+        // A prior mode nobody captured has no entry, and then the plan is not offered through the hook.
+        private static readonly Dictionary<string, (string Label, string Mode)> PlanYes = new()
+        {
+            ["plan"] = ("Yes, and switch to default (ask each time) for this session", "default"),
+            ["auto"] = ("Yes, and use auto mode", "auto"),
+        };
+
+        internal static bool PlanOffered(string? priorMode) => priorMode is not null && PlanYes.ContainsKey(priorMode);
+
         private static List<PermissionOption> PlanOptions(AskRequestFile f)
         {
-            var list = new List<PermissionOption>();
-            void Add(string label, string kind, string? mode = null) => list.Add(new((list.Count + 1).ToString(), label, kind, null, null, mode));
-            Add("Yes, and auto-accept edits for the rest of this session", OptionKinds.Approve, "acceptEdits");
-            Add("Yes, and approve each edit myself", OptionKinds.Approve, "default");
-            if (f.PriorMode == "bypassPermissions") Add(BypassLabel, OptionKinds.Approve, "bypassPermissions");
-            Add("No, keep planning", OptionKinds.Deny);
-            Add("No, and tell Claude what to do differently", OptionKinds.Tell);
-            return list;
+            var (label, mode) = PlanYes[f.PriorMode!];
+            return
+            [
+                new("1", label, OptionKinds.Approve, null, null, mode),
+                new("2", "No", OptionKinds.Deny, null),
+            ];
         }
 
         // Yes, then one option per usable suggestion, then No and No-and-tell. Which
