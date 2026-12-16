@@ -614,6 +614,19 @@ public class HiddenOrbScanTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void HiddenViaAnotherIsTrueForAMemberHiddenThroughItsLeadOnly()
+    {
+        PublishFarTeam();
+        var m = NewManager();
+        m.ScanAndUpdate();
+        m.HideSession(RcLead);
+        m.ScanAndUpdate();
+        Assert.False(m.HiddenViaAnother(RcLead));
+        Assert.True(m.HiddenViaAnother(RcA));
+        Assert.False(m.HiddenViaAnother("unknown"));
+    }
+
+    [AvaloniaFact]
     public void ShowAllRestoresTheListedHiddenSessionsOnceAndLeavesAnOrphanEntryAlone()
     {
         WriteLocal("a", "");

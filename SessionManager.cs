@@ -5599,6 +5599,13 @@ namespace Orbweaver
             if (target is not null) RestoreHiddenOrb(target);
         }
 
+        // True when this session's orb is hidden only through another
+        // session's explicit hide (a member hidden via its lead), so showing it
+        // restores that session and its team too.
+        internal bool HiddenViaAnother(string sessionId) =>
+            HiddenOrbs.ExplicitHider(sessionId, OrbweaverSettings.HiddenOrbIds(), _hideLeads) is { } hider
+            && !string.Equals(hider, sessionId, StringComparison.OrdinalIgnoreCase);
+
         // CB-570: the tray's "Show all (N)". Restores the explicit hide behind
         // each listed session (deduped, so a lead covering members is restored
         // once) and leaves any hidden entry with no live session alone, so the

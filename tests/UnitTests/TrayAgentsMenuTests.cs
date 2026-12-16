@@ -180,4 +180,17 @@ public class TrayAgentsMenuTests
         Assert.NotEqual(plain, TrayController.SessionsSignature(
             new[] { E("lead", "boss", state: "waiting"), E("solo", "one") }, _ => false));
     }
+
+    [Fact]
+    public void AMemberHiddenViaItsLeadSaysItRestoresTheTeamAndAPlainHiddenOneDoesNot()
+    {
+        var specs = TrayAgentsMenu.Build(
+            new[] { E("member", "m", hidden: true), E("plain", "p", hidden: true), E("vis", "v") },
+            _ => false, id => id == "member" || id == "vis");
+        var toggles = specs.Where(s => s.Kind == TrayAgentsMenu.Kind.Row)
+            .ToDictionary(r => r.SessionId!, r => r.Children![1].Label);
+        Assert.Equal("Show orb (and its team)", toggles["member"]);
+        Assert.Equal("Show orb", toggles["plain"]);
+        Assert.Equal("Show orb", toggles["vis"]); // only a hidden row reads the hider fact
+    }
 }

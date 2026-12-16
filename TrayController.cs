@@ -228,7 +228,8 @@ namespace Orbweaver
             Action<SessionEntry>? onShow = null,
             Func<string, bool>? leadsATeam = null,
             Action<IReadOnlyList<SessionEntry>>? onHideAllIdle = null,
-            Action<IReadOnlyList<SessionEntry>>? onShowAll = null)
+            Action<IReadOnlyList<SessionEntry>>? onShowAll = null,
+            Func<string, bool>? hiddenViaAnother = null)
         {
             if (sessions.Count == 0)
             {
@@ -248,7 +249,7 @@ namespace Orbweaver
 
             var byId = sessions.GroupBy(s => s.SessionId, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-            var specs = TrayAgentsMenu.Build(sessions, leadsATeam ?? (_ => false));
+            var specs = TrayAgentsMenu.Build(sessions, leadsATeam ?? (_ => false), hiddenViaAnother);
             var submenu = new NativeMenu();
             foreach (var spec in specs)
             {
@@ -320,7 +321,8 @@ namespace Orbweaver
                 s => SessionManager.Instance?.ShowHiddenSession(s.SessionId),
                 id => SessionManager.Instance?.LeadsATeam(id) ?? false,
                 idle => SessionManager.Instance?.HideSessions(idle.Select(e => e.SessionId)),
-                hidden => SessionManager.Instance?.ShowHiddenSessions(hidden.Select(e => e.SessionId))));
+                hidden => SessionManager.Instance?.ShowHiddenSessions(hidden.Select(e => e.SessionId)),
+                id => SessionManager.Instance?.HiddenViaAnother(id) ?? false));
 
             ClaudeDesktopSection.Append(menu);
 

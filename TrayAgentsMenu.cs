@@ -33,7 +33,8 @@ namespace Orbweaver
 
         internal static IReadOnlyList<Spec> Build(
             IReadOnlyList<TrayController.SessionEntry> sessions,
-            Func<string, bool> leadsATeam)
+            Func<string, bool> leadsATeam,
+            Func<string, bool>? hiddenViaAnother = null)
         {
             var ambiguous = sessions.GroupBy(TrayController.DisplayName)
                 .Where(g => g.Count() > 1)
@@ -47,7 +48,10 @@ namespace Orbweaver
                 {
                     new Spec(Kind.Focus, "Focus terminal", s.SessionId),
                     new Spec(Kind.Toggle,
-                        leadsATeam(s.SessionId) ? "Show orb (and its team)" : "Show orb",
+                        // Restoring a member hidden through its lead brings the
+                        // lead's whole team back, so the label says so too.
+                        leadsATeam(s.SessionId) || (s.Hidden && hiddenViaAnother?.Invoke(s.SessionId) == true)
+                            ? "Show orb (and its team)" : "Show orb",
                         s.SessionId, null, Checked: !s.Hidden),
                 });
 
