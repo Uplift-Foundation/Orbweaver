@@ -147,6 +147,11 @@ Limits. Switching a FileSystemWatcher on took 0.4 to 2.6 s (kqueue 6 to 75 ms), 
 - The two-second look reads the mailboxes of teams with a request open, not of every team with a live lead. The ending rules have nothing to do for the others, and a look every 2 s would seldom see a message that is there for less than one.
 - A config that is there and cannot be read ends nothing. Only one that is gone does (2e).
 - A watcher that breaks within 10 s of being started is tried again when the list is next made, not at once.
+- The fallback is a third source of its own (`TeammateWaitCards`), last in the list, and asks at every look whether another source has something for the session. So a real request takes its place at once and not on the next pass.
+- F1's unanswered call is any call of the teammate's latest message that made one, not only the last: the first of two can be the one that waits.
+- F2's names are those of the moment the card is made. A card that changed with the teammates' calls would be a new push each time.
+- F5 asks `PromptFingerprint.Of` with the lead's transcript, not `PaneScreen.Read` with `ParseDialog`. Over 596 pairs of a captured screen and a transcript in `tests/`, `ParseDialog` missed the question forms of small and narrow panes, which the phone and the peer link both offer. `PromptFingerprint.Of` found everything the others found.
+- A prompt with no options is confirmed as an existing shape: read in the phone app's source (its `develop` at e8cbb3a draws "Open on desk" and no buttons), and pinned here by a panel test and a pipeline test. It has not been looked at on a phone.
 
 ## Not proven by me
 Windows, WSL and iTerm2 panes; the order of Claude's dialog queue beyond one trial; that a denied call writes a tool_result; the lag of `waiting` for a teammate's dialog; how often the watcher catches a request Claude Code itself wrote (6M used a test writer).

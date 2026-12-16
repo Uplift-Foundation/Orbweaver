@@ -65,9 +65,9 @@ public class TeamMailboxWatchDiskTests : IDisposable
     private void Config(string team, int leadPid) =>
         File.WriteAllText(Path.Combine(_teams, team, "config.json"), $"{{\"leadSessionId\":\"lead-{team}\",\"leadProcess\":{{\"pid\":{leadPid}}}}}");
 
-    // What is read when a watcher comes on: the lead's mailbox of a running team and no other.
+    // Whose mailbox is read when a watcher comes on, and whose lead may get a card.
     [Fact]
-    public void OnlyARunningLeadsMailboxIsListed()
+    public void OnlyATeamWithARunningLeadIsListed()
     {
         Directory.CreateDirectory(Path.Combine(_teams, "no-config"));
         Box("live", "tina");
@@ -77,7 +77,9 @@ public class TeamMailboxWatchDiskTests : IDisposable
         Box("unnamed", "team-lead");
         File.WriteAllText(Path.Combine(_teams, "unnamed", "config.json"), "{\"leadSessionId\":\"x\"}");
 
-        Assert.Equal([Box("live", "team-lead")], new TeamConfig.Reader().LiveLeadMailboxes(_teams, pid => pid == 41));
+        var (folder, config) = Assert.Single(new TeamConfig.Reader().LiveTeams(_teams, pid => pid == 41));
+        Assert.Equal((Path.Combine(_teams, "live"), "lead-live"), (folder, config.LeadSessionId));
+        Assert.Empty(new TeamConfig.Reader().LiveTeams(Path.Combine(_teams, "missing"), _ => true));
     }
 
     [Fact]
@@ -170,5 +172,10 @@ public class TeamMailboxWatchDiskTests : IDisposable
         var found = Assert.Single(TeammateSessions.ReadStatusFiles([_teams, Path.Combine(_teams, "missing")]));
         Assert.Equal(("one", "/a/projects/p/one.jsonl"), (found.SessionId, found.TranscriptPath));
         Assert.True(found.Written > DateTime.UnixEpoch);
+
+        string[] dirs = [Path.Combine(_teams, "missing"), _teams];
+        var one = TeammateSessions.StatusOf(dirs, "one")!;
+        Assert.Equal(("one", "/a/projects/p/one.jsonl"), (one.SessionId, one.TranscriptPath));
+        foreach (var id in new[] { "torn", "null", "nobody" }) Assert.Null(TeammateSessions.StatusOf(dirs, id));
     }
 }

@@ -105,11 +105,12 @@ namespace Orbweaver
             var store = new AskRequests(dirs[0], seams);
             // CB-568: a teammate's approvals come from its team's mailbox and need no ask folder, so
             // they are there even when this store cannot run.
-            IAskRequests? teammates = TeammateRequestsOn
-                ? TeammateSessions.Start(dirs, ClaudeDesktopManager.ProcessAlive, line => MirrorLog.Say("ask", line)) : null;
+            IReadOnlyList<IAskRequests> teammates = TeammateRequestsOn
+                ? TeammateSessions.Start(store, dirs, ClaudeDesktopManager.ProcessAlive, line => MirrorLog.Say("ask", line)) : [];
             var started = store.Start();
-            if (!started) { Shared = teammates; return; }
-            Shared = teammates is null ? store : new AskRequestSources(store, teammates);
+            IAskRequests[] sources = started ? [store, .. teammates] : [.. teammates];
+            Shared = sources.Length == 0 ? null : new AskRequestSources(sources);
+            if (!started) return;
             AppDomain.CurrentDomain.ProcessExit += (_, _) => store.Dispose();
         }
 

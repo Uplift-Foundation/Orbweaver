@@ -27,7 +27,6 @@ public class TeamMailboxWatchTests
         internal readonly List<string> Log = [], Said = [];
         internal readonly TeamMailboxWatch Watch;
         internal readonly List<Action> Later = [];
-        internal Exception? ListingFails;
         internal long Ticks = 1000;
 
         internal Desk()
@@ -35,7 +34,7 @@ public class TeamMailboxWatchTests
             Watch = new TeamMailboxWatch(new TeamMailboxWatch.Seams(
                 (folder, heard, live, broke) => { var h = new Handle(folder, heard, live, broke); Watches.Add(h); return h; },
                 Folders.Contains,
-                folder => ListingFails is { } ex ? throw ex : Files.Keys.Where(f => f.StartsWith(folder)).ToList(),
+                folder => Files.Keys.Where(f => f.StartsWith(folder)).Select(f => Path.GetDirectoryName(Path.GetDirectoryName(f))!).Distinct(),
                 f => Files.GetValueOrDefault(f), () => Ticks, Later.Add, Log.Add));
             Watch.Said += (team, mail) =>
             {
@@ -123,12 +122,6 @@ public class TeamMailboxWatchTests
         desk.Watch.Reread(Lead);
         Assert.Equal([true, false, true], found);
         Assert.Equal(["team-mailbox-live cfg after 1234 ms"], desk.Log);
-
-        desk.ListingFails = new IOException();
-        desk.Watches[0].Live();
-        desk.ListingFails = new UnauthorizedAccessException();
-        desk.Watches[0].Live();
-        Assert.Equal(3, desk.Said.Count);
     }
 
     // A watcher that dropped events is replaced, away from its own callback, and the new one

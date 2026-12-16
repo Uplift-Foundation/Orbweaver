@@ -37,7 +37,7 @@ namespace Orbweaver
         internal sealed record Seams(
             Func<string, Action<string>, Action, Action, IDisposable> Watch,
             Func<string, bool> FolderExists,
-            Func<string, IReadOnlyList<string>> LiveMailboxes,
+            Func<string, IEnumerable<string>> LiveTeams,
             Func<string, string?> Read,
             Func<long> Ticks,
             Action<Action> Later,
@@ -177,10 +177,7 @@ namespace Orbweaver
         // while the watcher was being switched on and is still there.
         private void ReadLive(string teamsFolder)
         {
-            IReadOnlyList<string> files;
-            try { files = _seams.LiveMailboxes(teamsFolder); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
-            foreach (var file in files) Reread(file);
+            foreach (var team in _seams.LiveTeams(teamsFolder)) Reread(Path.Combine(team, Inboxes, TeamMailbox.LeadName + ".json"));
         }
 
         private bool First(string key)
@@ -218,7 +215,7 @@ namespace Orbweaver
 
         internal static Seams Real(TeamConfig.Reader configs, Func<int, bool> alive, Action<string> log) => new(
             (folder, heard, live, broke) => new DeferredWatcher(() => OrBroke(() => TurnOn(Build(folder)), broke), w => Wire(w, heard, live, broke), "TeamMailboxWatch"),
-            Directory.Exists, folder => configs.LiveLeadMailboxes(folder, alive), ReadShared,
+            Directory.Exists, folder => configs.LiveTeams(folder, alive).Select(t => t.Folder), ReadShared,
             () => Environment.TickCount64, work => System.Threading.Tasks.Task.Run(work), log);
 
         // Built and wired apart from being turned on, which is the call that can block
