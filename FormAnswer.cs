@@ -177,7 +177,7 @@ namespace Orbweaver
             try { screen = await capture(status).ConfigureAwait(false); }
             catch { screen = null; }
 
-            return (MirrorProtocol.PromptFromScreen(screen, AskFormTranscript.CallFor(screen, status.TranscriptPath)), screen);
+            return (MirrorProtocol.PromptFromScreen(screen, AskFormTranscript.CallForSession(screen, status)), screen);
         }
 
         // CB-406: why a read-back refused, as numbers, never the text — so the
