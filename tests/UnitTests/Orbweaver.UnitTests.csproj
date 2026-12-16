@@ -39,6 +39,8 @@
     <Content Include="Fixtures\muse\*" Link="MuseFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\pages\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\ask\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- CB-568: a real agent team's mailbox files, every change in order, signatures removed. -->
+    <Content Include="Fixtures\team-mailbox\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\cb566\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\plan-cb563\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\ask-dialog\*.txt" CopyToOutputDirectory="PreserveNewest" />
@@ -63,6 +65,7 @@
     <Content Include="Fixtures\mcp-approval\*" Link="McpApprovalFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\headless-ask-form\*" Link="HeadlessAskFormFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\headless-ask-form-footer-cb508\*" Link="HeadlessAskFormFooterFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\teammate-dialog\*" Link="TeammateDialogFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\mcp-auth-approval\*" Link="McpAuthApprovalFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

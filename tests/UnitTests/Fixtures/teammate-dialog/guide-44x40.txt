@@ -1,0 +1,40 @@
+  60 ## Common Mistakes to Avoid
+  61
+  62 Watering on a fixed weekly schedule is
+      the most frequent error. Plants do no
+     t follow calendars, and the same routi
+     ne that suits one pot in one window ma
+     y drown another.
+  63
+  64 Leaving the pot standing in water is a
+     nother common problem. Even a plant th
+     at needs regular watering should never
+      sit in a saucer full of runoff for ho
+     urs, because the roots will rot.
+  65
+  66 Finally, avoid watering the leaves of
+     plants that do not need it, particular
+     ly fuzzy-leaved species, since moistur
+     e trapped on the foliage can encourage
+      fungal disease.
+  67
+  68 ## Quick Summary
+  69
+  70 Check the soil before you water, water
+      thoroughly when it is dry, drain comp
+     letely, and adjust your routine with t
+     he seasons. Paying attention to these
+     few habits will prevent most of the pr
+     oblems that houseplant owners encounte
+     r.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to create guide.md?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits
+      (auto-approve file edits and common
+      file commands) for this session
+      (shift+tab)
+   3. No
+ ↑ 144 more lines
+ tab to amend · esc to cancel

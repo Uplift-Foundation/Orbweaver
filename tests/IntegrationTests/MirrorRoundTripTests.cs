@@ -2779,6 +2779,31 @@ public partial class MirrorRoundTripTests : IDisposable
         Assert.Contains(session.History, t => t.Text.Contains("Couldn't answer that", StringComparison.Ordinal));
     }
 
+    // CB-568: a refusal reaches a linked panel in words only when the far side had words for it. One carrying
+    // nothing but its code, one carrying the session's name (every refusal from a far build before CB-568, and
+    // this build's own screen path), and another code's msg, which is a detail, all say what they said before.
+    [Theory]
+    [InlineData("code-only")]
+    [InlineData("name")]
+    [InlineData("other-code")]
+    public async Task APanelRefusedWithNoSentenceSaysItCouldNotAnswerAsBefore(string shape)
+    {
+        var (session, harness) = await PanelOver("evidence", PaneFixtures.MiniAskForm, h =>
+        {
+            switch (shape)
+            {
+                case "code-only": h.AnswerRefusal = (MirrorProtocol.ErrTypeFailed, null); break;
+                case "name": h.PressFails = true; break;
+                default: h.AnswerRefusal = (MirrorProtocol.ErrNoSession, "no name"); break;
+            }
+        });
+
+        await session.AnswerAsync(session.Prompt!.Options[1]);
+
+        Assert.Contains(session.History, t => t.Text == "Couldn't answer that on evidence.");
+        Assert.DoesNotContain(session.History, t => t.Text is "evidence" or "no name" or MirrorProtocol.ErrTypeFailed);
+    }
+
     // Nothing is waiting any more: the form was already answered, which is said
     // quietly and is not an error.
     [Fact]
@@ -4912,6 +4937,9 @@ public partial class MirrorRoundTripTests : IDisposable
         // A far side that refuses every INPUT with this code and no msg.
         public string? CodeOnlyInputRefusal { get; set; }
 
+        // Every ANSWER refused with this code, and this msg when there is one (CB-568).
+        public (string Code, string? Msg)? AnswerRefusal { get; set; }
+
         // How many pictures the client has asked for.
         public int PictureAsks => ToServer.Count(line => line.Contains(";t=" + MirrorProtocol.Avatar + ";"));
 
@@ -5385,6 +5413,14 @@ public partial class MirrorRoundTripTests : IDisposable
             {
                 await Client.OnFrameAsync(FarRelay, MirrorProtocol.TryParseFrame(MirrorProtocol.BuildFrame(
                     MirrorProtocol.Err, frame.Id, new Dictionary<string, string> { ["code"] = code }))!);
+                return true;
+            }
+
+            if (AnswerRefusal is { } refusal && frame.Type == MirrorProtocol.Answer)
+            {
+                var fields = new Dictionary<string, string> { ["code"] = refusal.Code };
+                if (refusal.Msg is { } msg) fields["msg"] = MirrorProtocol.Encode(msg);
+                await Client.OnFrameAsync(FarRelay, MirrorProtocol.TryParseFrame(MirrorProtocol.BuildFrame(MirrorProtocol.Err, frame.Id, fields))!);
                 return true;
             }
 

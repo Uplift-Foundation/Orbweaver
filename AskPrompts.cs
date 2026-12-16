@@ -55,7 +55,30 @@ namespace Orbweaver
         // ticks: the boxes ticked on a multi-select step, as option keys. answers: the
         // answers given to the questions before this step (the review lists them).
         internal static AskRequest? Build(AskRequestFile f, int step, IReadOnlyList<string>? ticks = null, IReadOnlyList<string>? answers = null) =>
-            f.IsQuestion ? BuildQuestion(f, step, ticks ?? [], answers ?? []) : BuildPermission(f);
+            (f.IsQuestion ? BuildQuestion(f, step, ticks ?? [], answers ?? []) : BuildPermission(f)) is { } built
+                ? built with { AskedAt = DateTimeOffset.FromUnixTimeSeconds(f.At) } : null;
+
+        // CB-568: a teammate's approval as it shows on its lead. Yes and No and nothing else: each is a
+        // key on the lead's dialog, "don't ask again" has no measured key, and a reason has nowhere to
+        // go. The name comes first in the preview because the phone shows no title for an approval.
+        internal static AskRequest BuildTeammate(string id, string leadSessionId, TeamMailbox.Request r, DateTimeOffset at)
+        {
+            var name = AgentTeam.SanitizeName(r.Teammate);
+            var tool = Clean(r.Tool);
+            var title = $"Allow {tool} for {name}?";
+            // An Edit with replace_all changes places its dialog may not show, so no key is ever matched to it
+            // (TeammateDialog): its card has no buttons and is answered at the terminal, as the plan says.
+            var replaceAll = r.Tool == "Edit" && r.Input.ValueKind == JsonValueKind.Object
+                && r.Input.TryGetProperty("replace_all", out var all) && all.ValueKind == JsonValueKind.True;
+            var options = replaceAll ? new List<ChatPromptOption>() : new List<ChatPromptOption> { new("1", "Yes"), new("2", "No") };
+            var preview = new List<string> { $"From teammate {name}" };
+            preview.AddRange(PreviewOf(r.Tool, r.Input));
+            return new AskRequest(id, leadSessionId, r.Tool, AskRequest.PermissionKind, null, new ChatPrompt(title, options), preview,
+                StepHash(id, 0, title, options.Select(o => o.Label), string.Join("\n", preview)), null)
+            {
+                TerminalOnly = true, KeyOnly = true, Teammate = name, ToolInput = r.Input, ToolUseId = r.ToolUseId, AskedAt = at,
+            };
+        }
 
         private static AskRequest? BuildQuestion(AskRequestFile f, int step, IReadOnlyList<string> ticks, IReadOnlyList<string> answers)
         {

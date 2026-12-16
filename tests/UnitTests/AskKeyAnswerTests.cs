@@ -141,6 +141,20 @@ public class AskKeyAnswerTests
         Assert.Empty(keys);
     }
 
+    // Merged with CB-568: an answer chosen from a step that has moved on, or one carrying a reason, never gets a key.
+    [Theory]
+    [InlineData("1")]
+    [InlineData("2")]
+    public async Task A_detached_card_answered_from_a_stale_step_or_with_a_reason_never_gets_a_key(string key)
+    {
+        var pane = new Pane(Full());
+        Assert.Equal(MirrorProtocol.ErrPromptChanged,
+            await FormAnswer.AnswerAskAsync(StoreWith(Detached()), Detached(), "an-old-step", key, null, null, Status, pane.Seams()));
+        Assert.Equal(MirrorProtocol.ErrBadKey,
+            await FormAnswer.AnswerAskAsync(StoreWith(Detached()), Detached(), "h", key, null, "because", Status, pane.Seams()));
+        Assert.Empty(pane.Keys);
+    }
+
     [Fact]
     public async Task Negative_control_a_plain_card_still_answers_No_by_the_hook_and_presses_nothing()
     {
@@ -426,6 +440,22 @@ public class AskKeyAnswerTests
         Assert.Equal((false, AskKeyAnswer.ToolNotShown), (b.Pressed, b.Why));
         Assert.Empty(noZoom.Keys);
         Assert.Empty(stillCut.Keys);
+        Assert.Equal((1, 1), (zoom.Zooms, zoom.Releases));
+    }
+
+    // The session redraws a moment after the zoom. A look taken before that still shows the small pane.
+    [Fact]
+    public async Task APaneThatHasNotRedrawnYetAfterTheZoomIsReadAgain()
+    {
+        var small = Small55();
+        var pane = new Pane(small);
+        pane.CaptureOverride = n => n is 2 or 3 ? small : null;   // 1 is the look before the zoom
+        var zoom = new Zoomer(pane, Full("sz"));
+
+        var result = await Allow(pane, Request(input: "{\"text\":\"sz\"}"), zoom: zoom.Zoom);
+
+        Assert.True(result.Taken);
+        Assert.Equal(["Enter"], pane.Keys);
         Assert.Equal((1, 1), (zoom.Zooms, zoom.Releases));
     }
 

@@ -65,6 +65,18 @@ public sealed class TeammateQuestionFormTests : IDisposable
         Assert.NotNull(PromptFingerprint.Of(Tall, call));
     }
 
+    // CB-568 F5: the card with no buttons ("a teammate is waiting") is never put over a teammate's question form
+    // the phone can offer. The control is the same pane with no teammate question, where it may show.
+    [Fact]
+    public async Task The_waiting_card_never_hides_a_teammates_question_form()
+    {
+        TeammateQuestions.Shared = new TeammateQuestions(_root, () => DateTimeOffset.UnixEpoch, _ => null, (_, _) => null);
+        Assert.Equal(TeammateWaitCards.Screen.MayShow, await TeammateSessions.LookAt(_lead, _ => false, _ => Task.FromResult<string?>(Tall)));
+
+        RecordTeammateQuestion();
+        Assert.Equal(TeammateWaitCards.Screen.NoCard, await TeammateSessions.LookAt(_lead, _ => false, _ => Task.FromResult<string?>(Tall)));
+    }
+
     // The negative control: the same lead and the same pane with no teammate question has no form.
     [Fact]
     public void The_same_pane_with_no_teammate_question_has_no_form()

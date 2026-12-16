@@ -49,9 +49,9 @@ namespace Orbweaver
             Func<SessionStatus, string, Task<bool>> press,
             Func<SessionStatus, string, Task<bool>>? typeLiteral,
             string fingerprint, string? key, string? action, string? text,
-            Action<string>? diagnose = null)
+            Action<string>? diagnose = null, Action<string, string?>? refused = null, TeammateScreen.Seams? teammates = null)
         {
-            var prompt = await ReadAsync(capture, status).ConfigureAwait(false);
+            var (prompt, screen) = await ReadWithScreenAsync(capture, status).ConfigureAwait(false);
 
             if (prompt is null) return MirrorProtocol.ErrNoPrompt;
             if (prompt.Fingerprint != fingerprint) return MirrorProtocol.ErrPromptChanged;
@@ -78,6 +78,13 @@ namespace Orbweaver
                 return await FreeTextAsync(capture, press, typeLiteral, status, prompt, text, diagnose).ConfigureAwait(false);
 
             if (text is not null || prompt.Options.All(o => o.Key != key)) return MirrorProtocol.ErrBadKey;
+
+            // CB-568: a teammate's dialog on the screen, with no request to hold it to (TeammateScreen).
+            if (TeammateScreen.Refusal(screen, status.SessionId, prompt.Options.First(o => o.Key == key).Label, teammates) is { } no)
+            {
+                refused?.Invoke(no.Why, no.Teammate);
+                return MirrorProtocol.ErrTypeFailed;
+            }
 
             return await PressAsync(press, status, key!).ConfigureAwait(false);
         }
@@ -106,20 +113,31 @@ namespace Orbweaver
             else if (typed.MultiSelect) return MirrorProtocol.ErrUnsupported;
             else answer = new AskAnswer(Text: text);
 
+            // CB-568: nobody is waiting for a verdict on a teammate's approval. Yes and No are both the dialog's
+            // own keys, and a note has nowhere to go.
+            if (request.KeyOnly)
+                return answer.Note is not null || AskKeyAnswer.KindOf(request, answer.Key) is not { } kind ? MirrorProtocol.ErrBadKey
+                    : stepHash != request.StepHash ? MirrorProtocol.ErrPromptChanged
+                    : await AtTerminalAsync(ask, request, kind, status, keySeams, onWhy).ConfigureAwait(false);
+
             // A background subagent's approval (CB-566): its helper has gone, so Yes and No are both the dialog's
             // own keys. Anything else (a reason, a "don't ask again") is refused here, as there is no verdict.
+            // Its step is checked here as a teammate's is: the store is not asked, so nothing else would.
             if (request.Detached && request.Kind == AskRequest.PermissionKind)
             {
-                var kind = answer.Note is null && answer.Key is not null
-                    ? AnswerGate.ClassifiedOptions(request).FirstOrDefault(o => o.Key == answer.Key)?.Kind : null;
-                if (kind is not (OptionKinds.Approve or OptionKinds.Deny)) return MirrorProtocol.ErrBadKey;
-                return await AnswerAtTerminalAsync(ask, request, status, keySeams, onWhy, kind == OptionKinds.Deny).ConfigureAwait(false);
+                var chosen = answer.Note is null ? AskKeyAnswer.KindOf(request, answer.Key) : null;
+                return chosen is not (OptionKinds.Approve or OptionKinds.Deny) ? MirrorProtocol.ErrBadKey
+                    : stepHash != request.StepHash ? MirrorProtocol.ErrPromptChanged
+                    : await AtTerminalAsync(ask, request, chosen, status, keySeams, onWhy).ConfigureAwait(false);
             }
 
             // An approval a hook allow cannot answer: Allow is the dialog's own Enter, pressed by AskKeyAnswer
             // after it has read the screen; a denial, with or without a note, is the ordinary verdict.
+            // The store is not asked, so the step is checked here: `request` is what is open now, and the
+            // person may have been looking at the one before it.
             if (request.TerminalOnly && request.Kind == AskRequest.PermissionKind && answer.Note is null && AskKeyAnswer.IsAllow(request, answer.Key))
-                return await AnswerAtTerminalAsync(ask, request, status, keySeams, onWhy, deny: false).ConfigureAwait(false);
+                return stepHash != request.StepHash ? MirrorProtocol.ErrPromptChanged
+                    : await AtTerminalAsync(ask, request, OptionKinds.Approve, status, keySeams, onWhy).ConfigureAwait(false);
 
             AskOutcome outcome;
             try { outcome = await ask.AnswerAsync(request.Id, stepHash, answer).ConfigureAwait(false); }
@@ -134,10 +152,10 @@ namespace Orbweaver
             };
         }
 
-        private static async Task<string?> AnswerAtTerminalAsync(
-            IAskRequests ask, AskRequest request, SessionStatus? status, AskKeyAnswer.Seams? keySeams, Action<string>? onWhy, bool deny)
+        private static async Task<string?> AtTerminalAsync(
+            IAskRequests ask, AskRequest request, string kind, SessionStatus? status, AskKeyAnswer.Seams? keySeams, Action<string>? onWhy)
         {
-            var result = await AskKeyAnswer.AnswerAndWithdrawAsync(status, request, ask, keySeams, deny).ConfigureAwait(false);
+            var result = await AskKeyAnswer.AnswerAndWithdrawAsync(status, request, kind, ask, keySeams).ConfigureAwait(false);
             if (result.Taken) return null;
             onWhy?.Invoke(result.Why);
             return MirrorProtocol.ErrTypeFailed;

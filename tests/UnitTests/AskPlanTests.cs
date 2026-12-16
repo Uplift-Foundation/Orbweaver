@@ -120,6 +120,15 @@ public sealed class AskPlanTests : IDisposable
         Assert.Equal("session", set.GetProperty("destination").GetString());
     }
 
+    // CB-568: cards are ordered oldest first across the hook's and the teammates' requests, by AskedAt. A plan
+    // approval carries the time its request was written, so it never sorts ahead of everything as the epoch.
+    [Fact]
+    public void A_plan_approval_carries_the_time_it_was_asked()
+    {
+        using var s = StoreFor("B80");
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(_h.Now.ToUnixTimeSeconds()), s.OpenFor(SessionOf("B80"))!.AskedAt);
+    }
+
     [Fact]
     public async Task No_denies_with_the_fixed_words_and_sets_no_mode()
     {

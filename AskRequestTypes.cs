@@ -39,6 +39,21 @@ namespace Orbweaver
         // says so, so nothing is typed meanwhile. Never opens a card and never raises Changed.
         bool JustLetGo(string sessionId);
 
+        // CB-568: the last two questions before a key is pressed for a teammate's request. Both are read from a
+        // transcript at the moment they are asked, and false means "not seen to be so": no key then. False by
+        // default, so a store that cannot look never lets one through.
+        //
+        // The teammate's own transcript holds this tool call and no result for it.
+        bool StillAsked(string requestId) => false;
+
+        // The lead's own transcript does not end in a call of its own without a result, so a dialog in its pane
+        // that names nobody is not the lead's.
+        bool LeadHasNoOpenCall(string requestId) => false;
+
+        // The teammate that asked is not running any more. Its dialog stays up and holds the lead, so the card
+        // does too: No clears it, and a Yes could start nothing. False when that is not known.
+        bool TeammateStopped(string requestId) => false;
+
         // Session id: a request opened, moved a step, or closed.
         event Action<string>? Changed;
 
@@ -65,6 +80,20 @@ namespace Orbweaver
         // is never held), so no verdict can reach Claude Code: Yes and No are both key presses at the terminal.
         internal bool Detached { get; init; }
         internal System.Text.Json.JsonElement? ToolInput { get; init; }
+
+        // CB-568: the agent-team teammate this is for, whose dialog Claude Code draws in the lead's
+        // pane. SessionId is then the lead's. Null for the session's own request.
+        internal string? Teammate { get; init; }
+
+        // CB-568: Yes AND No are the dialog's own keys, because no hook is waiting for a verdict.
+        // Always TerminalOnly as well, so a caller that knows only that one never writes an allow.
+        internal bool KeyOnly { get; init; }
+
+        // CB-568: which tool call this is, to see in the teammate's transcript that it ended. Never shown.
+        internal string? ToolUseId { get; init; }
+
+        // When it was asked: what puts requests from two sources in one order.
+        internal DateTimeOffset AskedAt { get; init; }
     }
 
     // Exactly one of: Key (an option), Keys (a multi-select's whole selection),

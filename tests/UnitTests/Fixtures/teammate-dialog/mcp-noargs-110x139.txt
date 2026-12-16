@@ -1,0 +1,18 @@
+  Tina has now tried file writes, Bash commands, a web fetch, and a browser navigation, all of them denied.
+  I'm treating her messages as unverified. Please stop her, or tell me to send the stop message now.
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Tool use · from the omar agent
+ mcp__nocodb__list_bases Tool: (MCP)
+
+ About the mcp__nocodb__list_bases Tool:
+ │ List the bases (projects) available in the Nocodb instance.
+ │ A "base" is a self-contained project/database that holds a set of tables.…
+ (ctrl+o to expand description)
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for mcp__nocodb__list_bases commands in /private/tmp/cb568/dlg/proj
+   3. No
+
+ tab to amend · esc to cancel

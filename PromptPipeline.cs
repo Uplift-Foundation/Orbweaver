@@ -122,6 +122,10 @@ namespace Orbweaver
             // CB-400: an overlay is a screen someone opened on purpose at the desk, so
             // it never buzzes a phone, going out and resolving with no push.
             internal bool Quiet;
+            // CB-568: what a screen-read card was read from, so a teammate's request heard later can be told
+            // apart from another dialog. Null on a card the store made, and on a quiet one: that never buzzed,
+            // so the request's card that replaces it must.
+            internal string? Screen;
         }
 
         private readonly Seams _seams;
@@ -299,7 +303,12 @@ namespace Orbweaver
                 // question left overnight) is minted again with a fresh id and lifetime but with
                 // no push, old card cleared quietly, so it stays answerable without pushing the
                 // phone at every expiry.
-                reissue = same;
+                // CB-568: a teammate's dialog the scan read off the lead's pane before the store heard its
+                // mailbox (the mailbox is written first, but a scan can land in between). It is one request and
+                // its card has buzzed the phone once, so the store's card takes its place quietly, as a reissue
+                // does. Only when that screen is this request's dialog, read as a key would read it: any other is
+                // another request, and its card buzzes.
+                reissue = same || Shows(live.Screen, request, status);
                 if (reissue) live.Quiet = true;
                 Settle(sid, live, live.Pending.AskId is null ? "gone" : "desk");
             }
@@ -307,6 +316,9 @@ namespace Orbweaver
             MintAsk(sid, status, request, quiet: reissue);
             return true;
         }
+
+        private static bool Shows(string? screen, AskRequest request, SessionStatus status) =>
+            screen is not null && TeammateAsk.Of(request) is { } ask && TeammateDialog.Read(screen, ask, status.Cwd).Shown is not null;
 
         // A request opened, moved a step or closed for this session.
         internal async Task OnAskChangedAsync(string sessionId)
@@ -361,11 +373,15 @@ namespace Orbweaver
         }
 
         // The line the activity frame shows for an approval: the first input value, which is
-        // the command for Bash and the path for a file tool.
+        // the command for Bash and the path for a file tool. It follows the tool's name, and
+        // for a teammate's request the teammate's name comes before both. One with nothing to
+        // answer (TeammateWaitCards) knows of no command, and its lines are not to pass for one.
         internal static string AskCommand(AskRequest request)
         {
-            if (request.Preview.Count < 2) return "";
-            var line = request.Preview[1];
+            if (request.Prompt.Options.Count == 0) return "";
+            var first = request.Teammate is null ? 1 : 2;
+            if (request.Preview.Count <= first) return "";
+            var line = request.Preview[first];
             var at = line.IndexOf(": ", StringComparison.Ordinal);
             return at < 0 ? line : line[(at + 2)..];
         }
@@ -447,7 +463,7 @@ namespace Orbweaver
 
             // A question presses only what it offered (the gate's rule 7).
             var keys = form is null && !fp.Overlay && login is null ? null : options.Select(o => o.Key).ToList();
-            var live = new Live { Pending = new PendingPrompt(requestId, sid, kind, fp.Hash, expires, deskOnly, keys, multi, text, code), Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label, Quiet = quiet };
+            var live = new Live { Pending = new PendingPrompt(requestId, sid, kind, fp.Hash, expires, deskOnly, keys, multi, text, code), Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label, Quiet = quiet, Screen = quiet ? null : screen };
             _live[sid] = live;
             // Before the send, so the activity frame that goes ahead of this
             // prompt's push already names it.
@@ -658,6 +674,16 @@ namespace Orbweaver
                     return;
                 }
 
+                // CB-568: a teammate's dialog read off the screen, with no request to hold it to (TeammateScreen).
+                // Refused as the store's path refuses it, in the same words.
+                if (d.Key is { } chosen && d.Text is null && !d.IsLoginCode
+                    && TeammateScreen.Refusal(fresh, live!.Pending.SessionId, LabelOn(fresh, live.Status, chosen), Teammates) is { } no)
+                {
+                    _seams.Log($"refuse {answer.RequestId} screen-teammate {no.Why}");
+                    _send.RefusalWhy(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt, AskKeyAnswer.Explain(no.Why, no.Teammate));
+                    return;
+                }
+
                 // Rule 8: marked before the press, so nothing decided after this
                 // line can press this dialog again.
                 var pending = live!.Pending;
@@ -757,13 +783,14 @@ namespace Orbweaver
             // An always-ask approval's Allow is not a verdict (the hook's allow is ignored for it): it is
             // the dialog's own key, pressed by the shared procedure after it has checked the dialog is this
             // request's. Taken ends the request with a withdrawn verdict. Anything else leaves the card for
-            // a retry, with an existing refusal code; the reason goes to the log.
-            // A background subagent's approval (CB-566) has no verdict to give: its No is a key press too.
-            var chosen = AnswerGate.ClassifiedOptions(current!).FirstOrDefault(o => o.Key == d.Key)?.Kind;
-            if (current!.Detached ? chosen is OptionKinds.Approve or OptionKinds.Deny : current.TerminalOnly && chosen == OptionKinds.Approve)
+            // a retry, with an existing refusal code; the reason goes to the log. CB-568: on a teammate's
+            // approval No is a key as well, and no verdict of ours exists for any answer to it. CB-566: nor on a
+            // background subagent's, whose helper has gone.
+            var kind = AskKeyAnswer.KindOf(current!, d.Key);
+            if (current!.KeyOnly || (current.Detached ? kind is OptionKinds.Approve or OptionKinds.Deny : current.TerminalOnly && kind == OptionKinds.Approve))
             {
                 pending.Answered = true;
-                var pressed = await AskKeyAnswer.AnswerAndWithdrawAsync(live.Status, current, asks, _seams.AskKeys, chosen == OptionKinds.Deny).ConfigureAwait(false);
+                var pressed = await AskKeyAnswer.AnswerAndWithdrawAsync(live.Status, current, kind, asks, _seams.AskKeys).ConfigureAwait(false);
                 if (pressed.Taken)
                 {
                     Drop(answer.SessionId);
@@ -774,7 +801,7 @@ namespace Orbweaver
                 pending.Answered = false;
                 if (pressed.Pressed) pending.LastPress = Interlocked.Increment(ref _pressSeq);
                 _seams.Log(pressed.Why == AskKeyAnswer.KeyUnwired ? $"ask-key-unwired {answer.RequestId}" : $"ask-key-refused {answer.RequestId} {pressed.Why}");
-                _send.RefusalWhy(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt, AskKeyAnswer.Explain(pressed.Why));
+                _send.RefusalWhy(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt, AskKeyAnswer.Explain(pressed.Why, current.Teammate));
                 return;
             }
 
@@ -817,6 +844,13 @@ namespace Orbweaver
                     return;
             }
         }
+
+        // CB-568: what a teammate's dialog read off the screen is checked against. A test sets its own.
+        internal TeammateScreen.Seams? Teammates { get; set; }
+
+        // The label of the option a key would press on this screen, as the mirror reads it.
+        private static string? LabelOn(string? screen, SessionStatus status, string key) =>
+            MirrorProtocol.PromptFromScreen(screen, AskFormTranscript.CallForSession(screen, status))?.Options.FirstOrDefault(o => o.Key == key)?.Label;
 
         private void Refuse(string phoneId, PhoneAnswer answer, string code)
         {

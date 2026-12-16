@@ -2029,6 +2029,9 @@ namespace Orbweaver
                 var status = read.Status;
 
                 status.Source = SourceOf(status);
+                // As the live scan does: the file never carries its own id, and a peer's server finds a hook's or a
+                // teammate's open request by it (CB-568). Left empty, it found none and read the screen instead.
+                status.SessionId = read.SessionId;
                 if (!EnabledFor(status.Source)) continue;
                 if (MachineNames.LooksLikeALeftoverRelay(status.Cwd)) continue;
 
@@ -4203,12 +4206,18 @@ namespace Orbweaver
             // Claude Desktop chat sends through the same HttpClient and Keychain
             // consent surface as the cloud panels. Neither is touched until a
             // send, and "Show cloud sessions" gates that.
-            var chat = new LocalCliChatSession(sessionId, status,
-                cloudApi: CloudChatApi, credentialsFor: CloudChatCredentialsFor);
+            var chat = NewLocalChat(sessionId, status, CloudChatApi, CloudChatCredentialsFor);
             _chats[sessionId] = chat;
             chat.Start();
             return chat;
         }
+
+        // A local CLI's chat panel session, as the app makes one. CB-568: with the real terminal's key seams, which
+        // a teammate's card and a background subagent's (CB-566) are answered through. Without them the panel
+        // refused every one of those as key-unwired: only the phone had been given them.
+        internal static LocalCliChatSession NewLocalChat(string sessionId, SessionStatus status,
+            ICloudApi? cloudApi = null, Func<string?, ICloudCredentialSource>? credentialsFor = null) =>
+            new(sessionId, status, cloudApi: cloudApi, credentialsFor: credentialsFor) { KeySeams = AskKeyAnswerSeams.Real() };
 
         // Local chat sessions, by session id. Only ever populated by a click —
         // there is no reason to watch a transcript nobody is reading — and

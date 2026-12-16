@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Orbweaver.UnitTests;
 using Xunit;
 using static Orbweaver.RelayCrypto;
 
@@ -116,6 +117,29 @@ public class AskPipelineTests
         Assert.True(j.GetProperty("multi").GetBoolean());
         Assert.False(j.TryGetProperty("text", out _));
         Assert.Equal(new[] { "1", "2" }, _p.PendingFor("s1")!.Keys);
+    }
+
+    // CB-568: a request with nothing to answer goes out with no options, the shape a first-run
+    // dialog already has, which the phone draws as "Open on desk" with no buttons. An answer to
+    // it, from whatever sent one, presses nothing and grants nothing.
+    [Fact]
+    public async Task A_request_with_no_options_goes_out_with_none_and_takes_no_answer()
+    {
+        _asks.Open(new AskRequest("tm-wait-s1", "s1", "", AskRequest.PermissionKind, null, new ChatPrompt("A teammate is waiting", []),
+            ["A teammate is waiting", "May be: tina"], "hash-w", null) { KeyOnly = true, TerminalOnly = true });
+        await _p.OnScannedAsync(Snap());
+        var j = Wire();
+        Assert.Equal(("permission", "", 0), (j.GetProperty("kind").GetString(), j.GetProperty("tool").GetString(), j.GetProperty("options").GetArrayLength()));
+        Assert.Equal("A teammate is waiting\nMay be: tina", j.GetProperty("preview").GetString());
+        Assert.Equal("Needs an answer", JsonDocument.Parse(_sent.Prompts[0].Push!).RootElement.GetProperty("summary").GetString());
+        Assert.Equal("", _p.ActivityFor("s1")!.Command);
+
+        foreach (var action in new[] { "approve", "deny" }) await Send(AnswerTo(action: action));
+        Assert.Equal([AnswerGate.ForbiddenOption, AnswerGate.ForbiddenOption], _sent.Refusals.Select(r => r.Code));
+        Assert.Empty(_asks.Answered);
+        Assert.Empty(_keys);
+        Assert.Equal(0, _captures);
+        Assert.Single(_sent.Prompts);
     }
 
     [Fact]
@@ -654,12 +678,12 @@ public class AskPipelineTests
     {
         public string Screen = screen;
         public readonly List<string> Keys = new();
-        public bool EnterIgnored;
+        public bool EnterIgnored, AnyKeyEnds;
         public Task<string?> Capture(SessionStatus _) => Task.FromResult<string?>(Screen);
         public Task<bool> Press(SessionStatus _, string key)
         {
             Keys.Add(key);
-            if (key == "Enter" && !EnterIgnored) Screen = "\n❯ \n";
+            if ((key == "Enter" || AnyKeyEnds) && !EnterIgnored) Screen = "\n❯ \n";
             return Task.FromResult(true);
         }
         public AskKeyAnswer.Seams Seams => new(Capture, Press, _ => Task.FromResult<Func<Task>?>(() => Task.CompletedTask));
@@ -691,6 +715,133 @@ public class AskPipelineTests
         Assert.Equal(new[] { "m1" }, _asks.Withdrawn);      // the helper is told to end
         Assert.Equal($"phone:{PhoneId}", Assert.Single(_sent.Resolved).By);
         Assert.Empty(_sent.Refusals);
+    }
+
+    // CB-568: on a teammate's approval the phone's No is a key as much as its Yes is.
+    [Theory]
+    [InlineData("approve", "Enter")]
+    [InlineData("deny", "3")]
+    public async Task A_teammates_Yes_and_No_are_both_the_terminals_keys(string action, string key)
+    {
+        var request = AskKeyAnswerTeammateTests.Request("bash-short") with { SessionId = "s1" };
+        var pane = new KeyPane(TeammateDialogTests.Screen("bash-short-110x50")) { AnyKeyEnds = true };
+        var p = MakeKeyed(pane);
+        _asks.Open(request);
+        await p.OnScannedAsync(Snap());
+        await Send(AnswerTo(action: action), p);
+        Assert.Equal(new[] { key }, pane.Keys);
+        Assert.Empty(_asks.Answered);                       // no verdict exists for a teammate
+        Assert.Equal(new[] { request.Id }, _asks.Withdrawn);
+        Assert.Single(_sent.Resolved);
+        Assert.Empty(_sent.Refusals);
+    }
+
+    // CB-568: an Edit with replace_all goes to the phone with nothing to answer, and an answer sent anyway presses
+    // nothing and ends nothing.
+    [Fact]
+    public async Task A_teammates_replace_all_Edit_reaches_the_phone_with_no_options_and_an_answer_presses_nothing()
+    {
+        var request = AskKeyAnswerTeammateTests.ReplaceAllRequest() with { SessionId = "s1" };
+        var pane = new KeyPane(TeammateDialogTests.Screen("edit-110x50")) { AnyKeyEnds = true };
+        var p = MakeKeyed(pane);
+        _asks.Open(request);
+        await p.OnScannedAsync(Snap());
+        Assert.Equal(0, Wire().GetProperty("options").GetArrayLength());
+        await Send(AnswerTo(action: "approve"), p);
+        await Send(AnswerTo(action: "deny"), p);
+        Assert.Empty(pane.Keys);
+        Assert.Empty(_asks.Withdrawn);
+        Assert.Empty(_sent.Resolved);
+    }
+
+    // CB-568: the scan read a teammate's dialog off the lead's pane before the store heard its mailbox. That is
+    // one request, so one push: the store's card takes the screen card's place quietly. The control is a
+    // dialog for another tool on the screen, which is not this request, and the store's card for it does buzz.
+    [Theory]
+    [InlineData("bash-short", 1)]
+    [InlineData("edit", 2)]
+    [InlineData("bash-short", 2, false)]
+    public async Task A_teammates_request_the_scan_saw_first_is_one_push_when_the_store_hears_it(string onScreen, int pushes, bool teammate = true)
+    {
+        var p = new PromptPipeline(new PromptPipeline.Seams(
+            _ => Task.FromResult<string?>(TeammateDialogTests.Screen(onScreen + "-110x50")), (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true),
+            () => _now, _ => Task.CompletedTask, _log.Add, Asks: _asks), _sent, "Test Mac");
+        await p.OnScannedAsync(Snap("waiting"));
+        var screenCard = Assert.Single(_sent.Prompts);
+        Assert.NotNull(screenCard.Push);
+
+        _asks.Open(teammate ? AskKeyAnswerTeammateTests.Request("bash-short") with { SessionId = "s1" } : Approval());   // a hook's is not a teammate's
+        await p.OnAskChangedAsync("s1");
+
+        Assert.Equal(2, _sent.Prompts.Count);
+        Assert.Equal(pushes, _sent.Prompts.Count(x => x.Push is not null));
+        Assert.Equal(screenCard.Rid, Assert.Single(_sent.Resolved).Rid);
+        Assert.Equal(pushes == 1, _sent.QuietResolved.Contains(screenCard.Rid));
+        Assert.NotNull(p.PendingFor("s1")!.AskId);
+    }
+
+    // CB-568, Rafaela's kill sequence on the phone with no store card: tina's dialog stands on the lead's screen, the
+    // store has nothing open (closed, not yet heard, or missed), and the card is the screen's. A Yes must name the
+    // stopped teammate and press nothing; a live teammate's Yes still presses, and a No always does.
+    [Theory]
+    [InlineData(true, "approve", new string[0])]
+    [InlineData(true, "deny", new[] { "3" })]
+    [InlineData(false, "approve", new[] { "1" })]
+    public async Task A_stopped_teammates_Yes_off_the_screen_with_no_card_presses_nothing_and_names_it(bool stopped, string action, string[] keys)
+    {
+        var pane = new KeyPane(TeammateDialogTests.Screen("bash-short-110x50")) { AnyKeyEnds = true };
+        var p = new PromptPipeline(new PromptPipeline.Seams(pane.Capture, pane.Press, (_, _) => Task.FromResult(true),
+            () => _now, _ => Task.CompletedTask, _log.Add, Asks: _asks), _sent, "Test Mac")
+        {
+            Teammates = new TeammateScreen.Seams(_ => false, lead => lead == "s1" ? ["tina", "omar"] : null,
+                (lead, name) => stopped && lead == "s1" && name == "tina"),
+        };
+        await p.OnScannedAsync(Snap("waiting"));
+        Assert.Null(p.PendingFor("s1")!.AskId);   // the screen's card, not the store's
+
+        await Send(AnswerTo(action: action), p);
+
+        Assert.Equal(keys, pane.Keys);
+        if (keys.Length > 0) { Assert.Empty(_sent.Whys); return; }
+        Assert.Equal("tina has stopped, so this can't run. Choose No to clear it.", Assert.Single(_sent.Whys));
+        Assert.Equal(AnswerGate.StalePrompt, Assert.Single(_sent.Refusals).Code);
+        Assert.False(p.PendingFor("s1")!.Answered);
+        Assert.Contains(_log, l => l.Contains("screen-teammate " + AskKeyAnswer.HasStopped));
+    }
+
+    // CB-568 rule 2d: a stopped teammate's Yes says so by name, in the words the desk panel uses; its No still goes.
+    [Theory]
+    [InlineData("approve", new string[0])]
+    [InlineData("deny", new[] { "3" })]
+    public async Task A_stopped_teammates_Yes_presses_nothing_and_names_it_while_No_still_clears_it(string action, string[] keys)
+    {
+        var request = AskKeyAnswerTeammateTests.Request("bash-short") with { SessionId = "s1" };
+        var pane = new KeyPane(TeammateDialogTests.Screen("bash-short-110x50")) { AnyKeyEnds = true };
+        var p = MakeKeyed(pane);
+        _asks.Open(request);
+        _asks.Stopped = true;
+        await p.OnScannedAsync(Snap());
+        await Send(AnswerTo(action: action), p);
+        Assert.Equal(keys, pane.Keys);
+        if (keys.Length > 0) { Assert.Equal(new[] { request.Id }, _asks.Withdrawn); return; }
+        Assert.Empty(_asks.Withdrawn);
+        Assert.Equal("tina has stopped, so this can't run. Choose No to clear it.", Assert.Single(_sent.Whys));
+        Assert.Contains(_log, l => l.StartsWith("ask-key-refused") && l.EndsWith(AskKeyAnswer.HasStopped));
+    }
+
+    [Fact]
+    public async Task A_teammates_No_whose_dialog_is_not_in_front_presses_nothing_and_says_who_is()
+    {
+        var pane = new KeyPane(TeammateDialogTests.Screen("queue-2of3-110x50"));      // omar's
+        var p = MakeKeyed(pane);
+        _asks.Open(AskKeyAnswerTeammateTests.Request("bash-short") with { SessionId = "s1" });     // tina's
+        await p.OnScannedAsync(Snap());
+        await Send(AnswerTo(action: "deny"), p);
+        Assert.Empty(pane.Keys);
+        Assert.Empty(_asks.Answered);
+        Assert.Empty(_asks.Withdrawn);
+        Assert.Contains("in front of this one", Assert.Single(_sent.Whys));
+        Assert.False(p.PendingFor("s1")!.Answered);
     }
 
     [Fact]

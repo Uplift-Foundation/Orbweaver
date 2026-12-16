@@ -35,15 +35,32 @@ namespace Orbweaver
     // keystroke, so it opens on No and takes no digit shortcut; refusing it is the final behaviour,
     // and the person is told to answer at the terminal), an arrow key (Up was never measured), a
     // digit (it answers before the second read).
+    //
+    // CB-568: the same procedure answers a teammate's approval, whose dialog is drawn in the lead's pane
+    // (TeammateDialog reads it; docs/cb-568-plan.md sections 3 and 3T). What differs, because no hook carries a
+    // No there and because more than one request can be open at once:
+    //  - No is answered too, by one digit: the number of the dialog's own "No". It needs no highlight, and
+    //    moving the highlight first would leave an Enter that says Yes to whatever dialog came up next.
+    //  - Other requests may be open, as long as none of them would also pass for the dialog on screen.
+    //  - A dialog whose name cannot be read, or whose top is cut off, counts only after the zoom, and a cut one
+    //    only while nothing else at all could be asking in that pane.
+    //  - The store confirms, right before the key, that this very tool call is still unanswered.
+    //  - The next dialog is up within 0.05 s of an answer, in the same place (measured). So the key is sent
+    //    once and never again, "gone" means this request's dialog and not any dialog, and where the terminal
+    //    can say what screen the key landed on, that screen is checked as well.
     internal static class AskKeyAnswer
     {
         internal const string NoCapture = "no-capture", Unreadable = "dialog-unreadable", ToolNotShown = "tool-not-shown",
             InputNotShown = "input-not-shown", NotOnlyRequest = "not-the-only-request", DialogChanged = "dialog-changed",
             NotOnYes = "highlight-not-on-yes", ZoomUnavailable = "zoom-unavailable", PressFailed = "press-failed",
             UnmeasuredLayout = "layout-not-measured", PaneBusy = "pane-busy", DidNotTake = "did-not-take",
-            OtherAgent = "another-agents-dialog", ServerMismatch = "server-mismatch", Closed = "request-closed", KeyUnwired = "key-unwired";
+            OtherAgent = "another-agents-dialog", ServerMismatch = "server-mismatch", Closed = "request-closed", KeyUnwired = "key-unwired",
+            NotFirst = "another-request-is-first", OptionsDiffer = "options-not-plain", LandedElsewhere = "landed-on-another-screen",
+            NotMeasured = "dialog-not-measured", TooTall = "too-tall-to-check", OtherDialog = "another-dialog-may-be-open",
+            LeadBusy = "lead-may-be-asking", NotConfirmed = "not-confirmed-unanswered", NoKeyForIt = "no-key-for-this-answer",
+            HasStopped = "teammate-has-stopped";
 
-        internal static readonly TimeSpan Window = TimeSpan.FromSeconds(6), Poll = TimeSpan.FromMilliseconds(500);
+        internal static readonly TimeSpan Window = TimeSpan.FromSeconds(6), Poll = TimeSpan.FromMilliseconds(500), Redraw = TimeSpan.FromSeconds(2);
 
         // Hold takes the pane's lock (the typing gate's own) and is required: it returns the release, or
         // null when the pane is busy. Zoom returns a lease that puts the pane back, or null when it cannot.
@@ -52,7 +69,12 @@ namespace Orbweaver
             Func<SessionStatus, string, Task<bool>> Press,
             Func<SessionStatus, Task<Func<Task>?>> Hold,
             Func<SessionStatus, Task<Func<Task>?>>? Zoom = null,
-            Func<TimeSpan, Task>? Delay = null);
+            Func<TimeSpan, Task>? Delay = null)
+        {
+            // One last look and the key with nothing of ours in between, handing back the screen the key landed
+            // on (TerminalFocuser.CaptureAndPress). Used instead of Press when it is there.
+            internal Func<SessionStatus, string, Func<string?, bool>, Task<(bool Pressed, string? Landed)>>? PressOn { get; init; }
+        }
 
         // Pressed: Enter went. Taken: this request's dialog was then seen gone. Pressed without Taken is
         // "did not take": the card stays.
@@ -63,30 +85,42 @@ namespace Orbweaver
         }
 
         // What to tell the person when the answer was not taken: the card stays, and the terminal is where to answer.
-        internal static string Explain(string why) => why switch
+        // `teammate` is whose request it was, for the one sentence that names it. The code alone goes to the log.
+        internal static string Explain(string why, string? teammate = null) => why switch
         {
+            HasStopped => (teammate ?? "The teammate") + " has stopped, so this can't run. Choose No to clear it.",
             UnmeasuredLayout => "This approval opens on No on purpose, so it can only be answered at the terminal.",
             DidNotTake => "The terminal did not take the answer. Check it there.",
+            NotFirst => "Another teammate's approval is in front of this one at the terminal. Answer that one first.",
+            LandedElsewhere => "The terminal's screen changed just as the key went in, so it may have answered something else. Check it there.",
+            TooTall => "This approval is too tall to check from here. Answer it at the terminal.",
+            NotConfirmed => "This may have been answered already, so nothing was pressed. Check the terminal.",
             _ => "This could not be answered safely from here (" + why + "). Answer it at the terminal.",
         };
 
-        // The one path for the panel, a peer and the phone: Allow on an always-ask approval, built on the
-        // panel's. No status or no key seam refuses (never a fallback to the real keys, so a test that
-        // forgot a seam can not press one), an exception from the procedure is a refusal, and a taken
-        // answer ends the request with Withdraw, whose own failure does not undo it.
         internal static Task<Result> AllowAndWithdrawAsync(SessionStatus? status, AskRequest request, IAskRequests store, Seams? seams) =>
-            AnswerAndWithdrawAsync(status, request, store, seams, deny: false);
+            AnswerAndWithdrawAsync(status, request, OptionKinds.Approve, store, seams);
 
-        // CB-566: a background subagent's card has no verdict to give, so No is a key press too: the dialog's
-        // own No row by its digit, "2" (what a person pressing No at the terminal does), after the same checks.
-        // The dialog must be this request's whatever the answer; only Yes needs the highlight on Yes.
-        internal static async Task<Result> AnswerAndWithdrawAsync(SessionStatus? status, AskRequest request, IAskRequests store, Seams? seams, bool deny)
+        // The one path for the panel, a peer and the phone: an answer only the dialog's own key can give, built
+        // on the panel's. kind is the classifier's: Approve, or Deny where no hook is waiting for one: a
+        // teammate's (KeyOnly, CB-568) or a background subagent's whose helper has gone (Detached, CB-566).
+        // No status or no key seam refuses (never a fallback to the real keys, so a test that forgot a seam can
+        // not press one), an exception from the procedure is a refusal, and a taken answer ends the request with
+        // Withdraw, whose own failure does not undo it.
+        internal static async Task<Result> AnswerAndWithdrawAsync(SessionStatus? status, AskRequest request, string? kind, IAskRequests store, Seams? seams)
         {
+            if (kind != OptionKinds.Approve && !(kind == OptionKinds.Deny && (request.KeyOnly || request.Detached))) return Result.Refused(NoKeyForIt);
+            // A stopped teammate's Yes is refused in its own words whatever else is missing: nothing needs the pane.
+            if (request.KeyOnly && kind == OptionKinds.Approve && store.TeammateStopped(request.Id)) return Result.Refused(HasStopped);
             if (status is null) return Result.Refused(NoCapture);
             if (seams is null) return Result.Refused(KeyUnwired);
 
             Result result;
-            try { result = await AnswerAsync(status, request, store, seams, deny).ConfigureAwait(false); }
+            try
+            {
+                result = await (request.KeyOnly ? AnswerTeammateAsync(status, request, kind == OptionKinds.Approve, store, seams)
+                    : AnswerHookDialogAsync(status, request, store, seams, kind == OptionKinds.Approve)).ConfigureAwait(false);
+            }
             catch (Exception) { return Result.Refused(PressFailed); }
 
             if (!result.Taken) return result;
@@ -95,18 +129,99 @@ namespace Orbweaver
             return result;
         }
 
-        // Whether option `key` is the Allow this procedure answers: the classifier's Approve kind, never a label's text.
-        internal static bool IsAllow(AskRequest request, string? key) =>
-            key is not null && AnswerGate.ClassifiedOptions(request).FirstOrDefault(o => o.Key == key)?.Kind == OptionKinds.Approve;
+        // What option `key` answers, by the classifier and never by a label's text. Null for a key it does not have.
+        internal static string? KindOf(AskRequest request, string? key) =>
+            key is null ? null : AnswerGate.ClassifiedOptions(request).FirstOrDefault(o => o.Key == key)?.Kind;
+
+        internal static bool IsAllow(AskRequest request, string? key) => KindOf(request, key) == OptionKinds.Approve;
 
         internal sealed record Field(string Name, IReadOnlyList<string> Rows);
 
         internal sealed record Block(string Server, string Title, IReadOnlyList<Field> Fields, bool YesHighlighted, string Signature);
 
-        internal static Task<Result> AllowAsync(SessionStatus status, AskRequest request, IAskRequests store, Seams seams) =>
-            AnswerAsync(status, request, store, seams, deny: false);
+        // What a reader found: this request's dialog, whole. NoKey is what answers No. Signature is everything
+        // that has to stay the same between two looks.
+        internal sealed record Shown(bool YesHighlighted, string NoKey, string Signature, string Screen)
+        {
+            // Read in full, name and all. One that is not counts only when the pane is as large as it gets.
+            internal bool Sure { get; init; } = true;
 
-        internal static async Task<Result> AnswerAsync(SessionStatus status, AskRequest request, IAskRequests store, Seams seams, bool deny)
+            // Matched on its end only, so nothing on the screen says whose it is.
+            internal bool Alone { get; init; }
+        }
+
+        internal static Task<Result> AllowAsync(SessionStatus status, AskRequest request, IAskRequests store, Seams seams) =>
+            AnswerHookDialogAsync(status, request, store, seams, yes: true);
+
+        // An always-ask approval's dialog. CB-566: on a background subagent's card No is a key press too, the
+        // dialog's own No row by its digit, "2" (what a person pressing No at the terminal does), after the same
+        // checks. The dialog must be this request's whatever the answer; only Yes needs the highlight on Yes.
+        private static Task<Result> AnswerHookDialogAsync(SessionStatus status, AskRequest request, IAskRequests store, Seams seams, bool yes) =>
+            AnswerAsync(status, yes, seams, screen =>
+            {
+                var (block, why) = Parse(screen);
+                if (block is null) return (null, why);
+                return Matches(block, request) is { } mismatch ? (null, mismatch) : (new Shown(block.YesHighlighted, "2", block.Signature, screen), "");
+            }, _ => OnlyRequestProblem(store, request), _ => true, () => null);
+
+        // Yes or No to one teammate's approval, in its lead's pane.
+        private static Task<Result> AnswerTeammateAsync(SessionStatus lead, AskRequest request, bool yes, IAskRequests store, Seams seams)
+        {
+            // Said before the pane is touched, whatever its dialog looks like, and asked again before the key.
+            if (yes && store.TeammateStopped(request.Id)) return Task.FromResult(Result.Refused(HasStopped));
+            if (TeammateAsk.Of(request) is not { } ask) return Task.FromResult(Result.Refused(NotMeasured));
+            IReadOnlyList<AskRequest> open = [];
+
+            (Shown?, string) Read(string screen)
+            {
+                var (shown, why) = TeammateDialog.Read(screen, ask, lead.Cwd);
+                return (shown, why);
+            }
+
+            bool StillOpen()
+            {
+                store.Refresh();
+                open = store.AllOpenFor(request.SessionId);
+                return open.Any(o => o.Id == request.Id);
+            }
+
+            string? Problem(Shown shown)
+            {
+                if (!StillOpen()) return Closed;
+                var others = open.Where(o => o.Id != request.Id).ToList();
+                // A request that was let go, an always-ask one of the lead's own, or a background subagent's whose
+                // helper has gone (Detached, CB-566), has a dialog in this pane too, in an order nobody knows. One the
+                // hook holds has none: it keeps its own way of being answered.
+                if (store.JustLetGo(request.SessionId) || others.Any(o => (o.TerminalOnly || o.Detached) && !o.KeyOnly)) return OtherDialog;
+                if (shown.Alone && others.Count > 0) return NotOnlyRequest;
+                // Exactly one open request may pass for what is on the screen. One that cannot be compared might.
+                if (others.Any(o => o.KeyOnly && (TeammateAsk.Of(o) is not { } other || TeammateDialog.Read(shown.Screen, other, lead.Cwd).Shown is not null)))
+                    return NotOnlyRequest;
+                if (shown.Alone && !store.LeadHasNoOpenCall(request.Id)) return LeadBusy;
+                if (yes && store.TeammateStopped(request.Id)) return HasStopped;
+                return store.StillAsked(request.Id) ? null : NotConfirmed;
+            }
+
+            // What the store has heard since the key went in. Its word that this request is over is better than any
+            // look at the screen, and another teammate's ending while this one stays is the key having answered that.
+            // Not one the hook holds: it has no dialog a key could land on, and ends in its own way.
+            Result? Heard()
+            {
+                var before = open;
+                try { if (!StillOpen()) return Result.Done; }
+                catch (Exception) { return null; }
+                var ended = before.Any(b => b.KeyOnly && open.All(o => o.Id != b.Id));
+                if (!ended) open = before;
+                return ended ? new Result(true, false, LandedElsewhere) : null;
+            }
+
+            // A dialog that cannot be read whole may still be this one, so only a screen with no dialog, another
+            // request's, or other input counts as gone.
+            return AnswerAsync(lead, yes, seams, Read, Problem, why => why is ToolNotShown or OtherAgent or NotFirst or InputNotShown, Heard);
+        }
+
+        private static async Task<Result> AnswerAsync(SessionStatus status, bool yes, Seams seams,
+            Func<string, (Shown? Shown, string Why)> read, Func<Shown, string?> problem, Func<string, bool> gone, Func<Result?> heard)
         {
             var unlock = await seams.Hold(status).ConfigureAwait(false);
             if (unlock is null) return Result.Refused(PaneBusy);
@@ -114,30 +229,42 @@ namespace Orbweaver
             Func<Task>? unzoom = null;
             try
             {
-                var (block, why) = await ReadAsync(status, request, seams).ConfigureAwait(false);
+                var (block, why) = await ReadAsync(status, read, seams).ConfigureAwait(false);
 
-                // A pane that cannot show this dialog whole is zoomed for the read and put back after.
-                if (block is null && why is ToolNotShown or Unreadable or InputNotShown && seams.Zoom is not null)
+                // A pane that cannot show this dialog whole is zoomed for the read and put back after. The
+                // session redraws a moment after the zoom, so the first look may still be the old size.
+                // A dialog read only in part is zoomed for as well, and taken as it is once it has been drawn
+                // anew or the time for that is up.
+                var small = block;
+                if (block is { Sure: false } && seams.Zoom is null) return Result.Refused(ZoomUnavailable);
+                if (seams.Zoom is not null && (block is null ? CouldBeSize(why) : !block.Sure))
                 {
                     unzoom = await seams.Zoom(status).ConfigureAwait(false);
                     if (unzoom is null) return Result.Refused(ZoomUnavailable);
-                    (block, why) = await ReadAsync(status, request, seams).ConfigureAwait(false);
+                    for (var spent = TimeSpan.Zero; ; spent += Poll)
+                    {
+                        (block, why) = await ReadAsync(status, read, seams).ConfigureAwait(false);
+                        if (block is null ? !CouldBeSize(why) : block.Sure || (small is not null && small.Signature != block.Signature)) break;
+                        if (spent >= Redraw) break;
+                        if (seams.Delay is not null) await seams.Delay(Poll).ConfigureAwait(false);
+                    }
                 }
 
                 if (block is null) return Result.Refused(why);
-                if (OnlyRequestProblem(store, request) is { } first) return Result.Refused(first);
-                if (!deny && !block.YesHighlighted) return Result.Refused(NotOnYes);
+                if (problem(block) is { } first) return Result.Refused(first);
+                if (yes && !block.YesHighlighted) return Result.Refused(NotOnYes);
 
-                var (again, againWhy) = await ReadAsync(status, request, seams).ConfigureAwait(false);
+                var (again, againWhy) = await ReadAsync(status, read, seams).ConfigureAwait(false);
                 if (again is null) return Result.Refused(againWhy);
                 if (again.Signature != block.Signature) return Result.Refused(DialogChanged);
-                if (!deny && !again.YesHighlighted) return Result.Refused(NotOnYes);
+                if (yes && !again.YesHighlighted) return Result.Refused(NotOnYes);
 
-                // The last look before Enter: the store re-reads, and this must still be the one request.
-                if (OnlyRequestProblem(store, request) is { } last) return Result.Refused(last);
+                // The last look before the key: the store re-reads, and this must still be the one request.
+                if (problem(again) is { } last) return Result.Refused(last);
 
-                if (!await PressAsync(seams, status, deny ? "2" : "Enter").ConfigureAwait(false)) return Result.Refused(PressFailed);
-                return await AwaitGoneAsync(status, request, seams).ConfigureAwait(false);
+                bool Same(string? look) => look is not null && read(look).Shown is { } s && s.Signature == block.Signature && (!yes || s.YesHighlighted);
+                if (await PressAsync(seams, status, yes ? "Enter" : block.NoKey, Same).ConfigureAwait(false) is { } failed) return failed;
+                return await AwaitGoneAsync(status, read, gone, heard, seams).ConfigureAwait(false);
             }
             finally
             {
@@ -150,6 +277,8 @@ namespace Orbweaver
             }
         }
 
+        private static bool CouldBeSize(string why) => why is ToolNotShown or Unreadable or InputNotShown or TooTall;
+
         private static string? OnlyRequestProblem(IAskRequests store, AskRequest request)
         {
             IReadOnlyList<AskRequest> open;
@@ -159,38 +288,42 @@ namespace Orbweaver
             return open.Count == 1 ? null : NotOnlyRequest;
         }
 
-        private static async Task<Result> AwaitGoneAsync(SessionStatus status, AskRequest request, Seams seams)
+        private static async Task<Result> AwaitGoneAsync(SessionStatus status, Func<string, (Shown? Shown, string Why)> read, Func<string, bool> gone, Func<Result?> heard, Seams seams)
         {
             var goneInARow = 0;
             for (var spent = TimeSpan.Zero; ; spent += Poll)
             {
-                var (block, why) = await ReadAsync(status, request, seams).ConfigureAwait(false);
+                var (block, why) = await ReadAsync(status, read, seams).ConfigureAwait(false);
                 // A failed capture is not "gone", and one successful capture without this dialog could be a
                 // half-drawn frame: two in a row, neither showing it (the next call's dialog, the prompt,
                 // anything else), is.
-                goneInARow = block is null && why != NoCapture ? goneInARow + 1 : 0;
+                goneInARow = block is null && why != NoCapture && gone(why) ? goneInARow + 1 : 0;
+                if (heard() is { } over) return over;
                 if (goneInARow >= 2) return Result.Done;
                 if (spent >= Window) return new Result(true, false, DidNotTake);
                 if (seams.Delay is not null) await seams.Delay(Poll).ConfigureAwait(false);
             }
         }
 
-        private static async Task<bool> PressAsync(Seams seams, SessionStatus status, string key)
+        // null when the key went in on this request's dialog, as far as the terminal can say.
+        private static async Task<Result?> PressAsync(Seams seams, SessionStatus status, string key, Func<string?, bool> same)
         {
-            try { return await seams.Press(status, key).ConfigureAwait(false); }
-            catch (Exception) { return false; }
+            try
+            {
+                if (seams.PressOn is null) return await seams.Press(status, key).ConfigureAwait(false) ? null : Result.Refused(PressFailed);
+                var (pressed, landed) = await seams.PressOn(status, key, same).ConfigureAwait(false);
+                if (!pressed) return Result.Refused(landed is null || same(landed) ? PressFailed : DialogChanged);
+                return landed is null || same(landed) ? null : new Result(true, false, LandedElsewhere);
+            }
+            catch (Exception) { return Result.Refused(PressFailed); }
         }
 
-        private static async Task<(Block? Block, string Why)> ReadAsync(SessionStatus status, AskRequest request, Seams seams)
+        private static async Task<(Shown? Shown, string Why)> ReadAsync(SessionStatus status, Func<string, (Shown? Shown, string Why)> read, Seams seams)
         {
             string? screen;
             try { screen = await seams.Capture(status).ConfigureAwait(false); }
             catch (Exception) { screen = null; }
-            if (string.IsNullOrWhiteSpace(screen)) return (null, NoCapture);
-
-            var (block, why) = Parse(screen);
-            if (block is null) return (null, why);
-            return Matches(block, request) is { } mismatch ? (null, mismatch) : (block, "");
+            return string.IsNullOrWhiteSpace(screen) ? (null, NoCapture) : read(screen);
         }
 
         // ---- the dialog's own rows ----
@@ -224,12 +357,7 @@ namespace Orbweaver
             for (var i = t + 3; i < lines.Count; i++) if (IsDashed(lines[i])) { end = i; break; }
             if (end < 0) return (null, Unreadable);
 
-            var rows = lines.Skip(t + 3).Take(end - t - 3).Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-            var fields = new List<Field>();
-            foreach (var row in rows)
-                if (FieldRow.Match(row) is { Success: true } f) fields.Add(new Field(f.Groups["name"].Value, new List<string> { f.Groups["value"].Value.Trim() }));
-                else if (fields.Count > 0) ((List<string>)fields[^1].Rows).Add(row);
-                else return (null, Unreadable);
+            if (Fields(lines.Skip(t + 3).Take(end - t - 3)) is not { } fields) return (null, Unreadable);
 
             // The unnumbered layout with No first: recognised and refused, never pressed in.
             var bare = lines.Skip(end + 1).Select(l => Bare.Match(l.Trim())).Where(m => m.Success).Select(m => m.Groups["label"].Value).ToList();
@@ -257,6 +385,25 @@ namespace Orbweaver
             return (new Block(h.Groups["server"].Value, h.Groups["title"].Value, fields, options[0].Mark, signature), "");
         }
 
+        // `name: value` rows, a value going on over the rows under it; null when the first row is not one.
+        internal static IReadOnlyList<Field>? Fields(IEnumerable<string> rows)
+        {
+            var fields = new List<Field>();
+            foreach (var row in rows.Select(l => l.Trim()).Where(l => l.Length > 0))
+                if (FieldRow.Match(row) is { Success: true } f) fields.Add(new Field(f.Groups["name"].Value, new List<string> { f.Groups["value"].Value.Trim() }));
+                else if (fields.Count > 0) ((List<string>)fields[^1].Rows).Add(row);
+                else return null;
+            return fields;
+        }
+
+        // The fields on screen are exactly the input's own: the same names, each value whole.
+        internal static bool FieldsAre(IReadOnlyList<Field> fields, JsonElement input)
+        {
+            var expected = input.EnumerateObject().ToDictionary(p => p.Name, p => Drawn(p.Value), StringComparer.Ordinal);
+            return fields.Count == expected.Count && fields.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count() == expected.Count
+                && fields.All(f => expected.TryGetValue(f.Name, out var v) && v is not null && RowsSpell(f.Rows, v));
+        }
+
         // null when this dialog is this request's: the server matches, the fields are exactly the payload's
         // own input, and a tool with no input has its name in the title.
         internal static string? Matches(Block block, AskRequest request)
@@ -266,13 +413,9 @@ namespace Orbweaver
             if (server.Length == 0 || Alnum(block.Server) != server) return ServerMismatch;
 
             if (request.ToolInput is not { ValueKind: JsonValueKind.Object } input) return InputNotShown;
-            var expected = input.EnumerateObject().ToDictionary(p => p.Name, p => Drawn(p.Value), StringComparer.Ordinal);
-            if (block.Fields.Count != expected.Count || block.Fields.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count() != expected.Count)
-                return InputNotShown;
-            foreach (var f in block.Fields)
-                if (!expected.TryGetValue(f.Name, out var v) || v is null || !RowsSpell(f.Rows, v)) return InputNotShown;
+            if (!FieldsAre(block.Fields, input)) return InputNotShown;
 
-            if (expected.Count == 0)
+            if (block.Fields.Count == 0)
             {
                 var name = Alnum(string.Join("", parts.Skip(2)));
                 if (name.Length == 0 || !Alnum(block.Title).Contains(name, StringComparison.Ordinal)) return ToolNotShown;

@@ -62,7 +62,8 @@ namespace Orbweaver
         // late second click on it is not a failure and is never reported as one.
         internal enum AnswerKind { Done, Changed, AlreadyAnswered, Refused, Unsupported, Failed, NoReply }
 
-        internal sealed record AnswerReply(AnswerKind Kind, ChatPrompt? Prompt = null, string? Fingerprint = null);
+        // Why: the far side's own sentence for a refusal it had words for, shown as it is (CB-568).
+        internal sealed record AnswerReply(AnswerKind Kind, ChatPrompt? Prompt = null, string? Fingerprint = null, string? Why = null);
 
         // How often an unchanged waiting form is re-read.
         internal static readonly TimeSpan PollEvery = TimeSpan.FromSeconds(3);
@@ -437,7 +438,8 @@ namespace Orbweaver
 
                 default:
                     _answeredFingerprint = null;
-                    Note($"Couldn't answer that on {FarName}.");
+                    // The far side's sentence when it had one, word for word as its own panel and the phone say it.
+                    Note(reply.Why ?? $"Couldn't answer that on {FarName}.");
                     _wake?.TrySetResult();
                     EnsurePromptPolling();
                     break;
@@ -480,13 +482,13 @@ namespace Orbweaver
             // Three different acts, each its own call: the explicit Submit button
             // moves a multi-select on with its ticks kept, typed text goes into
             // the free-text row, and anything else is a digit read off the screen.
-            var code = key == AskFormView.CommitKey
-                ? await client.CommitPromptAsync(_remoteName, fingerprint).ConfigureAwait(true)
+            var (code, why) = key == AskFormView.CommitKey
+                ? (await client.CommitPromptAsync(_remoteName, fingerprint).ConfigureAwait(true), null)
                 : text is not null
-                    ? await client.AnswerFreeTextAsync(_remoteName, key, fingerprint, text).ConfigureAwait(true)
-                    : await client.AnswerPromptAsync(_remoteName, key, fingerprint).ConfigureAwait(true);
+                    ? (await client.AnswerFreeTextAsync(_remoteName, key, fingerprint, text).ConfigureAwait(true), null)
+                    : await client.AnswerPromptDetailedAsync(_remoteName, key, fingerprint).ConfigureAwait(true);
             var kind = MapAnswerCode(code);
-            if (kind != AnswerKind.Changed) return new AnswerReply(kind);
+            if (kind != AnswerKind.Changed) return new AnswerReply(kind, Why: why);
 
             // The screen moved on before the key was pressed, so nothing was.
             // Read what is there now, so the user answers that.
