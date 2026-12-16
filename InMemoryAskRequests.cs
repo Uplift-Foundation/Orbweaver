@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -71,8 +72,12 @@ namespace Orbweaver
 
         internal readonly List<string> Withdrawn = new();
 
+        // A test sets it to see a caller survive a store whose Withdraw throws.
+        internal bool ThrowOnWithdraw;
+
         public void Withdraw(string requestId)
         {
+            if (ThrowOnWithdraw) throw new IOException("folder gone");
             string? session;
             lock (_gate)
             {

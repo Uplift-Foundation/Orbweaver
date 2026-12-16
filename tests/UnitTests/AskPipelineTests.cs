@@ -717,6 +717,41 @@ public class AskPipelineTests
     }
 
     [Fact]
+    public async Task An_always_ask_Yes_whose_key_press_throws_is_refused_and_does_not_escape()
+    {
+        var pane = new KeyPane(Dialog());
+        var seams = pane.Seams with { Press = (_, _) => throw new InvalidOperationException("tmux gone") };
+        var p = new PromptPipeline(new PromptPipeline.Seams(
+            _ => Task.FromResult<string?>(null), (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true),
+            () => _now, _ => Task.CompletedTask, _log.Add, Asks: _asks, AskKeys: seams), _sent, "Test Mac");
+        _asks.Open(AlwaysAsk());
+        await p.OnScannedAsync(Snap());
+
+        await Send(AnswerTo(action: "approve"), p);
+
+        Assert.Equal(AnswerGate.StalePrompt, Assert.Single(_sent.Refusals).Code);
+        Assert.Empty(_asks.Withdrawn);
+        Assert.Empty(_sent.Resolved);
+        Assert.False(p.PendingFor("s1")!.Answered);
+    }
+
+    [Fact]
+    public async Task An_always_ask_Yes_that_is_taken_still_resolves_the_card_when_Withdraw_throws()
+    {
+        var pane = new KeyPane(Dialog());
+        var p = MakeKeyed(pane);
+        _asks.Open(AlwaysAsk());
+        _asks.ThrowOnWithdraw = true;
+        await p.OnScannedAsync(Snap());
+
+        await Send(AnswerTo(action: "approve"), p);
+
+        Assert.Equal(new[] { "Enter" }, pane.Keys);
+        Assert.Equal($"phone:{PhoneId}", Assert.Single(_sent.Resolved).By);
+        Assert.Empty(_sent.Refusals);
+    }
+
+    [Fact]
     public async Task An_always_ask_deny_is_an_ordinary_verdict_and_never_touches_the_terminal()
     {
         var pane = new KeyPane(Dialog());

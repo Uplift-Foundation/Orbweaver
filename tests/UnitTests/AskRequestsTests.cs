@@ -870,6 +870,31 @@ public sealed class AskRequestsTests : IDisposable
     }
 
     [Fact]
+    public async Task Withdraw_leaves_a_request_alone_while_its_verdict_is_written_and_not_yet_taken()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var step = s.OpenFor(AskHarness.Session1)!.StepHash;
+        var openMeanwhile = -1;
+        var verdictMeanwhile = "";
+        _h.OnDelay = _ =>
+        {
+            if (openMeanwhile >= 0) return;
+            s.Withdraw(id);   // a caller ending the request while its answer waits for the helper
+            openMeanwhile = s.AllOpenFor(AskHarness.Session1).Count;
+            verdictMeanwhile = File.ReadAllText(_h.AnsPath(id));
+        };
+
+        Assert.Equal(AskOutcome.NoEffect, await s.AnswerAsync(id, step, Key("1")));   // nobody took it: taken back after 5 s
+
+        Assert.Equal(1, openMeanwhile);                                  // Withdraw did not remove the request
+        Assert.Contains("\"answer\"", verdictMeanwhile);                  // nor replace the verdict with a withdrawal
+        Assert.False(File.Exists(_h.AnsPath(id)));                       // the take-back still happened
+        Assert.Equal(id, s.OpenFor(AskHarness.Session1)!.Id);            // and the request is answerable again
+    }
+
+    [Fact]
     public async Task While_the_newer_identical_verdict_is_written_and_not_taken_the_older_stays_hidden_and_the_newer_returns_after_the_take_back()
     {
         using var s = _h.Store();

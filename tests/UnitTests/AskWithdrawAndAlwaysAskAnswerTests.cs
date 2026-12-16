@@ -94,6 +94,37 @@ public class AskWithdrawAndAlwaysAskAnswerTests : IDisposable
         Assert.Null(await FormAnswer.AnswerAskAsync(new WithdrawThrows(AlwaysAsk()), AlwaysAsk(), "h1", "1", null, null, Status, seams));
     }
 
+    [Fact]
+    public async Task AYesThatTheClassifierDoesNotCallApproveIsNeverPressed()
+    {
+        var keys = new List<string>();
+        var modeYes = AlwaysAsk() with
+        {
+            Prompt = new ChatPrompt("Allow mcp__echo__shout?", [new("1", "Yes", Mode: true), new("2", "No")]),
+        };
+        var store = new InMemoryAskRequests();
+        store.Open(modeYes);
+
+        await FormAnswer.AnswerAskAsync(store, modeYes, "h1", "1", null, null, Status, Seams(() => Dialog("abc"), keys));
+
+        Assert.Empty(keys);
+        Assert.Empty(store.Withdrawn);
+    }
+
+    [Fact]
+    public async Task AMissingKeySeamRefusesInsteadOfFallingBackToTheRealKeys()
+    {
+        var store = new InMemoryAskRequests();
+        store.Open(AlwaysAsk());
+        var whys = new List<string>();
+
+        var code = await FormAnswer.AnswerAskAsync(store, AlwaysAsk(), "h1", "1", null, null, Status, null, whys.Add);
+
+        Assert.Equal(MirrorProtocol.ErrTypeFailed, code);
+        Assert.Equal(["key-unwired"], whys);
+        Assert.Empty(store.Withdrawn);
+    }
+
     private sealed class WithdrawThrows(AskRequest only) : IAskRequests
     {
         public AskRequest? OpenFor(string sessionId) => only;
