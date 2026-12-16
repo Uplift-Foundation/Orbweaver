@@ -6,25 +6,23 @@ namespace Orbweaver
 {
     // CB-436 / CB-570: the shape of the tray's "Agents (N)" submenu as plain
     // data, decided with no NativeMenu, settings or manager behind it.
-    // Visible agents come first grouped Needs you, Working, Idle under header
-    // rows, then one Hidden (N) group; every agent row carries a Focus entry
-    // and a "Show orb" toggle, and bulk items close the menu.
+    // Top level: visible agents sorted Needs you, Working, Idle with no header
+    // rows (each label already carries its state), then a separator, a
+    // "Hidden (N)" submenu holding every hidden agent (Show all first), and
+    // "Hide all idle". The menu has to be shorter than the flat list it
+    // replaced, which is why hidden agents are not inline. Every agent row
+    // carries a Focus entry and a "Show orb" toggle.
     // TrayController.AgentsItem renders the specs.
     internal static class TrayAgentsMenu
     {
-        internal enum Kind { Header, Row, Focus, Toggle, Separator, BulkHideIdle, BulkShowAll }
+        internal enum Kind { Row, Focus, Toggle, Separator, HiddenList, BulkHideIdle, BulkShowAll }
 
         // Checked is the toggle's state: true when the orb is showing.
         internal sealed record Spec(
             Kind Kind, string Label, string? SessionId = null,
             IReadOnlyList<Spec>? Children = null, bool Checked = false);
 
-        private static readonly (string State, string Header)[] Groups =
-        {
-            ("waiting", "Needs you"),
-            ("generating", "Working"),
-            ("idle", "Idle"),
-        };
+        private static readonly string[] Order = { "waiting", "generating", "idle" };
 
         // Anything that is neither waiting nor generating reads as idle, which
         // is what SessionLabel's text does too.
@@ -55,32 +53,27 @@ namespace Orbweaver
                         s.SessionId, null, Checked: !s.Hidden),
                 });
 
-            var specs = new List<Spec>();
-            void Section(string header, IEnumerable<TrayController.SessionEntry> rows)
-            {
-                var list = rows.ToList();
-                if (list.Count == 0) return;
-                specs.Add(new Spec(Kind.Header, header));
-                specs.AddRange(list.Select(RowOf));
-            }
+            IEnumerable<Spec> Sorted(IEnumerable<TrayController.SessionEntry> rows) =>
+                rows.OrderBy(r => Array.IndexOf(Order, Group(r))).Select(RowOf); // OrderBy is stable
 
             var visible = sessions.Where(s => !s.Hidden).ToList();
             var hidden = sessions.Where(s => s.Hidden).ToList();
-            foreach (var (state, header) in Groups)
-                Section(header, visible.Where(s => Group(s) == state));
-
-            if (hidden.Count > 0)
-            {
-                // Same order inside the hidden section; OrderBy is stable.
-                var order = Groups.Select(g => g.State).ToList();
-                specs.Add(new Spec(Kind.Header, $"Hidden ({hidden.Count})"));
-                specs.AddRange(hidden.OrderBy(s => order.IndexOf(Group(s))).Select(RowOf));
-            }
+            var specs = Sorted(visible).ToList();
 
             var idleVisible = visible.Any(s => Group(s) == "idle");
             if (idleVisible || hidden.Count > 0) specs.Add(new Spec(Kind.Separator, ""));
+            if (hidden.Count > 0)
+            {
+                var inner = new List<Spec>
+                {
+                    new(Kind.BulkShowAll, $"Show all ({hidden.Count})"),
+                    new(Kind.Separator, ""),
+                };
+                inner.AddRange(Sorted(hidden));
+                specs.Add(new Spec(Kind.HiddenList, $"Hidden ({hidden.Count})", null, inner));
+            }
+
             if (idleVisible) specs.Add(new Spec(Kind.BulkHideIdle, "Hide all idle"));
-            if (hidden.Count > 0) specs.Add(new Spec(Kind.BulkShowAll, $"Show all ({hidden.Count})"));
 
             return specs;
         }

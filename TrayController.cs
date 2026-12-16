@@ -217,8 +217,8 @@ namespace Orbweaver
             UpdateIcon(_lastSessions);
         }
 
-        // The "Agents (N)" entry that holds every session row (CB-570): headers,
-        // a per-agent submenu (Focus terminal, Show orb) and the bulk items.
+        // The "Agents (N)" entry (CB-570): visible agents as rows with a per-agent
+        // submenu (Focus terminal, Show orb), a Hidden (N) submenu and the bulk items.
         // A callback left null leaves its items out, so a caller that cannot
         // hide anything gets a menu that does not offer it.
         internal static NativeMenuItem AgentsItem(
@@ -250,54 +250,80 @@ namespace Orbweaver
             var byId = sessions.GroupBy(s => s.SessionId, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
             var specs = TrayAgentsMenu.Build(sessions, leadsATeam ?? (_ => false), hiddenViaAnother);
-            var submenu = new NativeMenu();
-            foreach (var spec in specs)
+            NativeMenuItem RowItem(TrayAgentsMenu.Spec spec)
             {
+                var row = new NativeMenu();
+                foreach (var child in spec.Children!)
+                {
+                    var captured = byId[child.SessionId!];
+                    var entry = new NativeMenuItem(child.Label);
+                    if (child.Kind == TrayAgentsMenu.Kind.Focus)
+                    {
+                        entry.Click += (_, _) => onFocus(captured);
+                    }
+                    else
+                    {
+                        var action = child.Checked ? onHide : onShow;
+                        if (action == null) continue;
+                        entry.ToggleType = MenuItemToggleType.CheckBox;
+                        entry.IsChecked = child.Checked;
+                        entry.Click += (_, _) => action(captured);
+                    }
+
+                    row.Add(entry);
+                }
+
+                return new NativeMenuItem(spec.Label) { Menu = row };
+            }
+
+            NativeMenuItem? BulkItem(TrayAgentsMenu.Spec spec)
+            {
+                if (spec.Kind == TrayAgentsMenu.Kind.BulkHideIdle)
+                {
+                    if (onHideAllIdle == null) return null;
+                    var hideIdle = new NativeMenuItem(spec.Label);
+                    hideIdle.Click += (_, _) => onHideAllIdle(
+                        sessions.Where(s => !s.Hidden && TrayAgentsMenu.Group(s) == "idle").ToList());
+                    return hideIdle;
+                }
+
+                if (onShowAll == null) return null;
+                var showAll = new NativeMenuItem(spec.Label);
+                showAll.Click += (_, _) => onShowAll(sessions.Where(s => s.Hidden).ToList());
+                return showAll;
+            }
+
+            var submenu = new NativeMenu();
+            for (var i = 0; i < specs.Count; i++)
+            {
+                var spec = specs[i];
                 switch (spec.Kind)
                 {
-                    case TrayAgentsMenu.Kind.Header:
-                        submenu.Add(new NativeMenuItem(spec.Label) { IsEnabled = false });
-                        break;
                     case TrayAgentsMenu.Kind.Separator:
-                        // Only worth drawing if a bulk item is wired to follow it.
-                        if (onHideAllIdle != null || onShowAll != null) submenu.Add(new NativeMenuItemSeparator());
+                        // Only worth drawing if something follows that will render:
+                        // the Hidden list always does, Hide all idle only when wired.
+                        if (specs[i + 1].Kind == TrayAgentsMenu.Kind.HiddenList || onHideAllIdle != null)
+                            submenu.Add(new NativeMenuItemSeparator());
                         break;
                     case TrayAgentsMenu.Kind.Row:
-                        var row = new NativeMenu();
-                        foreach (var child in spec.Children!)
+                        submenu.Add(RowItem(spec));
+                        break;
+                    case TrayAgentsMenu.Kind.HiddenList:
+                        var hiddenMenu = new NativeMenu();
+                        foreach (var inner in spec.Children!)
                         {
-                            var captured = byId[child.SessionId!];
-                            var entry = new NativeMenuItem(child.Label);
-                            if (child.Kind == TrayAgentsMenu.Kind.Focus)
+                            if (inner.Kind == TrayAgentsMenu.Kind.Row) hiddenMenu.Add(RowItem(inner));
+                            else if (inner.Kind == TrayAgentsMenu.Kind.Separator)
                             {
-                                entry.Click += (_, _) => onFocus(captured);
+                                if (onShowAll != null) hiddenMenu.Add(new NativeMenuItemSeparator());
                             }
-                            else
-                            {
-                                var action = child.Checked ? onHide : onShow;
-                                if (action == null) continue;
-                                entry.ToggleType = MenuItemToggleType.CheckBox;
-                                entry.IsChecked = child.Checked;
-                                entry.Click += (_, _) => action(captured);
-                            }
-
-                            row.Add(entry);
+                            else if (BulkItem(inner) is { } showAllItem) hiddenMenu.Add(showAllItem);
                         }
 
-                        submenu.Add(new NativeMenuItem(spec.Label) { Menu = row });
+                        submenu.Add(new NativeMenuItem(spec.Label) { Menu = hiddenMenu });
                         break;
-                    case TrayAgentsMenu.Kind.BulkHideIdle:
-                        if (onHideAllIdle == null) break;
-                        var hideIdle = new NativeMenuItem(spec.Label);
-                        hideIdle.Click += (_, _) => onHideAllIdle(
-                            sessions.Where(s => !s.Hidden && TrayAgentsMenu.Group(s) == "idle").ToList());
-                        submenu.Add(hideIdle);
-                        break;
-                    case TrayAgentsMenu.Kind.BulkShowAll:
-                        if (onShowAll == null) break;
-                        var showAll = new NativeMenuItem(spec.Label);
-                        showAll.Click += (_, _) => onShowAll(sessions.Where(s => s.Hidden).ToList());
-                        submenu.Add(showAll);
+                    default: // BulkHideIdle
+                        if (BulkItem(spec) is { } bulk) submenu.Add(bulk);
                         break;
                 }
             }

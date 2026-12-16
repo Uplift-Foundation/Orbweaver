@@ -100,7 +100,7 @@ public class TrayMenuTests
     }
 
     [AvaloniaFact]
-    public void EverySessionGetsARowGroupedByStateAndResetTurnsOn()
+    public void EverySessionGetsARowSortedByStateAndResetTurnsOn()
     {
         var tray = NewController();
         if (tray is null) return;
@@ -115,8 +115,8 @@ public class TrayMenuTests
 
         Assert.DoesNotContain(AgentsEmpty, Labels(MenuOf(tray)));
         Assert.Contains("Agents (2)", Labels(MenuOf(tray)));
-        // CB-570: grouped under headers, needs you before idle.
-        Assert.Equal(new[] { "Needs you", "second — needs you", "Idle", "first — idle" }, labels.Take(4).ToArray());
+        // CB-570: needs you before idle, no header rows.
+        Assert.Equal(new[] { "second — needs you", "first — idle" }, labels.Take(2).ToArray());
         Assert.True(Item(MenuOf(tray), ResetAll)!.IsEnabled);
     }
 

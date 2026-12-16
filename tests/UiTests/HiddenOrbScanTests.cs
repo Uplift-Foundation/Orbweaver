@@ -568,8 +568,11 @@ public class HiddenOrbScanTests : IDisposable
         NativeMenuItem Toggle(NativeMenuItem row) =>
             row.Menu!.Items.OfType<NativeMenuItem>().Single(c => (c.Header ?? "").StartsWith("Show orb"));
 
+        // Visible rows are top level; hidden ones live inside Hidden (N).
         IEnumerable<NativeMenuItem> Rows(NativeMenuItem agents) =>
-            agents.Menu!.Items.OfType<NativeMenuItem>().Where(c => c.Menu != null);
+            agents.Menu!.Items.OfType<NativeMenuItem>()
+                .SelectMany(c => (c.Header ?? "").StartsWith("Hidden (") ? c.Menu!.Items.OfType<NativeMenuItem>() : new[] { c })
+                .Where(c => c.Menu != null);
         var leadToggle = Rows(Menu()).Select(Toggle).Single(t => t.Header == "Show orb (and its team)");
         Assert.Equal("Show orb (and its team)", leadToggle.Header);
         Assert.True(leadToggle.IsChecked);
@@ -593,7 +596,7 @@ public class HiddenOrbScanTests : IDisposable
         Fire(hideIdle);
         m.ScanAndUpdate();
         Assert.NotEmpty(OrbweaverSettings.HiddenOrbIds());
-        Fire(Row(Menu(), "Show all ("));
+        Fire(Row(Row(Menu(), "Hidden ("), "Show all ("));
         m.ScanAndUpdate();
         Assert.Empty(OrbweaverSettings.HiddenOrbIds());
         Assert.Equal(new[] { RcA, RcB, RcLead }, Orbs(m));

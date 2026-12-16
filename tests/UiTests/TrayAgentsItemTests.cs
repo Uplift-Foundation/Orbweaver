@@ -50,9 +50,8 @@ public class TrayAgentsItemTests
         Assert.Equal("Agents (3)", item.Header);
         Assert.True(item.IsEnabled);
         Assert.Equal(
-            new[] { "Needs you", "second — needs you", "Working", "third — working", "Idle", "first — idle" },
+            new[] { "second — needs you", "third — working", "first — idle" },
             item.Menu!.Items.Select(i => (i as NativeMenuItem)?.Header ?? "-").ToArray());
-        Assert.False(Children(item)[0].IsEnabled);
     }
 
     [AvaloniaFact]
@@ -66,12 +65,19 @@ public class TrayAgentsItemTests
         }, _ => { });
 
         Assert.Equal(
-            new[] { "Idle", "evidence (aaaa) — idle", "evidence (bbbb) — idle", "unique — idle" },
+            new[] { "evidence (aaaa) — idle", "evidence (bbbb) — idle", "unique — idle" },
             Children(item).Select(c => c.Header).ToArray());
     }
 
+    // The visible agent rows (submenus), not the Hidden (N) submenu.
     private static List<NativeMenuItem> Rows(NativeMenuItem item) =>
-        Children(item).Where(c => c.Menu != null).ToList();
+        Children(item).Where(c => c.Menu != null && !(c.Header ?? "").StartsWith("Hidden (")).ToList();
+
+    private static NativeMenuItem HiddenSub(NativeMenuItem item) =>
+        Children(item).Single(c => (c.Header ?? "").StartsWith("Hidden ("));
+
+    private static List<NativeMenuItem> HiddenRows(NativeMenuItem item) =>
+        Children(HiddenSub(item)).Where(c => c.Menu != null).ToList();
 
     [AvaloniaFact]
     public void FocusTerminalPassesThatSessionToTheCallbackAndTheRowItselfDoesNothing()
@@ -100,8 +106,7 @@ public class TrayAgentsItemTests
         var item = TrayController.AgentsItem(new[] { visible, hidden }, e => rows.Add(e.SessionId),
             e => hides.Add(e.SessionId), e => shows.Add(e.SessionId));
 
-        var r = Rows(item);
-        var onToggle = Children(r[0])[1]; var offToggle = Children(r[1])[1];
+        var onToggle = Children(Rows(item)[0])[1]; var offToggle = Children(HiddenRows(item)[0])[1];
         Assert.Equal(MenuItemToggleType.CheckBox, onToggle.ToggleType);
         Assert.True(onToggle.IsChecked);
         Assert.False(offToggle.IsChecked);
@@ -111,7 +116,7 @@ public class TrayAgentsItemTests
         Assert.Equal(new[] { "id-1" }, hides);
         Assert.Equal(new[] { "id-2" }, shows);
         Assert.Empty(rows);
-        Assert.Equal("Hidden (1)", Children(item).Single(c => (c.Header ?? "").StartsWith("Hidden")).Header);
+        Assert.Equal("Hidden (1)", HiddenSub(item).Header);
     }
 
     [AvaloniaFact]
@@ -127,12 +132,14 @@ public class TrayAgentsItemTests
 
         Assert.Equal("Show orb (and its team)", Children(Rows(item).Single(r => r.Header == "first — idle"))[1].Header);
         Click(Children(item).Single(c => c.Header == "Hide all idle"));
-        Click(Children(item).Single(c => c.Header == "Show all (1)"));
+        Click(Children(HiddenSub(item)).Single(c => c.Header == "Show all (1)"));
 
         Assert.Equal(new[] { "id-1", "id-3" }, idleSeen!.Select(e => e.SessionId).ToArray());
         Assert.Equal(1, showAll);
         Assert.Equal(new[] { "id-2" }, shownAll!.Select(e => e.SessionId).ToArray());
         Assert.Single(item.Menu!.Items.OfType<NativeMenuItemSeparator>());
+        // Inside Hidden (N): Show all, a separator, then the hidden rows.
+        Assert.IsType<NativeMenuItemSeparator>(HiddenSub(item).Menu!.Items[1]);
     }
 
     [AvaloniaFact]
@@ -140,23 +147,39 @@ public class TrayAgentsItemTests
     {
         var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
         var item = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { });
-        Assert.DoesNotContain(Children(item), c => (c.Header ?? "").StartsWith("Hide all") || (c.Header ?? "").StartsWith("Show all"));
+        Assert.DoesNotContain(Children(item), c => (c.Header ?? "").StartsWith("Hide all"));
+        // The Hidden list still lists its rows, but has no Show all and no separator.
+        Assert.Equal(new[] { "second — idle" }, Children(HiddenSub(item)).Select(c => c.Header).ToArray());
+        Assert.Empty(HiddenSub(item).Menu!.Items.OfType<NativeMenuItemSeparator>());
+        Assert.Single(item.Menu!.Items.OfType<NativeMenuItemSeparator>()); // the Hidden list still follows it
         Assert.All(Rows(item), r => Assert.Single(Children(r)));
         var onlyHide = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { }, onHide: _ => { });
-        var r2 = Rows(onlyHide);
-        Assert.Equal(2, Children(r2[0]).Count);   // visible: checked toggle uses onHide
-        Assert.Single(Children(r2[1]));            // hidden: unchecked toggle needs onShow
+        Assert.Equal(2, Children(Rows(onlyHide)[0]).Count);        // visible: checked toggle uses onHide
+        Assert.Single(Children(HiddenRows(onlyHide)[0]));          // hidden: unchecked toggle needs onShow
     }
 
     [AvaloniaFact]
-    public void HeadersAreDisabledAndOldHideListsAreGone()
+    public void ThereAreNoHeaderRowsAndTheOldHideListsAreGone()
     {
         var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
         var item = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { },
             _ => { }, _ => { }, null, _ => { }, _ => { });
-        Assert.False(Children(item)[0].IsEnabled);
-        Assert.Equal(new[] { "Idle", "Hidden (1)" }, Children(item).Where(c => !c.IsEnabled).Select(c => c.Header).ToArray());
+        Assert.All(Children(item), c => Assert.True(c.IsEnabled));
+        Assert.Equal(new[] { "first — idle", "-", "Hidden (1)", "Hide all idle" }, Children(item).Select(c => c.Header).ToArray());
         Assert.DoesNotContain(Children(item), c => c.Header == "Hide" || (c.Header ?? "").StartsWith("Show hidden"));
+    }
+
+    [AvaloniaFact]
+    public void EighteenVisibleAndFifteenHiddenFitInTwentyOneTopLevelItems()
+    {
+        var sessions = Enumerable.Range(0, 18).Select(n => Entry($"v{n}", $"v{n}"))
+            .Concat(Enumerable.Range(0, 15).Select(n =>
+                new TrayController.SessionEntry($"h{n}", new SessionStatus { Title = $"h{n}" }, true))).ToArray();
+        var item = TrayController.AgentsItem(sessions, _ => { }, _ => { }, _ => { }, null, _ => { }, _ => { });
+
+        Assert.Equal("Agents (33)", item.Header);
+        Assert.True(item.Menu!.Items.Count <= 21, $"{item.Menu.Items.Count} top-level items");
+        Assert.Equal(15, HiddenRows(item).Count);
     }
 
     [AvaloniaFact]

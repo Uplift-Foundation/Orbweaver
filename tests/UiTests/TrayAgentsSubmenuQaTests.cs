@@ -42,7 +42,7 @@ public class TrayAgentsSubmenuQaTests
 
         Assert.Equal("Agents (1)", item.Header);
         Assert.True(item.IsEnabled);
-        Assert.Equal(new[] { "Idle", "solo — idle" }, SubLabels(item));
+        Assert.Equal(new[] { "solo — idle" }, SubLabels(item));
     }
 
     [AvaloniaFact]
@@ -74,9 +74,8 @@ public class TrayAgentsSubmenuQaTests
         Assert.DoesNotContain("first — idle", top);
         Assert.DoesNotContain("second — needs you", top);
         Assert.DoesNotContain("No sessions", top);
-        // CB-570: grouped under headers, with the bulk item last (no callback
-        // in a bare controller means no Hide all idle only if unwired; it is wired).
-        Assert.Equal(new[] { "Needs you", "second — needs you", "Idle", "first — idle", "-", "Hide all idle" },
+        // CB-570: sorted by state with no header rows, bulk item last.
+        Assert.Equal(new[] { "second — needs you", "first — idle", "-", "Hide all idle" },
             SubLabels(Agents(menu)));
     }
 
@@ -149,20 +148,22 @@ public class TrayAgentsSubmenuQaTests
         if (tray is null) return;
         var menu = MenuOf(tray);
         tray.Update(new[] { Entry("id-1", title: "solo") });
-        Assert.Equal(new[] { "Idle", "solo — idle", "-", "Hide all idle" }, SubLabels(Agents(menu)));
+        Assert.Equal(new[] { "solo — idle", "-", "Hide all idle" }, SubLabels(Agents(menu)));
         if (!Raise(menu, "RaiseOpening")) return;
 
         tray.Update(new[] { new TrayController.SessionEntry("id-1", new SessionStatus { State = "idle", Title = "solo" }, Hidden: true) });
-        Assert.Equal(new[] { "Idle", "solo — idle", "-", "Hide all idle" }, SubLabels(Agents(menu)));
+        Assert.Equal(new[] { "solo — idle", "-", "Hide all idle" }, SubLabels(Agents(menu)));
 
         if (!Raise(menu, "RaiseClosed")) return;
-        Assert.Equal(new[] { "Hidden (1)", "solo — idle", "-", "Show all (1)" }, SubLabels(Agents(menu)));
+        Assert.Equal(new[] { "-", "Hidden (1)" }, SubLabels(Agents(menu)));
 
         // The entries are wired to the manager. No manager is started under the
         // headless host, so these run the Rebuild lambdas against a null Instance:
         // nothing may throw.
-        Fire(Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Header == "Show all (1)"));
-        var row = Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Menu != null);
+        var hiddenList = Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Header == "Hidden (1)");
+        Assert.Equal(new[] { "Show all (1)", "-", "solo — idle" }, SubLabels(hiddenList));
+        Fire(hiddenList.Menu!.Items.OfType<NativeMenuItem>().First());
+        var row = hiddenList.Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Menu != null);
         foreach (var entry in row.Menu!.Items.OfType<NativeMenuItem>()) Fire(entry);
         tray.Update(new[] { Entry("id-1", title: "solo") });
         Fire(Agents(menu).Menu!.Items.OfType<NativeMenuItem>().Single(i => i.Header == "Hide all idle"));
@@ -171,15 +172,15 @@ public class TrayAgentsSubmenuQaTests
     }
 
     [AvaloniaFact]
-    public void AStateChangeRebuildsTheMenuIntoTheNewGroup()
+    public void AStateChangeRebuildsTheMenuAndDropsHideAllIdle()
     {
         var tray = NewController();
         if (tray is null) return;
         var menu = MenuOf(tray);
         tray.Update(new[] { Entry("id-1", title: "solo") });
-        Assert.Contains("Idle", SubLabels(Agents(menu)));
+        Assert.Equal(new[] { "solo — idle", "-", "Hide all idle" }, SubLabels(Agents(menu)));
         tray.Update(new[] { Entry("id-1", state: "waiting", title: "solo") });
-        Assert.Equal(new[] { "Needs you", "solo — needs you" }, SubLabels(Agents(menu)));
+        Assert.Equal(new[] { "solo — needs you" }, SubLabels(Agents(menu)));
     }
 
     private static void Fire(NativeMenuItem item) =>
