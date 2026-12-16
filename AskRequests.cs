@@ -21,9 +21,6 @@ namespace Orbweaver
         Func<string, IReadOnlyList<string>> TailLines,
         int AppPid,
         Action<string> Log,
-        // ExitPlanMode is withdrawn on read until QA reports that a hook allow can carry the
-        // plan's mode with it (a plain allow drops the session into default mode). One switch.
-        bool PlansThroughHook = false,
         // Always-ask MCP tools (TerminalOnly) are withdrawn on read until AskKeyAnswer has passed
         // review: off, the prompt stays on today's screen path; on, the card comes from the request
         // and Yes calls AskKeyAnswer. One switch, like plans.
@@ -397,7 +394,11 @@ namespace Orbweaver
                 if (!file.Detached && !_seams.PidAlive(file.Pid)) return null;
                 // A request that cannot be shown whole, or a plan while plans are held on the
                 // screen reader's path, is never offered.
-                if ((file.Tool == "ExitPlanMode" && !_seams.PlansThroughHook) || (file.TerminalOnly && !file.Detached && !_seams.AlwaysAskTools)
+                // CB-563: a plan is offered only when the transcript says what mode the session was in
+                // before plan mode and that is one whose choices were captured; otherwise it stays on
+                // the screen reader's path, as before.
+                if (file.IsPlan) file = file with { PriorMode = PriorModeOf(file) };
+                if ((file.IsPlan && !AskPrompts.PlanOffered(file.PriorMode)) || (file.TerminalOnly && !file.Detached && !_seams.AlwaysAskTools)
                     || (file.AgentId is not null && !file.Detached && !_seams.HoldSubagentRequests)
                     || (file.Detached && file.IsQuestion)
                     || AskPrompts.Build(file, 0) is null)
@@ -413,6 +414,16 @@ namespace Orbweaver
                 result = AdoptResult.Retry;
                 return null;
             }
+        }
+
+        private string? PriorModeOf(AskRequestFile f)
+        {
+            try
+            {
+                var path = f.TranscriptFor(_seams.Facts(f.SessionId).TranscriptPath);
+                return path is null ? null : AskPrompts.PriorModeOf(_seams.TailLines(path));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         }
 
         // ---------------------------------------------------------------- ending

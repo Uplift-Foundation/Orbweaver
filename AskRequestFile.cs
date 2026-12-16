@@ -12,7 +12,10 @@ namespace Orbweaver
     // is never adopted, so nothing is ever shown (or answered) from a half-read
     // request.
     internal sealed record AskRequestFile(string Id, int Pid, long At, long Deadline, string SessionId, string Tool,
-        JsonElement ToolInput, JsonElement? Suggestions, string? TranscriptPath, string? AgentId = null, string? McpServer = null, bool Detached = false)
+        JsonElement ToolInput, JsonElement? Suggestions, string? TranscriptPath, string? AgentId = null, string? McpServer = null, bool Detached = false,
+        // CB-563: the mode a plan-mode session was in before plan mode, read from its transcript. Not in
+        // the payload; null when the transcript does not say, and then a plan is not offered.
+        string? PriorMode = null)
     {
         internal const long MaxBytes = 1 << 20;
 

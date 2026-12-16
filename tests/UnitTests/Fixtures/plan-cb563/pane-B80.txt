@@ -1,0 +1,12 @@
+ ▐▛███▛█   Claude Code v2.1.348
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   /…/z6/lf4_w7x14_97rhr4vbm0skp80000gn/T/cb563cap/c-B80/proj
+❯ PLAN-B go
+⏺ Entered plan mode
+  Claude is exploring and planning an approach.
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Exit plan mode?                         ctrl+x r to report unwanted prompt
+   Claude wants to exit plan mode
+   ❯ 1. Yes, and use auto mode
+     2. No
+   enter to confirm · esc to cancel

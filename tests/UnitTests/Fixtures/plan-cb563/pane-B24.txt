@@ -1,0 +1,17 @@
+▝▜██████▀  API Usage
+ ▝▝   ▝▝   Billing
+           /…/c-B24/proj
+❯ PLAN-B go
+⏺ Entered plan mode
+  Claude is exploring
+  and planning an
+  approach.
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Exit plan mode?
+   Claude wants to
+   exit plan mode
+   ❯ 1. Yes, and use
+        auto mode
+     2. No
+   enter to confirm ·
+   esc to cancel
