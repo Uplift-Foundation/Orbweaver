@@ -122,5 +122,22 @@
                   VerticalAlignment="Center"
                   IsHitTestVisible="False"/>
         </Grid>
+
+        <!-- CB-570: hides this orb (and its team, for a lead) in one click.
+             Always on the arc: every source can be hidden, remote orbs
+             included, because a hide is a settings entry keyed on the session
+             id. Its tooltip is set in code: SetHideTip says which. -->
+        <Grid x:Name="HideButton"
+              Width="24" Height="24"
+              Cursor="Hand">
+            <Ellipse Fill="#F01C1C1E" Stroke="#C0FFFFFF" StrokeThickness="1.5"/>
+            <Path x:Name="HideMark"
+                  Width="13" Height="13"
+                  Stretch="Uniform"
+                  Fill="#F2FFFFFF"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Center"
+                  IsHitTestVisible="False"/>
+        </Grid>
     </Canvas>
 </Window>

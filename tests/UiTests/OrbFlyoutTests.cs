@@ -62,14 +62,14 @@ public class OrbFlyoutTests
     }
 
     [AvaloniaFact]
-    public void DefaultConstructionShowsThreeButtonsOnTheArc()
+    public void DefaultConstructionShowsFourButtonsOnTheArc()
     {
-        // Arrange, Settings and Speak start visible; Mic and Chat start
-        // hidden (OrbFlyout.axaml IsVisible="False" on both) — three buttons
-        // is what LayoutArc ran against in the constructor.
+        // Arrange, Settings, Speak and Hide (CB-570) start visible; Mic and
+        // Chat start hidden (OrbFlyout.axaml IsVisible="False" on both) — four
+        // buttons is what LayoutArc ran against in the constructor.
         var flyout = new OrbFlyout();
 
-        var expected = ExpectedArcOrigin(3);
+        var expected = ExpectedArcOrigin(4);
         Assert.Equal(expected.OriginX, flyout.ArcOriginX, precision: 6);
         Assert.Equal(expected.OriginY, flyout.ArcOriginY, precision: 6);
     }
@@ -88,14 +88,14 @@ public class OrbFlyoutTests
     // angles rather than the same two endpoints with one more point
     // in between.
     [AvaloniaFact]
-    public void SetMicVisibleAddsAFourthButtonWithoutChangingTheArcsBoundingBox()
+    public void SetMicVisibleAddsAFifthButtonWithoutChangingTheArcsBoundingBox()
     {
         var flyout = new OrbFlyout();
         var threeButtonOrigin = (flyout.ArcOriginX, flyout.ArcOriginY);
 
         flyout.SetMicVisible(true);
 
-        var expected = ExpectedArcOrigin(4);
+        var expected = ExpectedArcOrigin(5);
         Assert.Equal(expected.OriginX, flyout.ArcOriginX, precision: 6);
         Assert.Equal(expected.OriginY, flyout.ArcOriginY, precision: 6);
 
@@ -104,7 +104,7 @@ public class OrbFlyoutTests
     }
 
     [AvaloniaFact]
-    public void SetChatVisibleOnTopOfMicShowsAllFiveButtonsOnTheSameBoundingBox()
+    public void SetChatVisibleOnTopOfMicShowsAllSixButtonsOnTheSameBoundingBox()
     {
         var flyout = new OrbFlyout();
 
@@ -113,7 +113,7 @@ public class OrbFlyoutTests
 
         flyout.SetChatVisible(true);
 
-        var expected = ExpectedArcOrigin(5);
+        var expected = ExpectedArcOrigin(6);
         Assert.Equal(expected.OriginX, flyout.ArcOriginX, precision: 6);
         Assert.Equal(expected.OriginY, flyout.ArcOriginY, precision: 6);
         Assert.Equal(fourButtonOrigin.Item1, flyout.ArcOriginX, precision: 6);
@@ -121,7 +121,7 @@ public class OrbFlyoutTests
     }
 
     [AvaloniaFact]
-    public void SetMicVisibleFalseAfterTrueReturnsToTheThreeButtonArc()
+    public void SetMicVisibleFalseAfterTrueReturnsToTheFourButtonArc()
     {
         var flyout = new OrbFlyout();
         var threeButtonOrigin = (flyout.ArcOriginX, flyout.ArcOriginY);
@@ -283,6 +283,46 @@ public class OrbFlyoutTests
         Flush();
 
         Assert.Equal(1, fired);
+    }
+
+    // --- CB-570: the hide button --------------------------------------------
+
+    [AvaloniaFact]
+    public void ClickingHideButtonRaisesHideClickedExactlyOnce()
+    {
+        var flyout = ShownFlyout();
+        var fired = 0;
+        flyout.HideClicked += () => fired++;
+
+        var button = flyout.FindControl<Control>("HideButton")!;
+        flyout.MouseDown(CenterOf(button), MouseButton.Left, RawInputModifiers.None);
+        Flush();
+
+        Assert.Equal(1, fired);
+    }
+
+    private static string TipTextOf(OrbFlyout flyout, string name) =>
+        (ToolTip.GetTip(flyout.FindControl<Control>(name)!) as Control)?.GetVisualDescendants()
+            .OfType<Avalonia.Controls.TextBlock>()
+            .Select(block => block.Text)
+            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "";
+
+    [AvaloniaFact]
+    public void TheHideButtonSaysWhatItDoesToATeamAndIsDrawn()
+    {
+        var flyout = new OrbFlyout();
+        Assert.Equal("Hide this orb", TipTextOf(flyout, "HideButton"));
+
+        flyout.SetHideTip(true);
+        Assert.Equal("Hide this orb and its team", TipTextOf(flyout, "HideButton"));
+        Assert.Equal(PlacementMode.Bottom, ToolTip.GetPlacement(flyout.FindControl<Control>("HideButton")!));
+
+        flyout.SetHideTip(false);
+        Assert.Equal("Hide this orb", TipTextOf(flyout, "HideButton"));
+
+        var mark = flyout.FindControl<Avalonia.Controls.Shapes.Path>("HideMark")!;
+        Assert.NotNull(mark.Data);
+        Assert.True(mark.Data!.Bounds.Width > 10);
     }
 
     // --- the speak button's three looks ----------------------------------

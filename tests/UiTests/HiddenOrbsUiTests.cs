@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
+using Avalonia.VisualTree;
 using Xunit;
 
 namespace Orbweaver.Tests;
@@ -72,6 +73,74 @@ public class HiddenOrbsUiTests : IDisposable
 
         var items = ((ContextMenu)orb.FindControl<Grid>("Root")!.ContextMenu!).Items.OfType<MenuItem>().ToList();
         Assert.True(items.IndexOf(hide) < items.IndexOf(dismiss));
+    }
+
+    // CB-570: hiding is done from the orb, so it is the first action, directly
+    // under the two info rows.
+    [AvaloniaFact]
+    public void HideIsTheFirstActionDirectlyUnderTheInfoRows()
+    {
+        var items = ((ContextMenu)Orb().FindControl<Grid>("Root")!.ContextMenu!).Items.OfType<MenuItem>().ToList();
+        Assert.Equal(new[] { "SessionInfoItem", "SessionPathItem", "HideItem" },
+            items.Take(3).Select(i => i.Name).ToArray());
+    }
+
+    private static void PressFlyoutHide(OrbWindow orb)
+    {
+        orb.EnsureFlyoutShown();
+        var flyout = orb.Flyout!;
+        var button = flyout.FindControl<Control>("HideButton")!;
+        Avalonia.Headless.HeadlessWindowExtensions.MouseDown(flyout,
+            new Avalonia.Point(Avalonia.Controls.Canvas.GetLeft(button) + button.Width / 2,
+                               Avalonia.Controls.Canvas.GetTop(button) + button.Height / 2),
+            Avalonia.Input.MouseButton.Left, Avalonia.Input.RawInputModifiers.None);
+        Avalonia.Headless.AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+    }
+
+    [AvaloniaFact]
+    public void ClickingTheFlyoutsHideButtonHidesThatSessionAndAskedWithoutAManagerHidesNothing()
+    {
+        // No manager: the click must be harmless.
+        PressFlyoutHide(Orb("s0"));
+        Assert.Empty(OrbweaverSettings.HiddenOrbList());
+
+        var manager = new SessionManager(_dir);
+        InstanceProperty.SetValue(null, manager);
+        var statuses = (Dictionary<string, SessionStatus>)typeof(SessionManager)
+            .GetField("_statuses", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(manager)!;
+        statuses["s1"] = new SessionStatus { State = "idle", Title = "fix the tray", Cwd = "/x" };
+
+        PressFlyoutHide(Orb("s1"));
+
+        var entry = Assert.Single(OrbweaverSettings.HiddenOrbList());
+        Assert.Equal("s1", entry.SessionId);
+    }
+
+    [AvaloniaFact]
+    public void TheFlyoutsHideTipNamesTheTeamForALeadAndAlsoCoversARemoteOrb()
+    {
+        var manager = new SessionManager(_dir);
+        InstanceProperty.SetValue(null, manager);
+        var statuses = (Dictionary<string, SessionStatus>)typeof(SessionManager)
+            .GetField("_statuses", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(manager)!;
+        statuses["lead"] = new SessionStatus { Source = SessionSource.RemoteControl, State = "idle", RemoteMachine = "macmini" };
+        statuses["member"] = new SessionStatus { Source = SessionSource.RemoteControl, State = "idle", Lead = "lead" };
+
+        string Tip(OrbWindow orb)
+        {
+            orb.EnsureFlyoutShown();
+            return (ToolTip.GetTip(orb.Flyout!.FindControl<Control>("HideButton")!) as Control)!
+                .GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text)
+                .First(t => !string.IsNullOrWhiteSpace(t))!;
+        }
+
+        Assert.Equal("Hide this orb and its team", Tip(Orb("lead")));
+        Assert.Equal("Hide this orb", Tip(Orb("member")));
+
+        // A remote orb hides on this desktop only, through the same manager call.
+        PressFlyoutHide(Orb("member"));
+        Assert.Equal("member", Assert.Single(OrbweaverSettings.HiddenOrbList()).SessionId);
     }
 
     [AvaloniaTheory]

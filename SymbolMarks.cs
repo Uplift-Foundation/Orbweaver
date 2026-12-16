@@ -109,6 +109,17 @@ namespace Orbweaver
             + "M10.5,5 L12.5,5 L12.5,7 L10.5,7 Z "
             + "M4.5,8.7 L11.5,8.7 L11.5,10.7 L4.5,10.7 Z";
 
+        // An eye with a slash through it, for the flyout's "hide this orb"
+        // button (CB-570). Non-zero fill: the outline runs clockwise and the
+        // iris hole counter-clockwise, so the iris is a hole, and the slash,
+        // clockwise like the outline, is solid across both the lid and the
+        // hole. Drawn for the reason the marks above are.
+        internal const string EyeSlash =
+            "F1 M8,3.5 C4.6,3.5 2.1,5.9 0.8,8 C2.1,10.1 4.6,12.5 8,12.5 "
+            + "C11.4,12.5 13.9,10.1 15.2,8 C13.9,5.9 11.4,3.5 8,3.5 Z "
+            + "M8,5.8 A2.2,2.2 0 1 0 8,10.2 A2.2,2.2 0 1 0 8,5.8 Z "
+            + "M2.7,1.8 L4.1,0.8 L13.3,14.2 L11.9,15.2 Z";
+
         // The speak button's "press again to stop" square. A square is the one
         // shape here a font could hardly get wrong in outline, and U+23F9 still
         // lands on Segoe UI Emoji on Windows, so it is the emoji face's colours

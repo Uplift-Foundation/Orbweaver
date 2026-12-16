@@ -81,6 +81,18 @@
                      when there's no name yet, since it'd just repeat. -->
                 <MenuItem x:Name="SessionInfoItem" IsEnabled="False"/>
                 <MenuItem x:Name="SessionPathItem" IsEnabled="False"/>
+                <!-- CB-570: the first action under the info rows, because hiding is
+                     done from the orb itself now (the tray only lists what is
+                     hidden). CB-276: unlike Dismiss, always offered and never
+                     undone by the session's next event. Every source can be
+                     hidden, rooms included, because a hide is a settings entry
+                     keyed on the session id and needs no file or pid. The
+                     header is rewritten on Opening for a lead ("...and its
+                     team"). -->
+                <MenuItem x:Name="HideItem"
+                          Header="Hide this orb"
+                          ToolTip.Tip="Stays hidden until you restore it from the tray’s Hidden orbs or Settings → Hidden orbs. The session keeps running."
+                          Click="Hide_Click"/>
                 <!-- CB-168: opens NewChatWindow pre-filled with this orb's
                      cwd and CLI. Shown only for a local-CLI orb (IsLocalCli)
                      — an OpenClaw orb pre-fills its agent instead, on the
@@ -243,15 +255,6 @@
                      next hook event; End is the one that is not, which is why
                      it is worded as what it does to the session rather than to
                      the orb. -->
-                <!-- CB-276: unlike Dismiss, always offered and never undone by
-                     the session's next event. Every source can be hidden,
-                     rooms included, because a hide is a settings entry keyed
-                     on the session id and needs no file or pid. The header is
-                     rewritten on Opening for a lead ("...and its team"). -->
-                <MenuItem x:Name="HideItem"
-                          Header="Hide this orb"
-                          ToolTip.Tip="Stays hidden until you restore it in Settings → Hidden orbs. The session keeps running."
-                          Click="Hide_Click"/>
                 <MenuItem x:Name="DismissItem"
                           Header="Dismiss until next activity"
                           IsVisible="False"

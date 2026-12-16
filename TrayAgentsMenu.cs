@@ -4,23 +4,19 @@ using System.Linq;
 
 namespace Orbweaver
 {
-    // CB-436 / CB-570: the shape of the tray's "Agents (N)" submenu as plain
-    // data, decided with no NativeMenu, settings or manager behind it.
-    // Top level: visible agents sorted Needs you, Working, Idle with no header
-    // rows (each label already carries its state), then a separator, a
-    // "Hidden (N)" submenu holding every hidden agent (Show all first), and
-    // "Hide all idle". The menu has to be shorter than the flat list it
-    // replaced, which is why hidden agents are not inline. Every agent row
-    // carries a Focus entry and a "Show orb" toggle.
-    // TrayController.AgentsItem renders the specs.
+    // CB-570: the tray's "Hidden orbs (N)" submenu as plain data, decided with
+    // no NativeMenu, settings or manager behind it. Hiding happens on the orb
+    // itself (the flyout's Hide button and the orb's right-click menu), so the
+    // tray no longer lists every agent: it lists only what is hidden, so a
+    // hidden orb that needs you can be found and shown again, plus two bulk
+    // actions. TrayController.HiddenOrbsItem renders the specs.
     internal static class TrayAgentsMenu
     {
-        internal enum Kind { Row, Focus, Toggle, Separator, HiddenList, BulkHideIdle, BulkShowAll }
+        internal enum Kind { HideAllIdle, Separator, Hidden, ShowAll, NoHidden }
 
-        // Checked is the toggle's state: true when the orb is showing.
-        internal sealed record Spec(
-            Kind Kind, string Label, string? SessionId = null,
-            IReadOnlyList<Spec>? Children = null, bool Checked = false);
+        internal sealed record Spec(Kind Kind, string Label, string? SessionId = null);
+
+        internal sealed record Menu(string Header, IReadOnlyList<Spec> Items);
 
         private static readonly string[] Order = { "waiting", "generating", "idle" };
 
@@ -29,53 +25,51 @@ namespace Orbweaver
         internal static string Group(TrayController.SessionEntry s) =>
             s.Status.State is "waiting" or "generating" ? s.Status.State! : "idle";
 
-        internal static IReadOnlyList<Spec> Build(
-            IReadOnlyList<TrayController.SessionEntry> sessions,
-            Func<string, bool> leadsATeam,
-            Func<string, bool>? hiddenViaAnother = null)
+        // A remote (peer) row says where it lives, because a row that reads
+        // "Paperclip org — idle" is ambiguous between two machines.
+        internal static string RowLabel(TrayController.SessionEntry s, bool disambiguate)
+        {
+            var label = TrayController.SessionLabel(s, disambiguate);
+            return s.Status.Source == SessionSource.RemoteControl && s.Status.RemoteMachine.Length > 0
+                ? $"{label} — on {s.Status.RemoteMachine}"
+                : label;
+        }
+
+        internal static Menu Build(IReadOnlyList<TrayController.SessionEntry> sessions)
         {
             var ambiguous = sessions.GroupBy(TrayController.DisplayName)
                 .Where(g => g.Count() > 1)
                 .Select(g => g.Key)
                 .ToHashSet();
-            bool Dup(TrayController.SessionEntry s) => ambiguous.Contains(TrayController.DisplayName(s));
 
-            Spec RowOf(TrayController.SessionEntry s) => new(
-                Kind.Row, TrayController.SessionLabel(s, Dup(s)), s.SessionId,
-                new[]
-                {
-                    new Spec(Kind.Focus, "Focus terminal", s.SessionId),
-                    new Spec(Kind.Toggle,
-                        // Restoring a member hidden through its lead brings the
-                        // lead's whole team back, so the label says so too.
-                        leadsATeam(s.SessionId) || (s.Hidden && hiddenViaAnother?.Invoke(s.SessionId) == true)
-                            ? "Show orb (and its team)" : "Show orb",
-                        s.SessionId, null, Checked: !s.Hidden),
-                });
+            var hidden = sessions.Where(s => s.Hidden)
+                .OrderBy(s => Array.IndexOf(Order, Group(s))) // stable: keeps the scan's order inside a group
+                .ToList();
+            var idleVisible = sessions.Count(s => !s.Hidden && Group(s) == "idle");
+            var needYou = hidden.Count(s => Group(s) == "waiting");
 
-            IEnumerable<Spec> Sorted(IEnumerable<TrayController.SessionEntry> rows) =>
-                rows.OrderBy(r => Array.IndexOf(Order, Group(r))).Select(RowOf); // OrderBy is stable
+            var header = hidden.Count == 0 ? "Hidden orbs (0)"
+                : needYou == 0 ? $"Hidden orbs ({hidden.Count})"
+                : $"Hidden orbs ({hidden.Count} · {needYou} need you)";
 
-            var visible = sessions.Where(s => !s.Hidden).ToList();
-            var hidden = sessions.Where(s => s.Hidden).ToList();
-            var specs = Sorted(visible).ToList();
-
-            var idleVisible = visible.Any(s => Group(s) == "idle");
-            if (idleVisible || hidden.Count > 0) specs.Add(new Spec(Kind.Separator, ""));
-            if (hidden.Count > 0)
+            var items = new List<Spec>();
+            if (idleVisible > 0)
             {
-                var inner = new List<Spec>
-                {
-                    new(Kind.BulkShowAll, $"Show all ({hidden.Count})"),
-                    new(Kind.Separator, ""),
-                };
-                inner.AddRange(Sorted(hidden));
-                specs.Add(new Spec(Kind.HiddenList, $"Hidden ({hidden.Count})", null, inner));
+                items.Add(new Spec(Kind.HideAllIdle, $"Hide all idle orbs ({idleVisible})"));
+                items.Add(new Spec(Kind.Separator, ""));
             }
 
-            if (idleVisible) specs.Add(new Spec(Kind.BulkHideIdle, "Hide all idle"));
+            if (hidden.Count == 0)
+            {
+                items.Add(new Spec(Kind.NoHidden, "No hidden orbs"));
+                return new Menu(header, items);
+            }
 
-            return specs;
+            items.AddRange(hidden.Select(s => new Spec(
+                Kind.Hidden, RowLabel(s, ambiguous.Contains(TrayController.DisplayName(s))), s.SessionId)));
+            items.Add(new Spec(Kind.Separator, ""));
+            items.Add(new Spec(Kind.ShowAll, $"Show all ({hidden.Count})"));
+            return new Menu(header, items);
         }
     }
 }

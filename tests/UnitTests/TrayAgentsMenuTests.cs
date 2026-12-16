@@ -5,187 +5,152 @@ using Xunit;
 
 namespace Orbweaver.Tests;
 
-// CB-436 / CB-570: the "Agents (N)" submenu's shape, as data.
+// CB-570: the tray's "Hidden orbs (N)" submenu, as data.
 public class TrayAgentsMenuTests
 {
     private static TrayController.SessionEntry E(string id, string title, bool hidden = false, string state = "idle") =>
         new(id, new SessionStatus { Title = title, State = state }, hidden);
 
-    private static string[] Labels(IEnumerable<TrayAgentsMenu.Spec> specs) =>
-        specs.Select(s => s.Label).ToArray();
+    private static TrayAgentsMenu.Menu Build(params TrayController.SessionEntry[] s) => TrayAgentsMenu.Build(s);
 
-    private static IReadOnlyList<TrayAgentsMenu.Spec> Build(params TrayController.SessionEntry[] s) =>
-        TrayAgentsMenu.Build(s, _ => false);
-
-    private static TrayAgentsMenu.Spec HiddenList(IEnumerable<TrayAgentsMenu.Spec> specs) =>
-        specs.Single(s => s.Kind == TrayAgentsMenu.Kind.HiddenList);
+    private static string[] Labels(TrayAgentsMenu.Menu m) => m.Items.Select(i => i.Label).ToArray();
 
     [Fact]
-    public void VisibleRowsAreSortedNeedsYouWorkingIdleWithNoHeaderRows()
+    public void NothingHiddenAndNothingIdleIsJustADisabledNoHiddenOrbsRow()
     {
-        var specs = Build(
-            E("1", "i1"), E("2", "w1", state: "generating"), E("3", "n1", state: "waiting"),
-            E("4", "i2"), E("5", "n2", state: "waiting"), E("6", "odd", state: "weird"));
+        var m = Build(E("1", "w", state: "generating"), E("2", "n", state: "waiting"));
+        Assert.Equal("Hidden orbs (0)", m.Header);
+        Assert.Equal(new[] { "No hidden orbs" }, Labels(m));
+        Assert.Equal(TrayAgentsMenu.Kind.NoHidden, m.Items[0].Kind);
+    }
+
+    [Fact]
+    public void NoSessionsAtAllGivesTheSameShape()
+    {
+        var m = Build();
+        Assert.Equal("Hidden orbs (0)", m.Header);
+        Assert.Equal(new[] { "No hidden orbs" }, Labels(m));
+    }
+
+    [Fact]
+    public void NothingHiddenButIdleVisibleOffersHideAllIdleWithItsCountThenNoHidden()
+    {
+        var m = Build(E("1", "a"), E("2", "b"), E("3", "c", state: "generating"));
+        Assert.Equal(new[] { "Hide all idle orbs (2)", "", "No hidden orbs" }, Labels(m));
+        Assert.Equal(new[] { TrayAgentsMenu.Kind.HideAllIdle, TrayAgentsMenu.Kind.Separator, TrayAgentsMenu.Kind.NoHidden },
+            m.Items.Select(i => i.Kind).ToArray());
+    }
+
+    [Fact]
+    public void HiddenRowsListNeedsYouFirstThenWorkingThenIdleKeepingScanOrderInAGroup()
+    {
+        var m = Build(
+            E("1", "i1", hidden: true), E("2", "w1", hidden: true, state: "generating"),
+            E("3", "n1", hidden: true, state: "waiting"), E("4", "i2", hidden: true),
+            E("5", "n2", hidden: true, state: "waiting"), E("6", "odd", hidden: true, state: "weird"));
 
         Assert.Equal(new[]
         {
-            "n1 — needs you", "n2 — needs you", "w1 — working",
-            "i1 — idle", "i2 — idle", "odd — idle",
-            "", "Hide all idle",
-        }, Labels(specs));
-        Assert.All(specs.Take(6), s => Assert.Equal(TrayAgentsMenu.Kind.Row, s.Kind));
+            "n1 — needs you", "n2 — needs you", "w1 — working", "i1 — idle", "i2 — idle", "odd — idle",
+            "", "Show all (6)",
+        }, Labels(m));
+        Assert.Equal("Hidden orbs (6 · 2 need you)", m.Header);
+        Assert.All(m.Items.Take(6), i => Assert.Equal(TrayAgentsMenu.Kind.Hidden, i.Kind));
+        Assert.Equal("3", m.Items[0].SessionId); // n1 is the third session handed in
     }
 
     [Fact]
-    public void WithNothingIdleOrHiddenTheMenuIsJustTheRows()
+    public void TheHeaderOmitsTheNeedYouCountWhenNoHiddenOrbNeedsYou()
     {
-        var specs = Build(E("1", "w", state: "generating"), E("2", "n", state: "waiting"));
-        Assert.Equal(new[] { "n — needs you", "w — working" }, Labels(specs));
+        Assert.Equal("Hidden orbs (2)", Build(E("1", "a", hidden: true), E("2", "b", hidden: true, state: "generating")).Header);
     }
 
     [Fact]
-    public void HiddenSessionsLiveInOneCountedSubmenuSortedTheSameWayShowAllFirst()
+    public void AVisibleOrbThatNeedsYouIsNotCountedInTheHeader()
     {
-        var specs = Build(
-            E("1", "vis", state: "waiting"),
-            E("2", "h-idle", hidden: true), E("3", "h-wait", hidden: true, state: "waiting"),
-            E("4", "h-work", hidden: true, state: "generating"));
-
-        Assert.Equal(new[] { "vis — needs you", "", "Hidden (3)" }, Labels(specs));
-        Assert.Equal(TrayAgentsMenu.Kind.HiddenList, specs[2].Kind);
-        var inner = HiddenList(specs).Children!;
-        Assert.Equal(new[] { "Show all (3)", "", "h-wait — needs you", "h-work — working", "h-idle — idle" }, Labels(inner));
-        Assert.Equal(new[] { TrayAgentsMenu.Kind.BulkShowAll, TrayAgentsMenu.Kind.Separator },
-            inner.Take(2).Select(s => s.Kind).ToArray());
+        Assert.Equal("Hidden orbs (1)", Build(E("1", "a", hidden: true), E("2", "b", state: "waiting")).Header);
     }
 
     [Fact]
-    public void AllHiddenHasNoVisibleRowsAndNoHideAllIdle()
+    public void HideAllIdleThenSeparatorThenRowsThenSeparatorThenShowAll()
     {
-        var specs = Build(E("1", "a", hidden: true), E("2", "b", hidden: true, state: "waiting"));
-        Assert.Equal(new[] { "", "Hidden (2)" }, Labels(specs));
-        Assert.DoesNotContain(specs, s => s.Kind == TrayAgentsMenu.Kind.BulkHideIdle);
-    }
-
-    [Fact]
-    public void NoHiddenSessionsMeansNoHiddenSubmenu()
-    {
-        Assert.DoesNotContain(Build(E("1", "a")), s => s.Kind == TrayAgentsMenu.Kind.HiddenList);
-    }
-
-    [Fact]
-    public void BottomOfTheTopLevelIsSeparatorHiddenThenHideAllIdle()
-    {
-        var specs = Build(E("1", "a"), E("2", "b", hidden: true));
-        Assert.Equal(new[] { TrayAgentsMenu.Kind.Separator, TrayAgentsMenu.Kind.HiddenList, TrayAgentsMenu.Kind.BulkHideIdle },
-            specs.Skip(specs.Count - 3).Select(s => s.Kind).ToArray());
-    }
-
-    [Fact]
-    public void ThirtyThreeAgentsGiveAtMostTwentyOneTopLevelItems()
-    {
-        var sessions = Enumerable.Range(0, 18).Select(n => E($"v{n}", $"v{n}", state: n % 3 == 0 ? "waiting" : "idle"))
-            .Concat(Enumerable.Range(0, 15).Select(n => E($"h{n}", $"h{n}", hidden: true))).ToArray();
-        var specs = Build(sessions);
-        Assert.True(specs.Count <= 21, $"{specs.Count} top-level items");
-        Assert.Equal(15, HiddenList(specs).Children!.Count(c => c.Kind == TrayAgentsMenu.Kind.Row));
+        var m = Build(E("1", "v"), E("2", "h", hidden: true));
+        Assert.Equal(new[]
+        {
+            TrayAgentsMenu.Kind.HideAllIdle, TrayAgentsMenu.Kind.Separator,
+            TrayAgentsMenu.Kind.Hidden, TrayAgentsMenu.Kind.Separator, TrayAgentsMenu.Kind.ShowAll,
+        }, m.Items.Select(i => i.Kind).ToArray());
+        Assert.Equal(new[] { "Hide all idle orbs (1)", "", "h — idle", "", "Show all (1)" }, Labels(m));
     }
 
     [Fact]
     public void HiddenIdleAloneDoesNotOfferHideAllIdle()
     {
-        Assert.DoesNotContain(Build(E("1", "a", hidden: true)), s => s.Kind == TrayAgentsMenu.Kind.BulkHideIdle);
+        var m = Build(E("1", "a", hidden: true));
+        Assert.DoesNotContain(m.Items, i => i.Kind == TrayAgentsMenu.Kind.HideAllIdle);
+        Assert.Equal(new[] { "a — idle", "", "Show all (1)" }, Labels(m));
     }
 
     [Fact]
-    public void InputOrderIsKeptInsideAGroup()
+    public void EighteenVisibleAndFifteenHiddenGiveExactlySeventeenRows()
     {
-        var rows = Build(E("1", "zeta"), E("2", "alpha"), E("3", "mid")).Where(s => s.Kind == TrayAgentsMenu.Kind.Row);
-        Assert.Equal(new[] { "zeta — idle", "alpha — idle", "mid — idle" }, Labels(rows));
+        var sessions = Enumerable.Range(0, 18).Select(n => E($"v{n}", $"v{n}", state: n < 3 ? "waiting" : "idle"))
+            .Concat(Enumerable.Range(0, 15).Select(n => E($"h{n}", $"h{n}", hidden: true, state: n < 2 ? "waiting" : "idle")))
+            .ToArray();
+        var m = Build(sessions);
+
+        // Hide all idle orbs, fifteen hidden rows, Show all; separators are not rows.
+        Assert.Equal(17, m.Items.Count(i => i.Kind != TrayAgentsMenu.Kind.Separator));
+        Assert.Equal(19, m.Items.Count);
+        Assert.Equal("Hide all idle orbs (15)", m.Items[0].Label);
+        Assert.Equal("Hidden orbs (15 · 2 need you)", m.Header);
+        // Fewer than the 33 rows the flat Agents list needed.
+        Assert.True(m.Items.Count < sessions.Length);
     }
 
     [Fact]
-    public void EachRowHasFocusAndACheckedOrUncheckedShowOrbToggle()
+    public void ARemoteRowNamesItsMachineAndALocalOneDoesNot()
     {
-        var specs = Build(E("v", "vis"), E("h", "hid", hidden: true));
-        var rows = new[] { specs[0], HiddenList(specs).Children!.Single(c => c.Kind == TrayAgentsMenu.Kind.Row) };
+        var remote = new TrayController.SessionEntry("far",
+            new SessionStatus
+            {
+                Title = "Paperclip org", State = "idle",
+                Source = SessionSource.RemoteControl, RemoteMachine = "macmini",
+            }, Hidden: true);
+        var noMachine = new TrayController.SessionEntry("far2",
+            new SessionStatus { Title = "other", State = "idle", Source = SessionSource.RemoteControl }, Hidden: true);
+        var m = TrayAgentsMenu.Build(new[] { remote, E("loc", "local", hidden: true), noMachine });
 
-        foreach (var row in rows)
-        {
-            Assert.Equal(new[] { TrayAgentsMenu.Kind.Focus, TrayAgentsMenu.Kind.Toggle },
-                row.Children!.Select(c => c.Kind).ToArray());
-            Assert.Equal("Focus terminal", row.Children![0].Label);
-            Assert.Equal(row.SessionId, row.Children[1].SessionId);
-        }
-
-        Assert.True(rows[0].Children![1].Checked);
-        Assert.False(rows[1].Children![1].Checked);
-        Assert.Equal("Show orb", rows[0].Children![1].Label);
+        Assert.Contains("Paperclip org — idle — on macmini", Labels(m));
+        Assert.Contains("local — idle", Labels(m));
+        Assert.Contains("other — idle", Labels(m));
     }
 
     [Fact]
-    public void ALeadsToggleSaysItTakesTheTeamToo()
+    public void AmbiguousNamesKeepTheIdSuffixAndHiddenRowsCarryNoHiddenSuffix()
     {
-        var specs = TrayAgentsMenu.Build(new[] { E("lead", "boss"), E("solo", "one") }, id => id == "lead");
-        var toggles = specs.Where(s => s.Kind == TrayAgentsMenu.Kind.Row)
-            .Select(r => r.Children!.Single(c => c.Kind == TrayAgentsMenu.Kind.Toggle).Label).ToArray();
-        Assert.Equal(new[] { "Show orb (and its team)", "Show orb" }, toggles);
-    }
-
-    [Fact]
-    public void AHiddenLeadAndANonLeadBesideItGetTheirOwnToggleWording()
-    {
-        var specs = TrayAgentsMenu.Build(new[] { E("lead", "boss", hidden: true), E("solo", "one", hidden: true) }, id => id == "lead");
-        var toggles = HiddenList(specs).Children!.Where(s => s.Kind == TrayAgentsMenu.Kind.Row)
-            .Select(r => r.Children![1].Label).ToArray();
-        Assert.Equal(new[] { "Show orb (and its team)", "Show orb" }, toggles);
-    }
-
-    [Fact]
-    public void AMemberHiddenViaItsLeadSaysItRestoresTheTeamAndAPlainHiddenOneDoesNot()
-    {
-        var specs = TrayAgentsMenu.Build(
-            new[] { E("member", "m", hidden: true), E("plain", "p", hidden: true), E("vis", "v") },
-            _ => false, id => id == "member" || id == "vis");
-        var rows = specs.Where(s => s.Kind == TrayAgentsMenu.Kind.Row)
-            .Concat(HiddenList(specs).Children!.Where(s => s.Kind == TrayAgentsMenu.Kind.Row));
-        var toggles = rows.ToDictionary(r => r.SessionId!, r => r.Children![1].Label);
-        Assert.Equal("Show orb (and its team)", toggles["member"]);
-        Assert.Equal("Show orb", toggles["plain"]);
-        Assert.Equal("Show orb", toggles["vis"]); // only a hidden row reads the hider fact
-    }
-
-    [Fact]
-    public void AmbiguousNamesKeepTheIdSuffixAndLongNamesAreCut()
-    {
-        var longName = new string('x', 30) + " " + new string('y', 40);
-        var specs = Build(E("aaaa1111", "same"), E("bbbb2222", "same", hidden: true), E("cccc3333", longName));
-        var rows = specs.Where(s => s.Kind == TrayAgentsMenu.Kind.Row)
-            .Concat(HiddenList(specs).Children!.Where(s => s.Kind == TrayAgentsMenu.Kind.Row)).Select(s => s.Label).ToArray();
-
-        Assert.Contains("same (aaaa) — idle", rows);
-        Assert.Contains("same (bbbb) — idle", rows);
-        Assert.Contains(rows, l => l.Contains("…"));
-        Assert.DoesNotContain(rows, l => l.Contains("(hidden)"));
+        var m = Build(E("aaaa1111", "same", hidden: true), E("bbbb2222", "same", hidden: true));
+        Assert.Equal(new[] { "same (aaaa) — idle", "same (bbbb) — idle" }, Labels(m).Take(2).ToArray());
+        Assert.DoesNotContain(Labels(m), l => l.Contains("(hidden)"));
     }
 
     [Fact]
     public void DuplicateSessionIdsDoNotThrow()
     {
-        var specs = Build(E("same", "a"), E("same", "b"), E("x", "c", hidden: true));
-        Assert.Equal(2, specs.Count(s => s.Kind == TrayAgentsMenu.Kind.Row));
+        var m = Build(E("same", "a", hidden: true), E("same", "b", hidden: true));
+        Assert.Equal(2, m.Items.Count(i => i.Kind == TrayAgentsMenu.Kind.Hidden));
     }
 
-    // CB-570: the rebuild signature must see a team form or dissolve.
+    // The rebuild signature must see a hide, a state change and a machine.
     [Fact]
-    public void TheSignatureChangesWithLeadershipAndIsStableWithout()
+    public void TheSignatureChangesWithHiddenStateAndMachineAndIsStableWithout()
     {
-        var sessions = new[] { E("lead", "boss"), E("solo", "one") };
-        var plain = TrayController.SessionsSignature(sessions, _ => false);
-        var led = TrayController.SessionsSignature(sessions, id => id == "lead");
-        Assert.NotEqual(plain, led);
-        Assert.Equal(led, TrayController.SessionsSignature(sessions, id => id == "lead"));
-        Assert.NotEqual(plain, TrayController.SessionsSignature(
-            new[] { E("lead", "boss", state: "waiting"), E("solo", "one") }, _ => false));
+        var a = new[] { E("x", "one") };
+        var sig = TrayController.SessionsSignature(a);
+        Assert.Equal(sig, TrayController.SessionsSignature(new[] { E("x", "one") }));
+        Assert.NotEqual(sig, TrayController.SessionsSignature(new[] { E("x", "one", hidden: true) }));
+        Assert.NotEqual(sig, TrayController.SessionsSignature(new[] { E("x", "one", state: "waiting") }));
+        var moved = new TrayController.SessionEntry("x", new SessionStatus { Title = "one", RemoteMachine = "mini" });
+        Assert.NotEqual(sig, TrayController.SessionsSignature(new[] { moved }));
     }
 }
