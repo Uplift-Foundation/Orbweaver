@@ -1321,8 +1321,9 @@ namespace Orbweaver
 
         // A refusal's msg is the session's name unless the far side had a sentence for the person (an always-ask
         // or teammate approval it would not press). A far build that predates that sends the name, so it reads as none.
+        // Only type-failed carries such a sentence: another code's msg is a detail, not words for the person.
         internal static string? AnswerWhyOf(string? error, string? reason, string name) =>
-            error is not null && reason is { Length: > 0 } r && r != error && r != name ? r : null;
+            error == MirrorProtocol.ErrTypeFailed && reason is { Length: > 0 } r && r != error && r != name ? r : null;
 
         // CB-306: the INPUT's fields, with the slash flag only when it is set,
         // so an ordinary send is byte-for-byte the frame it always was.

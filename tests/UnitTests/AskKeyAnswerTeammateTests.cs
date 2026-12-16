@@ -598,6 +598,7 @@ public class AskKeyAnswerTeammateTests
     [InlineData("type-failed", "type-failed", null)]
     [InlineData("type-failed", "evidence", null)]
     [InlineData("type-failed", "tina has stopped", "tina has stopped")]
+    [InlineData("no-session", "no name", null)]          // another code's msg is a detail, never shown
     public void ALinkedMachineTakesTheFarSidesWordsOnlyWhenTheyAreASentence(string? error, string? reason, string? why) =>
         Assert.Equal(why, RemoteMirrorClient.AnswerWhyOf(error, reason, "evidence"));
 

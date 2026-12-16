@@ -123,7 +123,8 @@ namespace Orbweaver
             // it never buzzes a phone, going out and resolving with no push.
             internal bool Quiet;
             // CB-568: what a screen-read card was read from, so a teammate's request heard later can be told
-            // apart from another dialog. Null on a card the store made.
+            // apart from another dialog. Null on a card the store made, and on a quiet one: that never buzzed,
+            // so the request's card that replaces it must.
             internal string? Screen;
         }
 
@@ -307,7 +308,7 @@ namespace Orbweaver
                 // its card has buzzed the phone once, so the store's card takes its place quietly, as a reissue
                 // does. Only when that screen is this request's dialog, read as a key would read it: any other is
                 // another request, and its card buzzes.
-                reissue = same || (!live.Quiet && Shows(live.Screen, request, status));
+                reissue = same || Shows(live.Screen, request, status);
                 if (reissue) live.Quiet = true;
                 Settle(sid, live, live.Pending.AskId is null ? "gone" : "desk");
             }
@@ -462,7 +463,7 @@ namespace Orbweaver
 
             // A question presses only what it offered (the gate's rule 7).
             var keys = form is null && !fp.Overlay && login is null ? null : options.Select(o => o.Key).ToList();
-            var live = new Live { Pending = new PendingPrompt(requestId, sid, kind, fp.Hash, expires, deskOnly, keys, multi, text, code), Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label, Quiet = quiet, Screen = screen };
+            var live = new Live { Pending = new PendingPrompt(requestId, sid, kind, fp.Hash, expires, deskOnly, keys, multi, text, code), Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label, Quiet = quiet, Screen = quiet ? null : screen };
             _live[sid] = live;
             // Before the send, so the activity frame that goes ahead of this
             // prompt's push already names it.

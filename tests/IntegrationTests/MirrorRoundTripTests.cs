@@ -2780,23 +2780,28 @@ public partial class MirrorRoundTripTests : IDisposable
     }
 
     // CB-568: a refusal reaches a linked panel in words only when the far side had words for it. One carrying
-    // nothing but its code, and one carrying the session's name (every refusal from a far build before CB-568,
-    // and this build's own screen path), both say what they said before.
+    // nothing but its code, one carrying the session's name (every refusal from a far build before CB-568, and
+    // this build's own screen path), and another code's msg, which is a detail, all say what they said before.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task APanelRefusedWithNoSentenceSaysItCouldNotAnswerAsBefore(bool codeOnly)
+    [InlineData("code-only")]
+    [InlineData("name")]
+    [InlineData("other-code")]
+    public async Task APanelRefusedWithNoSentenceSaysItCouldNotAnswerAsBefore(string shape)
     {
         var (session, harness) = await PanelOver("evidence", PaneFixtures.MiniAskForm, h =>
         {
-            if (codeOnly) h.CodeOnlyAnswerRefusal = MirrorProtocol.ErrTypeFailed;
-            else h.PressFails = true;
+            switch (shape)
+            {
+                case "code-only": h.AnswerRefusal = (MirrorProtocol.ErrTypeFailed, null); break;
+                case "name": h.PressFails = true; break;
+                default: h.AnswerRefusal = (MirrorProtocol.ErrNoSession, "no name"); break;
+            }
         });
 
         await session.AnswerAsync(session.Prompt!.Options[1]);
 
         Assert.Contains(session.History, t => t.Text == "Couldn't answer that on evidence.");
-        Assert.DoesNotContain(session.History, t => t.Text == "evidence" || t.Text == MirrorProtocol.ErrTypeFailed);
+        Assert.DoesNotContain(session.History, t => t.Text is "evidence" or "no name" or MirrorProtocol.ErrTypeFailed);
     }
 
     // Nothing is waiting any more: the form was already answered, which is said
@@ -4932,8 +4937,8 @@ public partial class MirrorRoundTripTests : IDisposable
         // A far side that refuses every INPUT with this code and no msg.
         public string? CodeOnlyInputRefusal { get; set; }
 
-        // The same for every ANSWER (CB-568: a refusal with nothing but its code).
-        public string? CodeOnlyAnswerRefusal { get; set; }
+        // Every ANSWER refused with this code, and this msg when there is one (CB-568).
+        public (string Code, string? Msg)? AnswerRefusal { get; set; }
 
         // How many pictures the client has asked for.
         public int PictureAsks => ToServer.Count(line => line.Contains(";t=" + MirrorProtocol.Avatar + ";"));
@@ -5411,10 +5416,11 @@ public partial class MirrorRoundTripTests : IDisposable
                 return true;
             }
 
-            if (CodeOnlyAnswerRefusal is { } answerCode && frame.Type == MirrorProtocol.Answer)
+            if (AnswerRefusal is { } refusal && frame.Type == MirrorProtocol.Answer)
             {
-                await Client.OnFrameAsync(FarRelay, MirrorProtocol.TryParseFrame(MirrorProtocol.BuildFrame(
-                    MirrorProtocol.Err, frame.Id, new Dictionary<string, string> { ["code"] = answerCode }))!);
+                var fields = new Dictionary<string, string> { ["code"] = refusal.Code };
+                if (refusal.Msg is { } msg) fields["msg"] = MirrorProtocol.Encode(msg);
+                await Client.OnFrameAsync(FarRelay, MirrorProtocol.TryParseFrame(MirrorProtocol.BuildFrame(MirrorProtocol.Err, frame.Id, fields))!);
                 return true;
             }
 
