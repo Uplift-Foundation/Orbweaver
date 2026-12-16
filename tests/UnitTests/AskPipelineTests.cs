@@ -736,6 +736,32 @@ public class AskPipelineTests
         Assert.Empty(_sent.Refusals);
     }
 
+    // CB-568: the scan read a teammate's dialog off the lead's pane before the store heard its mailbox. That is
+    // one request, so one push: the store's card takes the screen card's place quietly. The control is a
+    // dialog for another tool on the screen, which is not this request, and the store's card for it does buzz.
+    [Theory]
+    [InlineData("bash-short", 1)]
+    [InlineData("edit", 2)]
+    [InlineData("bash-short", 2, false)]
+    public async Task A_teammates_request_the_scan_saw_first_is_one_push_when_the_store_hears_it(string onScreen, int pushes, bool teammate = true)
+    {
+        var p = new PromptPipeline(new PromptPipeline.Seams(
+            _ => Task.FromResult<string?>(TeammateDialogTests.Screen(onScreen + "-110x50")), (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true),
+            () => _now, _ => Task.CompletedTask, _log.Add, Asks: _asks), _sent, "Test Mac");
+        await p.OnScannedAsync(Snap("waiting"));
+        var screenCard = Assert.Single(_sent.Prompts);
+        Assert.NotNull(screenCard.Push);
+
+        _asks.Open(teammate ? AskKeyAnswerTeammateTests.Request("bash-short") with { SessionId = "s1" } : Approval());   // a hook's is not a teammate's
+        await p.OnAskChangedAsync("s1");
+
+        Assert.Equal(2, _sent.Prompts.Count);
+        Assert.Equal(pushes, _sent.Prompts.Count(x => x.Push is not null));
+        Assert.Equal(screenCard.Rid, Assert.Single(_sent.Resolved).Rid);
+        Assert.Equal(pushes == 1, _sent.QuietResolved.Contains(screenCard.Rid));
+        Assert.NotNull(p.PendingFor("s1")!.AskId);
+    }
+
     // CB-568 rule 2d: a stopped teammate's Yes says so by name, in the words the desk panel uses; its No still goes.
     [Theory]
     [InlineData("approve", new string[0])]

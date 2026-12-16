@@ -122,6 +122,9 @@ namespace Orbweaver
             // CB-400: an overlay is a screen someone opened on purpose at the desk, so
             // it never buzzes a phone, going out and resolving with no push.
             internal bool Quiet;
+            // CB-568: what a screen-read card was read from, so a teammate's request heard later can be told
+            // apart from another dialog. Null on a card the store made.
+            internal string? Screen;
         }
 
         private readonly Seams _seams;
@@ -299,7 +302,12 @@ namespace Orbweaver
                 // question left overnight) is minted again with a fresh id and lifetime but with
                 // no push, old card cleared quietly, so it stays answerable without pushing the
                 // phone at every expiry.
-                reissue = same;
+                // CB-568: a teammate's dialog the scan read off the lead's pane before the store heard its
+                // mailbox (the mailbox is written first, but a scan can land in between). It is one request and
+                // its card has buzzed the phone once, so the store's card takes its place quietly, as a reissue
+                // does. Only when that screen is this request's dialog, read as a key would read it: any other is
+                // another request, and its card buzzes.
+                reissue = same || (!live.Quiet && Shows(live.Screen, request, status));
                 if (reissue) live.Quiet = true;
                 Settle(sid, live, live.Pending.AskId is null ? "gone" : "desk");
             }
@@ -307,6 +315,9 @@ namespace Orbweaver
             MintAsk(sid, status, request, quiet: reissue);
             return true;
         }
+
+        private static bool Shows(string? screen, AskRequest request, SessionStatus status) =>
+            screen is not null && TeammateAsk.Of(request) is { } ask && TeammateDialog.Read(screen, ask, status.Cwd).Shown is not null;
 
         // A request opened, moved a step or closed for this session.
         internal async Task OnAskChangedAsync(string sessionId)
@@ -451,7 +462,7 @@ namespace Orbweaver
 
             // A question presses only what it offered (the gate's rule 7).
             var keys = form is null && !fp.Overlay && login is null ? null : options.Select(o => o.Key).ToList();
-            var live = new Live { Pending = new PendingPrompt(requestId, sid, kind, fp.Hash, expires, deskOnly, keys, multi, text, code), Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label, Quiet = quiet };
+            var live = new Live { Pending = new PendingPrompt(requestId, sid, kind, fp.Hash, expires, deskOnly, keys, multi, text, code), Status = status, Prompt = prompt, Push = push?.Plaintext, Label = label, Quiet = quiet, Screen = screen };
             _live[sid] = live;
             // Before the send, so the activity frame that goes ahead of this
             // prompt's push already names it.
