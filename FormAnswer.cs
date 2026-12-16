@@ -108,8 +108,11 @@ namespace Orbweaver
 
             // An approval a hook allow cannot answer: Allow is the dialog's own Enter, pressed by AskKeyAnswer
             // after it has read the screen; a denial, with or without a note, is the ordinary verdict.
+            // The store is not asked, so the step is checked here: `request` is what is open now, and the
+            // person may have been looking at the one before it.
             if (request.TerminalOnly && request.Kind == AskRequest.PermissionKind && answer.Note is null && AskKeyAnswer.IsAllow(request, answer.Key))
-                return await AllowAtTerminalAsync(ask, request, status, keySeams, onWhy).ConfigureAwait(false);
+                return stepHash != request.StepHash ? MirrorProtocol.ErrPromptChanged
+                    : await AllowAtTerminalAsync(ask, request, status, keySeams, onWhy).ConfigureAwait(false);
 
             AskOutcome outcome;
             try { outcome = await ask.AnswerAsync(request.Id, stepHash, answer).ConfigureAwait(false); }

@@ -54,6 +54,23 @@ public class AskWithdrawAndAlwaysAskAnswerTests : IDisposable
         Assert.Empty(other);
     }
 
+    // CB-568: the caller passes what is open now and the step the person was looking at. When the
+    // request they read has closed and another has taken its place, their Yes is not for that one,
+    // even though the one now open is the dialog on screen and would pass every check of its own.
+    [Fact]
+    public async Task AYesGivenToAnEarlierRequestIsNotPressedForTheOneThatTookItsPlace()
+    {
+        var store = new InMemoryAskRequests();
+        store.Open(AlwaysAsk());
+        var keys = new List<string>();
+
+        Assert.Equal(MirrorProtocol.ErrPromptChanged,
+            await FormAnswer.AnswerAskAsync(store, AlwaysAsk(), "the-one-before", "1", null, null, Status, Seams(() => Dialog("abc"), keys)));
+
+        Assert.Empty(keys);
+        Assert.Empty(store.Withdrawn);
+    }
+
     [Fact]
     public async Task ADenyWithOrWithoutANoteAndAnOrdinaryApprovalNeverPressAKey()
     {
