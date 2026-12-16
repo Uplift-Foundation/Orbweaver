@@ -97,7 +97,7 @@ public sealed class TeammateQuestionFormTests : IDisposable
         RecordTeammateQuestion();
         var (call, why) = AskFormTranscript.CallForSessionWhy(PaneFixtures.MiniExitDialog, _lead);
         Assert.Null(call);
-        Assert.Equal(AskFormTranscript.NoFooter, why);
+        Assert.Equal(AskFormTranscript.NoTranscriptPath, why);
         Assert.Null(AskFormTranscript.CallForSession(null, _lead));
     }
 }
