@@ -2394,11 +2394,19 @@ namespace Orbweaver
         // joining or leaving, or changing between paired and not, changes which
         // controls a row has (Forget versus a code box), so that is a rebuild;
         // anything else is only the text.
+        //
+        // A rebuild throws the pairing boxes away, so one is deferred while any
+        // of them has focus or text in it — a code half-typed from the other
+        // machine's screen must not vanish because a third machine woke up. The
+        // labels still tick meanwhile, and the first idle tick rebuilds.
+        private readonly List<TextBox> _peerInputs = new();
+
         private void TickPeerRows()
         {
             var listing = PeerListing();
 
-            if (PeerRowsChanged(_peerRowStatus.Select(r => (r.Machine, r.Paired)), listing))
+            if (PeerRowsChanged(_peerRowStatus.Select(r => (r.Machine, r.Paired)), listing)
+                && !_peerInputs.Any(i => i.IsFocused || !string.IsNullOrEmpty(i.Text)))
             {
                 Rebuild();
                 return;
@@ -2406,7 +2414,9 @@ namespace Orbweaver
 
             foreach (var (machine, _, label) in _peerRowStatus)
             {
-                var row = listing.First(l => string.Equals(l.Machine, machine, StringComparison.OrdinalIgnoreCase));
+                var row = listing.FirstOrDefault(l => string.Equals(l.Machine, machine, StringComparison.OrdinalIgnoreCase));
+                if (row is null) continue;
+
                 var text = PeerSessions.RowStatus(row);
                 if (label.Text != text) label.Text = text;
             }
@@ -2786,6 +2796,7 @@ namespace Orbweaver
             // the old one is written to once a second forever.
             _peerLinkStatus = null;
             _peerRowStatus.Clear();
+            _peerInputs.Clear();
 
             var rows = new List<Control>
             {
@@ -3205,6 +3216,7 @@ namespace Orbweaver
                 var pair = new Button { Content = "Pair" };
                 pair.Click += (_, _) => OnPairClicked(machine.Machine, code.Text);
 
+                _peerInputs.Add(code);
                 right.Children.Add(code);
                 right.Children.Add(pair);
             }
@@ -3233,6 +3245,9 @@ namespace Orbweaver
                 Watermark = "code",
                 VerticalAlignment = VerticalAlignment.Center
             };
+
+            _peerInputs.Add(where);
+            _peerInputs.Add(code);
 
             var add = new Button { Content = "Add" };
             add.Click += (_, _) => OnAddByAddressClicked(where.Text, code.Text);

@@ -94,6 +94,78 @@ public class SettingsPeerRowsRefreshTests : IDisposable
         Assert.NotSame(before, Status(window));
     }
 
+    private static List<TextBox> Inputs(SettingsWindow window) =>
+        (List<TextBox>)typeof(SettingsWindow)
+            .GetField("_peerInputs", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(window)!;
+
+    [AvaloniaFact]
+    public void ACodeBeingTypedDefersTheRebuildAndIsKept()
+    {
+        var listing = new List<PeerSessions.Listed> { Mini(false, paired: false) };
+        var window = WindowShowing(() => listing.ToList());
+        var before = Status(window);
+        var box = Inputs(window).First(i => i.Watermark == "code");
+        box.Text = "123";
+
+        listing.Add(new PeerSessions.Listed("air", Paired: false, Connected: false, Seen: true));
+        listing[0] = Mini(true, paired: false);
+        window.OnStatusTick(null, EventArgs.Empty);
+
+        Assert.Same(before, Status(window));
+        Assert.Equal("123", box.Text);
+        // A row still present keeps ticking while the rebuild waits.
+        Assert.Equal("Connected", RowTexts(window)[0]);
+    }
+
+    [AvaloniaFact]
+    public void ClearingTheBoxLetsTheNextTickRebuild()
+    {
+        var listing = new List<PeerSessions.Listed> { Mini(false, paired: false) };
+        var window = WindowShowing(() => listing.ToList());
+        var before = Status(window);
+        var box = Inputs(window).First(i => i.Watermark == "code");
+        box.Text = "123";
+        listing.Add(new PeerSessions.Listed("air", Paired: false, Connected: false, Seen: true));
+        window.OnStatusTick(null, EventArgs.Empty);
+        Assert.Same(before, Status(window));
+
+        box.Text = "";
+        window.OnStatusTick(null, EventArgs.Empty);
+
+        Assert.NotSame(before, Status(window));
+    }
+
+    [AvaloniaFact]
+    public void AMachineLeavingWhileTypingDoesNotThrowAndKeepsTheRest()
+    {
+        var listing = new List<PeerSessions.Listed>
+        {
+            Mini(false, paired: false),
+            new("air", Paired: false, Connected: false, Seen: true)
+        };
+        var window = WindowShowing(() => listing.ToList());
+        Inputs(window).First(i => i.Watermark == "code").Text = "1";
+
+        listing.RemoveAt(1);
+        window.OnStatusTick(null, EventArgs.Empty);
+
+        Assert.Equal(2, RowTexts(window).Length);
+    }
+
+    [AvaloniaFact]
+    public void ALastDialChangeOnAnUnchangedSetRewritesTheRowText()
+    {
+        var current = new PeerSessions.Listed("mini", true, false, false, PeerLink.DialOutcome.NoAnswer);
+        var window = WindowShowing(() => new[] { current });
+        Assert.Equal(new[] { "Paired — not reachable" }, RowTexts(window));
+
+        current = current with { LastDial = PeerLink.DialOutcome.HandshakeFailed };
+        window.OnStatusTick(null, EventArgs.Empty);
+
+        Assert.Equal(new[] { "Paired — can't complete connection" }, RowTexts(window));
+    }
+
     [AvaloniaFact]
     public void AnUnchangedListingNeitherRebuildsNorRewritesText()
     {
