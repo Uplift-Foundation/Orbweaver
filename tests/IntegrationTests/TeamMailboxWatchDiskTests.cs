@@ -43,9 +43,12 @@ public class TeamMailboxWatchDiskTests : IDisposable
         var heard = new System.Collections.Concurrent.BlockingCollection<string>();
         var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
         Put(Box("before", "team-lead"), "there-already");
+        Put(Box("finished", "team-lead"), "left-behind");
+        Config("before", 41);
+        Config("finished", 42);
 
-        using var watch = new TeamMailboxWatch(TeamMailboxWatch.Real(log.Enqueue));
-        watch.Asked += (team, r) => heard.Add(Path.GetFileName(team) + " " + r.RequestId);
+        using var watch = new TeamMailboxWatch(TeamMailboxWatch.Real(new TeamConfig.Reader(), pid => pid == 41, log.Enqueue));
+        watch.Said += (team, mail) => { foreach (var r in mail.Requests) heard.Add(Path.GetFileName(team) + " " + r.RequestId); };
         watch.Follow([_teams]);
 
         // Read once the watcher is on, so from here on it is listening. The wait only
@@ -56,33 +59,116 @@ public class TeamMailboxWatchDiskTests : IDisposable
         Put(Box("after", "team-lead"), "new");
         Assert.True(heard.TryTake(out var second, TimeSpan.FromSeconds(25)), "a team made later was not heard");
         Assert.Equal("after new", second);
-        Assert.Empty(log);
+        Assert.StartsWith("team-mailbox-live ", Assert.Single(log));
+    }
+
+    private void Config(string team, int leadPid) =>
+        File.WriteAllText(Path.Combine(_teams, team, "config.json"), $"{{\"leadSessionId\":\"lead-{team}\",\"leadProcess\":{{\"pid\":{leadPid}}}}}");
+
+    // What is read when a watcher comes on: the lead's mailbox of a running team and no other.
+    [Fact]
+    public void OnlyARunningLeadsMailboxIsListed()
+    {
+        Directory.CreateDirectory(Path.Combine(_teams, "no-config"));
+        Box("live", "tina");
+        Box("dead", "team-lead");
+        Config("live", 41);
+        Config("dead", 42);
+        Box("unnamed", "team-lead");
+        File.WriteAllText(Path.Combine(_teams, "unnamed", "config.json"), "{\"leadSessionId\":\"x\"}");
+
+        Assert.Equal([Box("live", "team-lead")], new TeamConfig.Reader().LiveLeadMailboxes(_teams, pid => pid == 41));
     }
 
     [Fact]
-    public void OnlyMailboxesAreListedAndATeamWithoutOneIsFine()
+    public void AConfigIsReadAgainOnlyWhenItChangesAndIsForgottenWithItsTeam()
     {
-        Directory.CreateDirectory(Path.Combine(_teams, "no-inbox"));
-        var box = Box("t", "team-lead");
-        File.WriteAllText(box, "[]");
-        File.WriteAllText(box + ".lock", "");
-        File.WriteAllText(Path.Combine(_teams, "t", "config.json"), "{}");
+        var reader = new TeamConfig.Reader();
+        var team = Path.GetDirectoryName(Path.GetDirectoryName(Box("t", "team-lead")))!;
+        Assert.Null(reader.Read(team));
 
-        Assert.Equal([box], TeamMailboxWatch.MailboxesIn(_teams));
+        Config("t", 41);
+        var first = reader.Read(team);
+        Assert.Equal("lead-t", first!.LeadSessionId);
+        Assert.Same(first, reader.Read(team));
+
+        Config("t", 4242);
+        Assert.Equal(4242, reader.Read(team)!.LeadPid);
+
+        File.Delete(Path.Combine(team, "config.json"));
+        Assert.Null(reader.Read(team));
+    }
+
+    // There, and not readable just now: not remembered as a config that says nothing.
+    [Fact]
+    public void AConfigThatCouldNotBeReadIsReadTheNextTime()
+    {
+        var reader = new TeamConfig.Reader();
+        var team = Path.GetDirectoryName(Path.GetDirectoryName(Box("t", "team-lead")))!;
+        Assert.False(TeamConfig.Reader.Exists(team));
+        Config("t", 41);
+        var file = Path.Combine(team, "config.json");
+        using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Null(reader.Read(team));
+        Assert.True(TeamConfig.Reader.Exists(team));
+        Assert.Equal(41, reader.Read(team)!.LeadPid);
+    }
+
+    // The watcher itself cannot be made here: it says so, and nothing is left deaf.
+    [Fact]
+    public void AFolderThatCannotBeWatchedIsReported()
+    {
+        using var said = new ManualResetEventSlim();
+        using var watch = TeamMailboxWatch.Real(new TeamConfig.Reader(), _ => true, _ => { })
+            .Watch(Path.Combine(_teams, "missing"), _ => { }, () => { }, said.Set);
+        Assert.True(said.Wait(TimeSpan.FromSeconds(20)));
     }
 
     [Fact]
     public void AReadSharesTheFileAndGivesUpOnOneThatIsMissingOrHuge()
     {
-        var read = TeamMailboxWatch.Real(_ => { }).Read;
         var box = Box("t", "team-lead");
         File.WriteAllText(box, "[]");
         using (new FileStream(box, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
-            Assert.Equal("[]", read(box));
+            Assert.Equal("[]", TeamMailboxWatch.ReadShared(box));
 
-        Assert.Null(read(box + ".gone"));
+        Assert.Null(TeamMailboxWatch.ReadShared(box + ".gone"));
 
         using (var big = File.OpenWrite(box)) big.SetLength(TeamMailboxWatch.MaxBytes + 1);
-        Assert.Null(read(box));
+        Assert.Null(TeamMailboxWatch.ReadShared(box));
+    }
+
+    // Making a link needs a privilege on Windows that a test run does not have.
+    [Theory]
+    [InlineData("file")]
+    [InlineData("inboxes")]
+    [InlineData("team")]
+    public void ALinkAnywhereBelowTeamsIsNotFollowed(string what)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var real = Box("real", "team-lead");
+        File.WriteAllText(real, "[]");
+        var box = Path.Combine(_teams, "t", "inboxes", "team-lead.json");
+        Directory.CreateDirectory(what == "file" ? Path.GetDirectoryName(box)! : Path.Combine(_teams, what == "inboxes" ? "t" : ""));
+        if (what == "file") File.CreateSymbolicLink(box, real);
+        else if (what == "inboxes") Directory.CreateSymbolicLink(Path.Combine(_teams, "t", "inboxes"), Path.GetDirectoryName(real)!);
+        else Directory.CreateSymbolicLink(Path.Combine(_teams, "t"), Path.Combine(_teams, "real"));
+
+        Assert.True(File.Exists(box));
+        Assert.Null(TeamMailboxWatch.ReadShared(box));
+        Assert.Equal("[]", TeamMailboxWatch.ReadShared(real));
+    }
+
+    [Fact]
+    public void StatusFilesAreReadAndABrokenOneIsLeftOut()
+    {
+        File.WriteAllText(Path.Combine(_teams, "one.txt"), "{\"state\":\"idle\",\"transcript_path\":\"/a/projects/p/one.jsonl\"}");
+        File.WriteAllText(Path.Combine(_teams, "none.txt"), "{\"state\":\"idle\"}");
+        File.WriteAllText(Path.Combine(_teams, "torn.txt"), "{\"state\":");
+        File.WriteAllText(Path.Combine(_teams, "null.txt"), "null");
+
+        var found = Assert.Single(TeammateSessions.ReadStatusFiles([_teams, Path.Combine(_teams, "missing")]));
+        Assert.Equal(("one", "/a/projects/p/one.jsonl"), (found.SessionId, found.TranscriptPath));
+        Assert.True(found.Written > DateTime.UnixEpoch);
     }
 }

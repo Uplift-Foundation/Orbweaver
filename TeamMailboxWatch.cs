@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace Orbweaver
 {
@@ -18,63 +19,108 @@ namespace Orbweaver
     // 70 ms and all 200 with each held 20 ms, idle and with ten busy loops running,
     // the slowest read 30.8 ms after the rename. kqueue was faster (5.8 ms at worst)
     // and caught no more, and it needs a handle per folder and its own code for a
-    // team made later. A 20 ms poll missed one.
+    // team made later. A 20 ms poll missed one. No name filter is set because that is
+    // how it was measured; a path that is not a mailbox costs one string comparison.
     //
     // What it can miss is a request written before the watcher is on: switching one
-    // on took 0.4 to 2.6 s there and can take far longer (DeferredWatcher). So this is not
-    // the only source. Whoever listens still needs an answer for a request that was
-    // never heard.
+    // on took 0.4 to 2.6 s there and can take far longer (DeferredWatcher). The log
+    // says when each folder went live and how long that took, so a missed request can
+    // be told from a slow start. Whoever listens still needs an answer for a request
+    // that was never heard.
     //
     // It reads. Nothing here writes, locks or deletes anything under `teams`.
     internal sealed class TeamMailboxWatch : IDisposable
     {
-        // Watch switches a watcher on for one `teams` folder, calling `heard` with each
-        // path that changed and `lost` once it is on and whenever it has dropped
-        // events, which is when every mailbox there has to be read again.
+        // Watch switches a watcher on for one `teams` folder: `heard` is called with each
+        // path that changed, `live` once when it is on, and `broke` when it has dropped
+        // events or stopped. Later runs something away from the watcher's own thread.
         internal sealed record Seams(
-            Func<string, Action<string>, Action, IDisposable> Watch,
+            Func<string, Action<string>, Action, Action, IDisposable> Watch,
             Func<string, bool> FolderExists,
-            Func<string, IReadOnlyList<string>> Mailboxes,
+            Func<string, IReadOnlyList<string>> LiveMailboxes,
             Func<string, string?> Read,
+            Func<long> Ticks,
+            Action<Action> Later,
             Action<string> Log);
 
-        // A mailbox is a few kilobytes. This bounds a file that is not one.
-        internal const long MaxBytes = 4 << 20;
+        internal const string Inboxes = "inboxes";
 
-        // How many ids are remembered as already told. One message raised about four
-        // events while it lay there, so an id is needed for a second or so.
+        // A mailbox is a few kilobytes. This bounds a file that is not one.
+        internal const long MaxBytes = 1 << 20;
+
+        // How many messages are remembered as already told. One message raised about four
+        // events while it lay there, so it is needed for a second or so.
         internal const int Remembered = 256;
 
         private readonly Seams _seams;
         private readonly object _gate = new();
-        private readonly Dictionary<string, IDisposable> _watches = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Watched> _watches = new(StringComparer.Ordinal);
         private readonly HashSet<string> _told = new(StringComparer.Ordinal);
         private readonly Queue<string> _toldOrder = new();
         private bool _disposed;
 
+        // How long a watcher must have lasted to be replaced at once when it breaks. One that
+        // breaks sooner is left for the next Follow, so a folder that cannot be watched costs
+        // one try each time the list is made and not a loop.
+        internal const long Lasted = 10_000;
+
+        private sealed class Watched { internal long From; internal IDisposable? Watcher; }
+
         internal TeamMailboxWatch(Seams seams) => _seams = seams;
 
-        // The team's own folder (`<config dir>/teams/<team>`) and what was said in it,
-        // each once. Raised on the watcher's thread, which every watcher in the app
-        // shares, so a handler hands slow work on.
-        internal event Action<string, TeamMailbox.Request>? Asked;
-        internal event Action<string, TeamMailbox.Response>? Answered;
+        // The team's own folder (`<config dir>/teams/<team>`) and what is new in one of its
+        // mailboxes. Raised on the watcher's thread, which every watcher in the app shares,
+        // so a handler hands slow work on.
+        internal event Action<string, TeamMailbox.Mail>? Said;
 
-        // The `teams` folders to listen in from now on. Called again whenever the list
-        // may have changed: one that does not exist yet is picked up by a later call,
-        // and one that has gone or is no longer named is let go.
+        // Listens in these `teams` folders as well from now on. Called again and again: one
+        // that does not exist yet is picked up by a later call, and one that has gone from
+        // disk is let go, so it is watched afresh if it comes back. A folder that is merely
+        // not named this time stays: which sessions are running changes all day.
         internal void Follow(IEnumerable<string> teamsFolders)
         {
-            var wanted = teamsFolders.Where(_seams.FolderExists).ToHashSet(StringComparer.Ordinal);
+            var wanted = teamsFolders.Where(Watchable).Where(_seams.FolderExists).Distinct(StringComparer.Ordinal).ToList();
             List<IDisposable> gone;
             lock (_gate)
             {
                 if (_disposed) return;
-                gone = Take(k => !wanted.Contains(k));
-                foreach (var folder in wanted.Where(f => !_watches.ContainsKey(f)))
-                    _watches[folder] = _seams.Watch(folder, Heard, () => ReadAll(folder));
+                gone = Take(k => !_seams.FolderExists(k));
+                foreach (var folder in wanted.Where(f => !_watches.ContainsKey(f))) Start(folder);
             }
             foreach (var w in gone) w.Dispose();
+        }
+
+        // A WSL distro's files reach Windows over a network path, where change events are
+        // not reliable. Not watched, rather than watched and trusted.
+        internal static bool Watchable(string folder) => !folder.StartsWith(@"\\", StringComparison.Ordinal);
+
+        // Callers hold _gate.
+        private void Start(string folder)
+        {
+            var watched = new Watched { From = _seams.Ticks() };
+            _watches[folder] = watched;
+            watched.Watcher = _seams.Watch(folder, Heard, () =>
+            {
+                // The account's folder name, never the path: that holds a person's name.
+                _seams.Log($"team-mailbox-live {Path.GetFileName(Path.GetDirectoryName(folder))} after {_seams.Ticks() - watched.From} ms");
+                ReadLive(folder);
+            }, () => _seams.Later(() => Restart(folder, watched)));
+        }
+
+        // A watcher that dropped events, stopped or never came on: a new one, which reads what
+        // is there when it is on. Never from the watcher's own callback, which stopping it may
+        // wait for, and only once however often it says so.
+        private void Restart(string folder, Watched broken)
+        {
+            List<IDisposable> old;
+            lock (_gate)
+            {
+                if (_watches.GetValueOrDefault(folder) != broken) return;
+                old = Take(k => k == folder);
+                if (_seams.Ticks() - broken.From >= Lasted && _seams.FolderExists(folder)) Start(folder);
+            }
+            _seams.Log("warning team-mailbox-watch-broke");
+            foreach (var w in old) w.Dispose();
         }
 
         public void Dispose()
@@ -94,12 +140,17 @@ namespace Orbweaver
         {
             var taken = _watches.Where(w => which(w.Key)).ToList();
             foreach (var (folder, _) in taken) _watches.Remove(folder);
-            return taken.Select(w => w.Value).ToList();
+            return taken.Select(w => w.Value.Watcher!).ToList();
         }
 
-        // Something at this path changed. Never throws: an exception on the watcher's
-        // thread would end the app.
-        internal void Heard(string path)
+        // Something at this path changed, or may have.
+        internal void Heard(string path) => Read(path, found: false);
+
+        // Read it again now, whatever the watcher has or has not said.
+        internal void Reread(string path) => Read(path, found: true);
+
+        // Never throws: an exception on the watcher's thread would end the app.
+        private void Read(string path, bool found)
         {
             try
             {
@@ -111,19 +162,25 @@ namespace Orbweaver
                     return;
                 }
 
-                // A message's id is told under its kind: a verdict repeats its request's.
-                foreach (var r in mail.Requests) if (First("ask " + r.RequestId)) Asked?.Invoke(box.Team, r);
-                foreach (var r in mail.Responses) if (First("answer " + r.RequestId)) Answered?.Invoke(box.Team, r);
+                // Requests and idle notices are the lead's mail and verdicts a teammate's, so a
+                // row in the wrong mailbox says nothing. A verdict repeats its request's id.
+                var fresh = box.IsLead
+                    ? new TeamMailbox.Mail(mail.Requests.Where(r => First("ask " + r.RequestId)).ToList(), [],
+                        mail.Idles.Where(i => First($"idle {box.Team} {i.Teammate} {i.At.UtcTicks}")).ToList()) { Unusable = mail.Unusable, Found = found }
+                    : new TeamMailbox.Mail([], mail.Responses.Where(r => First("answer " + r.RequestId)).ToList(), []);
+                if (fresh.Unusable || fresh.Requests.Count + fresh.Responses.Count + fresh.Idles.Count > 0) Said?.Invoke(box.Team, fresh);
             }
             catch (Exception ex) { _seams.Log($"warning team-mailbox-failed {ex.GetType().Name}"); }
         }
 
-        private void ReadAll(string teamsFolder)
+        // The lead's mailbox of every team whose lead is running: what may have been written
+        // while the watcher was being switched on and is still there.
+        private void ReadLive(string teamsFolder)
         {
             IReadOnlyList<string> files;
-            try { files = _seams.Mailboxes(teamsFolder); }
+            try { files = _seams.LiveMailboxes(teamsFolder); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
-            foreach (var file in files) Heard(file);
+            foreach (var file in files) Reread(file);
         }
 
         private bool First(string key)
@@ -140,34 +197,47 @@ namespace Orbweaver
         // The mailbox a changed path belongs to, `<team>/inboxes/<name>.json`, or null.
         // Claude Code writes `<name>.json.tmp.<8 hex>` and renames it over the mailbox,
         // and macOS reports both names for one write, so either means "read the
-        // mailbox". A team's other files (its config, a lock) mean nothing here.
-        internal static (string Team, string File)? MailboxAt(string path)
+        // mailbox". A team's other files (its config, a lock) mean nothing here, and a
+        // team or a name of any other shape than Claude Code's is not opened.
+        internal static (string Team, string File, bool IsLead)? MailboxAt(string path)
         {
             var name = Path.GetFileName(path);
             var temp = name.IndexOf(".json.tmp.", StringComparison.Ordinal);
             if (temp > 0) name = name[..(temp + ".json".Length)];
-            if (name.Length <= ".json".Length || !name.EndsWith(".json", StringComparison.Ordinal)) return null;
+            if (!NameShape.IsMatch(name)) return null;
 
             var inbox = Path.GetDirectoryName(path);
             var team = Path.GetDirectoryName(inbox);
-            if (Path.GetFileName(inbox) != "inboxes" || string.IsNullOrEmpty(team)) return null;
-            return (team, Path.Combine(inbox!, name));
+            if (Path.GetFileName(inbox) != Inboxes || AgentTeam.Sanitize(Path.GetFileName(team)).Length == 0) return null;
+            return (team!, Path.Combine(inbox!, name), name == TeamMailbox.LeadName + ".json");
         }
+
+        private static readonly Regex NameShape = new("^[A-Za-z0-9_-]+\\.json\\z", RegexOptions.CultureInvariant);
 
         // ---------------------------------------------------------------- the real files
 
-        internal static Seams Real(Action<string> log) => new(
-            (folder, heard, lost) => new DeferredWatcher(() => TurnOn(Build(folder)), w => Wire(w, heard, lost), "TeamMailboxWatch"),
-            Directory.Exists, MailboxesIn, ReadShared, log);
+        internal static Seams Real(TeamConfig.Reader configs, Func<int, bool> alive, Action<string> log) => new(
+            (folder, heard, live, broke) => new DeferredWatcher(() => OrBroke(() => TurnOn(Build(folder)), broke), w => Wire(w, heard, live, broke), "TeamMailboxWatch"),
+            Directory.Exists, folder => configs.LiveLeadMailboxes(folder, alive), ReadShared,
+            () => Environment.TickCount64, work => System.Threading.Tasks.Task.Run(work), log);
 
         // Built and wired apart from being turned on, which is the call that can block
         // for as long as the disk is busy (DeferredWatcher), so a test covers both
-        // without making it.
+        // without making it. The buffer is Windows' alone: macOS ignores its size.
         internal static FileSystemWatcher Build(string folder) => new(folder)
         {
             IncludeSubdirectories = true,
+            InternalBufferSize = 64 * 1024,
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime,
         };
+
+        // DeferredWatcher takes a watcher that cannot start as "the folder is gone" and says
+        // nothing. Here that would leave a folder listed as watched and deaf for good.
+        internal static FileSystemWatcher OrBroke(Func<FileSystemWatcher> start, Action broke)
+        {
+            try { return start(); }
+            catch { broke(); throw; }
+        }
 
         // Excluded from coverage: the one line that starts the operating system's own
         // watcher. TeamMailboxWatchDiskTests makes the call for real.
@@ -178,26 +248,27 @@ namespace Orbweaver
             return watcher;
         }
 
-        internal static void Wire(FileSystemWatcher watcher, Action<string> heard, Action lost)
+        internal static void Wire(FileSystemWatcher watcher, Action<string> heard, Action live, Action broke)
         {
             watcher.Created += (_, e) => heard(e.FullPath);
             watcher.Changed += (_, e) => heard(e.FullPath);
             watcher.Renamed += (_, e) => heard(e.FullPath);
-            watcher.Error += (_, _) => lost();
-            // Whatever was written while it was being switched on and is still there.
-            lost();
+            watcher.Error += (_, _) => broke();
+            live();
         }
 
-        internal static IReadOnlyList<string> MailboxesIn(string teamsFolder) =>
-            Directory.GetDirectories(teamsFolder).Select(t => Path.Combine(t, "inboxes")).Where(Directory.Exists)
-                .SelectMany(i => Directory.GetFiles(i, "*.json")).ToList();
-
         // Shared for everything, delete included, so this read can never be what makes
-        // the lead's or a teammate's own write fail.
+        // the lead's or a teammate's own write fail. A link is not followed, from the
+        // file up to its team's folder: above that is the person's own choice of place.
         internal static string? ReadShared(string file)
         {
             try
             {
+                var at = new FileInfo(file);
+                var folder = at.Directory!;
+                var team = folder.Name == Inboxes ? folder.Parent! : folder;
+                if (at.LinkTarget is not null || folder.LinkTarget is not null || team.LinkTarget is not null) return null;
+
                 using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 if (stream.Length > MaxBytes) return null;
                 using var reader = new StreamReader(stream);

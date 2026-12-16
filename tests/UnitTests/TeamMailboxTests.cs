@@ -103,6 +103,8 @@ public class TeamMailboxTests
 
         Assert.Equal(["perm-1", "perm-2"], mail.Requests.Select(r => r.RequestId));
         Assert.Equal("perm-1", Assert.Single(mail.Responses).RequestId);
+        Assert.False(mail.Unusable);
+        Assert.All(Recording(), r => Assert.False(TeamMailbox.Parse(r.Text)!.Unusable));
     }
 
     [Theory]
@@ -118,8 +120,12 @@ public class TeamMailboxTests
         var wrongKind = Asking();
         wrongKind[field] = new[] { 1 };
 
-        Assert.Empty(TeamMailbox.Parse(Rows(("tina", missing)))!.Requests);
-        Assert.Empty(TeamMailbox.Parse(Rows(("tina", wrongKind)))!.Requests);
+        foreach (var body in new[] { missing, wrongKind })
+        {
+            var mail = TeamMailbox.Parse(Rows(("tina", body), ("omar", Asking("perm-2", "omar"))))!;
+            Assert.Equal("perm-2", Assert.Single(mail.Requests).RequestId);
+            Assert.True(mail.Unusable);
+        }
     }
 
     [Fact]
@@ -144,6 +150,18 @@ public class TeamMailboxTests
         Assert.Empty(TeamMailbox.Parse(Rows(("omar", Asking(agent: "tina"))))!.Requests);
         Assert.Empty(TeamMailbox.Parse(Rows(("omar", Verdict())))!.Responses);
         Assert.Single(TeamMailbox.Parse(Rows(("team-lead", Verdict())))!.Responses);
+    }
+
+    // Believed only about its own sender, and only with a time to compare.
+    [Fact]
+    public void AnIdleNoticeNamesItsSenderAndItsTime()
+    {
+        object Idle(string who, string? at) => new { type = "idle_notification", from = who, timestamp = at };
+
+        Assert.Equal(6, Recording().Sum(r => TeamMailbox.Parse(r.Text)!.Idles.Count));
+        Assert.Equal(new TeamMailbox.Idle("tina", new DateTimeOffset(2026, 12, 16, 6, 8, 9, 384, TimeSpan.Zero)),
+            Assert.Single(TeamMailbox.Parse(Rows(("tina", Idle("tina", "2026-12-16T06:08:09.384Z"))))!.Idles));
+        Assert.Empty(TeamMailbox.Parse(Rows(("omar", Idle("tina", "2026-12-16T06:08:09.384Z")), ("tina", Idle("tina", null)), ("tina", Idle("tina", "soon"))))!.Idles);
     }
 
     [Theory]

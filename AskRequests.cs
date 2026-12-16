@@ -91,6 +91,9 @@ namespace Orbweaver
         // Off until AskKeyAnswer has passed review; see AskSeams.AlwaysAskTools.
         internal const bool AlwaysAskToolsOn = false;
 
+        // CB-568: the one switch for approvals read from an agent team's mailbox.
+        internal static readonly bool TeammateRequestsOn = true;
+
         [ExcludeFromCodeCoverage]
         internal static void StartShared()
         {
@@ -100,8 +103,13 @@ namespace Orbweaver
                 id => AskSessionFacts.Read(dirs, id, ClaudeDesktopManager.ProcessAlive), TranscriptReader.TailLines,
                 Environment.ProcessId, line => MirrorLog.Say("ask", line), AlwaysAskTools: AlwaysAskToolsOn);
             var store = new AskRequests(dirs[0], seams);
-            if (!store.Start()) return;
-            Shared = store;
+            // CB-568: a teammate's approvals come from its team's mailbox and need no ask folder, so
+            // they are there even when this store cannot run.
+            IAskRequests? teammates = TeammateRequestsOn
+                ? TeammateSessions.Start(dirs, ClaudeDesktopManager.ProcessAlive, line => MirrorLog.Say("ask", line)) : null;
+            var started = store.Start();
+            if (!started) { Shared = teammates; return; }
+            Shared = teammates is null ? store : new AskRequestSources(store, teammates);
             AppDomain.CurrentDomain.ProcessExit += (_, _) => store.Dispose();
         }
 

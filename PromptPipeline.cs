@@ -361,11 +361,13 @@ namespace Orbweaver
         }
 
         // The line the activity frame shows for an approval: the first input value, which is
-        // the command for Bash and the path for a file tool.
+        // the command for Bash and the path for a file tool. It follows the tool's name, and
+        // for a teammate's request the teammate's name comes before both.
         internal static string AskCommand(AskRequest request)
         {
-            if (request.Preview.Count < 2) return "";
-            var line = request.Preview[1];
+            var first = request.Teammate is null ? 1 : 2;
+            if (request.Preview.Count <= first) return "";
+            var line = request.Preview[first];
             var at = line.IndexOf(": ", StringComparison.Ordinal);
             return at < 0 ? line : line[(at + 2)..];
         }

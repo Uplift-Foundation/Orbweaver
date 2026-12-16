@@ -62,6 +62,20 @@ namespace Orbweaver
         internal bool TerminalOnly { get; init; }
         internal string? McpServer { get; init; }
         internal System.Text.Json.JsonElement? ToolInput { get; init; }
+
+        // CB-568: the agent-team teammate this is for, whose dialog Claude Code draws in the lead's
+        // pane. SessionId is then the lead's. Null for the session's own request.
+        internal string? Teammate { get; init; }
+
+        // CB-568: Yes AND No are the dialog's own keys, because no hook is waiting for a verdict.
+        // Always TerminalOnly as well, so a caller that knows only that one never writes an allow.
+        internal bool KeyOnly { get; init; }
+
+        // CB-568: which tool call this is, to see in the teammate's transcript that it ended. Never shown.
+        internal string? ToolUseId { get; init; }
+
+        // When it was asked: what puts requests from two sources in one order.
+        internal DateTimeOffset AskedAt { get; init; }
     }
 
     // Exactly one of: Key (an option), Keys (a multi-select's whole selection),
