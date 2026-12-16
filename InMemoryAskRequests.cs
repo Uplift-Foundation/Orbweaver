@@ -83,6 +83,10 @@ namespace Orbweaver
             if (session is not null) Changed?.Invoke(session);
         }
 
+        // Sessions whose requests the store has just let go; a test sets it and clears it.
+        internal readonly HashSet<string> LetGo = new();
+        public bool JustLetGo(string sessionId) { lock (_gate) return LetGo.Contains(sessionId); }
+
         internal int Refreshes;
         public void Refresh() { lock (_gate) Refreshes++; }
 

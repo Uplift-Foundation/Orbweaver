@@ -34,6 +34,11 @@ namespace Orbweaver
         // next reflects the moment it is asked and not the last time something was heard.
         void Refresh();
 
+        // The store let a request for this session go on read (a plan, a subagent's, one it will not
+        // show) within the last few seconds: its dialog may be on the terminal before anything else
+        // says so, so nothing is typed meanwhile. Never opens a card and never raises Changed.
+        bool JustLetGo(string sessionId);
+
         // Session id: a request opened, moved a step, or closed.
         event Action<string>? Changed;
 

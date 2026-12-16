@@ -86,6 +86,7 @@ namespace Orbweaver.Tests
             public IReadOnlyList<AskRequest> AllOpenFor(string sessionId) => System.Array.Empty<AskRequest>();
             public void Withdraw(string requestId) { }
             public void Refresh() { }
+            public bool JustLetGo(string sessionId) => false;
             public event System.Action<string>? Changed { add { } remove { } }
             public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer) => Task.FromResult(AskOutcome.Changed);
         }

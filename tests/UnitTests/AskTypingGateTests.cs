@@ -263,6 +263,7 @@ public class AskTypingGateTests
         public bool Answers(string sessionId, DateTimeOffset processStart) => true;
         public void Withdraw(string requestId) { }
         public void Refresh() { }
+        public bool JustLetGo(string sessionId) => false;
         public event Action<string>? Changed { add { } remove { } }
         public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer) => Task.FromResult(AskOutcome.Refused);
     }
@@ -538,5 +539,73 @@ public class AskTypingGateTests
         var pane = new Pane { Record = "waiting", Geometry = new PaneGeometry(40, 8, 1, false), Screen = PaneFixtures.MacPromptAfterEsc };
         var verdict = await pane.Judge(store, probe: true);
         Assert.False(verdict.Allowed);
+    }
+
+    // ---- a request the store just let go: its dialog may be up before anything says so
+
+    public static IEnumerable<object[]> PaneSizes() => new[]
+    {
+        new object[] { 79, 38 },   // wide and tall
+        new object[] { 12, 23 },   // narrow, as in the measured capture
+        new object[] { 80, 2 },    // short
+    };
+
+    [Theory]
+    [MemberData(nameof(PaneSizes))]
+    public async Task JustAfterARequestIsLetGoTypingIsRefusedAtAnyPaneSizeWithTheRecordStillBusy(int cols, int rows)
+    {
+        var store = Hooked();
+        store.LetGo.Add("s1");
+        var pane = new Pane { Record = "busy", Geometry = new PaneGeometry(cols, rows, 1, false), Screen = PaneFixtures.MacPromptAfterEsc };
+
+        var verdict = await pane.Judge(store, probe: true);
+
+        Assert.False(verdict.Allowed);
+        Assert.Equal(TypingGate.LetGoWhy, verdict.Why);
+        Assert.False(verdict.FromWaitingRecord);     // not final: it clears by itself
+        Assert.Equal(0, pane.Captures);              // refused before the screen is read
+        Assert.Equal(0, pane.RecordReads);
+        Assert.Equal(0, pane.Toggles);
+    }
+
+    [Theory]
+    [MemberData(nameof(PaneSizes))]
+    public async Task TheGuardedPathAndTheWaitingPathRefuseToo(int cols, int rows)
+    {
+        var store = Hooked();
+        store.LetGo.Add("s1");
+        var pane = new Pane { Record = "busy", Geometry = new PaneGeometry(cols, rows, 1, false), Screen = PaneFixtures.MacPromptAfterEsc };
+        var typed = new List<string>();
+
+        var waited = await TypingGate.JudgeWithWaitAsync(Status(), pane.RecordOf, pane.Capture, true, _ => Task.CompletedTask, pane.Probe, ask: store);
+        var (ok, refusal, _) = await TypingGate.GuardedTypeAsync(Status(), "hi", (_, t) => { typed.Add(t); return Task.FromResult(true); },
+            null, null, null, ask: store);
+        var (ok2, refusal2, _) = await TypingGate.GuardedTypeAsync(Status(), "hi", (_, t) => { typed.Add(t); return Task.FromResult(true); },
+            pane.RecordOf, pane.Capture, _ => true, delay: _ => Task.CompletedTask, ask: store);
+
+        Assert.False(waited.Allowed);
+        Assert.False(ok); Assert.Equal(TypingGate.LetGoWhy, refusal);     // neither read wired
+        Assert.False(ok2); Assert.Equal(TypingGate.LetGoWhy, refusal2);
+        Assert.Empty(typed);
+    }
+
+    [Fact]
+    public async Task OnceTheWindowHasPassedTypingIsAllowedAgainOnANormalPrompt()
+    {
+        var store = Hooked();
+        store.LetGo.Add("s1");
+        var pane = new Pane { Record = "busy", Geometry = new PaneGeometry(79, 38, 1, false), Screen = PaneFixtures.MacPromptAfterEsc };
+        Assert.False((await pane.Judge(store, probe: true)).Allowed);
+        store.LetGo.Clear();
+        Assert.True((await pane.Judge(store, probe: true)).Allowed);
+    }
+
+    [Fact]
+    public async Task AnotherSessionIsNotAffectedAndTheSameNarrowPaneWithNoLetGoIsAllowedAsBefore()
+    {
+        var store = Hooked();
+        store.LetGo.Add("some-other-session");
+        var pane = new Pane { Geometry = new PaneGeometry(12, 23, 1, false) };
+        Assert.True((await pane.Judge(store, probe: true)).Allowed);     // the control
     }
 }

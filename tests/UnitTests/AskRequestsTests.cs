@@ -1496,4 +1496,39 @@ public sealed class AskRequestsTests : IDisposable
         Assert.Equal(sub, s.OpenFor(AskHarness.Session1)!.Id);
     }
 
+
+    // ---- a request let go on read keeps typing refused for a few seconds
+
+    [Fact]
+    public void A_request_let_go_on_read_marks_its_session_for_five_seconds_and_no_other_and_opens_nothing()
+    {
+        using var s = new AskRequests(_h.Root, _h.Seams() with { HoldSubagentRequests = false });
+        Assert.True(s.Start(timer: false));
+        var events = new List<string>(); s.Changed += events.Add;
+        Assert.False(s.JustLetGo(AskHarness.Session1));
+        _h.Request(Colour, out _, edit: p => AsAgent(p, "a1b2c3d4e5f6a7b8c"));
+        s.Scan();
+        Assert.True(s.JustLetGo(AskHarness.Session1));
+        Assert.False(s.JustLetGo(AskHarness.Session2));
+        Assert.Empty(events);
+        Assert.Null(s.OpenFor(AskHarness.Session1));
+        _h.Now += TimeSpan.FromSeconds(4.9);
+        Assert.True(s.JustLetGo(AskHarness.Session1));
+        _h.Now += TimeSpan.FromSeconds(0.2);
+        Assert.False(s.JustLetGo(AskHarness.Session1));
+        Assert.False(s.JustLetGo(AskHarness.Session1));      // and stays false
+    }
+
+    [Fact]
+    public void A_plan_let_go_marks_its_session_too_and_a_request_that_is_opened_does_not()
+    {
+        using var s = _h.Store();                              // plans are off here
+        _h.Request(Colour, out _, edit: p => p.Replace("\"tool_name\":\"AskUserQuestion\"", "\"tool_name\":\"ExitPlanMode\"")
+            .Replace("\"tool_input\":{", "\"tool_input\":{\"plan\":\"p\","));
+        s.Scan();
+        Assert.True(s.JustLetGo(AskHarness.Session1));
+
+        using var t = new AskRequests(_h.Root + "2", _h.Seams());
+        Assert.False(t.JustLetGo(AskHarness.Session1));
+    }
 }

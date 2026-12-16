@@ -642,6 +642,7 @@ public class AskKeyAnswerTests
         public AskRequest? OpenFor(string sessionId) => null;
         public IReadOnlyList<AskRequest> AllOpenFor(string sessionId) => Array.Empty<AskRequest>();
         public void Withdraw(string requestId) { }
+        public bool JustLetGo(string sessionId) => false;
         public event Action<string>? Changed { add { } remove { } }
         public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer) => Task.FromResult(AskOutcome.Refused);
         public void Refresh() => throw new IOException("folder unreadable");

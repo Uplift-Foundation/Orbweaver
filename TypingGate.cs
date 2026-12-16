@@ -175,6 +175,7 @@ namespace Orbweaver
             {
                 // CB-560: an open request refuses even a route with neither read wired.
                 if (OpenRequest(ask, status.SessionId) is { } open) return (false, AskOpenWhy(open), null);
+                if (ask?.JustLetGo(status.SessionId) == true) return (false, LetGoWhy, null);
 
                 if (recordStatus is not null || capturePane is not null)
                 {
@@ -549,6 +550,12 @@ namespace Orbweaver
             if (OpenRequest(ask, status.SessionId) is { } open)
                 return new TypingVerdict(false, AskOpenWhy(open)) { FromWaitingRecord = true };
 
+            // CB-560: a request the store just let go (a subagent's, a plan) may have its dialog up on
+            // the terminal before the record says so, and in a small pane the screen reads as nothing.
+            // Refused before anything is read, at any size. Not final like a `waiting` record: the wait
+            // may judge it again, and it clears by itself.
+            if (ask?.JustLetGo(status.SessionId) == true) return new TypingVerdict(false, LetGoWhy);
+
             var answers = HookAnswers(ask, status);
             var record = recordStatus(status);
             var waiting = string.Equals(record, "waiting", StringComparison.Ordinal);
@@ -633,6 +640,8 @@ namespace Orbweaver
         // still up then, and OpenFor leaves such a request out.
         private static AskRequest? OpenRequest(IAskRequests? ask, string sessionId) =>
             ask?.AllOpenFor(sessionId) is { Count: > 0 } all ? all[0] : null;
+
+        internal const string LetGoWhy = "it is about to ask for approval";
 
         internal static string AskOpenWhy(AskRequest request) =>
             DialogWhy(request.Prompt.Title.Length <= 120 ? request.Prompt.Title : request.Prompt.Title[..120] + "…");

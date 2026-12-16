@@ -342,6 +342,7 @@ public class AskPipelineTests
         public IReadOnlyList<AskRequest> AllOpenFor(string sessionId) => Array.Empty<AskRequest>();
         public void Withdraw(string requestId) { }
         public void Refresh() { }
+        public bool JustLetGo(string sessionId) => false;
         public event Action<string>? Changed { add { } remove { } }
         public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer) => throw new InvalidOperationException();
     }

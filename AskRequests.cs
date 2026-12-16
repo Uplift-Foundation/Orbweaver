@@ -208,6 +208,23 @@ namespace Orbweaver
 
         public void Refresh() => Scan();
 
+        // How long after a request is let go on read that typing into its session is still refused. On the
+        // shipped path a background subagent's dialog was on screen about 0.4 s before the session record
+        // said `waiting` (measured at cbf52a1ff, one trial), and in a small pane it reads as nothing.
+        internal static readonly TimeSpan LetGoWindow = TimeSpan.FromSeconds(5);
+        private readonly Dictionary<string, DateTimeOffset> _letGo = new();
+
+        public bool JustLetGo(string sessionId)
+        {
+            lock (_gate)
+            {
+                if (!_letGo.TryGetValue(sessionId, out var at)) return false;
+                if (_seams.Now() - at < LetGoWindow) return true;
+                _letGo.Remove(sessionId);
+                return false;
+            }
+        }
+
         // Same ownership rule as the over-rule withdrawal: an entry already Written was claimed by an answer.
         public void Withdraw(string requestId)
         {
@@ -309,7 +326,7 @@ namespace Orbweaver
                     if (AskRequestFile.IdOfName(name) is not { } id) continue;
                     onDisk.Add(id);
                     if (_open.ContainsKey(id) || _closed.Contains(id)) continue;
-                    var entry = Adopt(id, out var result);
+                    var entry = Adopt(id, out var result, out var letGoSession);
                     // A read that failed in passing (the file is being written, a permission
                     // flicker) is tried again next scan; it never closes the id.
                     if (result == AdoptResult.Retry) continue;
@@ -321,6 +338,9 @@ namespace Orbweaver
                     {
                         TryWriteVerdict(id, AskPrompts.Envelope(id, "withdrawn"));
                         _seams.Log($"ask-withdrawn-on-read {id[..8]}");
+                        // The dialog this request stood for may be about to appear (or already is) on the
+                        // terminal, before the session record says `waiting`: typing is refused for a moment.
+                        if (letGoSession is not null) _letGo[letGoSession] = _seams.Now();
                     }
                 }
                 _closed.RemoveWhere(id => !onDisk.Contains(id));
@@ -344,8 +364,9 @@ namespace Orbweaver
 
         // Skip: not ours to answer or already over, nothing to tell the helper (a link or a
         // dead helper). Withdraw: read, and will not be presented.
-        private Entry? Adopt(string id, out AdoptResult result)
+        private Entry? Adopt(string id, out AdoptResult result, out string? session)
         {
+            session = null;
             var path = Path.Combine(_dir, id + ".req.json");
             result = AdoptResult.Skip;
             try
@@ -355,6 +376,7 @@ namespace Orbweaver
                 if (info.Length > AskRequestFile.MaxBytes) { result = AdoptResult.Withdraw; return null; }
                 var file = AskRequestFile.Parse(File.ReadAllText(path), id);
                 if (file is null) { result = AdoptResult.Withdraw; return null; }
+                session = file.SessionId;
                 if (!_seams.PidAlive(file.Pid) || _seams.Now().ToUnixTimeSeconds() >= file.Deadline) return null;
                 // A request that cannot be shown whole, or a plan while plans are held on the
                 // screen reader's path, is never offered.

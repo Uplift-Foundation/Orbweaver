@@ -99,6 +99,7 @@ public class AskWithdrawAndAlwaysAskAnswerTests : IDisposable
         public AskRequest? OpenFor(string sessionId) => only;
         public IReadOnlyList<AskRequest> AllOpenFor(string sessionId) => new[] { only };
         public void Refresh() { }
+        public bool JustLetGo(string sessionId) => false;
         public event Action<string>? Changed { add { } remove { } }
         public Task<AskOutcome> AnswerAsync(string requestId, string stepHash, AskAnswer answer) => Task.FromResult(AskOutcome.Refused);
         public void Withdraw(string requestId) => throw new IOException("folder gone");
