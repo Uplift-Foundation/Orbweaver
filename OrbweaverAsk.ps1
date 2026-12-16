@@ -197,11 +197,17 @@ function Invoke-Ask([string]$Ask, [int]$Allowed) {
     $lastChange = 0.0
     $nextCheck = [double]$checkEvery
     $expected1 = '{"v":1,"id":"' + $id + '","kind":"answer"}'
+    # A background subagent's request (CB-566): the helper never holds one, because while it is held
+    # Claude Code shows no dialog for it. The request stays for the app to keep as a card, and the
+    # app removes the file.
+    $detached = $payload.Contains('"agent_id":"')
+    $keep = $false
 
     try {
-        $json = '{"v":1,"id":"' + $id + '","pid":' + $PID + ',"at":' + $at + ',"deadline":' + $deadline + ',"payload":' + $payload + '}' + "`n"
+        $json = '{"v":1,"id":"' + $id + '","pid":' + $PID + ',"at":' + $at + ',"deadline":' + $deadline + ',' + $(if ($detached) { '"detached":true,' } else { '' }) + '"payload":' + $payload + '}' + "`n"
         [System.IO.File]::WriteAllText($tmp, $json, $utf8)
         [System.IO.File]::Move($tmp, $req)
+        if ($detached) { $keep = $true; return }
 
         while ($true) {
             if (Test-Path -LiteralPath $ans) {
@@ -260,7 +266,8 @@ function Invoke-Ask([string]$Ask, [int]$Allowed) {
         }
     }
     finally {
-        Remove-Item -LiteralPath $req, $ans, $tmp -Force -ErrorAction SilentlyContinue
+        if ($keep) { Remove-Item -LiteralPath $ans, $tmp -Force -ErrorAction SilentlyContinue }
+        else { Remove-Item -LiteralPath $req, $ans, $tmp -Force -ErrorAction SilentlyContinue }
     }
 }
 
