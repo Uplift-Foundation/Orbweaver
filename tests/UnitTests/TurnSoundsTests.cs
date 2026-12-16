@@ -49,12 +49,11 @@ public class TurnSoundsTests : IDisposable
     }
 
     // CB-567: Deliver reads process-wide state this class never sets, and a
-    // live sound is dropped when speech is playing or the app is muted. A
-    // previous class in the Settings collection (VoicePreviewTests drives the
-    // same TextToSpeech state) can leave either behind, and then the first
-    // live Glass is never recorded: "The collection was empty" on Windows.
-    // Every case starts from a world where neither holds, stated here rather
-    // than assumed.
+    // live sound is dropped when the app is muted (and speech left playing
+    // changes which sound is chosen). A previous class sharing the process can
+    // leave either behind, and then the first live Glass is never recorded:
+    // "The collection was empty" on Windows. Every case starts from a world
+    // where neither holds, stated here rather than assumed.
     private static void QuietWorld()
     {
         TextToSpeech.Enter(TextToSpeech.SpeakState.Idle);
@@ -72,6 +71,7 @@ public class TurnSoundsTests : IDisposable
         // in this class, or in another class sharing the process, never
         // finds speechBusy true for a reason that has nothing to do with it.
         TextToSpeech.Enter(TextToSpeech.SpeakState.Idle);
+        if (OrbweaverSettings.Muted) OrbweaverSettings.Muted = false;
     }
 
     private static TurnSoundEvent Finished(string key, string sessionId) =>
@@ -601,19 +601,19 @@ public class TurnSoundsTests : IDisposable
     }
 
     // CB-567, forced on purpose: the bad order the test above used to be at the
-    // mercy of. Speech left playing by another class means A's live sound is
-    // never recorded, so the same scenario ends with nothing played; this is
-    // the failure CI saw, made deterministic. The test above passes only
-    // because it starts from QuietWorld.
+    // mercy of. Mute left on by another class means A's live sound is never
+    // recorded, so the same scenario ends with nothing played; this is the
+    // failure CI saw, made deterministic. The test above passes only because
+    // it starts from QuietWorld.
     [Fact]
-    public async Task ALiveSoundIsNotRecordedWhileSpeechLeftByAnotherClassIsStillPlaying()
+    public async Task ALiveSoundIsNotRecordedWhileMuteLeftByAnotherClassIsStillOn()
     {
         var played = new List<string>();
         ChimePlayer.PlayForTests = path => { lock (played) played.Add(path); };
 
         OrbweaverSettings.TurnSoundsEnabled = true;
         OrbweaverSettings.TurnFinishedSound = null;
-        TextToSpeech.Enter(TextToSpeech.SpeakState.Speaking);
+        OrbweaverSettings.Muted = true;
 
         var start = DateTime.UtcNow;
         TurnSounds.Deliver(new[] { Finished("key-a", "session-a") }, NoSummary, start);
