@@ -161,6 +161,10 @@ is not used.
   - the transcript holds the matching tool call **and** a result for it; or
   - the session has ended: its process is dead or its status file is gone.
 
+  Subagent requests are not held as built (see "Subagent approvals are let
+  go at once" below), so the next paragraph applies only with that switch
+  on.
+
   A subagent's calls are not in the session's transcript. Measured from logs
   on one Mac: across 12 subagents, 140 of 141 tool calls were absent from
   the main file and were in `<session>/subagents/agent-<agent_id>.jsonl`,
@@ -303,8 +307,35 @@ teammate mode not measured):
 | Asker | Question | Approval |
 | --- | --- | --- |
 | Main session | Hook fires. | Hook fires. |
-| Subagent | Cannot ask (refused at spawn). | Hook fires with the parent's `session_id` plus `agent_id` and `agent_type`. |
+| Subagent | Cannot ask (refused at spawn). | Hook fires with the parent's `session_id` plus `agent_id` and `agent_type`. The store withdraws it on read; see below. |
 | Agent-team teammate | **No hook fires anywhere.** The form is drawn in the lead's pane. | **No hook fires anywhere** (re-measured with the dialog's "from the … agent" header read; an earlier result that said the lead's hook fires was withdrawn). |
+
+**Subagent approvals are let go at once** (lead's ruling). On 2.1.348 every
+subagent runs in the background, and Claude Code waits for the hook before
+it shows a background subagent's dialog. Measured by Ines:
+
+- With no hook installed: the dialog is up in the main view within 3 s, the
+  session record says `waiting`, a `permission_prompt` Notification follows,
+  and the screen reader finds all four options in a wide pane.
+- While our hook holds the request: none of that happens. No dialog
+  anywhere in the terminal, the record stays `busy`, no Notification.
+- After the helper is released: all of it happens within about 2 s.
+
+So holding the request makes the terminal look frozen for as long as it is
+held, up to the 24 hours, and letting go loses nothing compared with today.
+The store therefore withdraws a request that carries an `agent_id` as it
+reads it, as it does a plan, behind a switch that ships off. A subagent's
+approval stays on the screen reader's path, with that path's pane-size
+limits. An earlier line in this plan, that such an approval leaves the
+record `busy` and fires no Notification, was one measurement taken under
+our own hold and described the hold, not Claude Code.
+
+Considered and not built: holding for a fixed short time and then
+releasing (any hold freezes the terminal, and a short one still strands a
+phone), and a manual release from the panel's "Answer in the terminal"
+link (only needed if there is a hold). The full answer is **CB-566**: the
+dialog at the terminal and a clean card at the same time, answered by a
+checked key press.
 
 So a teammate's question or approval can only come from the screen reader,
 on the lead's session, and stays there. Esc in the lead dismisses it with no
@@ -581,8 +612,11 @@ pane, Claude Code's own record for the lead (the per-pid file the gate reads
 through `SessionPark`, confirmed by the lead) reads `waiting`, and goes back to
 `busy` after Esc. So the first rule in `JudgeBlind`'s order catches it at any
 pane size, and the blind allow is not withheld from a session that leads a
-team. A background subagent's approval leaves the record at `busy`, but it
-does fire the hook, so the open request refuses the typing instead.
+team. A background subagent's approval is withdrawn on read, its dialog
+then appears and the record turns to `waiting` within about 2 s (measured),
+so the same rule catches it. For those 2 s neither an open request nor the
+record refuses the typing; the retry window below is what covers it, and
+that has not been measured for this case.
 
 There is a gap of one helper start (tens of ms in bash, up to about a second
 in PowerShell) between a dialog appearing and its request file existing; the
