@@ -73,13 +73,19 @@ namespace Orbweaver
 
             internal static bool Exists(string teamFolder) => File.Exists(Path.Combine(teamFolder, FileName));
 
-            // The lead's mailbox of every team under a `teams` folder whose lead is still
-            // running: what is read once when a watcher comes on. Dozens of finished
-            // teams pile up in there, and none of their mailboxes is opened.
-            internal IReadOnlyList<string> LiveLeadMailboxes(string teamsFolder, Func<int, bool> alive) =>
-                Directory.GetDirectories(teamsFolder)
-                    .Where(t => Read(t) is { LeadPid: > 0 } c && alive(c.LeadPid))
-                    .Select(t => Path.Combine(t, TeamMailboxWatch.Inboxes, TeamMailbox.LeadName + ".json")).ToList();
+            // Every team under a `teams` folder whose lead is still running. Dozens of finished
+            // teams pile up in there; each costs a look at one file's date, and no more.
+            internal IReadOnlyList<(string Folder, TeamConfig Config)> LiveTeams(string teamsFolder, Func<int, bool> alive)
+            {
+                var live = new List<(string, TeamConfig)>();
+                try
+                {
+                    foreach (var team in Directory.GetDirectories(teamsFolder))
+                        if (Read(team) is { LeadPid: > 0 } config && alive(config.LeadPid)) live.Add((team, config));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* none, until the next look */ }
+                return live;
+            }
         }
     }
 }

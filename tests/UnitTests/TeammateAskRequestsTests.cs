@@ -256,6 +256,7 @@ public class TeammateAskRequestsTests
         Assert.Empty(team.Open);
         Assert.False(team.Store.JustLetGo(LeadId));
         team.Store.Withdraw("tm-perm-1");   // not shown, so no key of ours answered it
+        Assert.False(team.Store.StillAsked("tm-perm-1"));
 
         team.Now += TimeSpan.FromSeconds(1);
         team.Configs[Folder] = config;
@@ -509,6 +510,51 @@ public class TeammateAskRequestsTests
         Assert.Equal(AskOutcome.Changed, await team.Store.AnswerAsync(r.Id, "old", new AskAnswer(Key: "1")));
         Assert.Equal(AskOutcome.Changed, await team.Store.AnswerAsync("tm-other", r.StepHash, new AskAnswer(Key: "1")));
         Assert.Single(team.Open);
+    }
+
+    // Asked right before a key. Everything that is not plainly a yes is a no, and then no key
+    // is pressed.
+    [Fact]
+    public void ARequestIsStillAskedOnlyWhileItsOwnCallIsSeenWithNoResult()
+    {
+        const string call = """{"message":{"id":"m","content":[{"type":"tool_use","id":"toolu_perm-1"}]}}""";
+        const string other = """{"message":{"id":"m","content":[{"type":"tool_use","id":"toolu_other","input":"toolu_perm-1"}]}}""";
+        const string result = """{"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_perm-1"}]}}""";
+        var team = new Team();
+        team.Hear(Ask());
+        Assert.False(team.Store.StillAsked("tm-perm-1"));            // the app has no session for tina
+        team.Sessions["session-1/tina"] = TinaId;
+        Assert.False(team.Store.StillAsked("tm-perm-1"));            // no transcript
+        team.Facts[TinaId] = new AskOverRule.Facts(false, false, false, "tina.jsonl");
+        team.Transcripts["tina.jsonl"] = [other];
+        Assert.False(team.Store.StillAsked("tm-perm-1"));            // not in what was read
+
+        team.Transcripts["tina.jsonl"] = [call, other];
+        Assert.True(team.Store.StillAsked("tm-perm-1"));
+        Assert.False(team.Store.StillAsked("tm-perm-2"));
+
+        team.Transcripts["tina.jsonl"].Add(result);
+        Assert.False(team.Store.StillAsked("tm-perm-1"));
+        team.TailFails = new IOException();
+        Assert.False(team.Store.StillAsked("tm-perm-1"));
+    }
+
+    [Fact]
+    public void TheLeadIsClearOnlyWhenItsTranscriptIsReadAndShowsNoOpenCall()
+    {
+        const string call = """{"message":{"id":"m","content":[{"type":"tool_use","id":"toolu_lead"}]}}""";
+        const string result = """{"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_lead"}]}}""";
+        var team = new Team();
+        team.Hear(Ask());
+        Assert.False(team.Store.LeadHasNoOpenCall("tm-perm-1"));     // no transcript known
+        team.Facts[LeadId] = new AskOverRule.Facts(false, false, false, "lead.jsonl");
+        team.Transcripts["lead.jsonl"] = [];
+        Assert.False(team.Store.LeadHasNoOpenCall("tm-perm-1"));     // nothing could be read
+        team.Transcripts["lead.jsonl"] = [call];
+        Assert.False(team.Store.LeadHasNoOpenCall("tm-perm-1"));
+        team.Transcripts["lead.jsonl"].Add(result);
+        Assert.True(team.Store.LeadHasNoOpenCall("tm-perm-1"));
+        Assert.False(team.Store.LeadHasNoOpenCall("tm-perm-2"));
     }
 
     // The log is read on three machines to see the catch rate: one line when a request is

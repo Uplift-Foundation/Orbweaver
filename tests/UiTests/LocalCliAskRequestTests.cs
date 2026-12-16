@@ -155,6 +155,28 @@ public class LocalCliAskRequestTests : IDisposable
         Assert.Equal((0, 0), (pane.Captures, pane.Presses));
     }
 
+    // CB-568: the card for a teammate's request nobody heard. It says who it may be and leaves
+    // the way to the terminal; there is no button, so there is nothing to press by mistake.
+    [AvaloniaFact]
+    public async Task ARequestWithNoOptionsShowsItsWordsAndNoButtons()
+    {
+        var (session, store, pane) = Make(request: new AskRequest("tm-wait-s1", "s1", "", AskRequest.PermissionKind, null,
+            new ChatPrompt("A teammate is waiting for approval at the terminal", []),
+            ["A teammate is waiting for approval at the terminal", "May be: tina, omar"], "h1", null) { KeyOnly = true, TerminalOnly = true });
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+
+        Assert.True(panel.FindControl<Border>("PromptBox")!.IsVisible);
+        Assert.Equal("A teammate is waiting for approval at the terminal\nMay be: tina, omar", panel.FindControl<TextBlock>("PromptTitle")!.Text);
+        Assert.False(panel.FindControl<ItemsControl>("PromptOptions")!.IsVisible);
+        Assert.Null(panel.FindControl<ItemsControl>("PromptOptions")!.ItemsSource);
+        var elsewhere = panel.FindControl<TextBlock>("PromptElsewhere")!;
+        Assert.True(elsewhere.IsVisible);
+        Assert.Equal("Answer in the terminal", elsewhere.Text);
+        Assert.Equal((0, 0), (pane.Captures, pane.Presses));
+        Assert.Empty(store.Answered);
+    }
+
     [AvaloniaFact]
     public async Task ADenialWithAReasonCarriesItAsANote()
     {

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
@@ -180,7 +179,7 @@ namespace Orbweaver
             if (_seams.SessionOf(e.Team, e.Asked.Teammate) is { } session)
             {
                 var mate = facts(session);
-                if (mate.TranscriptPath is { } path && HasResult(Tail(path), e.Asked.ToolUseId)) { End(e, "answered-in-transcript"); return; }
+                if (mate.TranscriptPath is { } path && TeammateTranscript.HasResult(Tail(path), e.Asked.ToolUseId)) { End(e, "answered-in-transcript"); return; }
                 if (Gone(ref e.TeammateGone, mate.StatusGone || mate.ProcessDead)) { End(e, "teammate-gone"); return; }
             }
 
@@ -208,30 +207,6 @@ namespace Orbweaver
         {
             try { return _seams.TailLines(path); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
-        }
-
-        // A result for exactly this call. Recorded for a Yes and for a No alike: a refused
-        // call gets a result row too (two of two refusals on Claude Code 2.1.348).
-        internal static bool HasResult(IEnumerable<string> lines, string toolUseId)
-        {
-            foreach (var line in lines)
-            {
-                // The id is rare and the rows are long, so almost none is parsed.
-                if (!line.Contains(toolUseId, StringComparison.Ordinal) || !line.Contains("tool_result", StringComparison.Ordinal)) continue;
-                try
-                {
-                    using var doc = JsonDocument.Parse(line);
-                    var root = doc.RootElement;
-                    if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("message", out var message)
-                        || message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("content", out var content)
-                        || content.ValueKind != JsonValueKind.Array) continue;
-                    foreach (var block in content.EnumerateArray())
-                        if (block.ValueKind == JsonValueKind.Object && TeamMailbox.Str(block, "type") == "tool_result"
-                            && TeamMailbox.Str(block, "tool_use_id") == toolUseId) return true;
-                }
-                catch (JsonException) { /* a torn row says nothing */ }
-            }
-            return false;
         }
 
         // ---------------------------------------------------------------- ending
@@ -299,6 +274,21 @@ namespace Orbweaver
                 return false;
             }
         }
+
+        // The last two looks before a key goes in, each read now. False is "not seen to be so",
+        // and then no key is pressed.
+        //
+        // The teammate's transcript has this very call, with no result.
+        public bool StillAsked(string requestId) =>
+            Shown(requestId) is { } e && _seams.SessionOf(e.Team, e.Asked.Teammate) is { } mate
+                && _seams.Facts(mate).TranscriptPath is { } path && TeammateTranscript.IsOpen(Tail(path), e.Asked.ToolUseId);
+
+        // The lead is not waiting on a call of its own, whose dialog would be in the same pane.
+        public bool LeadHasNoOpenCall(string requestId) =>
+            Shown(requestId) is { } e && _seams.Facts(e.Shown!.SessionId).TranscriptPath is { } path
+                && Tail(path) is { Count: > 0 } rows && !TeammateTranscript.HasOpenCall(rows);
+
+        private Entry? Shown(string requestId) { lock (_gate) return _open.Find(e => e.Shown?.Id == requestId); }
 
         // There is no verdict to write: Yes and No are keys, and a caller that came here with
         // one has missed KeyOnly. Refused, so a mistake presses and grants nothing.

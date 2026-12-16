@@ -119,6 +119,29 @@ public class AskPipelineTests
         Assert.Equal(new[] { "1", "2" }, _p.PendingFor("s1")!.Keys);
     }
 
+    // CB-568: a request with nothing to answer goes out with no options, the shape a first-run
+    // dialog already has, which the phone draws as "Open on desk" with no buttons. An answer to
+    // it, from whatever sent one, presses nothing and grants nothing.
+    [Fact]
+    public async Task A_request_with_no_options_goes_out_with_none_and_takes_no_answer()
+    {
+        _asks.Open(new AskRequest("tm-wait-s1", "s1", "", AskRequest.PermissionKind, null, new ChatPrompt("A teammate is waiting", []),
+            ["A teammate is waiting", "May be: tina"], "hash-w", null) { KeyOnly = true, TerminalOnly = true });
+        await _p.OnScannedAsync(Snap());
+        var j = Wire();
+        Assert.Equal(("permission", "", 0), (j.GetProperty("kind").GetString(), j.GetProperty("tool").GetString(), j.GetProperty("options").GetArrayLength()));
+        Assert.Equal("A teammate is waiting\nMay be: tina", j.GetProperty("preview").GetString());
+        Assert.Equal("Needs an answer", JsonDocument.Parse(_sent.Prompts[0].Push!).RootElement.GetProperty("summary").GetString());
+        Assert.Equal("", _p.ActivityFor("s1")!.Command);
+
+        foreach (var action in new[] { "approve", "deny" }) await Send(AnswerTo(action: action));
+        Assert.Equal([AnswerGate.ForbiddenOption, AnswerGate.ForbiddenOption], _sent.Refusals.Select(r => r.Code));
+        Assert.Empty(_asks.Answered);
+        Assert.Empty(_keys);
+        Assert.Equal(0, _captures);
+        Assert.Single(_sent.Prompts);
+    }
+
     [Fact]
     public async Task An_approval_goes_out_as_a_permission_with_the_tool_and_its_whole_input_and_all_four_kinds()
     {

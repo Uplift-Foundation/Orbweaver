@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Orbweaver
 {
@@ -81,22 +82,72 @@ namespace Orbweaver
         // How often the list of folders is made again, in passes of the two-second timer.
         internal const int RelistEvery = 5;
 
+        // The last rows of a member's transcript, or none while nothing says which it is.
+        internal IReadOnlyList<string> TailOf(string teamFolder, string teammate, Func<string, IReadOnlyList<string>> tail)
+        {
+            var id = SessionOf(teamFolder, teammate);
+            return id is null ? [] : tail(_sessions().First(s => s.SessionId == id).TranscriptPath);
+        }
+
+        // Whether a card with no buttons may stand for what is on this lead's terminal. The
+        // question is the phone's own (PromptFingerprint.Of, with the transcript's help for a
+        // question form): anything it can offer, buttons and all, is better than the card. Over
+        // every captured screen in the tests it found all that ParseDialog and the peer link do,
+        // and the forms taller than their pane besides.
+        // A pane that cannot be read offers nothing.
+        internal static async Task<TeammateWaitCards.Screen> LookAt(SessionStatus? lead, Func<SessionStatus, bool> answering, Func<SessionStatus, Task<string?>> capture)
+        {
+            if (lead is null) return TeammateWaitCards.Screen.NoCard;
+            if (answering(lead)) return TeammateWaitCards.Screen.LeaveAsIs;
+            string? screen;
+            try { screen = await capture(lead).ConfigureAwait(false); }
+            catch (Exception) { screen = null; }
+            var offered = PromptFingerprint.Of(screen, AskFormTranscript.CallFor(screen, lead.TranscriptPath));
+            return offered is null || offered.Prompt.Options.Count == 0 ? TeammateWaitCards.Screen.MayShow : TeammateWaitCards.Screen.NoCard;
+        }
+
+        internal static SessionStatus? StatusOf(IEnumerable<string> statusDirs, string sessionId)
+        {
+            foreach (var file in statusDirs.Select(d => Path.Combine(d, sessionId + ".txt")).Where(File.Exists))
+                try
+                {
+                    if (JsonSerializer.Deserialize<SessionStatus>(File.ReadAllText(file)) is not { } status) continue;
+                    status.SessionId = sessionId;
+                    return status;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { /* the next look */ }
+            return null;
+        }
+
         // Excluded from coverage: the real clock, the real timer and this machine's own
         // folders, handed to classes that are tested with theirs. Kept for the life of the
-        // app, like the store it feeds.
+        // app, like the stores it feeds. `hook` is the store of the hook's own requests.
         [ExcludeFromCodeCoverage]
-        internal static TeammateAskRequests Start(IReadOnlyList<string> statusDirs, Func<int, bool> alive, Action<string> log)
+        internal static IReadOnlyList<IAskRequests> Start(IAskRequests hook, IReadOnlyList<string> statusDirs, Func<int, bool> alive, Action<string> log)
         {
             var configs = new TeamConfig.Reader();
             var sessions = new TeammateSessions(() => ReadStatusFiles(statusDirs), p => AgentTeamFiles.ReadHead(p, AgentTeamFiles.HeadBytes));
+            static bool Waiting(TeamConfig c) => SessionPark.RecordStatus(c.LeadPid, c.LeadSessionId) == "waiting";
             var watch = new TeamMailboxWatch(TeamMailboxWatch.Real(configs, alive, log));
             var store = new TeammateAskRequests(new TeammateAskSeams(() => DateTimeOffset.UtcNow, configs.Read, TeamConfig.Reader.Exists, alive,
-                id => AskSessionFacts.Read(statusDirs, id, alive),
-                c => SessionPark.RecordStatus(c.LeadPid, c.LeadSessionId) == "waiting", sessions.SessionOf, TranscriptReader.TailLines,
-                files => { foreach (var f in files) watch.Reread(f); }, work => System.Threading.Tasks.Task.Run(work), log));
+                id => AskSessionFacts.Read(statusDirs, id, alive), Waiting, sessions.SessionOf, TranscriptReader.TailLines,
+                files => { foreach (var f in files) watch.Reread(f); }, work => Task.Run(work), log));
             watch.Said += store.Hear;
-            void List() => watch.Follow(TeamsFolders(LocalPersona.UserConfigDirs(), ReadStatusFiles(statusDirs)));
+
+            IReadOnlyList<(string Folder, TeamConfig Config)> live = [];
+            var cards = new TeammateWaitCards(new TeammateWaitSeams(() => DateTimeOffset.UtcNow, () => live, Waiting,
+                id => hook.AllOpenFor(id).Count > 0 || store.AllOpenFor(id).Count > 0 || hook.JustLetGo(id) || store.JustLetGo(id),
+                (team, who) => sessions.TailOf(team, who, TranscriptReader.TailLines),
+                id => LookAt(StatusOf(statusDirs, id), TypingGate.IsAnswering, s => LocalCliChatSession.PickCapture(TerminalFocuser.RouteFor(s))(s)).GetAwaiter().GetResult(), log));
+
+            void List()
+            {
+                var folders = TeamsFolders(LocalPersona.UserConfigDirs(), ReadStatusFiles(statusDirs));
+                watch.Follow(folders);
+                live = folders.SelectMany(f => configs.LiveTeams(f, alive)).ToList();
+            }
             List();
+
             var (passes, busy, every) = (0, 0, TimeSpan.FromSeconds(2));
             var timer = new Timer(_ =>
             {
@@ -105,12 +156,13 @@ namespace Orbweaver
                 {
                     if (++passes % RelistEvery == 0) List();
                     store.Refresh();
+                    cards.Pass();
                 }
                 catch (Exception ex) { log($"warning team-mailbox-pass-failed {ex.GetType().Name}"); }
                 finally { Volatile.Write(ref busy, 0); }
             }, null, every, every);
             AppDomain.CurrentDomain.ProcessExit += (_, _) => { timer.Dispose(); watch.Dispose(); };
-            return store;
+            return [store, cards];
         }
     }
 }

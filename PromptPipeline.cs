@@ -362,9 +362,11 @@ namespace Orbweaver
 
         // The line the activity frame shows for an approval: the first input value, which is
         // the command for Bash and the path for a file tool. It follows the tool's name, and
-        // for a teammate's request the teammate's name comes before both.
+        // for a teammate's request the teammate's name comes before both. One with nothing to
+        // answer (TeammateWaitCards) knows of no command, and its lines are not to pass for one.
         internal static string AskCommand(AskRequest request)
         {
+            if (request.Prompt.Options.Count == 0) return "";
             var first = request.Teammate is null ? 1 : 2;
             if (request.Preview.Count <= first) return "";
             var line = request.Preview[first];
