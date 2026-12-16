@@ -291,6 +291,57 @@ public partial class MirrorRoundTripTests
         Assert.Empty(harness.Pressed);   // and not the screen path either
     }
 
+    // CB-568, the hole the lookup fix above does not close: the store has no card (it closed one the screen still
+    // shows, has not opened one yet, or missed the mailbox line) while a teammate's dialog is on the lead's screen.
+    // Rafaela's sequence: tina asks, tina is killed, a peer answers Yes off the screen. A Yes must name the stopped
+    // teammate and press nothing; a live teammate's Yes still presses, and a No always does.
+    internal static readonly string TinasDialog = string.Join("\n",
+        "  as instructed. Both agents have finished,", "  and nothing is pending.", "",
+        new string('─', 45),
+        " Bash command · from the tina agent",
+        " Create empty short.txt in project directory", "",
+        new string('╌', 45),
+        " touch /private/tmp/cb568/dlg/proj/short.txt",
+        new string('╌', 45), "",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. Yes, and switch to auto mode · auto",
+        "      mode handles these prompts for you",
+        "   3. No", "",
+        " tab to amend · esc to cancel") + "\n";
+
+    [Theory]
+    [InlineData(true, "Yes", null, "tina has stopped, so this can't run. Choose No to clear it.")]
+    [InlineData(true, "Yes, and switch to auto mode", null, "tina has stopped, so this can't run. Choose No to clear it.")]
+    [InlineData(true, "No", "3", null)]
+    [InlineData(false, "Yes", "1", null)]
+    public async Task APeersYesOnAStoppedTeammatesDialogWithNoCardPressesNothing(bool stopped, string label, string? pressed, string? why)
+    {
+        var harness = new Harness(_dir) { Screen = TinasDialog };
+        harness.Server.Ask = new InMemoryAskRequests();   // nothing open
+        harness.AddSession("lead", Cb373Captures.PathOf("askform-single-pending.jsonl"), s => s.State = "waiting");
+        await harness.HandshakeAsync("lead");
+        var sid = harness.AgentsNow.Single(a => a.Name == "lead").SessionId;
+        harness.Server.Teammates = new TeammateScreen.Seams(_ => false, lead => lead == sid ? ["tina", "omar"] : null,
+            (lead, name) => stopped && lead == sid && name == "tina");
+
+        var prompt = (await harness.Client.FetchPromptAsync("lead")).Prompt!;
+        var option = prompt.Options.Single(o => o.Label.StartsWith(label, StringComparison.Ordinal) && (label != "Yes" || o.Label == "Yes"));
+        var (code, said) = await harness.Client.AnswerPromptDetailedAsync("lead", option.Key, prompt.Fingerprint);
+
+        if (pressed is null)
+        {
+            Assert.Equal(MirrorProtocol.ErrTypeFailed, code);
+            Assert.Equal(why, said);
+            Assert.Empty(harness.Pressed);
+        }
+        else
+        {
+            Assert.Null(code);
+            Assert.Equal([pressed], harness.Pressed);
+        }
+    }
+
     // ---- the controls: a far build without the store, and a store with nothing open ----
 
     [Fact]

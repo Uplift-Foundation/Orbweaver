@@ -37,8 +37,10 @@ public class LocalCliAskRequestTests : IDisposable
         public int Captures, Presses, Typed;
         public string? Screen;
 
-        public Task<string?> Capture(SessionStatus _) { Captures++; return Task.FromResult(Screen); }
-        public Task<bool> Press(SessionStatus _, string key) { Presses++; return Task.FromResult(true); }
+        public bool Throws;
+        public Task<string?> Capture(SessionStatus _) { Captures++; return Throws ? throw new InvalidOperationException("capture") : Task.FromResult(Screen); }
+        public readonly List<string> Keys = new();
+        public Task<bool> Press(SessionStatus _, string key) { Presses++; Keys.Add(key); return Task.FromResult(true); }
         public Task<bool> Type(SessionStatus _, string text) { Typed++; return Task.FromResult(true); }
     }
 
@@ -67,7 +69,7 @@ public class LocalCliAskRequestTests : IDisposable
         s.History.Where(t => t.Role == ChatRole.System).Select(t => t.Text).ToArray();
 
     private (LocalCliChatSession Session, InMemoryAskRequests Store, Pane Pane) Make(string state = "waiting", bool open = true,
-        AskRequest? request = null, string? screen = null, AskKeyAnswer.Seams? keySeams = null)
+        AskRequest? request = null, string? screen = null, AskKeyAnswer.Seams? keySeams = null, TeammateScreen.Seams? teammates = null)
     {
         var store = new InMemoryAskRequests();
         var pane = new Pane { Screen = screen };
@@ -79,6 +81,7 @@ public class LocalCliAskRequestTests : IDisposable
             PressKey = pane.Press,
             TypeLiteral = pane.Type,
             ReadAnyRoute = pane.Capture,
+            Teammates = teammates,
         };
         _toClean.Add(session.SessionId);
         if (open) store.Open(request ?? AskSliceCFixtures.Question());
@@ -471,5 +474,65 @@ public class LocalCliAskRequestTests : IDisposable
         Click(panel, Button(panel, "Yes"));
         await PumpUntil(() => captures > 0);
         Assert.Empty(keys.Keys);   // nothing on that screen is tina's dialog
+    }
+
+    // CB-568, Rafaela's kill sequence at the desk panel with no store card: tina's dialog stands on the lead's screen
+    // and the store has nothing open, so the panel shows the screen's buttons. Yes must name the stopped teammate and
+    // press nothing; a live teammate's Yes still presses, and a No always does.
+    private static readonly string TinasDialog = string.Join("\n",
+        "  as instructed. Both agents have finished,", "  and nothing is pending.", "",
+        new string('─', 45),
+        " Bash command · from the tina agent",
+        " Create empty short.txt in project directory", "",
+        new string('╌', 45),
+        " touch /private/tmp/cb568/dlg/proj/short.txt",
+        new string('╌', 45), "",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. Yes, and switch to auto mode · auto",
+        "      mode handles these prompts for you",
+        "   3. No", "",
+        " tab to amend · esc to cancel") + "\n";
+
+    [AvaloniaTheory]
+    [InlineData(true, "Yes", null)]
+    [InlineData(true, "No", "3")]
+    [InlineData(false, "Yes", "1")]
+    public async Task AYesOnAStoppedTeammatesDialogWithNoCardSaysSoAndPressesNothing(bool stopped, string label, string? key)
+    {
+        var (session, _, pane) = Make(open: false, screen: TinasDialog,
+            teammates: new TeammateScreen.Seams(_ => false, lead => lead == "s1" ? ["tina", "omar"] : null,
+                (lead, name) => stopped && lead == "s1" && name == "tina"));
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+
+        Click(panel, Button(panel, label));
+        await PumpUntil(() => pane.Presses > 0 || Notes(session).Any(n => n.Contains("stopped")));
+
+        if (key is not null)
+        {
+            Assert.Equal([key], pane.Keys);
+            return;
+        }
+        Assert.Contains("tina has stopped, so this can't run. Choose No to clear it.", Notes(session));
+        Assert.Empty(pane.Keys);
+        Assert.NotNull(session.Prompt);   // the buttons stay
+    }
+
+    // A screen that cannot be read for the check says nothing about whose the dialog is, so the key goes as it did
+    // before the check: tmux's press, unverified, as always.
+    [AvaloniaFact]
+    public async Task AYesWhoseScreenCannotBeReadForTheCheckPressesAsBefore()
+    {
+        var (session, _, pane) = Make(open: false, screen: TinasDialog,
+            teammates: new TeammateScreen.Seams(_ => false, _ => ["tina"], (_, _) => true));
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+        pane.Throws = true;
+
+        Click(panel, Button(panel, "Yes"));
+        await PumpUntil(() => pane.Presses > 0);
+
+        Assert.Equal(["1"], pane.Keys);
     }
 }

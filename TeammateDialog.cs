@@ -122,6 +122,20 @@ namespace Orbweaver
             return new(new AskKeyAnswer.Shown(options[0].Mark, options[^1].Key, signature, screen) { Sure = body.Named, Alone = hidden > 0 }, "");
         }
 
+        // Whose dialog is at the foot of this screen, read off its heading alone (CB-568, for the screen paths that
+        // have no request to hold it to): false when the heading names nobody, so it is the lead's own; true and the
+        // name when it names an agent; true and no name when the heading is in two columns that do not spell one;
+        // null when the heading is not on screen at all, cut off above a dialog too tall for the pane.
+        internal static (bool? Teammate, string? Name) Whose(string screen)
+        {
+            var lines = ChatTranscript.ScreenLines(screen).Select(l => l.TrimEnd()).ToList();
+            var top = lines.FindLastIndex(l => IsRule(l, '─'));
+            if (top < 0 || top + 1 >= lines.Count || lines.Skip(top + 1).Any(l => CutRow.IsMatch(l))) return (null, null);
+            if (Heading.Match(lines[top + 1]) is { Success: true } h) return (true, h.Groups["agent"].Value);
+            if (SplitHeading.Match(lines[top + 1]) is { Success: true } s) return (true, SplitName(lines, top + 1, s.Groups["from"].Index));
+            return (false, null);
+        }
+
         private static bool IsRule(string l, char c) => l.Length >= 8 && l.All(x => x == c);
 
         // The name out of a heading in two columns: the right column's rows, joined. Null when they do not spell

@@ -780,6 +780,35 @@ public class AskPipelineTests
         Assert.NotNull(p.PendingFor("s1")!.AskId);
     }
 
+    // CB-568, Rafaela's kill sequence on the phone with no store card: tina's dialog stands on the lead's screen, the
+    // store has nothing open (closed, not yet heard, or missed), and the card is the screen's. A Yes must name the
+    // stopped teammate and press nothing; a live teammate's Yes still presses, and a No always does.
+    [Theory]
+    [InlineData(true, "approve", new string[0])]
+    [InlineData(true, "deny", new[] { "3" })]
+    [InlineData(false, "approve", new[] { "1" })]
+    public async Task A_stopped_teammates_Yes_off_the_screen_with_no_card_presses_nothing_and_names_it(bool stopped, string action, string[] keys)
+    {
+        var pane = new KeyPane(TeammateDialogTests.Screen("bash-short-110x50")) { AnyKeyEnds = true };
+        var p = new PromptPipeline(new PromptPipeline.Seams(pane.Capture, pane.Press, (_, _) => Task.FromResult(true),
+            () => _now, _ => Task.CompletedTask, _log.Add, Asks: _asks), _sent, "Test Mac")
+        {
+            Teammates = new TeammateScreen.Seams(_ => false, lead => lead == "s1" ? ["tina", "omar"] : null,
+                (lead, name) => stopped && lead == "s1" && name == "tina"),
+        };
+        await p.OnScannedAsync(Snap("waiting"));
+        Assert.Null(p.PendingFor("s1")!.AskId);   // the screen's card, not the store's
+
+        await Send(AnswerTo(action: action), p);
+
+        Assert.Equal(keys, pane.Keys);
+        if (keys.Length > 0) { Assert.Empty(_sent.Whys); return; }
+        Assert.Equal("tina has stopped, so this can't run. Choose No to clear it.", Assert.Single(_sent.Whys));
+        Assert.Equal(AnswerGate.StalePrompt, Assert.Single(_sent.Refusals).Code);
+        Assert.False(p.PendingFor("s1")!.Answered);
+        Assert.Contains(_log, l => l.Contains("screen-teammate " + AskKeyAnswer.HasStopped));
+    }
+
     // CB-568 rule 2d: a stopped teammate's Yes says so by name, in the words the desk panel uses; its No still goes.
     [Theory]
     [InlineData("approve", new string[0])]

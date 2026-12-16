@@ -1888,6 +1888,9 @@ namespace Orbweaver
         // screen-reading code below, which is also what a session without the hook gets.
         internal IAskRequests? Ask { get; init; } = AskRequests.Shared;
 
+        // CB-568: what a teammate's dialog read off the screen is checked against. A test sets its own.
+        internal TeammateScreen.Seams? Teammates { get; init; }
+
         // The seams the always-ask key press uses; null is the real terminal's.
         internal AskKeyAnswer.Seams? KeySeams { get; init; }
 
@@ -2294,6 +2297,20 @@ namespace Orbweaver
 
                 await AnswerFormAsync(option, text: null);
                 return;
+            }
+
+            // CB-568: a Yes on a teammate's dialog with no card for it is checked against the screen as it is now
+            // (TeammateScreen), and refused in the words the card's own path uses. The card stays.
+            if (TeammateScreen.IsYes(option.Label) && (Teammates ?? TeammateScreen.Shared) is { } teammates)
+            {
+                string? now;
+                try { now = await Capture(_status); }
+                catch { now = null; }
+                if (TeammateScreen.Refusal(now, _status.SessionId, option.Label, teammates) is { } no)
+                {
+                    Note(AskKeyAnswer.Explain(no.Why, no.Teammate));
+                    return;
+                }
             }
 
             // Cleared first. The hook will report the session generating again

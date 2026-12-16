@@ -49,9 +49,9 @@ namespace Orbweaver
             Func<SessionStatus, string, Task<bool>> press,
             Func<SessionStatus, string, Task<bool>>? typeLiteral,
             string fingerprint, string? key, string? action, string? text,
-            Action<string>? diagnose = null)
+            Action<string>? diagnose = null, Action<string, string?>? refused = null, TeammateScreen.Seams? teammates = null)
         {
-            var prompt = await ReadAsync(capture, status).ConfigureAwait(false);
+            var (prompt, screen) = await ReadWithScreenAsync(capture, status).ConfigureAwait(false);
 
             if (prompt is null) return MirrorProtocol.ErrNoPrompt;
             if (prompt.Fingerprint != fingerprint) return MirrorProtocol.ErrPromptChanged;
@@ -78,6 +78,13 @@ namespace Orbweaver
                 return await FreeTextAsync(capture, press, typeLiteral, status, prompt, text, diagnose).ConfigureAwait(false);
 
             if (text is not null || prompt.Options.All(o => o.Key != key)) return MirrorProtocol.ErrBadKey;
+
+            // CB-568: a teammate's dialog on the screen, with no request to hold it to (TeammateScreen).
+            if (TeammateScreen.Refusal(screen, status.SessionId, prompt.Options.First(o => o.Key == key).Label, teammates) is { } no)
+            {
+                refused?.Invoke(no.Why, no.Teammate);
+                return MirrorProtocol.ErrTypeFailed;
+            }
 
             return await PressAsync(press, status, key!).ConfigureAwait(false);
         }

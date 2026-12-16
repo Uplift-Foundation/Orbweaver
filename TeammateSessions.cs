@@ -140,6 +140,19 @@ namespace Orbweaver
         // folders, handed to classes that are tested with theirs. Kept for the life of the
         // app, like the stores it feeds. `hook` is the store of the hook's own requests.
         [ExcludeFromCodeCoverage]
+        // What a screen path asks before a key (TeammateScreen), answered from what this store and its team list
+        // already know: a card open for the lead, the members of the teams it leads, and whether a member's session
+        // is seen stopped, by the same facts the store's own rule 2d reads. A member with no session known is not.
+        internal static TeammateScreen.Seams ScreenSeams(IAskRequests store, Func<IReadOnlyList<(string Folder, TeamConfig Config)>> live,
+            Func<string, string, string?> sessionOf, Func<string, AskOverRule.Facts> facts)
+        {
+            IEnumerable<(string Folder, TeamConfig Config)> Led(string lead) => live().Where(t => t.Config.LeadSessionId == lead);
+            return new(
+                lead => store.AllOpenFor(lead).Count > 0,
+                lead => Led(lead).ToList() is { Count: > 0 } teams ? teams.SelectMany(t => t.Config.Members.Select(m => m.Name)).ToList() : null,
+                (lead, name) => Led(lead).Any(t => sessionOf(t.Folder, name) is { } mate && facts(mate) is var f && (f.StatusGone || f.ProcessDead)));
+        }
+
         internal static IReadOnlyList<IAskRequests> Start(IAskRequests hook, IReadOnlyList<string> statusDirs, Func<int, bool> alive, Action<string> log)
         {
             var configs = new TeamConfig.Reader();
@@ -164,6 +177,7 @@ namespace Orbweaver
                 live = folders.SelectMany(f => configs.LiveTeams(f, alive)).ToList();
             }
             List();
+            TeammateScreen.Shared = ScreenSeams(store, () => live, sessions.SessionOf, id => AskSessionFacts.Read(statusDirs, id, alive));
 
             var (passes, busy, every) = (0, 0, TimeSpan.FromSeconds(2));
             var timer = new Timer(_ =>

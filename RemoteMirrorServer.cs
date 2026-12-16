@@ -1263,6 +1263,9 @@ namespace Orbweaver
         // The request this machine holds open for a session, if any. While one is open the
         // peer is served from it: no screen is captured and no key is pressed, so the
         // pane's size, its terminal and whether it can be read at all stop mattering.
+        // CB-568: what a teammate's dialog read off the screen is checked against. A test sets its own.
+        internal TeammateScreen.Seams? Teammates { get; set; }
+
         private AskRequest? OpenAsk(SessionStatus status) => Ask?.OpenFor(status.SessionId);
 
         private async Task PromptAsync(string fromPeer, MirrorProtocol.MirrorFrame frame)
@@ -1339,7 +1342,9 @@ namespace Orbweaver
                 code = _seams.PressKey is not { } press
                     ? MirrorProtocol.ErrUnsupported
                     : await FormAnswer.AnswerAsync(status, DialogCapture!, press, _seams.TypeLiteral,
-                        wanted, key, action, text, why => AnswerLog("answer", $"n={name} {why}")).ConfigureAwait(false);
+                        wanted, key, action, text, why => AnswerLog("answer", $"n={name} {why}"),
+                        (why, teammate) => { (askWhy, asker) = (why, teammate); AnswerLog("answer", $"n={name} screen-teammate {why}"); },
+                        Teammates).ConfigureAwait(false);
 
             var what = action is null ? $"key={key}" : $"act={action}";
             if (code is not null)

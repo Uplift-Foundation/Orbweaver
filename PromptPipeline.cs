@@ -674,6 +674,16 @@ namespace Orbweaver
                     return;
                 }
 
+                // CB-568: a teammate's dialog read off the screen, with no request to hold it to (TeammateScreen).
+                // Refused as the store's path refuses it, in the same words.
+                if (d.Key is { } chosen && d.Text is null && !d.IsLoginCode
+                    && TeammateScreen.Refusal(fresh, live!.Pending.SessionId, LabelOn(fresh, live.Status, chosen), Teammates) is { } no)
+                {
+                    _seams.Log($"refuse {answer.RequestId} screen-teammate {no.Why}");
+                    _send.RefusalWhy(phoneId, answer.RequestId, answer.SessionId, AnswerGate.StalePrompt, AskKeyAnswer.Explain(no.Why, no.Teammate));
+                    return;
+                }
+
                 // Rule 8: marked before the press, so nothing decided after this
                 // line can press this dialog again.
                 var pending = live!.Pending;
@@ -834,6 +844,13 @@ namespace Orbweaver
                     return;
             }
         }
+
+        // CB-568: what a teammate's dialog read off the screen is checked against. A test sets its own.
+        internal TeammateScreen.Seams? Teammates { get; set; }
+
+        // The label of the option a key would press on this screen, as the mirror reads it.
+        private static string? LabelOn(string? screen, SessionStatus status, string key) =>
+            MirrorProtocol.PromptFromScreen(screen, AskFormTranscript.CallForSession(screen, status))?.Options.FirstOrDefault(o => o.Key == key)?.Label;
 
         private void Refuse(string phoneId, PhoneAnswer answer, string code)
         {
