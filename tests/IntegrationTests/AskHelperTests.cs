@@ -801,67 +801,67 @@ public class AskHelperTests
     private const string W51 = "powershell";
 
     [WindowsPowerShellFact] public void Ps51_Answer_IsPrintedAndEverythingIsCleanedUp() => AnswerIsPrintedAndEverythingIsCleanedUp(Ps(W51));
-    [PwshFact] public void Pwsh_Answer_IsPrintedAndEverythingIsCleanedUp() => AnswerIsPrintedAndEverythingIsCleanedUp(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_Answer_IsPrintedAndEverythingIsCleanedUp() => AnswerIsPrintedAndEverythingIsCleanedUp(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_Deny_WithAMessageIsPrinted() => DenyWithAMessageIsPrinted(Ps(W51));
-    [PwshFact] public void Pwsh_Deny_WithAMessageIsPrinted() => DenyWithAMessageIsPrinted(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_Deny_WithAMessageIsPrinted() => DenyWithAMessageIsPrinted(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_RequestFile_CarriesThePayloadByteForByte() => RequestFileCarriesThePayloadByteForByte(Ps(W51));
-    [PwshFact] public void Pwsh_RequestFile_CarriesThePayloadByteForByte() => RequestFileCarriesThePayloadByteForByte(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_RequestFile_CarriesThePayloadByteForByte() => RequestFileCarriesThePayloadByteForByte(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AVerdictForAnotherRequest_IsNotPrinted() => AVerdictForAnotherRequestIsNotPrinted(Ps(W51));
-    [PwshFact] public void Pwsh_AVerdictForAnotherRequest_IsNotPrinted() => AVerdictForAnotherRequestIsNotPrinted(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AVerdictForAnotherRequest_IsNotPrinted() => AVerdictForAnotherRequestIsNotPrinted(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AnswerForOneOfTwoWaitingHelpers_LandsOnlyThere() => AnswerForTheOtherOfTwoWaitingHelpersLandsOnlyThere(Ps(W51));
-    [PwshFact] public void Pwsh_AnswerForOneOfTwoWaitingHelpers_LandsOnlyThere() => AnswerForTheOtherOfTwoWaitingHelpersLandsOnlyThere(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AnswerForOneOfTwoWaitingHelpers_LandsOnlyThere() => AnswerForTheOtherOfTwoWaitingHelpersLandsOnlyThere(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AWithdrawal_EndsTheHelperWithoutOutput() => AWithdrawalEndsTheHelperWithoutOutput(Ps(W51));
-    [PwshFact] public void Pwsh_AWithdrawal_EndsTheHelperWithoutOutput() => AWithdrawalEndsTheHelperWithoutOutput(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AWithdrawal_EndsTheHelperWithoutOutput() => AWithdrawalEndsTheHelperWithoutOutput(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AnAnswerThatIsNotADecision_IsNotPrinted() => AnAnswerThatIsAnAnswerButNotADecisionIsNotPrinted(Ps(W51));
-    [PwshFact] public void Pwsh_AnAnswerThatIsNotADecision_IsNotPrinted() => AnAnswerThatIsAnAnswerButNotADecisionIsNotPrinted(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AnAnswerThatIsNotADecision_IsNotPrinted() => AnAnswerThatIsAnAnswerButNotADecisionIsNotPrinted(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AnUnknownKind_IsNotPrinted() => AnUnknownKindIsNotPrinted(Ps(W51));
-    [PwshFact] public void Pwsh_AnUnknownKind_IsNotPrinted() => AnUnknownKindIsNotPrinted(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AnUnknownKind_IsNotPrinted() => AnUnknownKindIsNotPrinted(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AnEnvelopeThatIsNotExactlyOurs_IsNotPrinted() => AnAnswerWhoseEnvelopeIsNotExactlyOursIsNotPrinted(Ps(W51));
-    [PwshFact] public void Pwsh_AnEnvelopeThatIsNotExactlyOurs_IsNotPrinted() => AnAnswerWhoseEnvelopeIsNotExactlyOursIsNotPrinted(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AnEnvelopeThatIsNotExactlyOurs_IsNotPrinted() => AnAnswerWhoseEnvelopeIsNotExactlyOursIsNotPrinted(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_NoAskDirectory_MeansNothingToDo() => NoAskDirectoryMeansNothingToDo(Ps(W51));
-    [PwshFact] public void Pwsh_NoAskDirectory_MeansNothingToDo() => NoAskDirectoryMeansNothingToDo(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_NoAskDirectory_MeansNothingToDo() => NoAskDirectoryMeansNothingToDo(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_NoAppFile_MeansOrbweaverIsNotRunning() => NoAppFileMeansOrbweaverIsNotRunning(Ps(W51));
-    [PwshFact] public void Pwsh_NoAppFile_MeansOrbweaverIsNotRunning() => NoAppFileMeansOrbweaverIsNotRunning(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_NoAppFile_MeansOrbweaverIsNotRunning() => NoAppFileMeansOrbweaverIsNotRunning(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_ADeadAppPid_MeansOrbweaverIsNotRunning() => AnAppFileNamingADeadPidMeansOrbweaverIsNotRunning(Ps(W51));
-    [PwshFact] public void Pwsh_ADeadAppPid_MeansOrbweaverIsNotRunning() => AnAppFileNamingADeadPidMeansOrbweaverIsNotRunning(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_ADeadAppPid_MeansOrbweaverIsNotRunning() => AnAppFileNamingADeadPidMeansOrbweaverIsNotRunning(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AnAppFileWithNoPid_MeansOrbweaverIsNotRunning() => AnAppFileWithNoPidMeansOrbweaverIsNotRunning(Ps(W51));
-    [PwshFact] public void Pwsh_AnAppFileWithNoPid_MeansOrbweaverIsNotRunning() => AnAppFileWithNoPidMeansOrbweaverIsNotRunning(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AnAppFileWithNoPid_MeansOrbweaverIsNotRunning() => AnAppFileWithNoPidMeansOrbweaverIsNotRunning(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_ABeatingHeartbeat_KeepsTheHelperWaiting() => ABeatingHeartbeatKeepsTheHelperWaiting(Ps(W51));
-    [PwshFact] public void Pwsh_ABeatingHeartbeat_KeepsTheHelperWaiting() => ABeatingHeartbeatKeepsTheHelperWaiting(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_ABeatingHeartbeat_KeepsTheHelperWaiting() => ABeatingHeartbeatKeepsTheHelperWaiting(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_TheDeadline_EndsTheHelperWithoutOutput() => TheDeadlineEndsTheHelperWithoutOutput(Ps(W51));
-    [PwshFact] public void Pwsh_TheDeadline_EndsTheHelperWithoutOutput() => TheDeadlineEndsTheHelperWithoutOutput(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_TheDeadline_EndsTheHelperWithoutOutput() => TheDeadlineEndsTheHelperWithoutOutput(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AnAnswerAfterTheFastPollingWindow_IsStillPrinted() => AnAnswerArrivingAfterTheFastPollingWindowIsStillPrinted(Ps(W51));
-    [PwshFact] public void Pwsh_AnAnswerAfterTheFastPollingWindow_IsStillPrinted() => AnAnswerArrivingAfterTheFastPollingWindowIsStillPrinted(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AnAnswerAfterTheFastPollingWindow_IsStillPrinted() => AnAnswerArrivingAfterTheFastPollingWindowIsStillPrinted(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_BadTimingSettings_FallBackToTheDefaults() => BadTimingSettingsFallBackToTheDefaults(Ps(W51));
-    [PwshFact] public void Pwsh_BadTimingSettings_FallBackToTheDefaults() => BadTimingSettingsFallBackToTheDefaults(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_BadTimingSettings_FallBackToTheDefaults() => BadTimingSettingsFallBackToTheDefaults(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_ArgumentsThatAreNotASaneDeadline_AreRefused() => ArgumentsThatAreNotASaneDeadlineAreRefused(Ps(W51));
-    [PwshFact] public void Pwsh_ArgumentsThatAreNotASaneDeadline_AreRefused() => ArgumentsThatAreNotASaneDeadlineAreRefused(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_ArgumentsThatAreNotASaneDeadline_AreRefused() => ArgumentsThatAreNotASaneDeadlineAreRefused(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_APayloadThatIsNotAJsonObject_IsRefused() => APayloadThatIsNotAJsonObjectIsRefused(Ps(W51));
-    [PwshFact] public void Pwsh_APayloadThatIsNotAJsonObject_IsRefused() => APayloadThatIsNotAJsonObjectIsRefused(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_APayloadThatIsNotAJsonObject_IsRefused() => APayloadThatIsNotAJsonObjectIsRefused(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AnUnknownMode_DoesNothing() => AnUnknownModeDoesNothing(Ps(W51));
-    [PwshFact] public void Pwsh_AnUnknownMode_DoesNothing() => AnUnknownModeDoesNothing(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AnUnknownMode_DoesNothing() => AnUnknownModeDoesNothing(Ps("pwsh"));
 
     [WindowsPowerShellFact] public void Ps51_Hello_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Ps(W51), "hello", "seen");
-    [PwshFact] public void Pwsh_Hello_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Ps("pwsh"), "hello", "seen");
+    [AskPwshFact] public void Pwsh_Hello_RecordsTheSessionWithoutNeedingTheApp() => MarkerRecordsTheSessionWithoutNeedingTheApp(Ps("pwsh"), "hello", "seen");
     [WindowsPowerShellFact] public void Ps51_Hello_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Ps(W51), "hello", "seen");
-    [PwshFact] public void Pwsh_Hello_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Ps("pwsh"), "hello", "seen");
+    [AskPwshFact] public void Pwsh_Hello_IsTouchedEveryTime() => MarkerIsTouchedEveryTime(Ps("pwsh"), "hello", "seen");
     [WindowsPowerShellFact] public void Ps51_Hello_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Ps(W51), "hello", "seen");
-    [PwshFact] public void Pwsh_Hello_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Ps("pwsh"), "hello", "seen");
+    [AskPwshFact] public void Pwsh_Hello_CreatesTheFoldersWhenNoneExist() => MarkerCreatesTheFoldersWhenNoneExist(Ps("pwsh"), "hello", "seen");
     [WindowsPowerShellFact] public void Ps51_Hello_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Ps(W51), "hello", "seen");
-    [PwshFact] public void Pwsh_Hello_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Ps("pwsh"), "hello", "seen");
+    [AskPwshFact] public void Pwsh_Hello_RefusesAnythingThatIsNotAPlainSessionId() => MarkerRefusesAnythingThatIsNotAPlainSessionId(Ps("pwsh"), "hello", "seen");
 
     [WindowsPowerShellFact] public void Ps51_TheAppStayingDeadPastTheGracePeriod_EndsTheHelper() => TheAppStayingDeadPastTheGracePeriodEndsTheHelper(Ps(W51));
-    [PwshFact] public void Pwsh_TheAppStayingDeadPastTheGracePeriod_EndsTheHelper() => TheAppStayingDeadPastTheGracePeriodEndsTheHelper(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_TheAppStayingDeadPastTheGracePeriod_EndsTheHelper() => TheAppStayingDeadPastTheGracePeriodEndsTheHelper(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_ANewAppWithinTheGracePeriod_KeepsTheQuestionOpen() => ANewAppWithinTheGracePeriodKeepsTheQuestionOpen(Ps(W51));
-    [PwshFact] public void Pwsh_ANewAppWithinTheGracePeriod_KeepsTheQuestionOpen() => ANewAppWithinTheGracePeriodKeepsTheQuestionOpen(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_ANewAppWithinTheGracePeriod_KeepsTheQuestionOpen() => ANewAppWithinTheGracePeriodKeepsTheQuestionOpen(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AFrozenHeartbeatThatResumes_KeepsTheQuestionOpen() => AFrozenHeartbeatThatResumesWithinTheGracePeriodKeepsTheQuestionOpen(Ps(W51));
-    [PwshFact] public void Pwsh_AFrozenHeartbeatThatResumes_KeepsTheQuestionOpen() => AFrozenHeartbeatThatResumesWithinTheGracePeriodKeepsTheQuestionOpen(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AFrozenHeartbeatThatResumes_KeepsTheQuestionOpen() => AFrozenHeartbeatThatResumesWithinTheGracePeriodKeepsTheQuestionOpen(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AFrozenHeartbeatThatNeverResumes_EndsTheHelperAfterTheGracePeriod() => AFrozenHeartbeatThatNeverResumesEndsTheHelperAfterTheGracePeriod(Ps(W51));
-    [PwshFact] public void Pwsh_AFrozenHeartbeatThatNeverResumes_EndsTheHelperAfterTheGracePeriod() => AFrozenHeartbeatThatNeverResumesEndsTheHelperAfterTheGracePeriod(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AFrozenHeartbeatThatNeverResumes_EndsTheHelperAfterTheGracePeriod() => AFrozenHeartbeatThatNeverResumesEndsTheHelperAfterTheGracePeriod(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AVanishedAppFile_GetsTheGracePeriodToo() => AVanishedAppFileGetsTheGracePeriodToo(Ps(W51));
-    [PwshFact] public void Pwsh_AVanishedAppFile_GetsTheGracePeriodToo() => AVanishedAppFileGetsTheGracePeriodToo(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AVanishedAppFile_GetsTheGracePeriodToo() => AVanishedAppFileGetsTheGracePeriodToo(Ps("pwsh"));
     [WindowsPowerShellFact] public void Ps51_AStartWithoutAnApp_GetsNoGracePeriod() => AGracePeriodSettingNeverLetsAStartWithoutAnAppWaitAtAll(Ps(W51));
-    [PwshFact] public void Pwsh_AStartWithoutAnApp_GetsNoGracePeriod() => AGracePeriodSettingNeverLetsAStartWithoutAnAppWaitAtAll(Ps("pwsh"));
+    [AskPwshFact] public void Pwsh_AStartWithoutAnApp_GetsNoGracePeriod() => AGracePeriodSettingNeverLetsAStartWithoutAnAppWaitAtAll(Ps("pwsh"));
 
     // Reparse points need a machine that will make them; skip where it will not.
     [AskPs51SymlinkFact] public void Ps51_ASymlinkedVerdict_IsNotPrinted() => ASymlinkedVerdictIsNotPrinted(Ps(W51));
@@ -880,5 +880,22 @@ public sealed class AskPs51SymlinkFactAttribute : FactAttribute
 
 public sealed class AskPwshSymlinkFactAttribute : FactAttribute
 {
-    public AskPwshSymlinkFactAttribute() { Skip = Shells.SkipPwsh() ?? new SymlinkFactAttribute().Skip; }
+    public AskPwshSymlinkFactAttribute() { Skip = AskPwshFactAttribute.Reason() ?? new SymlinkFactAttribute().Skip; }
+}
+
+// OrbweaverAsk.ps1 is a Windows script: it asks Windows who owns a file
+// (FileSystemAclExtensions, WindowsIdentity) and Windows for its parent process, and
+// it is never installed or run on a Mac. pwsh exists on the macOS runner, but there
+// those calls cannot work and the ownership check must not be loosened to make them,
+// so these cases run only on Windows with pwsh present and report skipped, with the
+// reason, everywhere else. (The OrbweaverHook.ps1 cases are separate and do run under
+// pwsh on a Mac, because that script works there.)
+public sealed class AskPwshFactAttribute : FactAttribute
+{
+    public AskPwshFactAttribute() { Skip = Reason(); }
+
+    internal static string? Reason() =>
+        !OperatingSystem.IsWindows()
+            ? "OrbweaverAsk.ps1 is a Windows script (file ownership and parent process come from Windows); it is not run under pwsh off Windows"
+            : Shells.SkipPwsh();
 }
