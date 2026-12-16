@@ -1208,14 +1208,14 @@ namespace Orbweaver
             code == PaperclipPrompts.UnreachableCode && !phoneAsked ? AnswerGate.StalePrompt : code;
 
         // A refusal goes only to the phone that answered.
-        internal IReadOnlyList<string> SendRefusal(string phoneId, string requestId, string sessionId, string code)
+        internal IReadOnlyList<string> SendRefusal(string phoneId, string requestId, string sessionId, string code, string? why = null)
         {
             if (!Welcomed || !_channels.TryGetValue(phoneId, out var c)) return [];
             // CB-447 (frames-v18): the new code only for a phone that asked for it; every other phone is told what
             // it always was (the same outcome, worded stale_prompt), so an older build never meets a code it does not know.
             code = RefusalFor(code, c.Alerts.PaperclipUnreachable);
             return Collect(SealTo(c, "action", RelayCrypto.Ck(c.CkKey, sessionId),
-                System.Text.Encoding.UTF8.GetBytes(PromptFrames.Refusal(requestId, sessionId, code))));
+                System.Text.Encoding.UTF8.GetBytes(PromptFrames.Refusal(requestId, sessionId, code, why))));
         }
 
         // ---- CB-323 activity -------------------------------------------------------

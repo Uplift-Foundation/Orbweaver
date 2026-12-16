@@ -24,6 +24,8 @@ public class AskPipelineTests
         void IPromptSender.Resolved(string r, string s, string by, string? push) => Resolved.Add((r, s, by));
         void IPromptSender.ResolvedQuiet(string r, string s, string by) { QuietResolved.Add(r); Resolved.Add((r, s, by)); }
         void IPromptSender.Refusal(string ph, string r, string s, string code) => Refusals.Add((ph, r, code));
+        public readonly List<string> Whys = new();
+        void IPromptSender.RefusalWhy(string ph, string r, string s, string code, string why) { Refusals.Add((ph, r, code)); Whys.Add(why); }
         bool IPromptSender.PromptTo(string ph, string r, string s, string p) => true;
     }
 
@@ -631,6 +633,21 @@ public class AskPipelineTests
         Assert.Equal(OptionKinds.Mode, AnswerGate.ClassifiedOptions(Approval() with { Prompt = new ChatPrompt("t", [new ChatPromptOption("1", "Yes", Mode: true)]) })[0].Kind);
     }
 
+    [Theory]
+    [InlineData("Yes, and don't ask again for ls (saved to this session)")]
+    [InlineData("Yes, and don\u2019t ask again for ls (saved to this session)")]
+    [InlineData("Yes, and don\u2019t ask again")]
+    [InlineData("Yes, and don't ask again")]
+    public void A_standing_grant_is_never_a_plain_approve_in_either_apostrophe(string label)
+    {
+        var req = Approval() with { Prompt = new ChatPrompt("Allow Bash?", [new ChatPromptOption("1", "Yes"), new ChatPromptOption("2", label)]) };
+        Assert.Equal(OptionKinds.Always, OptionKinds.Classify("permission", label).Kind);
+        Assert.Equal(OptionKinds.Approve, AnswerGate.ClassifiedOptions(req)[0].Kind);
+        Assert.Equal(OptionKinds.Always, AnswerGate.ClassifiedOptions(req)[1].Kind);
+        Assert.True(AskKeyAnswer.IsAllow(req, "1"));
+        Assert.False(AskKeyAnswer.IsAllow(req, "2"));
+    }
+
     // ---- an always-ask approval: Allow is the terminal's own key, never a verdict ----
 
     private sealed class KeyPane(string screen)
@@ -689,6 +706,7 @@ public class AskPipelineTests
         Assert.Empty(_sent.Resolved);
         Assert.False(p.PendingFor("s1")!.Answered);
         Assert.Contains(_log, l => l.StartsWith("ask-key-refused") && l.EndsWith(AskKeyAnswer.DidNotTake));
+        Assert.Contains("Check it there", Assert.Single(_sent.Whys));
     }
 
     [Fact]
@@ -714,6 +732,52 @@ public class AskPipelineTests
         Assert.Equal(AnswerGate.StalePrompt, Assert.Single(_sent.Refusals).Code);
         Assert.Contains(_log, l => l.StartsWith("ask-key-unwired"));
         Assert.Empty(_asks.Answered);
+        Assert.Contains("Answer it at the terminal", Assert.Single(_sent.Whys));
+    }
+
+    [Fact]
+    public async Task An_always_ask_Yes_whose_key_procedure_throws_is_refused_and_does_not_escape()
+    {
+        var pane = new KeyPane(Dialog());
+        var seams = pane.Seams with { Hold = _ => throw new InvalidOperationException("tmux gone") };
+        var p = new PromptPipeline(new PromptPipeline.Seams(
+            _ => Task.FromResult<string?>(null), (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true),
+            () => _now, _ => Task.CompletedTask, _log.Add, Asks: _asks, AskKeys: seams), _sent, "Test Mac");
+        _asks.Open(AlwaysAsk());
+        await p.OnScannedAsync(Snap());
+
+        await Send(AnswerTo(action: "approve"), p);
+
+        Assert.Equal(AnswerGate.StalePrompt, Assert.Single(_sent.Refusals).Code);
+        Assert.Empty(_asks.Withdrawn);
+        Assert.Empty(_sent.Resolved);
+        Assert.False(p.PendingFor("s1")!.Answered);
+    }
+
+    [Fact]
+    public async Task An_always_ask_Yes_that_is_taken_still_resolves_the_card_when_Withdraw_throws()
+    {
+        var pane = new KeyPane(Dialog());
+        var p = MakeKeyed(pane);
+        _asks.Open(AlwaysAsk());
+        _asks.ThrowOnWithdraw = true;
+        await p.OnScannedAsync(Snap());
+
+        await Send(AnswerTo(action: "approve"), p);
+
+        Assert.Equal(new[] { "Enter" }, pane.Keys);
+        Assert.Equal($"phone:{PhoneId}", Assert.Single(_sent.Resolved).By);
+        Assert.Empty(_sent.Refusals);
+    }
+
+    [Fact]
+    public void A_refusal_frame_carries_a_why_only_when_it_has_one()
+    {
+        var plain = JsonDocument.Parse(PromptFrames.Refusal("r", "s", AnswerGate.StalePrompt)).RootElement;
+        Assert.False(plain.TryGetProperty("why", out _));
+        var said = JsonDocument.Parse(PromptFrames.Refusal("r", "s", AnswerGate.StalePrompt, "Answer it at the terminal.")).RootElement;
+        Assert.Equal("Answer it at the terminal.", said.GetProperty("why").GetString());
+        Assert.Equal(AnswerGate.StalePrompt, said.GetProperty("code").GetString());
     }
 
     [Fact]

@@ -446,6 +446,9 @@ namespace Orbweaver
         void IPromptSender.Refusal(string phoneId, string requestId, string sessionId, string code) =>
             Dispatch(() => _link.SendRefusal(phoneId, requestId, sessionId, code));
 
+        void IPromptSender.RefusalWhy(string phoneId, string requestId, string sessionId, string code, string why) =>
+            Dispatch(() => _link.SendRefusal(phoneId, requestId, sessionId, code, why));
+
         // ---- what the UI sees ------------------------------------------------
 
         private Status _state = Status.Off;
