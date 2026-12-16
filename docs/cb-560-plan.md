@@ -614,9 +614,16 @@ through `SessionPark`, confirmed by the lead) reads `waiting`, and goes back to
 pane size, and the blind allow is not withheld from a session that leads a
 team. A background subagent's approval is withdrawn on read, its dialog
 then appears and the record turns to `waiting` within about 2 s (measured),
-so the same rule catches it. For those 2 s neither an open request nor the
-record refuses the typing; the retry window below is what covers it, and
-that has not been measured for this case.
+so the same rule catches it. In the time before the dialog is drawn
+neither an open request nor the record refuses typing, and that is
+harmless: a message typed then goes into the normal prompt box. The risk
+would be a dialog that is up while the record does not yet say `waiting`.
+Measured by Ines, one trial with no PermissionRequest hook, the record
+and then the pane sampled about every 100 ms: the record already said
+`waiting` in the same sample that first showed the dialog, 2.24 s after
+the prompt was sent, and the sample before had neither. So no gap at that
+resolution. Not measured: under load, in a pane other than 110x45, or with
+our hook installed and the request withdrawn on read.
 
 There is a gap of one helper start (tens of ms in bash, up to about a second
 in PowerShell) between a dialog appearing and its request file existing; the
