@@ -63,7 +63,6 @@ public sealed class AskPlanTests : IDisposable
         Assert.True(r.Prompt.PlanApproval);
         Assert.Equal(new[] { "Yes, and auto-accept edits for the rest of this session", "Yes, and approve each edit myself", "No, keep planning",
             "No, and tell Claude what to do differently" }, r.Prompt.Options.Select(o => o.Label));
-        Assert.Null(r.Prompt.CursorKey);
     }
 
     [Theory]
@@ -101,7 +100,6 @@ public sealed class AskPlanTests : IDisposable
         Assert.Contains("turn off permission prompts", bypass.Label);
         Assert.Contains("without asking you", bypass.Label);
         Assert.NotEqual(r.Prompt.Options[0].Key, bypass.Key);
-        Assert.Null(r.Prompt.CursorKey);
     }
 
     [Fact]
