@@ -380,9 +380,10 @@ namespace Orbweaver
                 // A request that cannot be shown whole, or a plan while plans are held on the
                 // screen reader's path, is never offered.
                 // CB-563: a plan is offered only when the transcript says what mode the session was in
-                // before plan mode; otherwise it stays on the screen reader's path, as before.
+                // before plan mode and that is one whose choices were captured; otherwise it stays on
+                // the screen reader's path, as before.
                 if (file.IsPlan) file = file with { PriorMode = PriorModeOf(file) };
-                if ((file.IsPlan && file.PriorMode is null) || (file.TerminalOnly && !_seams.AlwaysAskTools)
+                if ((file.IsPlan && !AskPrompts.PlanOffered(file.PriorMode)) || (file.TerminalOnly && !_seams.AlwaysAskTools)
                     || (file.AgentId is not null && !_seams.HoldSubagentRequests)
                     || AskPrompts.Build(file, 0) is null)
                 {
