@@ -1,0 +1,92 @@
+Wed Dec 16 11:21:48 UTC 2026
+##### PANE A24
+ ▐▛███▛█   Opus 5.5
+▝▜██████▀  API Usage
+ ▝▝   ▝▝   Billing
+           /…/c-A24/proj
+❯ PLAN-A go
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Exit plan mode?
+   Claude wants to
+   exit plan mode
+   ❯ 1. Yes, and
+        switch to
+        default (ask
+        each time)
+        for this
+        session
+     2. No
+   enter to confirm ·
+   esc to cancel
+##### PANE A80
+ ▐▛███▛█   Claude Code v2.1.348
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   /…/z6/lf4_w7x14_97rhr4vbm0skp80000gn/T/cb563cap/c-A80/proj
+❯ PLAN-A go
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Exit plan mode?                         ctrl+x r to report unwanted prompt
+   Claude wants to exit plan mode
+   ❯ 1. Yes, and switch to default (ask each time) for this session
+     2. No
+   enter to confirm · esc to cancel
+##### PANE B24
+▝▜██████▀  API Usage
+ ▝▝   ▝▝   Billing
+           /…/c-B24/proj
+❯ PLAN-B go
+⏺ Entered plan mode
+  Claude is exploring
+  and planning an
+  approach.
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Exit plan mode?
+   Claude wants to
+   exit plan mode
+   ❯ 1. Yes, and use
+        auto mode
+     2. No
+   enter to confirm ·
+   esc to cancel
+##### PANE B80
+ ▐▛███▛█   Claude Code v2.1.348
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   /…/z6/lf4_w7x14_97rhr4vbm0skp80000gn/T/cb563cap/c-B80/proj
+❯ PLAN-B go
+⏺ Entered plan mode
+  Claude is exploring and planning an approach.
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Exit plan mode?                         ctrl+x r to report unwanted prompt
+   Claude wants to exit plan mode
+   ❯ 1. Yes, and use auto mode
+     2. No
+   enter to confirm · esc to cancel
+##### HOOK PAYLOADS (wrapper log, stdin of the PermissionRequest hook)
+{"session_id":"4f19c8a6-85c1-44cd-9eb7-941a2794064b","transcript_path":"/private/var/folders/z6/lf4_w7x14_97rhr4vbm0skp80000gn/T/cb563cap/c-A24/cfg/projects/-private-var-folders-z6-lf4-w7x14-97rhr4vbm0skp80000gn-T-cb563cap-c-A24-proj/4f19c8a6-85c1-44cd-9eb7-941a2794064b.jsonl","cwd":"/private/var/folders/z6/lf4_w7x14_97rhr4vbm0skp80000gn/T/cb563cap/c-A24/proj","prompt_id":"caf87b8f-47f8-44b3-907e-16f262ca59e0","permission_mode":"plan","effort":{"level":"medium"},"model":"claude-opus-5-5","context_window":{"context_window_size":1000000},"hook_event_name":"PermissionRequest","tool_name":"ExitPlanMode","tool_input":{}}
+{"session_id":"b0e91b6d-a903-4619-bb7b-e1cd33abf32b","transcript_path":"/private/var/folders/z6/lf4_w7x14_97rhr4vbm0skp80000gn/T/cb563cap/c-A80/cfg/projects/-private-var-folders-z6-lf4-w7x14-97rhr4vbm0skp80000gn-T-cb563cap-c-A80-proj/b0e91b6d-a903-4619-bb7b-e1cd33abf32b.jsonl","cwd":"/private/var/folders/z6/lf4_w7x14_97rhr4vbm0skp80000gn/T/cb563cap/c-A80/proj","prompt_id":"22cb281e-f183-41b9-a304-821a3b23d970","permission_mode":"plan","effort":{"level":"medium"},"model":"claude-opus-5-5","context_window":{"context_window_size":1000000},"hook_event_name":"PermissionRequest","tool_name":"ExitPlanMode","tool_input":{}}
+{"session_id":"28cf7304-258a-465d-a0a9-f6726c9508f8","transcript_path":"/private/var/folders/z6/lf4_w7x14_97rhr4vbm0skp80000gn/T/cb563cap/c-B24/cfg/projects/-private-var-folders-z6-lf4-w7x14-97rhr4vbm0skp80000gn-T-cb563cap-c-B24-proj/28cf7304-258a-465d-a0a9-f6726c9508f8.jsonl","cwd":"/private/var/folders/z6/lf4_w7x14_97rhr4vbm0skp80000gn/T/cb563cap/c-B24/proj","prompt_id":"621548d8-94bf-47fe-ad78-cbc169975139","permission_mode":"plan","effort":{"level":"medium"},"model":"claude-opus-5-5","context_window":{"context_window_size":1000000},"hook_event_name":"PermissionRequest","tool_name":"ExitPlanMode","tool_input":{}}
+{"session_id":"1368e4a4-a253-48c6-b878-17271f6ed4e1","transcript_path":"/private/var/folders/z6/lf4_w7x14_97rhr4vbm0skp80000gn/T/cb563cap/c-B80/cfg/projects/-private-var-folders-z6-lf4-w7x14-97rhr4vbm0skp80000gn-T-cb563cap-c-B80-proj/1368e4a4-a253-48c6-b878-17271f6ed4e1.jsonl","cwd":"/private/var/folders/z6/lf4_w7x14_97rhr4vbm0skp80000gn/T/cb563cap/c-B80/proj","prompt_id":"c6358d20-966f-4628-b95e-60a9d063b775","permission_mode":"plan","effort":{"level":"medium"},"model":"claude-opus-5-5","context_window":{"context_window_size":1000000},"hook_event_name":"PermissionRequest","tool_name":"ExitPlanMode","tool_input":{}}
+##### REQUEST FILES KEPT
+-- keep/*
+##### helper hook.log lines for these sessions
+##### permission-mode rows
+-- A24
+"type":"permission-mode","permissionMode":"plan"
+"type":"permission-mode","permissionMode":"plan"
+-- A80
+"type":"permission-mode","permissionMode":"plan"
+"type":"permission-mode","permissionMode":"plan"
+-- B24
+"type":"permission-mode","permissionMode":"auto"
+"type":"permission-mode","permissionMode":"plan"
+-- B24
+"type":"permission-mode","permissionMode":"plan"
+-- B80
+"type":"permission-mode","permissionMode":"auto"
+"type":"permission-mode","permissionMode":"plan"
+-- B80
+"type":"permission-mode","permissionMode":"plan"
+##### cleanup
+stub pids left: 28819 28822 50166 
+ssky-org: 1 windows (created Fri Dec 11 11:03:47 2026)
+stub and tmux sessions stopped
+left behind: none
