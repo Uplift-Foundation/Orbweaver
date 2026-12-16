@@ -170,6 +170,18 @@ public class TrayAgentsSubmenuQaTests
                      .Menu!.Items.OfType<NativeMenuItem>()) Fire(entry);
     }
 
+    [AvaloniaFact]
+    public void AStateChangeRebuildsTheMenuIntoTheNewGroup()
+    {
+        var tray = NewController();
+        if (tray is null) return;
+        var menu = MenuOf(tray);
+        tray.Update(new[] { Entry("id-1", title: "solo") });
+        Assert.Contains("Idle", SubLabels(Agents(menu)));
+        tray.Update(new[] { Entry("id-1", state: "waiting", title: "solo") });
+        Assert.Equal(new[] { "Needs you", "solo — needs you" }, SubLabels(Agents(menu)));
+    }
+
     private static void Fire(NativeMenuItem item) =>
         typeof(NativeMenuItem).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
             .First(x => x.Name.EndsWith("RaiseClick") || x.Name.EndsWith("RaiseClicked")).Invoke(item, null);

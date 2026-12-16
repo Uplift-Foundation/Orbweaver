@@ -146,4 +146,27 @@ public class TrayAgentsItemTests
         Assert.Equal(2, Children(r2[0]).Count);   // visible: checked toggle uses onHide
         Assert.Single(Children(r2[1]));            // hidden: unchecked toggle needs onShow
     }
+
+    [AvaloniaFact]
+    public void HeadersAreDisabledAndOldHideListsAreGone()
+    {
+        var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
+        var item = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { },
+            _ => { }, _ => { }, null, _ => { }, () => { });
+        Assert.False(Children(item)[0].IsEnabled);
+        Assert.Equal(new[] { "Idle", "Hidden (1)" }, Children(item).Where(c => !c.IsEnabled).Select(c => c.Header).ToArray());
+        Assert.DoesNotContain(Children(item), c => c.Header == "Hide" || (c.Header ?? "").StartsWith("Show hidden"));
+    }
+
+    [AvaloniaFact]
+    public void BulkHideAllIdleHandsOverOnlyVisibleIdleSessions()
+    {
+        var hiddenIdle = new TrayController.SessionEntry("h", new SessionStatus { Title = "hid" }, true);
+        IReadOnlyList<TrayController.SessionEntry>? seen = null;
+        var item = TrayController.AgentsItem(
+            new[] { Entry("a", "a"), Entry("b", "b", "waiting"), hiddenIdle, Entry("c", "c", "generating") },
+            _ => { }, _ => { }, _ => { }, null, idle => seen = idle, () => { });
+        Click(Children(item).Single(c => c.Header == "Hide all idle"));
+        Assert.Equal(new[] { "a" }, seen!.Select(e => e.SessionId).ToArray());
+    }
 }

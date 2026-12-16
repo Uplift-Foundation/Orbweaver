@@ -114,4 +114,70 @@ public class TrayAgentsMenuTests
         Assert.Contains("same (bbbb) — idle", rows);
         Assert.Contains(rows, l => l.Contains("…"));
     }
+
+    [Fact]
+    public void OnlyWaitingOrOnlyWorkingEachGetJustTheirOwnHeader()
+    {
+        Assert.Equal(new[] { "Needs you", "n — needs you" }, Labels(Build(E("1", "n", state: "waiting"))));
+        Assert.Equal(new[] { "Needs you", "n — needs you", "Idle", "i — idle", "", "Hide all idle" },
+            Labels(Build(E("1", "i"), E("2", "n", state: "waiting"))));
+    }
+
+    [Fact]
+    public void AllHiddenHasNoVisibleHeadersOnlyHiddenAndShowAll()
+    {
+        var specs = Build(E("1", "a", hidden: true), E("2", "b", hidden: true, state: "waiting"));
+        Assert.Equal(new[] { "Hidden (2)", "b — needs you", "a — idle", "", "Show all (2)" }, Labels(specs));
+        Assert.Equal(TrayAgentsMenu.Kind.Header, specs[0].Kind);
+    }
+
+    [Fact]
+    public void InputOrderIsKeptInsideAGroup()
+    {
+        var rows = Build(E("1", "zeta"), E("2", "alpha"), E("3", "mid")).Where(s => s.Kind == TrayAgentsMenu.Kind.Row);
+        Assert.Equal(new[] { "zeta — idle", "alpha — idle", "mid — idle" }, Labels(rows));
+    }
+
+    [Fact]
+    public void NoRowLabelCarriesAHiddenSuffix()
+    {
+        Assert.DoesNotContain(Build(E("1", "a", hidden: true), E("2", "b")), s => s.Label.Contains("(hidden)"));
+    }
+
+    [Fact]
+    public void AHiddenLeadAndANonLeadBesideItGetTheirOwnToggleWording()
+    {
+        var specs = TrayAgentsMenu.Build(new[] { E("lead", "boss", hidden: true), E("solo", "one", hidden: true) }, id => id == "lead");
+        var toggles = specs.Where(s => s.Kind == TrayAgentsMenu.Kind.Row)
+            .Select(r => r.Children![1].Label).ToArray();
+        Assert.Equal(new[] { "Show orb (and its team)", "Show orb" }, toggles);
+    }
+
+    [Fact]
+    public void OnlyHiddenIdleSessionsMeanNoHideAllIdleAndWaitingOnlyMeansNoBulkAtAll()
+    {
+        Assert.DoesNotContain(Build(E("1", "a", hidden: true)), s => s.Kind == TrayAgentsMenu.Kind.BulkHideIdle);
+        var none = Build(E("1", "a", state: "waiting"), E("2", "b", state: "generating"));
+        Assert.DoesNotContain(none, s => s.Kind is TrayAgentsMenu.Kind.Separator or TrayAgentsMenu.Kind.BulkHideIdle or TrayAgentsMenu.Kind.BulkShowAll);
+    }
+
+    [Fact]
+    public void DuplicateSessionIdsAndRowCountMatchesTheInput()
+    {
+        var specs = Build(E("same", "a"), E("same", "b"), E("x", "c", hidden: true));
+        Assert.Equal(3, specs.Count(s => s.Kind == TrayAgentsMenu.Kind.Row));
+    }
+
+    // CB-570: the rebuild signature must see a team form or dissolve.
+    [Fact]
+    public void TheSignatureChangesWithLeadershipAndIsStableWithout()
+    {
+        var sessions = new[] { E("lead", "boss"), E("solo", "one") };
+        var plain = TrayController.SessionsSignature(sessions, _ => false);
+        var led = TrayController.SessionsSignature(sessions, id => id == "lead");
+        Assert.NotEqual(plain, led);
+        Assert.Equal(led, TrayController.SessionsSignature(sessions, id => id == "lead"));
+        Assert.NotEqual(plain, TrayController.SessionsSignature(
+            new[] { E("lead", "boss", state: "waiting"), E("solo", "one") }, _ => false));
+    }
 }

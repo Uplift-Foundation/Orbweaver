@@ -141,8 +141,7 @@ namespace Orbweaver
 
         private void Apply(IReadOnlyList<SessionEntry> sessions)
         {
-            var signature = string.Join("|",
-                                sessions.Select(s => $"{s.SessionId}:{s.Status.State}:{s.Status.Cwd}:{s.Status.Title}:{s.Hidden}"))
+            var signature = SessionsSignature(sessions, id => SessionManager.Instance?.LeadsATeam(id) ?? false)
                             + $"|orbs={SessionManager.Instance?.OrbsVisible}"
                             + $"|usage={SessionManager.Instance?.UsageOrbsVisible}"
                             + $"|muted={AudioMute.IsMuted}"
@@ -172,6 +171,15 @@ namespace Orbweaver
 
             Rebuild(sessions);
         }
+
+        // The session half of Apply's signature. CB-570: whether a session leads
+        // a team is part of it, because the toggle's "(and its team)" wording
+        // depends on that and nothing else in the entry changes when a team
+        // forms or dissolves.
+        internal static string SessionsSignature(
+            IReadOnlyList<SessionEntry> sessions, Func<string, bool> leadsATeam) =>
+            string.Join("|", sessions.Select(s =>
+                $"{s.SessionId}:{s.Status.State}:{s.Status.Cwd}:{s.Status.Title}:{s.Hidden}:{leadsATeam(s.SessionId)}"));
 
         private void UpdateIcon(IReadOnlyList<SessionEntry> sessions)
         {
