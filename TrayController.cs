@@ -228,7 +228,7 @@ namespace Orbweaver
             Action<SessionEntry>? onShow = null,
             Func<string, bool>? leadsATeam = null,
             Action<IReadOnlyList<SessionEntry>>? onHideAllIdle = null,
-            Action? onShowAll = null)
+            Action<IReadOnlyList<SessionEntry>>? onShowAll = null)
         {
             if (sessions.Count == 0)
             {
@@ -295,7 +295,7 @@ namespace Orbweaver
                     case TrayAgentsMenu.Kind.BulkShowAll:
                         if (onShowAll == null) break;
                         var showAll = new NativeMenuItem(spec.Label);
-                        showAll.Click += (_, _) => onShowAll();
+                        showAll.Click += (_, _) => onShowAll(sessions.Where(s => s.Hidden).ToList());
                         submenu.Add(showAll);
                         break;
                 }
@@ -320,7 +320,7 @@ namespace Orbweaver
                 s => SessionManager.Instance?.ShowHiddenSession(s.SessionId),
                 id => SessionManager.Instance?.LeadsATeam(id) ?? false,
                 idle => SessionManager.Instance?.HideSessions(idle.Select(e => e.SessionId)),
-                () => SessionManager.Instance?.RestoreAllHiddenOrbs()));
+                hidden => SessionManager.Instance?.ShowHiddenSessions(hidden.Select(e => e.SessionId))));
 
             ClaudeDesktopSection.Append(menu);
 

@@ -561,7 +561,8 @@ public class HiddenOrbScanTests : IDisposable
 
         NativeMenuItem Menu() => TrayController.AgentsItem(m.TrayEntries(), _ => { },
             e => m.HideSession(e.SessionId), e => m.ShowHiddenSession(e.SessionId), m.LeadsATeam,
-            idle => m.HideSessions(idle.Select(e => e.SessionId)), m.RestoreAllHiddenOrbs);
+            idle => m.HideSessions(idle.Select(e => e.SessionId)),
+            hidden => m.ShowHiddenSessions(hidden.Select(e => e.SessionId)));
         NativeMenuItem Row(NativeMenuItem agents, string startsWith) =>
             agents.Menu!.Items.OfType<NativeMenuItem>().Single(c => (c.Header ?? "").StartsWith(startsWith));
         NativeMenuItem Toggle(NativeMenuItem row) =>
@@ -610,6 +611,26 @@ public class HiddenOrbScanTests : IDisposable
         m.HideSessions(new[] { "no-such-session", RcA, RcB });
         m.ScanAndUpdate();
         Assert.Equal(new[] { RcLead }, Orbs(m));
+    }
+
+    [AvaloniaFact]
+    public void ShowAllRestoresTheListedHiddenSessionsOnceAndLeavesAnOrphanEntryAlone()
+    {
+        WriteLocal("a", "");
+        var m = NewManager();
+        m.ScanAndUpdate();
+        m.HideSession("a");
+        m.ScanAndUpdate();
+        // An entry with no live session behind it, which the menu cannot list.
+        OrbweaverSettings.HideOrb(HiddenOrbs.Describe("ghost", new SessionStatus { State = "idle" }, DateTime.UtcNow, null));
+        Assert.Equal(2, OrbweaverSettings.HiddenOrbIds().Count);
+
+        var listed = m.TrayEntries().Where(e => e.Hidden).Select(e => e.SessionId).ToList();
+        Assert.Single(listed);
+        m.ShowHiddenSessions(listed.Concat(listed).Concat(new[] { "unknown" }));
+
+        Assert.Equal(new[] { "ghost" }, OrbweaverSettings.HiddenOrbIds().ToArray());
+        m.ShowHiddenSessions(Array.Empty<string>());
     }
 
     [AvaloniaFact]

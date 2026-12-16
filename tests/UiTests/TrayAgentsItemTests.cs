@@ -121,9 +121,9 @@ public class TrayAgentsItemTests
         var idleB = Entry("id-3", "third");
         var busy = Entry("id-4", "busy", "generating");
         var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
-        IReadOnlyList<TrayController.SessionEntry>? idleSeen = null; var showAll = 0;
+        IReadOnlyList<TrayController.SessionEntry>? idleSeen = null; IReadOnlyList<TrayController.SessionEntry>? shownAll = null; var showAll = 0;
         var item = TrayController.AgentsItem(new[] { idleA, hidden, idleB, busy }, _ => { },
-            _ => { }, _ => { }, id => id == "id-1", idle => idleSeen = idle, () => showAll++);
+            _ => { }, _ => { }, id => id == "id-1", idle => idleSeen = idle, h => { shownAll = h; showAll++; });
 
         Assert.Equal("Show orb (and its team)", Children(Rows(item).Single(r => r.Header == "first — idle"))[1].Header);
         Click(Children(item).Single(c => c.Header == "Hide all idle"));
@@ -131,6 +131,7 @@ public class TrayAgentsItemTests
 
         Assert.Equal(new[] { "id-1", "id-3" }, idleSeen!.Select(e => e.SessionId).ToArray());
         Assert.Equal(1, showAll);
+        Assert.Equal(new[] { "id-2" }, shownAll!.Select(e => e.SessionId).ToArray());
         Assert.Single(item.Menu!.Items.OfType<NativeMenuItemSeparator>());
     }
 
@@ -152,7 +153,7 @@ public class TrayAgentsItemTests
     {
         var hidden = new TrayController.SessionEntry("id-2", new SessionStatus { Title = "second" }, true);
         var item = TrayController.AgentsItem(new[] { Entry("id-1", "first"), hidden }, _ => { },
-            _ => { }, _ => { }, null, _ => { }, () => { });
+            _ => { }, _ => { }, null, _ => { }, _ => { });
         Assert.False(Children(item)[0].IsEnabled);
         Assert.Equal(new[] { "Idle", "Hidden (1)" }, Children(item).Where(c => !c.IsEnabled).Select(c => c.Header).ToArray());
         Assert.DoesNotContain(Children(item), c => c.Header == "Hide" || (c.Header ?? "").StartsWith("Show hidden"));
@@ -165,7 +166,7 @@ public class TrayAgentsItemTests
         IReadOnlyList<TrayController.SessionEntry>? seen = null;
         var item = TrayController.AgentsItem(
             new[] { Entry("a", "a"), Entry("b", "b", "waiting"), hiddenIdle, Entry("c", "c", "generating") },
-            _ => { }, _ => { }, _ => { }, null, idle => seen = idle, () => { });
+            _ => { }, _ => { }, _ => { }, null, idle => seen = idle, _ => { });
         Click(Children(item).Single(c => c.Header == "Hide all idle"));
         Assert.Equal(new[] { "a" }, seen!.Select(e => e.SessionId).ToArray());
     }

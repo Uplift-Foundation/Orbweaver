@@ -5599,6 +5599,21 @@ namespace Orbweaver
             if (target is not null) RestoreHiddenOrb(target);
         }
 
+        // CB-570: the tray's "Show all (N)". Restores the explicit hide behind
+        // each listed session (deduped, so a lead covering members is restored
+        // once) and leaves any hidden entry with no live session alone, so the
+        // N in the label is what comes back.
+        internal void ShowHiddenSessions(IEnumerable<string> sessionIds)
+        {
+            var hiders = OrbweaverSettings.HiddenOrbIds();
+            var any = false;
+            foreach (var target in sessionIds
+                         .Select(id => HiddenOrbs.ExplicitHider(id, hiders, _hideLeads))
+                         .Where(t => t is not null).Distinct(StringComparer.OrdinalIgnoreCase))
+                any |= OrbweaverSettings.RestoreHiddenOrb(target!);
+            if (any) _ = ScheduleScan();
+        }
+
         public void RestoreAllHiddenOrbs()
         {
             OrbweaverSettings.RestoreAllHiddenOrbs();
