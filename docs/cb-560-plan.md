@@ -324,7 +324,8 @@ it shows a background subagent's dialog. Measured by Ines:
 So holding the request makes the terminal look frozen for as long as it is
 held, up to the 24 hours, and letting go loses nothing compared with today.
 The store therefore withdraws a request that carries an `agent_id` as it
-reads it, as it does a plan, behind a switch that ships off. A subagent's
+reads it, as it does a plan, behind a switch that ships off
+(`AskSeams.HoldSubagentRequests`). A subagent's
 approval stays on the screen reader's path, with that path's pane-size
 limits. An earlier line in this plan, that such an approval leaves the
 record `busy` and fires no Notification, was one measurement taken under
