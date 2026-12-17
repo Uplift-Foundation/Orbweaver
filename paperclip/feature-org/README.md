@@ -49,7 +49,7 @@ These are the places the package follows the bug org's shape because the archite
 
 ## Limits
 
-One feature in flight, three fix rounds, one working day (eight hours) from the claim less paused time, one rebase. They are stated in the skill's **Limits** and nowhere else.
+The limits (how many features in flight, fix rounds, working time and rebases) are stated in the skill's **Limits** and nowhere else; this file does not repeat the numbers, so they cannot go stale.
 
 ## One worktree per pass
 

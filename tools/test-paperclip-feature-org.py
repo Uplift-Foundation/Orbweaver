@@ -591,7 +591,7 @@ class SkillRuleTests(unittest.TestCase):
         limits = section(SKILL, "Limits")
         for needle in ("**but finishing beats releasing**: first merge whatever meets every merge condition at the moment of the pass",
                        "a release closes a green PR",
-                       "waits only on the machine proof is not released for time; it gets one more working day, and is then put back",
+                       "waits only on the machine proof is not released for time; it gets one more working day",
                        "**A run that dies with no product-code push is never a fix round, neither the first death nor the retry's:**",
                        "three dead runs in a row on one task is a release"):
             with self.subTest(needle):
@@ -614,11 +614,29 @@ class SkillRuleTests(unittest.TestCase):
             with self.subTest(needle):
                 self.assertIn(needle, outside)
         lead = read("agents", LEAD, "AGENTS.md")
-        self.assertIn("when `org-ready` has been removed, do not merge, it is a stop", lead)
+        self.assertIn("when `org-ready` has been removed, it is a stop", lead)
         self.assertLess(lead.index("when `org-ready` has been removed"), lead.index("Merge one now"))
         self.assertIn("except to stop it for a removed `org-ready` (outcome 2)", lead)
         # Control: the old "nothing is merged" qualifier is gone.
         self.assertNotIn("and nothing is merged", outside)
+
+    def test_a_sixth_merge_condition_rereads_org_ready_and_the_extra_day_and_readding_are_pinned(self):
+        qa = section(SKILL, "QA and merge")
+        self.assertIn("6. The ticket still has `org-ready`, re-read at the moment of merging", qa)
+        self.assertIn("a ready PR is not merged after it", qa)
+        self.assertEqual(len(re.findall(r"(?m)^[1-9]\. ", qa.split("**The lead merges**")[1].split("Never merge without")[0])), 6)
+        # Control: dropping the condition is caught by the needle above.
+        self.assertNotIn("6. The ticket still has `org-ready`", qa.replace("6. The ticket still has `org-ready`", ""))
+        lead = read("agents", LEAD, "AGENTS.md")
+        self.assertIn("apply it before you merge or hand out a rebase", lead)
+        limits = section(SKILL, "Limits")
+        self.assertIn("which starts when the first ends, is another 480 minutes less paused time, and happens once per claim (960 minutes less paused time in all)", limits)
+        outcomes = section(SKILL, "Every ticket gets an outcome")
+        self.assertIn("when the newest comment is `stopped: org-ready removed` and the ticket has `org-ready` again, that is Warren's go-ahead and needs no comment", outcomes)
+        self.assertIn("it is retaken from the kept branch", outcomes)
+        readme = read("README.md")
+        self.assertIn("this file does not repeat the numbers", readme)
+        self.assertNotRegex(readme, r"(?i)\b(one|two|three|four|\d+) (rebases?|fix rounds?|working days?)\b")
 
     def test_qa_names_the_checks_of_the_prs_own_repository(self):
         qa = section(SKILL, "QA and merge")
