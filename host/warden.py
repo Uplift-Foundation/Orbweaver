@@ -132,9 +132,41 @@ WORKFLOW_PERMISSIONS = dict(EVERYDAY_PERMISSIONS, workflows="write")
 WORKFLOW_SECRET = "GITHUB_TOKEN_WORKFLOWS"
 
 
+ORG_KEYS = ("branch_prefix", "qa_prefix", "other_org_prefixes")
+
+
 def repos_from(cfg):
-    """The configured repository entries, DEFAULT_REPOS when none are given."""
-    return list(cfg.get("repos") or DEFAULT_REPOS)
+    """The configured repository entries, DEFAULT_REPOS when none are given.
+
+    Each entry carries the org's PR identity (CB-573), read once from the
+    config's top level so two orgs can share one App: `branch_prefix` (the
+    heads the org opens), `qa_prefix` (the marker its QA comment starts with)
+    and `other_org_prefixes` (heads another org owns). A key the config does
+    not set keeps today's value, and an entry that names its own wins.
+    """
+    org = {k: cfg[k] for k in ORG_KEYS if cfg.get(k)}
+    return [dict(org, **r) if org else r for r in (cfg.get("repos") or DEFAULT_REPOS)]
+
+
+def branch_prefix(r):
+    """The head-branch prefix of the org that owns repository entry `r`."""
+    return (r or {}).get("branch_prefix") or BRANCH_PREFIX
+
+
+def qa_prefix(r):
+    return (r or {}).get("qa_prefix") or QA_PREFIX
+
+
+def is_org_pr(pr, r=None):
+    """Whether the bot PR `pr` is this org's to audit and guard: the org's own
+    prefix, or any App PR no other org has claimed by prefix. The second half is
+    the safety net: a PR whose branch has neither org's prefix is still caught
+    by the bug warden (no `other_org_prefixes`, so everything not claimed
+    elsewhere), never ignored by both."""
+    ref = str(((pr or {}).get("head") or {}).get("ref", ""))
+    if ref.startswith(branch_prefix(r)):
+        return True
+    return not any(ref.startswith(x) for x in (r or {}).get("other_org_prefixes") or [])
 
 
 def repo_by_key(cfg, key):
@@ -220,8 +252,8 @@ def dispatch_problem(pr, r=None):
     head = pr.get("head") or {}
     if ((head.get("repo") or {}).get("full_name")) != r["repo"]:
         return "PR head is not in this repository"
-    if not str(head.get("ref", "")).startswith(BRANCH_PREFIX):
-        return f"head branch lacks the {BRANCH_PREFIX} prefix"
+    if not str(head.get("ref", "")).startswith(branch_prefix(r)):
+        return f"head branch lacks the {branch_prefix(r)} prefix"
     if ((pr.get("base") or {}).get("ref")) != r["base"]:
         return f"PR does not target {r['base']}"
     return None
@@ -432,10 +464,10 @@ def qa_verdict_problem(reviews, sha, r):
     """Why the latest QA comment does not clear a workflow merge at `sha`
     (None = it does). `reviews` are {"login", "body", "at"} rows from the PR's
     reviews and comments. Only the org's bot counts, and only its latest
-    comment starting QA_PREFIX: an older `Verdict: merge` does not survive a
+    comment starting the org's qa_prefix: an older `Verdict: merge` does not survive a
     later `Verdict: fix`."""
     qa = [x for x in reviews if x.get("login") == BOT_LOGIN
-          and str(x.get("body") or "").lstrip().startswith(QA_PREFIX)]
+          and str(x.get("body") or "").lstrip().startswith(qa_prefix(r))]
     if not qa:
         return "no QA comment from the org"
     body = max(qa, key=lambda x: x.get("at") or "")["body"]
@@ -1038,14 +1070,14 @@ def answer_pr(answer):
     return n if r is DESKTOP else None
 
 
-def pr_over(pr):
+def pr_over(pr, r=None):
     """"merged" or "closed" for a finished PR the org itself opened (bot
-    author, bugfix/pc- head), else None: a person's PR of the same number
+    author, the org's branch prefix, bugfix/pc- by default), else None: a person's PR of the same number
     says nothing about the org's task."""
     if not isinstance(pr, dict):
         return None
     if ((pr.get("user") or {}).get("login") != BOT_LOGIN
-            or not str((pr.get("head") or {}).get("ref", "")).startswith(BRANCH_PREFIX)):
+            or not str((pr.get("head") or {}).get("ref", "")).startswith(branch_prefix(r))):
         return None
     if pr.get("merged_at") or pr.get("merged") is True:
         return "merged"
@@ -1852,6 +1884,8 @@ class Warden:
         PR's CI runs its own copy of a workflow as soon as it is pushed, so a
         guard at merge only would be too late."""
         for pr in self.gh_for(r).open_bot_prs():
+            if not is_org_pr(pr, r):
+                continue
             tag = f"PR {pr['number']}" if r["key"] == "desktop" else f"{r['key']} PR {pr['number']}"
             self.guard(r, pr["number"], (pr.get("head") or {}).get("sha"), tag)
 
@@ -1869,6 +1903,8 @@ class Warden:
         seen = set(st.setdefault("audited", []))
         pending = dict(st.get("audit_pending", {}))
         for pr in gh.merged_bot_prs():
+            if not is_org_pr(pr, r):
+                continue
             sha = pr["merge_commit_sha"]
             if sha in seen or sha in pending:
                 continue
@@ -2392,7 +2428,7 @@ class Warden:
                     self.log(f"unstick: no PR read for {i.get('identifier')}: {why or 'no GitHub seam for ' + r['key']}")
                 else:
                     try:
-                        prs = pr_over(gh.get_pr(n))
+                        prs = pr_over(gh.get_pr(n), r)
                     except Exception as e:
                         self.log(f"unstick: PR {n} unreadable for {i.get('identifier')}: {type(e).__name__}")
             out[i["id"]] = (answer, prs)

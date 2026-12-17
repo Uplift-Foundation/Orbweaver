@@ -5386,5 +5386,109 @@ class QuarantineSeamTests(unittest.TestCase):
         self.assertIn("-axeww", seen[0][1], "the environment is read as well as the command line")
 
 
+class TwoOrgsOneAppTests(unittest.TestCase):
+    """CB-573: the feature org shares the bug org's App, so a PR is told apart
+    by its branch prefix and QA marker, both read from warden.json."""
+    FEATURE_CFG = {"branch_prefix": "feature/pc-", "qa_prefix": "[feature-org] QA",
+                   "other_org_prefixes": ["bugfix/pc-"]}
+    BUG_CFG = {"other_org_prefixes": ["feature/pc-"]}
+
+    def feature_merge(self, ref="feature/pc-add-thing"):
+        return dict(merged_pr(), head={"ref": ref, "sha": "h1"})
+
+    def comments(self):
+        # The feature org's QA comment says nothing about the bug org's rids.
+        return {7: ["[feature-org] QA: reviewed, Verdict: merge"]}
+
+    def test_a_merged_feature_pr_leaves_the_bug_warden_unpaused(self):
+        gh = FakeGH(merged=[self.feature_merge()], comments=self.comments())
+        w, paused, _ = tick(gh=gh, cfg=self.BUG_CFG)
+        self.assertFalse(paused)
+        self.assertEqual(w.state.get("audited", []), [], "never audited, never marked seen")
+        self.assertNotIn("abc", w.state.get("audit_pending", {}))
+
+    def test_the_same_pr_against_the_old_selection_pauses(self):
+        gh = FakeGH(merged=[self.feature_merge()], comments=self.comments())
+        pc = FakePC()
+        _, paused, _ = tick(gh=gh, pc=pc, cfg={})
+        self.assertTrue(paused)
+        self.assertIn("no QA comment", pc.pauses[0])
+
+    def test_a_bot_pr_with_neither_prefix_is_still_caught_by_the_bug_warden(self):
+        gh = FakeGH(merged=[self.feature_merge("hotfix/stray")], comments={7: ["looks fine"]})
+        pc = FakePC()
+        _, paused, _ = tick(gh=gh, pc=pc, cfg=self.BUG_CFG)
+        self.assertTrue(paused)
+        self.assertIn("no QA comment", pc.pauses[0])
+
+    def test_the_bug_orgs_own_prefix_is_audited_under_either_config(self):
+        gh = FakeGH(merged=[self.feature_merge("bugfix/pc-x")], comments={7: ["looks fine"]})
+        _, paused, _ = tick(gh=gh, cfg=self.BUG_CFG)
+        self.assertTrue(paused)
+
+    def test_the_feature_warden_audits_its_own_and_skips_the_bug_orgs(self):
+        own = FakeGH(merged=[self.feature_merge()], comments={7: ["looks fine"]})
+        _, paused, _ = tick(gh=own, cfg=self.FEATURE_CFG)
+        self.assertTrue(paused, "its own PR with no QA comment pauses it")
+        theirs = FakeGH(merged=[self.feature_merge("bugfix/pc-x")], comments={7: ["looks fine"]})
+        _, paused, _ = tick(gh=theirs, cfg=self.FEATURE_CFG)
+        self.assertFalse(paused)
+
+    def test_the_open_pr_guard_skips_the_other_orgs_prs(self):
+        pr = {"number": 8, "head": {"sha": "h1", "ref": "feature/pc-add-thing"}}
+        gh = FakeGH(open_prs=[pr], files={8: REAL_FILES[381]})
+        _, paused, _ = tick(gh=gh, cfg=self.BUG_CFG)
+        self.assertFalse(paused)
+        self.assertEqual(gh.files_read, [])
+        _, paused, _ = tick(gh=gh, cfg=self.FEATURE_CFG)
+        self.assertTrue(paused, "the owner still guards it")
+        _, paused, _ = tick(gh=gh, cfg={})
+        self.assertTrue(paused, "and so did the old selection")
+
+    def test_the_lane_rules_follow_the_configured_prefix(self):
+        r = warden.repos_from(self.FEATURE_CFG)[0]
+        feature = good_pr(head={"ref": "feature/pc-a", "repo": {"full_name": warden.REPO}})
+        self.assertIsNone(warden.dispatch_problem(feature, r))
+        self.assertIn("feature/pc-", warden.dispatch_problem(good_pr(), r))
+        self.assertIn("bugfix/pc-", warden.dispatch_problem(feature, None))
+        self.assertIn("bugfix/pc-", warden.dispatch_problem(feature, warden.repos_from({})[0]))
+        self.assertEqual(warden.pr_over(BOTPR(head={"ref": "feature/pc-a"}), r), "merged")
+        self.assertIsNone(warden.pr_over(BOTPR(head={"ref": "feature/pc-a"})))
+        self.assertIsNone(warden.pr_over(BOTPR(), r))
+
+    def test_rerun_and_stress_requests_use_the_configured_prefix(self):
+        feature = good_pr(head={"ref": "feature/pc-a", "repo": {"full_name": warden.REPO}, "sha": "s1"})
+        gh = FakeGH(prs={5: feature, 6: head_pr()}, runs={"s1": [ci_run()]})
+        req = lambda pr: {"verb": "dispatch_stress", "pr": pr, "test_class": "A.B", "n": 3, "suite": "unit"}
+        tick(gh=gh, cfg=self.FEATURE_CFG, requests=[req(5), req(6), {"verb": "rerun_failed", "pr": 5}])
+        self.assertEqual(gh.dispatched, [("feature/pc-a", "A.B", 3, "unit")])
+        self.assertEqual(gh.reran, [99])
+
+    def test_the_qa_marker_comes_from_the_config(self):
+        r = warden.repos_from(self.FEATURE_CFG)[0]
+        body = "[feature-org] QA osx-arm64 win-x64 abc123456\nWorkflow change: none\nVerdict: merge"
+        rows = [{"login": BOT, "body": body, "at": "t"}]
+        self.assertIsNone(warden.qa_verdict_problem(rows, "abc123456789", r))
+        self.assertEqual(warden.qa_verdict_problem(rows, "abc123456789", warden.repos_from({})[0]),
+                         "no QA comment from the org")
+        self.assertEqual(warden.qa_verdict_problem(rows, "abc123456789", warden.DESKTOP),
+                         "no QA comment from the org")
+
+    def test_a_config_without_the_keys_behaves_as_before(self):
+        r = warden.repos_from({})[0]
+        self.assertIs(r, warden.DESKTOP)
+        self.assertNotIn("branch_prefix", r)
+        self.assertEqual((warden.branch_prefix(r), warden.qa_prefix(r)), ("bugfix/pc-", "[bugfix-org] QA"))
+        self.assertEqual((warden.branch_prefix(None), warden.qa_prefix(None)), ("bugfix/pc-", "[bugfix-org] QA"))
+        self.assertTrue(warden.is_org_pr(None))
+        self.assertTrue(warden.is_org_pr({"head": {"ref": "feature/pc-a"}}, r))
+        self.assertTrue(warden.is_org_pr({}, r))
+
+    def test_a_repo_entry_overrides_the_org_wide_keys(self):
+        cfg = dict(self.FEATURE_CFG, repos=[dict(warden.DESKTOP, branch_prefix="x/")])
+        self.assertEqual(warden.repos_from(cfg)[0]["branch_prefix"], "x/")
+        self.assertEqual(warden.repos_from(cfg)[0]["qa_prefix"], "[feature-org] QA")
+
+
 if __name__ == "__main__":
     sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)

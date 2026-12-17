@@ -857,7 +857,7 @@ class Medic:
             if not isinstance(pr, dict):
                 state = "unreadable"
             else:
-                state = W.pr_over(pr) or ("merged" if pr.get("merged_at") else pr.get("state") or "unreadable")
+                state = W.pr_over(pr, repo) or ("merged" if pr.get("merged_at") else pr.get("state") or "unreadable")
             out[i.get("identifier")] = {"pr": n, "repo": repo["repo"], "state": state}
         return out
 
@@ -1060,7 +1060,7 @@ class Medic:
             raise Refused(f"{i.get('identifier')} answered, but {unresolved}; "
                           "the PR is never looked up by number alone (CB-513)")
         if repo and needs_pr:
-            prs = W.pr_over(self.gh_for(repo).get_pr(n))
+            prs = W.pr_over(self.gh_for(repo).get_pr(n), repo)
         why = W.answered_and_over(answer, pstat, prs, ticket)
         if not why:
             raise Refused(f"{i.get('identifier')} answered, but PR {n} in {repo['repo']} is not a merged or closed org PR"
