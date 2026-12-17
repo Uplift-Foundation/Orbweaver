@@ -492,7 +492,7 @@ class SkillRuleTests(unittest.TestCase):
                        "no comment after the merge that does not start `[feature-org]`", "status CHANGED AFTER -<m>m",
                        "an older non-terminal one is left over from a stopped pass",
                        "**`org-ready` was removed by a person.** That is Warren's stop order.",
-                       "close any open PR, keep every branch", "`[feature-org] stopped: org-ready removed; <anything already merged",
+                       "close any open PR, keep every branch", "`[feature-org] stopped: org-ready removed; <repository> PR #<n> merged at <sha>`",
                        "**The org's lost claim.**", "never `cancelled`", "The third loss is a release", "**Nothing else.**",
                        "whose head branch starts `feature/pc-`"):
             with self.subTest(needle):
@@ -570,9 +570,9 @@ class SkillRuleTests(unittest.TestCase):
         qa = section(SKILL, "QA and merge")
         for needle in ("**A PR that conflicts with `develop`**", "`CONFLICTING`", "gets no CI",
                        "The lead reads `mergeable` on every open org PR each pass",
-                       "counts the ticket's earlier rebase tasks and, if fewer than three, opens an engineer task to rebase (not a fix round); a fourth conflict is a release",
+                       "counts the ticket's earlier rebase tasks and, if fewer than three, opens an engineer task to rebase (not a fix round)",
                        "`git push --force-with-lease` on that `feature/pc-` branch only",
-                       "then gives QA a fresh task at the new sha: an old verdict never carries over"):
+                       "afterwards the lead gives QA a fresh task at the new sha: an old verdict never carries over"):
             with self.subTest(needle):
                 self.assertIn(needle, qa)
         self.assertIn("**three rebases** onto `develop` (a rebase is not a fix round, and a fourth conflict is a release)", section(SKILL, "Limits"))
@@ -610,7 +610,7 @@ class SkillRuleTests(unittest.TestCase):
         for needle in ("It is tested before anything else below and before any merge in the pass",
                        "whatever the ticket's tasks and PRs are doing", "it outranks finishing a half-merged feature",
                        "(unless outcome 2 stopped it)", "close any open PR, keep every branch",
-                       "<anything already merged, by repository, PR and sha>"):
+                       "`[feature-org] stopped: org-ready removed; <repository> PR #<n> merged at <sha>`"):
             with self.subTest(needle):
                 self.assertIn(needle, outside)
         lead = read("agents", LEAD, "AGENTS.md")
@@ -637,6 +637,28 @@ class SkillRuleTests(unittest.TestCase):
         readme = read("README.md")
         self.assertIn("this file does not repeat the numbers", readme)
         self.assertNotRegex(readme, r"(?i)\b(one|two|three|four|\d+) (rebases?|fix rounds?|working days?)\b")
+
+    def test_the_wording_a_stop_writes_is_the_wording_the_retake_reads(self):
+        phrase = "<repository> PR #<n> merged at <sha>"
+        two = section(SKILL, "Two repositories, one code base")
+        outside = section(SKILL, "Features outside Refinement")
+        kept = section(SKILL, "Continuing kept work")
+        # Both stops write the phrase, and the retake reads exactly it.
+        self.assertIn("`[feature-org] stopped: half merged; " + phrase, two)
+        self.assertIn("`[feature-org] stopped: org-ready removed; " + phrase, outside)
+        self.assertIn("**Any `[feature-org] stopped:` comment that names an already merged PR**", kept)
+        self.assertIn("(written `" + phrase + "` by both the `half merged` stop and the `org-ready removed` stop)", kept)
+        self.assertIn("keeps that merge and continues only the other repository's branch", kept)
+        self.assertIn("A stopped engineer's task is settled `done` and he pushes nothing to the branch after the stop.", kept)
+        # Control: a stop that wrote some other wording would not be read.
+        self.assertNotIn("PR #<n> merged at <sha>", kept.replace(phrase, ""))
+
+    def test_a_rebase_task_permits_the_force_push_and_a_fourth_conflict_is_a_release_that_nothing_outranks(self):
+        qa = section(SKILL, "QA and merge")
+        self.assertIn("That task permits `git push --force-with-lease` on that `feature/pc-` branch only", qa)
+        self.assertIn("Separately, a fourth conflict on one ticket is a release (**Limits**): a conflicting PR cannot merge, so nothing else outranks it.", qa)
+        self.assertNotIn("merge wins if the PR is otherwise green", SKILL)
+        self.assertNotIn("a fourth conflict is a release (**Limits**, and", qa)
 
     def test_qa_names_the_checks_of_the_prs_own_repository(self):
         qa = section(SKILL, "QA and merge")
