@@ -1918,6 +1918,47 @@ class TwoOrgsMedicTests(unittest.TestCase):
                     medic.build(path)
                 self.assertEqual(medic.main(["check", "--config", path]), 1)
 
+    def plist(self, name):
+        with open(os.path.join(ROOT, "host/launchd", f"org.uplift.orbweaver-{name}.plist"), "rb") as f:
+            return plistlib.load(f)
+
+    def test_the_four_bug_plists_are_unchanged(self):
+        want = {"bugfix-warden": ["/usr/bin/python3", "__REPO__/host/warden.py", "run-once"],
+                "bugfix-medic": ["/usr/bin/python3", "__REPO__/host/medic.py", "check"],
+                "bugfix-machines": ["/usr/bin/python3", "__REPO__/host/machines/runner.py", "run-once"],
+                "bugfix-remote": ["/usr/bin/python3", "__REPO__/host/machines/remote.py", "run-once"]}
+        for name, args in want.items():
+            p = self.plist(name)
+            self.assertEqual((p["Label"], p["ProgramArguments"]), (f"org.uplift.orbweaver-{name}", args), name)
+            self.assertNotIn("feature", json.dumps(p, default=str), name)
+        self.assertEqual((self.plist("bugfix-warden")["StartInterval"], self.plist("bugfix-medic")["StartInterval"]),
+                         (300, 600))
+
+    def test_the_feature_plists_carry_their_own_label_logs_and_config(self):
+        cfg = "__HOME__/.config/orbweaver-feature/warden.json"
+        for kind, script, verb, interval in (("warden", "warden.py", "run-once", 300), ("medic", "medic.py", "check", 600)):
+            p = self.plist(f"feature-{kind}")
+            self.assertEqual(p["Label"], f"org.uplift.orbweaver-feature-{kind}")
+            self.assertEqual(p["ProgramArguments"], ["/usr/bin/python3", f"__REPO__/host/{script}", verb, "--config", cfg])
+            self.assertEqual(p["StartInterval"], interval)
+            self.assertEqual(p["StandardErrorPath"], f"/tmp/orbweaver-feature-{kind}.err")
+            self.assertEqual(p["StandardOutPath"], f"/tmp/orbweaver-feature-{kind}.out")
+            self.assertNotIn("bugfix", json.dumps(p, default=str))
+            self.assertIn("/opt/homebrew/bin", p["EnvironmentVariables"]["PATH"])
+
+    def test_the_feature_medic_matches_exactly_the_feature_wardens_command_line(self):
+        warden_args = self.plist("feature-warden")["ProgramArguments"]
+        medic_args = self.plist("feature-medic")["ProgramArguments"]
+        self.assertEqual(warden_args[3:], medic_args[3:], "one config file for both jobs")
+        home = os.path.expanduser("~")
+        path = warden_args[4].replace("__HOME__", home)
+        pattern = medic.warden_pattern(path)
+        line = " ".join(["/usr/bin/python3", "/r/host/warden.py", "run-once", "--config", path])
+        import re as _re
+        self.assertTrue(_re.search(pattern, line), pattern)
+        self.assertFalse(_re.search(medic.warden_pattern(), line), "the bug medic does not match it")
+        self.assertFalse(_re.search(pattern, "/usr/bin/python3 /r/host/warden.py run-once"), "nor it the bug tick")
+
     def test_main_takes_the_tick_lock_from_deploy_lock_dir(self):
         sys.path.insert(0, os.path.join(ROOT, "host"))
         import ticklock

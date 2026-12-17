@@ -3331,8 +3331,8 @@ class RulesetJsonTests(unittest.TestCase):
         r = ruleset("other-branches-admins-only.json")
         self.assertEqual(r["conditions"]["ref_name"]["include"], ["~ALL"])
         self.assertEqual(sorted(r["conditions"]["ref_name"]["exclude"]),
-                         ["refs/heads/bugfix/pc-*", "refs/heads/develop", "refs/heads/main",
-                          "refs/heads/screenshots"])
+                         ["refs/heads/bugfix/pc-*", "refs/heads/develop", "refs/heads/feature/pc-*",
+                          "refs/heads/main", "refs/heads/screenshots"])
         self.assertEqual({x["type"] for x in r["rules"]}, {"creation", "update", "deletion"})
         ids = {(a["actor_type"], a["actor_id"]) for a in r["bypass_actors"]}
         # GitHub Actions cannot be a bypass actor on a repository ruleset (GitHub
@@ -4185,6 +4185,43 @@ class PoolUsagePublishTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(os.stat(self.out).st_mode), 0o600)
         self.assertEqual([n for n in os.listdir(os.path.dirname(self.out)) if n.startswith(".pool-usage.")], [],
                          "no temp file left behind")
+
+    def test_twelve_rows_over_four_logins_probe_four_times_and_publish_twelve(self):
+        # CB-573: the bug company's eight rows plus the feature company's four.
+        logins = ["~/.claude-board", None, "~/.claude-a", "~/.claude-b"]
+        rows = [{"connectionId": f"bug-{i}", "configDir": d} for i, d in enumerate(logins * 2)]
+        rows += [{"connectionId": f"feat-{i}", "configDir": d} for i, d in enumerate(logins)]
+        seen = []
+
+        def run(config_dir):
+            seen.append(config_dir)
+            return fixture_stream() if config_dir else ""
+
+        doc = pool_usage.publish(self.cfg(rows), run=run, clock=lambda: "T")
+        self.assertEqual(seen, logins, "each distinct login is probed once, in first-seen order")
+        self.assertEqual(sorted(doc["accounts"]), sorted(r["connectionId"] for r in rows))
+        self.assertEqual(doc["accounts"]["bug-0"], doc["accounts"]["feat-0"])
+        self.assertEqual(doc["accounts"]["bug-1"], doc["accounts"]["feat-1"])
+        self.assertEqual(doc["accounts"]["feat-1"]["status"], "error", "a failed probe is shared, not retried")
+        self.assertEqual(doc["accounts"]["bug-0"]["status"], "ok")
+
+    def test_one_login_spelled_two_ways_is_one_probe_and_readings_are_not_aliased(self):
+        home = os.path.expanduser("~/.claude-x")
+        seen = []
+        doc = pool_usage.publish(self.cfg([{"connectionId": "a", "configDir": "~/.claude-x"},
+                                           {"connectionId": "b", "configDir": home}]),
+                                 run=lambda d: seen.append(d) or fixture_stream(), clock=lambda: "T")
+        self.assertEqual(len(seen), 1)
+        self.assertIsNot(doc["accounts"]["a"]["limits"], doc["accounts"]["b"]["limits"])
+        doc["accounts"]["a"]["limits"][0]["usedPercent"] = 1
+        self.assertNotEqual(doc["accounts"]["b"]["limits"][0]["usedPercent"], 1)
+
+    def test_distinct_logins_are_probed_one_each_as_before(self):
+        seen = []
+        pool_usage.publish(self.cfg([{"connectionId": "a", "configDir": "~/.claude-1"},
+                                     {"connectionId": "b", "configDir": "~/.claude-2"}]),
+                           run=lambda d: seen.append(d) or "", clock=lambda: "T")
+        self.assertEqual(seen, ["~/.claude-1", "~/.claude-2"])
 
     def test_a_failed_write_leaves_the_old_file_and_no_temp(self):
         os.makedirs(os.path.dirname(self.out))
@@ -5549,6 +5586,81 @@ class TwoOrgsOneAppTests(unittest.TestCase):
             self.assertEqual([x for x in pc.statuses if x[0] == "r"], want, repr(cfg))
 
 
+class SecondOrgCheckHostTests(unittest.TestCase):
+    """CB-573: check_host.py on a second org's warden.json."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.bug = os.path.join(self.d, "bug")
+        os.makedirs(self.bug)
+        open(os.path.join(self.bug, "app.pem"), "w").close()
+        self.primary = {"dir": self.bug, "company_id": "bug-co"}
+        self.good = {"primary": False, "company_id": "feat-co", "paperclip_login": "x", "spool": "s",
+                     "branch_prefix": "feature/pc-", "qa_prefix": "[feature-org] QA",
+                     "other_org_prefixes": ["bugfix/pc-"], "routine_id": "r1",
+                     "medic_config_dirs": ["~/.claude-board"], "app_dir": self.bug, "deploy_lock_dir": self.bug}
+
+    def problems(self, cfg=None, primary=None):
+        return check_host.second_org_problems(self.good if cfg is None else cfg,
+                                              self.primary if primary is None else primary, "/default")
+
+    def test_a_complete_second_org_config_is_clean(self):
+        self.assertEqual(self.problems(), [])
+        self.assertEqual(check_host.org_key_problems(self.good), [])
+
+    def test_a_first_orgs_config_is_never_asked_for_the_second_orgs_keys(self):
+        for cfg in ({}, {"primary": True}, {"company_id": "c"}):
+            self.assertEqual(check_host.second_org_problems(cfg, {}, "/default"), [], cfg)
+
+    def test_each_missing_or_wrong_key_is_a_problem(self):
+        cases = {
+            "branch_prefix": ("lacks branch_prefix", lambda c: c.pop("branch_prefix")),
+            "qa_prefix": ("lacks qa_prefix", lambda c: c.pop("qa_prefix")),
+            "routine_id": ("lacks routine_id", lambda c: c.pop("routine_id")),
+            "other_org_prefixes": ("lacks other_org_prefixes", lambda c: c.pop("other_org_prefixes")),
+            "empty other_org_prefixes": ("lacks other_org_prefixes", lambda c: c.update(other_org_prefixes=[])),
+            "medic_config_dirs": ("lacks medic_config_dirs", lambda c: c.pop("medic_config_dirs")),
+            "no app_dir": ("holds no app.pem", lambda c: c.pop("app_dir")),
+            "app_dir without the key": ("holds no app.pem", lambda c: c.update(app_dir=self.d)),
+            "another lock folder": ("deploy_lock_dir must be", lambda c: c.update(deploy_lock_dir=self.d)),
+            "no lock folder": ("deploy_lock_dir must be", lambda c: c.pop("deploy_lock_dir")),
+            "the same company": ("company_id is the first org's", lambda c: c.update(company_id="bug-co")),
+        }
+        for name, (want, mutate) in cases.items():
+            cfg = dict(self.good)
+            mutate(cfg)
+            got = self.problems(cfg)
+            self.assertTrue(any(want in p for p in got), f"{name}: {got}")
+            self.assertEqual(len(got), 1, f"{name} is exactly one problem: {got}")
+
+    def test_the_lock_folder_defaults_to_the_first_orgs_default_dir(self):
+        got = check_host.second_org_problems(dict(self.good, deploy_lock_dir="/default"), {"company_id": "bug-co"}, "/default")
+        self.assertEqual(got, [])
+
+    def test_an_unreadable_first_config_is_said_not_assumed_fine(self):
+        got = self.problems(primary={})
+        self.assertTrue(any("could not be read" in p for p in got), got)
+
+    def test_main_reads_the_primary_config_and_reports(self):
+        cfg = os.path.join(self.d, "w.json")
+        first = os.path.join(self.d, "p.json")
+        bad = dict(self.good, company_id="bug-co")
+        for path, data in ((cfg, bad), (first, self.primary)):
+            with open(path, "w") as f:
+                json.dump(data, f)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = check_host.main(["--config", cfg, "--primary-config", first, "--plist", "/nonexistent",
+                                  "--gitconfig", "/nonexistent", "--tools-bin", self.d])
+        self.assertEqual(rc, 1)
+        self.assertIn("PROBLEM: company_id is the first org's company", out.getvalue())
+
+    def test_a_malformed_new_key_is_a_problem_too(self):
+        self.assertTrue(check_host.org_key_problems(dict(self.good, other_org_prefixes=[""])))
+        self.assertTrue(check_host.org_key_problems(dict(self.good, pool_headroom=500)))
+
+
 class TwoInstancesTests(unittest.TestCase):
     """CB-573 slice 2: one warden code base serving two companies. Every new key
     is optional and its default is today's literal (the golden half), and a
@@ -5605,6 +5717,19 @@ class TwoInstancesTests(unittest.TestCase):
             self.assertEqual(outs[0], outs[1], room)
 
     # ---- the pool and ticket knobs
+    def test_the_feature_repos_mint_no_workflow_token_and_change_nothing_else(self):
+        access = {"desktop": WF_INSTALL, "mobile": WF_INSTALL}
+        self.assertEqual(warden.token_plan([warden.DESKTOP, warden.MOBILE], access)["workflows"], ["Orbweaver"],
+                         "control: the bug org's entries do mint one")
+        plan = warden.token_plan(warden.FEATURE_REPOS, access)
+        self.assertEqual((plan["workflows"], plan["everyday"]), ([], ["Orbweaver", "Orbweaver-Mobile"]))
+        self.assertEqual({k: v for k, v in warden.FEATURE_REPOS[0].items() if k != "workflow_edits"},
+                         {k: v for k, v in warden.DESKTOP.items() if k != "workflow_edits"})
+        self.assertIs(warden.FEATURE_REPOS[1], warden.MOBILE)
+        cfg = dict(self.FEATURE, repos=warden.FEATURE_REPOS)
+        self.assertEqual([r["workflow_edits"] for r in warden.repos_from(cfg)], [False, False])
+        self.assertEqual({r["branch_prefix"] for r in warden.repos_from(cfg)}, {"feature/pc-"})
+
     def test_the_headroom_boundaries_for_both_orgs(self):
         def pool(n):
             return {"accounts": {"a": {"status": "ok", "limits": [{"usedPercent": n}]}}}
@@ -5716,6 +5841,95 @@ class TwoInstancesTests(unittest.TestCase):
             m = warden.AppMinter(warden.org_dir({"dir": feat, "app_dir": bug}, "app_dir"))
             self.assertEqual(m.dir, bug)
             self.assertEqual(os.listdir(feat), [], "the feature folder never holds a copy of the App key")
+
+    # ---- two instances, one machine
+    def tree(self, root):
+        """Every file under root with its bytes and mtime."""
+        out = {}
+        for base, _, names in os.walk(root):
+            for n in names:
+                p = os.path.join(base, n)
+                with open(p, "rb") as f:
+                    out[os.path.relpath(p, root)] = (f.read(), os.stat(p).st_mtime_ns)
+        return out
+
+    def run_instance(self, cfg, pcs, minters):
+        saved = (warden.GhCli, warden.AppMinter, warden.PaperclipHttp)
+        import deploy
+        saved_watch = deploy.RepoProbe
+        warden.GhCli = lambda repo, base: FakeGH()
+        warden.AppMinter = lambda d, api=None: (minters.__setitem__("last", d), FakeMinter())[1]
+        warden.PaperclipHttp = lambda login, company, **kw: pcs[company]
+        deploy.RepoProbe = lambda: type("P", (), {"head": lambda s: None})()
+        path = os.path.join(cfg["dir"], "warden.json")
+        os.makedirs(cfg["dir"], exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(cfg, f)
+        try:
+            warden.run_once(path)
+        finally:
+            warden.GhCli, warden.AppMinter, warden.PaperclipHttp = saved
+            deploy.RepoProbe = saved_watch
+
+    @unittest.skipIf(os.name != "posix", "the warden writes token files on POSIX only")
+    def test_two_instances_write_only_their_own_files_and_see_only_their_own_company(self):
+        sys.path.insert(0, os.path.join(ROOT, "host"))
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        bug, feat = os.path.join(d, "bug"), os.path.join(d, "feat")
+        seen = {"bug-co": [], "feat-co": []}
+
+        class PC(FakePC):
+            def __init__(self, name):
+                super().__init__()
+                self.name = name
+                self.all, self.pool = [], POOL_OK
+
+            def is_paused(self, company=None):
+                seen[self.name].append(company)
+                return super().is_paused(company)
+
+            def all_issues(self, company):
+                seen[self.name].append(company)
+                return super().all_issues(company)
+
+        pcs = {"bug-co": PC("bug-co"), "feat-co": PC("feat-co")}
+        minters = {}
+        bug_cfg = {"company_id": "bug-co", "paperclip_login": "x", "dir": bug, "spool": os.path.join(bug, "spool"),
+                   "other_org_prefixes": ["feature/pc-"], "triage_company_id": "tri-co"}
+        feat_cfg = dict(self.FEATURE, company_id="feat-co", paperclip_login="x", dir=feat, app_dir=bug,
+                        deploy_lock_dir=bug, spool=os.path.join(feat, "spool"), triage_company_id="tri-co")
+        os.makedirs(bug_cfg["spool"])
+        os.makedirs(feat_cfg["spool"])
+        self.run_instance(bug_cfg, pcs, minters)
+        before = self.tree(bug)
+        self.assertTrue(any(k.endswith("state.json") for k in before) and "bugfix-tokens/gh-token" in
+                        {k.replace("\\", "/") for k in before}, sorted(before))
+        self.run_instance(feat_cfg, pcs, minters)
+        self.assertEqual(self.tree(bug), before, "the feature tick changed nothing in the bug org's folder")
+        after = self.tree(feat)
+        self.assertIn("state.json", after)
+        self.assertIn("bugfix-tokens/gh-token", {k.replace("\\", "/") for k in after}, "its token is its own")
+        self.assertEqual(minters["last"], bug, "the App key is read from the first org's folder")
+        self.assertNotIn(os.path.join(feat, "app.pem"), [os.path.join(feat, k) for k in after])
+        for name, pc in pcs.items():
+            self.assertTrue(pc.secrets, name)
+        self.assertEqual({c for c in seen["feat-co"] if c}, {"feat-co"}, "the feature warden never names another company")
+        self.assertNotIn("tri-co", seen["feat-co"], "and, not primary, has no triage company")
+        self.assertIn("tri-co", seen["bug-co"], "control: the first warden does read it")
+        self.assertNotIn("feat-co", [c for c in seen["bug-co"] if c])
+
+    def test_rerun_budgets_are_per_instance_state(self):
+        # Two wardens, one fake GitHub, one PR head: each spends its own budget.
+        gh = FakeGH(prs={5: good_pr(head={"ref": "feature/pc-a", "repo": {"full_name": warden.REPO}, "sha": "s1"})},
+                    runs={"s1": [ci_run(run_id=77)]})
+        bug_state, feat_state = {}, {}
+        for state, cfg in ((bug_state, {"branch_prefix": "feature/pc-"}), (feat_state, {"branch_prefix": "feature/pc-"})):
+            tick(gh=gh, cfg=cfg, state=state, requests=[{"verb": "rerun_failed", "pr": 5}])
+        self.assertEqual(gh.reran, [77, 77], "each state has its own once-per-sha budget")
+        self.assertTrue(bug_state["reruns"] and feat_state["reruns"])
+        tick(gh=gh, cfg={"branch_prefix": "feature/pc-"}, state=bug_state, requests=[{"verb": "rerun_failed", "pr": 5}])
+        self.assertEqual(gh.reran, [77, 77], "control: the same state is held to its budget")
 
     # ---- develop-red: one owner for every run
     def red_world(self, merged, cfg):

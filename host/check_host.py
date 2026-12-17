@@ -81,9 +81,51 @@ def config_problems(cfg):
     return out
 
 
+SECOND_ORG_REQUIRED = ("branch_prefix", "qa_prefix", "routine_id")
+
+
+def org_key_problems(cfg):
+    """warden.json's optional keys, by the warden's own validator."""
+    sys.path.insert(0, HERE)
+    import warden
+    try:
+        warden.org_keys_problem(cfg)
+    except ValueError as e:
+        return [str(e)]
+    return []
+
+
+def second_org_problems(cfg, primary, default_dir):
+    """What a second org's warden.json (`primary: false`) must carry (CB-573).
+    A missing `other_org_prefixes` would make it audit the first org's merges;
+    a `deploy_lock_dir` that is not the first org's `dir` would let a deploy
+    run beside its tick; the same company_id would make two wardens act on one
+    company. `primary` is the first org's warden.json ({} when unreadable)."""
+    if cfg.get("primary", True) is not False:
+        return []
+    out = [f"warden.json lacks {k} (a second org's warden needs it)" for k in SECOND_ORG_REQUIRED if not cfg.get(k)]
+    if not (isinstance(cfg.get("other_org_prefixes"), list) and cfg.get("other_org_prefixes")):
+        out.append("warden.json lacks other_org_prefixes: it would audit the other org's merges")
+    if not cfg.get("medic_config_dirs"):
+        out.append("warden.json lacks medic_config_dirs: the medic would fall back to the default account")
+    app = os.path.expanduser(cfg.get("app_dir") or "")
+    if not app or not os.path.isfile(os.path.join(app, "app.pem")):
+        out.append("app_dir is not set or holds no app.pem: this org cannot mint a token")
+    first_dir = os.path.expanduser(primary.get("dir") or default_dir)
+    if os.path.normpath(os.path.expanduser(cfg.get("deploy_lock_dir") or "")) != os.path.normpath(first_dir):
+        out.append(f"deploy_lock_dir must be the first org's dir ({first_dir}), or a deploy can run beside a tick")
+    if not primary:
+        out.append("the first org's warden.json could not be read, so company_id and the lock folder are unchecked")
+    elif cfg.get("company_id") and cfg.get("company_id") == primary.get("company_id"):
+        out.append("company_id is the first org's company")
+    return out
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--config", default=DEFAULT_CONFIG)
+    p.add_argument("--primary-config", default=DEFAULT_CONFIG,
+                   help="the first org's warden.json, read when --config is a second org's")
     p.add_argument("--plist", default=DEFAULT_PLIST)
     p.add_argument("--gitconfig", default=DEFAULT_GITCONFIG)
     p.add_argument("--tools-bin", default=DEFAULT_TOOLS_BIN)
@@ -95,6 +137,14 @@ def main(argv=None):
         cfg = {}
         problems.append(f"cannot read {a.config}: {type(e).__name__}")
     problems += config_problems(cfg) if cfg else []
+    if cfg:
+        problems += org_key_problems(cfg)
+        if cfg.get("primary", True) is False:
+            try:
+                first = json.load(open(a.primary_config))
+            except (OSError, ValueError):
+                first = {}
+            problems += second_org_problems(cfg, first, os.path.expanduser("~/.config/orbweaver-bugfix"))
     problems += gitconfig_problems(a.gitconfig)
     problems += shim_problems(SHIMS_DIR, a.tools_bin)
     try:

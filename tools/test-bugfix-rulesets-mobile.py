@@ -113,7 +113,8 @@ class MobileRulesetJsonTests(unittest.TestCase):
         # No `screenshots` exclusion: mobile has no workflow that pushes a
         # branch (its one push-triggered workflow pushes a Docker image).
         self.assertEqual(sorted(r["conditions"]["ref_name"]["exclude"]),
-                         ["refs/heads/bugfix/pc-*", "refs/heads/develop", "refs/heads/main"])
+                         ["refs/heads/bugfix/pc-*", "refs/heads/develop", "refs/heads/feature/pc-*",
+                          "refs/heads/main"])
         self.assertEqual({x["type"] for x in r["rules"]}, {"creation", "update", "deletion"})
 
     def test_tags_are_admins_only_for_every_change(self):

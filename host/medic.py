@@ -1328,7 +1328,8 @@ def build(config_path):
         logf.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {redact(msg)}\n")
         logf.flush()
 
-    m = Medic(cfg, W.PaperclipHttp(cfg["paperclip_login"], cfg["company_id"], cfg.get("org_name", "Bug-fix org")), W.GhCli(W.REPO, "develop"),
+    m = Medic(cfg, W.PaperclipHttp(cfg["paperclip_login"], cfg["company_id"],
+                                  **({"org_name": cfg["org_name"]} if cfg.get("org_name") else {})), W.GhCli(W.REPO, "develop"),
               time.time(), log, real_launcher(cfg, log),
               lambda: real_restart(cfg.get("warden_label", WARDEN_LABEL)),
               lambda: real_warden_busy(config_path))
@@ -1347,7 +1348,7 @@ def main(argv=None):
         return 1
     import ticklock
     try:
-        with ticklock.tick(W.org_dir(m.cfg, "deploy_lock_dir")) as free:
+        with ticklock.tick(W.org_dir(getattr(m, "cfg", {"dir": m.dir}), "deploy_lock_dir")) as free:
             if not free:
                 m.log("a deploy holds deploy.lock; this cycle skipped")
                 return 0

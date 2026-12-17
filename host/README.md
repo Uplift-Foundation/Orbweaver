@@ -808,3 +808,28 @@ instead of reading a half-moved tree. Locks die with their process, so a crash
 cannot wedge it. The deploy also waits for a real tick that does not take the
 lock (one that predates it): argv exactly `[python, <checkout>/host/<script>, run-once|check]`, so a shell, ssh or
 editor that merely mentions a tick never holds it up. The `machines` remote and runner jobs run from their own checkout (`~/Source/orbweaver-machines`), which `deploy.py` does not touch.
+
+
+## A second org on the host (CB-573)
+
+The feature org's warden and medic are the same code as the bug-fix org's, run with their own `warden.json` (`~/.config/orbweaver-feature/warden.json`) and their own launchd jobs (`host/launchd/org.uplift.orbweaver-feature-warden.plist` and `-medic.plist`, with `__REPO__` and `__HOME__` replaced). Every key below is optional; with none of them set a warden, medic, runner and pool reading behave exactly as before, which the tests pin with a golden run.
+
+| key | default | feature value | effect |
+| --- | --- | --- | --- |
+| `branch_prefix`, `qa_prefix` | `bugfix/pc-`, `[bugfix-org] QA` | `feature/pc-`, `[feature-org] QA` | which PRs are the org's, and the marker its QA comment starts with |
+| `other_org_prefixes` | none | `["bugfix/pc-"]` | heads another org owns; the warden does not audit or guard them. **The bug config must list `feature/pc-` before the first feature PR exists**: with no key a warden audits every App PR, which is deliberate |
+| `app_dir` | `dir` | the bug org's folder | where `app.json` and `app.pem` are read; the feature folder never holds a copy of the key |
+| `deploy_lock_dir` | `dir` | the bug org's folder | the folder the tick lock is taken from, so one deploy holds off both wardens and both medics |
+| `primary` | `true` | `false` | who does the host-wide duties: deploy watch, the triage company, re-enabling the router plugin, and reruns from the paused develop-red watch |
+| `org_name` | `Bug-fix org` | `Feature org` | escalation titles, and a fact in the medic's snapshot |
+| `pool_headroom` | 90 | 70 | must match the company's own Paperclip pool threshold |
+| `ticket_window_s` | 5400 | 86400 | the span a pause is counted against a released ticket |
+| medic: `warden_label`, `heartbeat_limit_s` | the bug warden's label, 2700 | the feature warden's label, set to fit the routine's cadence | the job `restart_warden` kickstarts, and how long without a run counts as no heartbeat |
+
+Malformed values fail loudly when the file is read (`check_host.py` and every tick), never by guessing. `check_host.py --config <feature warden.json> --primary-config <bug warden.json>` checks a second org's file: its prefixes, `other_org_prefixes`, `routine_id`, `medic_config_dirs`, an `app_dir` holding `app.pem`, a `deploy_lock_dir` equal to the bug org's `dir`, and a `company_id` that is not the bug org's. Use `warden.FEATURE_REPOS` for the feature `repos`: both entries, desktop with `workflow_edits` off.
+
+**Who owns a red develop.** The org whose merge made the commit owns it. The bug warden stands down from a red head that is a merge of a PR starting with an `other_org_prefixes` entry (or when that cannot be read), and a `primary: false` warden never reruns from the paused watch; each warden pauses and resumes only its own company, and each reads develop's head to see recovery.
+
+**The runners.** `machines.json` and `remote.json` keep `company_dir` and gain `branch_prefix` and `other_companies` (`[{"company_dir": ..., "branch_prefix": ...}]`). Requests from every company are one list, oldest file first; the company is attached after parsing, so a request cannot name one. The machine runner also checks a PR's head branch against the asking company's prefix, stores the company in the hold, and refuses a release, run or install from another company. There is still one hold, one state file, one `/tmp/ow-install.lock` and one `NEEDS-ATTENTION.json`. The remote runner's `branch_prefixes` takes `["bugfix/", "feature/"]` (a trailing slash is required). Startup refuses a duplicate folder, an entry without a prefix, and prefixes that contain each other. `pool_usage.py` probes each distinct `configDir` once and publishes the reading under every connection that uses it.
+
+**Rollout, lead only** (the architect's order, CB-573 comment 12471): 1) deploy `host/deploy.py` with the configs untouched; 2) add `"other_org_prefixes": ["feature/pc-"]` to the bug `warden.json`, then run `check_host.py`; 3) move `orbweaver-machines` to the same sha; 4) apply the rulesets on both repositories (dry run first); 5) import the company paused, create its pool and add its pool rows; 6) write the feature `warden.json`, run `check_host.py`, run the warden once by hand, load its job; 7) add `branch_prefix` and `other_companies` to `machines.json` and `remote.json`; 8) prove the feature token is refused outside both prefixes and accepted on `feature/pc-*`; 9) unpause the company, then load the feature medic. Rollback is the reverse of each step; the bug config's `other_org_prefixes` stays in place.

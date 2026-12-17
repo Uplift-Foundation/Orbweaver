@@ -130,12 +130,20 @@ def run_claude(config_dir):
 
 def publish(cfg, run=None, clock=now_iso):
     run = run or run_claude
-    accounts = {}
+    accounts, probed = {}, {}
     for acct in cfg.get("accounts") or []:
         cid = acct.get("connectionId")
         if not cid:
             continue
-        accounts[cid] = reading(run(acct.get("configDir")), clock())
+        # One probe per distinct login, published under every connection that
+        # uses it (CB-573): two companies' connections can share a configDir,
+        # and twelve rows over four logins would otherwise take twelve probes
+        # of up to TIMEOUT seconds each inside one interval.
+        d = acct.get("configDir")
+        key = os.path.expanduser(d) if d else None
+        if key not in probed:
+            probed[key] = reading(run(d), clock())
+        accounts[cid] = dict(probed[key], limits=[dict(l) for l in probed[key]["limits"]])
     doc = {"version": 1, "writtenAt": clock(), "accounts": accounts}
     out = os.path.expanduser(cfg.get("output") or "~/.paperclip/instances/default/pool-usage.json")
     os.makedirs(os.path.dirname(out), exist_ok=True)

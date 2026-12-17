@@ -119,6 +119,11 @@ MOBILE = {
     "ci_workflows": ["relay-tests.yml", "android-tests.yml", "ios-snapshots.yml"],
     "push_ci": False, "stress": False, "workflow_edits": False,
 }
+# The feature org's `repos` (CB-573): both entries, desktop with
+# `workflow_edits` off, so no workflow token is minted for that company and a
+# workflow file in a feature PR pauses it. Here for the README and tests; the
+# warden reads it only from the config.
+FEATURE_REPOS = [dict(DESKTOP, workflow_edits=False), MOBILE]
 REPO_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 # The everyday token's permissions, asked for by name so it never inherits a
@@ -3096,7 +3101,8 @@ def _run_once(cfg, d):
     ghs = {r["key"]: GhCli(r["repo"], r["base"]) for r in repos_from(cfg)}
     import deploy
     w = Warden(cfg, ghs, AppMinter(org_dir(cfg, "app_dir"), api=cfg.get("github_api", "https://api.github.com")),
-               PaperclipHttp(cfg["paperclip_login"], cfg["company_id"], cfg.get("org_name", "Bug-fix org")),
+               PaperclipHttp(cfg["paperclip_login"], cfg["company_id"],
+                             **({"org_name": cfg["org_name"]} if cfg.get("org_name") else {})),
                state, time.time(), log, deploy_watch=deploy.DeployWatch(deploy.RepoProbe(), cfg["company_id"]))
     try:
         paused = w.tick(read_spool(cfg["spool"], log))
