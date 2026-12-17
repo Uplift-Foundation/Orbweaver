@@ -5742,7 +5742,8 @@ class SecondOrgCheckHostTests(unittest.TestCase):
             self.assertEqual(len(got), 1, f"{name} is exactly one problem: {got}")
 
     def test_the_lock_folder_defaults_to_the_first_orgs_default_dir(self):
-        got = check_host.second_org_problems(dict(self.good, deploy_lock_dir="/default"), {"company_id": "bug-co"}, "/default")
+        default = os.path.abspath("/default")  # absolute on Windows too
+        got = check_host.second_org_problems(dict(self.good, deploy_lock_dir=default), {"company_id": "bug-co"}, default)
         self.assertEqual(got, [])
 
     def test_an_unreadable_first_config_is_said_not_assumed_fine(self):
@@ -5764,7 +5765,8 @@ class SecondOrgCheckHostTests(unittest.TestCase):
         self.assertIn("PROBLEM: company_id is the first org's company", out.getvalue())
 
     def test_the_default_dir_counts_as_the_first_orgs_when_its_file_names_none(self):
-        got = check_host.second_org_problems(dict(self.good, dir="/default"), {"company_id": "bug-co"}, "/default")
+        default = os.path.abspath("/default")  # absolute on Windows too
+        got = check_host.second_org_problems(dict(self.good, dir=default), {"company_id": "bug-co"}, default)
         self.assertTrue(any("dir is the first org's" in p for p in got), got)
 
     def test_a_second_org_with_no_dir_or_spool_is_refused_at_load_and_a_first_org_is_not(self):

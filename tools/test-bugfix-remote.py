@@ -1823,6 +1823,7 @@ class TwoCompaniesRemoteTests(unittest.TestCase):
             self.assertIn("remote.json", str(cm.exception))
 
 
+@unittest.skipIf(os.name == "nt", "the runner lives on the mini")
 class TwoCompaniesRunOnceTests(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()

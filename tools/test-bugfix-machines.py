@@ -1487,6 +1487,7 @@ class TwoCompaniesTests(unittest.TestCase):
         self.assertEqual([a[-1] for a in seen], ["state,author,headRefOid", "state,author,headRefOid,headRefName"])
 
 
+@unittest.skipIf(os.name == "nt", "the runner runs on the mini; fcntl is POSIX")
 class TwoCompaniesRunOnceTests(unittest.TestCase):
     """run_once over real files for two companies."""
 
