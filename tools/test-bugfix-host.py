@@ -3331,8 +3331,8 @@ class RulesetJsonTests(unittest.TestCase):
         r = ruleset("other-branches-admins-only.json")
         self.assertEqual(r["conditions"]["ref_name"]["include"], ["~ALL"])
         self.assertEqual(sorted(r["conditions"]["ref_name"]["exclude"]),
-                         ["refs/heads/bugfix/pc-*", "refs/heads/develop", "refs/heads/main",
-                          "refs/heads/screenshots"])
+                         ["refs/heads/bugfix/pc-*", "refs/heads/develop", "refs/heads/feature/pc-*",
+                          "refs/heads/main", "refs/heads/screenshots"])
         self.assertEqual({x["type"] for x in r["rules"]}, {"creation", "update", "deletion"})
         ids = {(a["actor_type"], a["actor_id"]) for a in r["bypass_actors"]}
         # GitHub Actions cannot be a bypass actor on a repository ruleset (GitHub
@@ -4185,6 +4185,43 @@ class PoolUsagePublishTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(os.stat(self.out).st_mode), 0o600)
         self.assertEqual([n for n in os.listdir(os.path.dirname(self.out)) if n.startswith(".pool-usage.")], [],
                          "no temp file left behind")
+
+    def test_twelve_rows_over_four_logins_probe_four_times_and_publish_twelve(self):
+        # CB-573: the bug company's eight rows plus the feature company's four.
+        logins = ["~/.claude-board", None, "~/.claude-a", "~/.claude-b"]
+        rows = [{"connectionId": f"bug-{i}", "configDir": d} for i, d in enumerate(logins * 2)]
+        rows += [{"connectionId": f"feat-{i}", "configDir": d} for i, d in enumerate(logins)]
+        seen = []
+
+        def run(config_dir):
+            seen.append(config_dir)
+            return fixture_stream() if config_dir else ""
+
+        doc = pool_usage.publish(self.cfg(rows), run=run, clock=lambda: "T")
+        self.assertEqual(seen, logins, "each distinct login is probed once, in first-seen order")
+        self.assertEqual(sorted(doc["accounts"]), sorted(r["connectionId"] for r in rows))
+        self.assertEqual(doc["accounts"]["bug-0"], doc["accounts"]["feat-0"])
+        self.assertEqual(doc["accounts"]["bug-1"], doc["accounts"]["feat-1"])
+        self.assertEqual(doc["accounts"]["feat-1"]["status"], "error", "a failed probe is shared, not retried")
+        self.assertEqual(doc["accounts"]["bug-0"]["status"], "ok")
+
+    def test_one_login_spelled_two_ways_is_one_probe_and_readings_are_not_aliased(self):
+        home = os.path.expanduser("~/.claude-x")
+        seen = []
+        doc = pool_usage.publish(self.cfg([{"connectionId": "a", "configDir": "~/.claude-x"},
+                                           {"connectionId": "b", "configDir": home}]),
+                                 run=lambda d: seen.append(d) or fixture_stream(), clock=lambda: "T")
+        self.assertEqual(len(seen), 1)
+        self.assertIsNot(doc["accounts"]["a"]["limits"], doc["accounts"]["b"]["limits"])
+        doc["accounts"]["a"]["limits"][0]["usedPercent"] = 1
+        self.assertNotEqual(doc["accounts"]["b"]["limits"][0]["usedPercent"], 1)
+
+    def test_distinct_logins_are_probed_one_each_as_before(self):
+        seen = []
+        pool_usage.publish(self.cfg([{"connectionId": "a", "configDir": "~/.claude-1"},
+                                     {"connectionId": "b", "configDir": "~/.claude-2"}]),
+                           run=lambda d: seen.append(d) or "", clock=lambda: "T")
+        self.assertEqual(seen, ["~/.claude-1", "~/.claude-2"])
 
     def test_a_failed_write_leaves_the_old_file_and_no_temp(self):
         os.makedirs(os.path.dirname(self.out))
@@ -5064,6 +5101,47 @@ class AnsweredOpenLeafTickTests(unittest.TestCase):
         self.assertEqual(pc.comments, [], "the same block wakes the parent once")
 
 
+class WorktreeCleanOrgTests(unittest.TestCase):
+    """CB-573: clean_worktrees follows the org's branch prefix."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="wt-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def make(self, folder, name):
+        base = os.path.join(self.root, folder, name)
+        for rel in ("src/App.csproj", "src/bin/x.dll", "src/obj/y", "src/Program.cs"):
+            p = os.path.join(base, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").write("x")
+        return base
+
+    def clean(self, cfg):
+        pc = FakePC()
+        pc.all = [I("a1", "done", title="t", description="Ticket: CB-9\nbody", idle=3 * 3600)]
+        tick(pc=pc, cfg=dict({"worktrees_root": self.root, "company_id": "co"}, **cfg), now=NOW)
+
+    def test_the_feature_prefix_cleans_the_feature_folder_and_leaves_the_bug_one(self):
+        feat = self.make("feature", "pc-t")
+        bug = self.make("bugfix", "pc-t")
+        self.clean({"branch_prefix": "feature/pc-"})
+        self.assertFalse(os.path.exists(os.path.join(feat, "src", "bin")))
+        self.assertTrue(os.path.exists(os.path.join(feat, "src", "Program.cs")))
+        self.assertTrue(os.path.exists(os.path.join(bug, "src", "bin")), "the bug org's worktree is untouched")
+
+    def test_control_with_no_key_it_is_the_reverse(self):
+        feat = self.make("feature", "pc-t")
+        bug = self.make("bugfix", "pc-t")
+        self.clean({})
+        self.assertFalse(os.path.exists(os.path.join(bug, "src", "bin")))
+        self.assertTrue(os.path.exists(os.path.join(feat, "src", "bin")))
+
+    def test_only_names_with_the_prefix_stem_are_considered(self):
+        other = self.make("feature", "xx-t")
+        self.clean({"branch_prefix": "feature/pc-"})
+        self.assertTrue(os.path.exists(os.path.join(other, "src", "bin")))
+
+
 class WorktreeCleanTests(unittest.TestCase):
     """CB-499: bin/ and obj/ of a settled ticket's worktree, and nothing else."""
 
@@ -5502,6 +5580,28 @@ class TwoOrgsOneAppTests(unittest.TestCase):
         warden.repos_from({"other_org_prefixes": []})  # control: an empty list is a valid "none"
         warden.repos_from({"other_org_prefixes": ["feature/pc-"], "branch_prefix": "x/", "qa_prefix": "y"})
 
+    def test_a_malformed_key_inside_a_repos_entry_is_refused_and_a_valid_override_wins(self):
+        for bad in ("feature/pc-", [""], [3], {"a": 1}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                warden.repos_from({"repos": [dict(warden.DESKTOP, other_org_prefixes=bad)]})
+        for k in ("branch_prefix", "qa_prefix"):
+            for bad in ("", 3, ["x"]):
+                with self.assertRaises(ValueError, msg=f"{k}={bad!r}"):
+                    warden.repos_from({"repos": [dict(warden.DESKTOP, **{k: bad})]})
+        for bad in ("desktop", [1], {"key": "x"}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                warden.repos_from({"repos": bad})
+        with self.assertRaises(ValueError) as cm:
+            warden.repos_from({"repos": [dict(warden.DESKTOP, other_org_prefixes=[""])]})
+        self.assertIn("'desktop'", str(cm.exception), "it names the entry")
+        ok = warden.repos_from({"branch_prefix": "x/", "repos": [dict(warden.DESKTOP, branch_prefix="feature/pc-")]})
+        self.assertEqual(warden.branch_prefix(ok[0]), "feature/pc-", "control: a valid entry override still wins")
+
+    def test_a_stray_bot_pr_is_still_audited_with_a_bad_entry_key_refused(self):
+        gh = FakeGH(merged=[self.feature_merge("hotfix/stray")], comments={7: ["looks fine"]})
+        with self.assertRaises(ValueError):
+            tick(gh=gh, cfg={"repos": [dict(warden.DESKTOP, other_org_prefixes=[""])]})
+
     def test_a_malformed_key_stops_a_real_run_before_it_takes_the_lock(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = os.path.join(d, "warden.json")
@@ -5547,6 +5647,545 @@ class TwoOrgsOneAppTests(unittest.TestCase):
             pc.all, pc.pool, pc.threads = issues, POOL_OK, {"r": qaf194_thread()}
             tick(gh=FakeGH(prs={427: pr}), pc=pc, state={}, now=NOW, cfg=cfg)
             self.assertEqual([x for x in pc.statuses if x[0] == "r"], want, repr(cfg))
+
+
+class SecondOrgCheckHostTests(unittest.TestCase):
+    """CB-573: check_host.py on a second org's warden.json."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.bug = os.path.join(self.d, "bug")
+        os.makedirs(self.bug)
+        open(os.path.join(self.bug, "app.pem"), "w").close()
+        self.primary = {"dir": self.bug, "company_id": "bug-co", "spool": os.path.join(self.bug, "bugfix-spool")}
+        self.feat = os.path.join(self.d, "feat")
+        self.good = {"primary": False, "company_id": "feat-co", "paperclip_login": "x",
+                     "dir": self.feat, "spool": os.path.join(self.feat, "feature-spool"),
+                     "warden_label": "org.uplift.orbweaver-feature-warden", "pool_headroom": 70, "org_name": "Feature org", "ticket_window_s": 86400,
+                     "branch_prefix": "feature/pc-", "qa_prefix": "[feature-org] QA",
+                     "other_org_prefixes": ["bugfix/pc-"], "routine_id": "r1",
+                     "medic_config_dirs": ["~/.claude-board"], "app_dir": self.bug, "deploy_lock_dir": self.bug}
+
+    def problems(self, cfg=None, primary=None):
+        return check_host.second_org_problems(self.good if cfg is None else cfg,
+                                              self.primary if primary is None else primary, "/default")
+
+    def test_a_malformed_key_exits_1_at_the_top_level_and_inside_an_entry(self):
+        first = os.path.join(self.d, "p.json")
+        with open(first, "w") as f:
+            json.dump(self.primary, f)
+        bad = {"top level": dict(self.good, other_org_prefixes=[""]),
+               "inside an entry": dict(self.good, repos=[dict(warden.DESKTOP, branch_prefix="")]),
+               "first org's file": dict(self.primary, company_id="x", other_org_prefixes="feature/pc-")}
+        for name, cfg in bad.items():
+            path = os.path.join(self.d, "w.json")
+            with open(path, "w") as f:
+                json.dump(dict({"company_id": "x", "paperclip_login": "", "spool": "s"}, **cfg), f)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = check_host.main(["--config", path, "--primary-config", first, "--plist", "/nonexistent",
+                                      "--gitconfig", "/nonexistent", "--tools-bin", self.d])
+            self.assertEqual(rc, 1, name)
+            self.assertRegex(out.getvalue(), r"PROBLEM: warden\.json .*(other_org_prefixes|branch_prefix)", name)
+
+    def test_control_valid_keys_report_no_org_key_problem(self):
+        path = os.path.join(self.d, "w.json")
+        with open(path, "w") as f:
+            json.dump(dict(self.good, repos=[dict(warden.DESKTOP, branch_prefix="feature/pc-")]), f)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            check_host.main(["--config", path, "--primary-config", path, "--plist", "/nonexistent",
+                             "--gitconfig", "/nonexistent", "--tools-bin", self.d])
+        self.assertNotRegex(out.getvalue(), r"must be a|repos must")
+
+    def test_a_complete_second_org_config_is_clean(self):
+        self.assertEqual(self.problems(), [])
+        self.assertEqual(check_host.org_key_problems(self.good), [])
+
+    def test_a_first_orgs_config_is_never_asked_for_the_second_orgs_keys(self):
+        for cfg in ({}, {"primary": True}, {"company_id": "c"}):
+            self.assertEqual(check_host.second_org_problems(cfg, {}, "/default"), [], cfg)
+
+    def test_each_missing_or_wrong_key_is_a_problem(self):
+        cases = {
+            "branch_prefix": ("lacks branch_prefix", lambda c: c.pop("branch_prefix")),
+            "qa_prefix": ("lacks qa_prefix", lambda c: c.pop("qa_prefix")),
+            "routine_id": ("lacks routine_id", lambda c: c.pop("routine_id")),
+            "other_org_prefixes": ("lacks other_org_prefixes", lambda c: c.pop("other_org_prefixes")),
+            "empty other_org_prefixes": ("lacks other_org_prefixes", lambda c: c.update(other_org_prefixes=[])),
+            "medic_config_dirs": ("lacks medic_config_dirs", lambda c: c.pop("medic_config_dirs")),
+            "no app_dir": ("holds no app.pem", lambda c: c.pop("app_dir")),
+            "app_dir without the key": ("holds no app.pem", lambda c: c.update(app_dir=self.d)),
+            "another lock folder": ("deploy_lock_dir must be", lambda c: c.update(deploy_lock_dir=self.d)),
+            "no lock folder": ("deploy_lock_dir must be", lambda c: c.pop("deploy_lock_dir")),
+            "no dir": ("dir must be set", lambda c: c.pop("dir")),
+            "no spool": ("spool must be set", lambda c: c.pop("spool")),
+            "a relative dir": ("dir must be set", lambda c: c.update(dir="feat")),
+            "a ~ dir (the warden does not expand it)": ("dir must be set", lambda c: c.update(dir="~/feat")),
+            "a relative spool": ("spool must be set", lambda c: c.update(spool="feature-spool")),
+            "the first org's dir": ("dir is the first org's", lambda c: c.update(dir=self.bug)),
+            "the first org's spool": ("spool is the first org's", lambda c: c.update(spool=self.primary["spool"])),
+            "no warden_label": ("lacks warden_label", lambda c: c.pop("warden_label")),
+            "no pool_headroom": ("lacks pool_headroom", lambda c: c.pop("pool_headroom")),
+            "no org_name": ("lacks org_name", lambda c: c.pop("org_name")),
+            "no ticket_window_s": ("lacks ticket_window_s", lambda c: c.pop("ticket_window_s")),
+            "the bug warden's label": ("warden_label is the bug warden's",
+                                       lambda c: c.update(warden_label=warden.BUG_WARDEN_LABEL)),
+            "the same company": ("company_id is the first org's", lambda c: c.update(company_id="bug-co")),
+        }
+        for name, (want, mutate) in cases.items():
+            cfg = dict(self.good)
+            mutate(cfg)
+            got = self.problems(cfg)
+            self.assertTrue(any(want in p for p in got), f"{name}: {got}")
+            self.assertEqual(len(got), 1, f"{name} is exactly one problem: {got}")
+
+    def test_the_lock_folder_defaults_to_the_first_orgs_default_dir(self):
+        default = os.path.abspath("/default")  # absolute on Windows too
+        got = check_host.second_org_problems(dict(self.good, deploy_lock_dir=default), {"company_id": "bug-co"}, default)
+        self.assertEqual(got, [])
+
+    def test_an_unreadable_first_config_is_said_not_assumed_fine(self):
+        got = self.problems(primary={})
+        self.assertTrue(any("could not be read" in p for p in got), got)
+
+    def test_main_reads_the_primary_config_and_reports(self):
+        cfg = os.path.join(self.d, "w.json")
+        first = os.path.join(self.d, "p.json")
+        bad = dict(self.good, company_id="bug-co")
+        for path, data in ((cfg, bad), (first, self.primary)):
+            with open(path, "w") as f:
+                json.dump(data, f)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = check_host.main(["--config", cfg, "--primary-config", first, "--plist", "/nonexistent",
+                                  "--gitconfig", "/nonexistent", "--tools-bin", self.d])
+        self.assertEqual(rc, 1)
+        self.assertIn("PROBLEM: company_id is the first org's company", out.getvalue())
+
+    def test_the_default_dir_counts_as_the_first_orgs_when_its_file_names_none(self):
+        default = os.path.abspath("/default")  # absolute on Windows too
+        got = check_host.second_org_problems(dict(self.good, dir=default), {"company_id": "bug-co"}, default)
+        self.assertTrue(any("dir is the first org's" in p for p in got), got)
+
+    def test_a_second_org_with_no_dir_or_spool_is_refused_at_load_and_a_first_org_is_not(self):
+        for k in ("dir", "spool"):
+            for bad in (None, "", 3):
+                cfg = dict(self.good)
+                cfg.pop(k)
+                if bad is not None:
+                    cfg[k] = bad
+                with self.assertRaises(ValueError, msg=f"{k}={bad!r}") as cm:
+                    warden.org_keys_problem(cfg)
+                self.assertIn(k, str(cm.exception))
+        warden.org_keys_problem(dict(self.good))
+        warden.org_keys_problem({})  # control: the first org needs neither
+        warden.org_keys_problem({"primary": True})
+
+    def test_a_second_org_must_name_its_own_label_headroom_org_and_window_at_load(self):
+        for k in warden.SECOND_ORG_EXPLICIT:
+            cfg = dict(self.good)
+            cfg.pop(k)
+            with self.assertRaises(ValueError, msg=k) as cm:
+                warden.org_keys_problem(cfg)
+            self.assertIn(k, str(cm.exception))
+        with self.assertRaises(ValueError) as cm:
+            warden.org_keys_problem(dict(self.good, warden_label=warden.BUG_WARDEN_LABEL))
+        self.assertIn("wrong job", str(cm.exception))
+        warden.org_keys_problem(dict(self.good))                       # control: all four set
+        warden.org_keys_problem({"pool_headroom": 90})                  # control: a first org needs none
+
+    def test_a_malformed_new_key_is_a_problem_too(self):
+        self.assertTrue(check_host.org_key_problems(dict(self.good, other_org_prefixes=[""])))
+        self.assertTrue(check_host.org_key_problems(dict(self.good, pool_headroom=500)))
+
+
+class TwoInstancesTests(unittest.TestCase):
+    """CB-573 slice 2: one warden code base serving two companies. Every new key
+    is optional and its default is today's literal (the golden half), and a
+    second org's warden (`primary: false`) leaves the host-wide duties to the
+    first."""
+    DEFAULTS = {"primary": True, "pool_headroom": 90, "ticket_window_s": 5400,
+                "org_name": "Bug-fix org"}
+    FEATURE = {"primary": False, "dir": "/feat", "spool": "/feat/spool", "pool_headroom": 70, "ticket_window_s": 86400, "org_name": "Feature org",
+               "warden_label": "org.uplift.orbweaver-feature-warden",
+               "branch_prefix": "feature/pc-", "qa_prefix": "[feature-org] QA",
+               "other_org_prefixes": ["bugfix/pc-"]}
+    SHA = "a" * 40
+    FEATURE_KEYS = dict(dir="/feat", spool="/feat/spool", warden_label="org.uplift.orbweaver-feature-warden", pool_headroom=70, org_name="Feature org", ticket_window_s=86400)
+
+    # ---- golden: no new keys is today
+    def test_every_default_is_todays_literal(self):
+        self.assertEqual((warden.POOL_HEADROOM, warden.TICKET_WINDOW), (90, 5400))
+        w = warden.Warden({}, FakeGH(), FakeMinter(), FakePC(), {}, 10_000.0, lambda m: None)
+        self.assertEqual((w.primary(), w.pool_headroom(), w.ticket_window()), (True, 90, 5400))
+        self.assertEqual(warden.org_dir({}, "app_dir"), warden.DEFAULT_DIR)
+        self.assertEqual(warden.org_dir({"dir": "/x"}, "deploy_lock_dir"), "/x")
+        self.assertEqual(warden.org_dir({"dir": "/x", "app_dir": "/y"}, "app_dir"), "/y")
+        self.assertEqual(warden.org_dir({"app_dir": "~/z"}, "app_dir"), os.path.expanduser("~/z"))
+        self.assertEqual(warden.PaperclipHttp.__init__.__defaults__, ("Bug-fix org",))
+
+    def scenario(self, cfg, merged=()):
+        """One tick of a bug org paused for a red develop it can rerun, with
+        `merged` the recent bot merges; everything observable comes back."""
+        gh = FakeGH(merged=list(merged), comments={7: ["looks fine"]},
+                    push_runs={self.SHA: ci_run(self.SHA, run_id=55, conclusion="failure")})
+        gh.develop_sha = self.SHA
+        gh.failures = {(55, 1): ["A"]}
+        pc = FakePC(paused=True)
+        state = {"warden_pause": {"at": 10_000, "reasons": [DevelopRedPauseTests.REASON]}}
+        w, paused, logs = tick(gh=gh, pc=pc, state=state, cfg=cfg)
+        return (paused, logs, state, gh.reran, pc.pauses, pc.secrets, pc.enables, pc.statuses)
+
+    def test_explicit_defaults_behave_exactly_like_no_keys(self):
+        for merged in ((), (merged_pr(),)):
+            self.assertEqual(self.scenario({"company_id": "co"}, merged),
+                             self.scenario(dict(self.DEFAULTS, company_id="co"), merged))
+        self.assertEqual(self.scenario({"company_id": "co"})[3], [55], "control: the scenario does rerun")
+        self.assertTrue(self.scenario({"company_id": "co"}, (merged_pr(),))[4:] != self.scenario({"company_id": "co"})[4:]
+                        or self.scenario({"company_id": "co"}, (merged_pr(),))[1] != self.scenario({"company_id": "co"})[1],
+                        "control: a merge with no QA comment changes the run")
+
+    def test_the_sweep_decides_the_same_with_no_keys_and_with_the_defaults(self):
+        for room in (60, 89, 90, 95):
+            pool = {"accounts": {"a": {"status": "ok", "limits": [{"usedPercent": room}]}}}
+            outs = []
+            for cfg in ({"company_id": "co"}, dict(self.DEFAULTS, company_id="co")):
+                pc = FakePC()
+                pc.all, pc.pool = [I("P", "in_progress", idle=60)], pool
+                _, _, logs = tick(pc=pc, state={}, now=NOW, cfg=cfg)
+                outs.append((logs, pc.statuses, pc.comments, pc.resets))
+            self.assertEqual(outs[0], outs[1], room)
+
+    # ---- the pool and ticket knobs
+    def test_the_feature_repos_mint_no_workflow_token_and_change_nothing_else(self):
+        access = {"desktop": WF_INSTALL, "mobile": WF_INSTALL}
+        self.assertEqual(warden.token_plan([warden.DESKTOP, warden.MOBILE], access)["workflows"], ["Orbweaver"],
+                         "control: the bug org's entries do mint one")
+        plan = warden.token_plan(warden.FEATURE_REPOS, access)
+        self.assertEqual((plan["workflows"], plan["everyday"]), ([], ["Orbweaver", "Orbweaver-Mobile"]))
+        self.assertEqual({k: v for k, v in warden.FEATURE_REPOS[0].items() if k != "workflow_edits"},
+                         {k: v for k, v in warden.DESKTOP.items() if k != "workflow_edits"})
+        self.assertIs(warden.FEATURE_REPOS[1], warden.MOBILE)
+        cfg = dict(self.FEATURE, repos=warden.FEATURE_REPOS)
+        self.assertEqual([r["workflow_edits"] for r in warden.repos_from(cfg)], [False, False])
+        self.assertEqual({r["branch_prefix"] for r in warden.repos_from(cfg)}, {"feature/pc-"})
+
+    def test_the_headroom_boundaries_for_both_orgs(self):
+        def pool(n):
+            return {"accounts": {"a": {"status": "ok", "limits": [{"usedPercent": n}]}}}
+        for n, feature, bug in ((69, True, True), (70, False, True), (71, False, True),
+                                (89, False, True), (90, False, False), (91, False, False)):
+            fw = warden.Warden(self.FEATURE, FakeGH(), FakeMinter(), FakePC(), {}, 1.0, lambda m: None)
+            bw = warden.Warden({}, FakeGH(), FakeMinter(), FakePC(), {}, 1.0, lambda m: None)
+            self.assertEqual(warden.pool_has_headroom(pool(n), fw.pool_headroom()), feature, n)
+            self.assertEqual(warden.pool_has_headroom(pool(n), bw.pool_headroom()), bug, n)
+
+    def test_the_sweep_uses_the_orgs_own_headroom(self):
+        pool = {"accounts": {"a": {"status": "ok", "limits": [{"usedPercent": 80}]}}}
+        seen = {}
+        for name, cfg in (("bug", {"company_id": "co"}), ("feature", dict(self.FEATURE, company_id="co"))):
+            pc = FakePC()
+            pc.all, pc.pool = [I("P", "in_progress", idle=60)], pool
+            real = warden.pool_has_headroom
+            calls = []
+            warden.pool_has_headroom = lambda p, t=warden.POOL_HEADROOM: calls.append(t) or real(p, t)
+            try:
+                tick(pc=pc, state={}, now=NOW, cfg=cfg)
+            finally:
+                warden.pool_has_headroom = real
+            seen[name] = calls
+        self.assertIn(90, seen["bug"])
+        self.assertIn(70, seen["feature"])
+        self.assertNotIn(90, seen["feature"])
+
+    def test_the_ticket_window_is_the_orgs_own(self):
+        windows = [{"paused_at": 100, "resumed_at": 200}]
+        w = warden.Warden(self.FEATURE, FakeGH(), FakeMinter(), FakePC(), {}, 1.0, lambda m: None)
+        self.assertTrue(warden.paused_within(windows, 200 + 80_000, w.ticket_window()))
+        self.assertFalse(warden.paused_within(windows, 200 + 80_000))
+        self.assertFalse(warden.paused_within(windows, 200 + 87_000, w.ticket_window()))
+
+    def test_a_malformed_new_key_fails_loudly(self):
+        for key, bad in (("primary", "no"), ("primary", 0), ("pool_headroom", 101), ("pool_headroom", -1),
+                         ("pool_headroom", True), ("pool_headroom", "70"), ("ticket_window_s", 0),
+                         ("ticket_window_s", "9"), ("app_dir", ""), ("deploy_lock_dir", 3), ("org_name", "")):
+            with self.assertRaises(ValueError, msg=f"{key}={bad!r}"):
+                warden.repos_from({key: bad})
+        warden.repos_from(self.FEATURE)
+
+    # ---- primary: false
+    def test_a_second_orgs_warden_leaves_the_deploy_watch_to_the_first(self):
+        for primary, want in ((True, 1), (False, 0)):
+            checks = []
+            class Watch:
+                def check(self, *a):
+                    checks.append(1)
+            w = warden.Warden(dict({"primary": primary}, **({} if primary else dict(dir="/feat", spool="/feat/spool", warden_label="org.uplift.orbweaver-feature-warden", pool_headroom=70, org_name="Feature org", ticket_window_s=86400))), FakeGH(), FakeMinter(), FakePC(), {}, 10_000.0,
+                              lambda m: None, deploy_watch=Watch())
+            w.tick([])
+            self.assertEqual(len(checks), want, primary)
+
+    def test_a_second_orgs_warden_has_no_triage_company_and_never_enables_the_router(self):
+        cfg = {"company_id": "co", "triage_company_id": "tri"}
+        self.assertEqual(warden.Warden(cfg, FakeGH(), FakeMinter(), FakePC(), {}, 1.0, lambda m: None).triage_company(), "tri")
+        second = dict(cfg, primary=False, dir="/feat", spool="/feat/spool", warden_label="org.uplift.orbweaver-feature-warden", pool_headroom=70, org_name="Feature org", ticket_window_s=86400)
+        self.assertIsNone(warden.Warden(second, FakeGH(), FakeMinter(), FakePC(), {}, 1.0, lambda m: None).triage_company())
+        for primary, enables in ((True, ["pl1"]), (False, [])):
+            pc = FakePC()
+            pc.all, pc.pool = [], POOL_OK
+            router_down(pc)
+            _, _, logs = tick(pc=pc, state={}, now=NOW, cfg=dict({"company_id": "co", "primary": primary}, **({} if primary else dict(dir="/feat", spool="/feat/spool", warden_label="org.uplift.orbweaver-feature-warden", pool_headroom=70, org_name="Feature org", ticket_window_s=86400))))
+            self.assertEqual(pc.enables, enables, primary)
+        self.assertTrue(any("the primary warden re-enables it" in l for l in logs))
+        pc = FakePC()
+        pc.all, pc.pool = [], POOL_OK
+        _, _, logs = tick(pc=pc, state={}, now=NOW, cfg=dict({"company_id": "co", "primary": False}, **self.FEATURE_KEYS))
+        self.assertEqual((pc.enables, pc.escalations), ([], []), "a ready plugin is left alone either way")
+
+    def test_the_escalation_names_the_org(self):
+        calls = []
+        h = warden.PaperclipHttp.__new__(warden.PaperclipHttp)
+        h.company, h.call = "co", lambda m, path, body=None: calls.append((path, body))
+        for name in ("Bug-fix org", "Feature org"):
+            h.org_name = name
+            h.escalate("merge audit pause", "src")
+        self.assertEqual([c[1]["payload"]["title"] for c in calls],
+                         ["Bug-fix org stopped: merge audit pause", "Feature org stopped: merge audit pause"])
+
+    def test_run_once_takes_the_lock_and_the_app_from_their_own_folders(self):
+        sys.path.insert(0, os.path.join(ROOT, "host"))
+        import ticklock
+        seen = {}
+        real_tick, real_run = ticklock.tick, warden._run_once
+        @contextlib.contextmanager
+        def fake_tick(d):
+            seen["lock"] = d
+            yield True
+        ticklock.tick = fake_tick
+        warden._run_once = lambda cfg, d: seen.update(dir=d) or 0
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                for cfg, lock in (({"dir": d}, d), ({"dir": d, "deploy_lock_dir": "/bug"}, "/bug")):
+                    path = os.path.join(d, "w.json")
+                    with open(path, "w") as f:
+                        json.dump(cfg, f)
+                    warden.run_once(path)
+                    self.assertEqual((seen["lock"], seen["dir"]), (lock, d))
+        finally:
+            ticklock.tick, warden._run_once = real_tick, real_run
+
+    def test_the_minter_reads_the_key_from_app_dir_not_dir(self):
+        with tempfile.TemporaryDirectory() as bug, tempfile.TemporaryDirectory() as feat:
+            with open(os.path.join(bug, "app.json"), "w") as f:
+                json.dump({"app_id": 1, "installation_id": 2}, f)
+            m = warden.AppMinter(warden.org_dir({"dir": feat, "app_dir": bug}, "app_dir"))
+            self.assertEqual(m.dir, bug)
+            self.assertEqual(os.listdir(feat), [], "the feature folder never holds a copy of the App key")
+
+    # ---- two instances, one machine
+    def tree(self, root):
+        """Every file under root with its bytes and mtime."""
+        out = {}
+        for base, _, names in os.walk(root):
+            for n in names:
+                p = os.path.join(base, n)
+                with open(p, "rb") as f:
+                    out[os.path.relpath(p, root)] = (f.read(), os.stat(p).st_mtime_ns)
+        return out
+
+    def run_instance(self, cfg, pcs, minters):
+        saved = (warden.GhCli, warden.AppMinter, warden.PaperclipHttp)
+        import deploy
+        saved_watch = deploy.RepoProbe
+        warden.GhCli = lambda repo, base: FakeGH()
+        warden.AppMinter = lambda d, api=None: (minters.__setitem__("last", d), FakeMinter())[1]
+        warden.PaperclipHttp = lambda login, company, **kw: pcs[company]
+        deploy.RepoProbe = lambda: type("P", (), {"head": lambda s: None})()
+        path = os.path.join(cfg["dir"], "warden.json")
+        os.makedirs(cfg["dir"], exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(cfg, f)
+        try:
+            warden.run_once(path)
+        finally:
+            warden.GhCli, warden.AppMinter, warden.PaperclipHttp = saved
+            deploy.RepoProbe = saved_watch
+
+    @unittest.skipIf(os.name != "posix", "the warden writes token files on POSIX only")
+    def test_two_instances_write_only_their_own_files_and_see_only_their_own_company(self):
+        sys.path.insert(0, os.path.join(ROOT, "host"))
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        bug, feat = os.path.join(d, "bug"), os.path.join(d, "feat")
+        seen = {"bug-co": [], "feat-co": []}
+
+        class PC(FakePC):
+            def __init__(self, name):
+                super().__init__()
+                self.name = name
+                self.all, self.pool = [], POOL_OK
+
+            def is_paused(self, company=None):
+                seen[self.name].append(company)
+                return super().is_paused(company)
+
+            def all_issues(self, company):
+                seen[self.name].append(company)
+                return super().all_issues(company)
+
+        pcs = {"bug-co": PC("bug-co"), "feat-co": PC("feat-co")}
+        minters = {}
+        bug_cfg = {"company_id": "bug-co", "paperclip_login": "x", "dir": bug, "spool": os.path.join(bug, "spool"),
+                   "other_org_prefixes": ["feature/pc-"], "triage_company_id": "tri-co"}
+        feat_cfg = dict(self.FEATURE, company_id="feat-co", paperclip_login="x", dir=feat, app_dir=bug,
+                        deploy_lock_dir=bug, spool=os.path.join(feat, "spool"), triage_company_id="tri-co")
+        os.makedirs(bug_cfg["spool"])
+        os.makedirs(feat_cfg["spool"])
+        self.run_instance(bug_cfg, pcs, minters)
+        before = self.tree(bug)
+        self.assertTrue(any(k.endswith("state.json") for k in before) and "bugfix-tokens/gh-token" in
+                        {k.replace("\\", "/") for k in before}, sorted(before))
+        self.run_instance(feat_cfg, pcs, minters)
+        self.assertEqual(self.tree(bug), before, "the feature tick changed nothing in the bug org's folder")
+        after = self.tree(feat)
+        self.assertIn("state.json", after)
+        self.assertIn("bugfix-tokens/gh-token", {k.replace("\\", "/") for k in after}, "its token is its own")
+        self.assertEqual(minters["last"], bug, "the App key is read from the first org's folder")
+        self.assertNotIn(os.path.join(feat, "app.pem"), [os.path.join(feat, k) for k in after])
+        for name, pc in pcs.items():
+            self.assertTrue(pc.secrets, name)
+        self.assertEqual({c for c in seen["feat-co"] if c}, {"feat-co"}, "the feature warden never names another company")
+        self.assertNotIn("tri-co", seen["feat-co"], "and, not primary, has no triage company")
+        self.assertIn("tri-co", seen["bug-co"], "control: the first warden does read it")
+        self.assertNotIn("feat-co", [c for c in seen["bug-co"] if c])
+
+    def test_rerun_budgets_are_per_instance_state(self):
+        # Two wardens, one fake GitHub, one PR head: each spends its own budget.
+        gh = FakeGH(prs={5: good_pr(head={"ref": "feature/pc-a", "repo": {"full_name": warden.REPO}, "sha": "s1"})},
+                    runs={"s1": [ci_run(run_id=77)]})
+        bug_state, feat_state = {}, {}
+        for state, cfg in ((bug_state, {"branch_prefix": "feature/pc-"}), (feat_state, {"branch_prefix": "feature/pc-"})):
+            tick(gh=gh, cfg=cfg, state=state, requests=[{"verb": "rerun_failed", "pr": 5}])
+        self.assertEqual(gh.reran, [77, 77], "each state has its own once-per-sha budget")
+        self.assertTrue(bug_state["reruns"] and feat_state["reruns"])
+        tick(gh=gh, cfg={"branch_prefix": "feature/pc-"}, state=bug_state, requests=[{"verb": "rerun_failed", "pr": 5}])
+        self.assertEqual(gh.reran, [77, 77], "control: the same state is held to its budget")
+
+    # ---- develop-red: one owner for every run
+    def red_world(self, merged, cfg):
+        gh = FakeGH(merged=merged, push_runs={self.SHA: ci_run(self.SHA, run_id=55, conclusion="failure")},
+                    comments={7: ["[bugfix-org] QA osx-arm64 win-x64"]})
+        gh.develop_sha = self.SHA
+        gh.failures = {(55, 1): ["A"]}
+        state = {"warden_pause": {"at": 10_000, "reasons": [DevelopRedPauseTests.REASON]}}
+        _, paused, logs = tick(gh=gh, pc=FakePC(paused=True), state=state, cfg=cfg)
+        return gh, paused, logs
+
+    def feature_merge(self):
+        return dict(merged_pr(sha=self.SHA), head={"ref": "feature/pc-add-thing", "sha": "h1"})
+
+    def test_the_bug_warden_does_not_rerun_a_feature_merges_red(self):
+        gh, paused, logs = self.red_world([self.feature_merge()], {"other_org_prefixes": ["feature/pc-"]})
+        self.assertEqual(gh.reran, [])
+        self.assertTrue(paused)
+        self.assertTrue(any("another org's merge" in l for l in logs))
+
+    def test_control_without_the_key_the_bug_warden_reruns_it(self):
+        gh, _, _ = self.red_world([self.feature_merge()], {})
+        self.assertEqual(gh.reran, [55])
+
+    def test_control_a_persons_merge_is_reran_by_the_bug_warden(self):
+        gh, _, _ = self.red_world([], {"other_org_prefixes": ["feature/pc-"]})
+        self.assertEqual(gh.reran, [55])
+        own = dict(merged_pr(sha=self.SHA), head={"ref": "bugfix/pc-x", "sha": "h1"})
+        gh, _, _ = self.red_world([own], {"other_org_prefixes": ["feature/pc-"]})
+        self.assertEqual(gh.reran, [55], "its own merge too")
+
+    def test_an_unreadable_merge_list_means_no_rerun_here(self):
+        class Down(FakeGH):
+            def merged_bot_prs(self):
+                raise OSError("down")
+        gh = Down(push_runs={self.SHA: ci_run(self.SHA, run_id=55, conclusion="failure")})
+        gh.develop_sha, gh.failures = self.SHA, {(55, 1): ["A"]}
+        state = {"warden_pause": {"at": 10_000, "reasons": [DevelopRedPauseTests.REASON]}}
+        _, paused, logs = tick(gh=gh, pc=FakePC(paused=True), state=state, cfg={"other_org_prefixes": ["feature/pc-"]})
+        self.assertEqual(gh.reran, [])
+        self.assertTrue(any("merged PRs unreadable" in l for l in logs))
+
+    def test_a_second_orgs_warden_never_reruns_in_the_paused_watch_but_does_resume(self):
+        gh = FakeGH(push_runs={self.SHA: ci_run(self.SHA, run_id=55, conclusion="failure")})
+        gh.develop_sha, gh.failures = self.SHA, {(55, 1): ["A"]}
+        state = {"warden_pause": {"at": 10_000, "reasons": [DevelopRedPauseTests.REASON]}}
+        tick(gh=gh, pc=FakePC(paused=True), state=state, cfg=dict(primary=False, dir="/feat", spool="/feat/spool", warden_label="org.uplift.orbweaver-feature-warden", pool_headroom=70, org_name="Feature org", ticket_window_s=86400))
+        self.assertEqual(gh.reran, [])
+        gh.push_runs[self.SHA] = ci_run(self.SHA, run_id=55, conclusion="success")
+        pc = FakePC(paused=True)
+        _, paused, logs = tick(gh=gh, pc=pc, state=state, cfg=dict(primary=False, dir="/feat", spool="/feat/spool", warden_label="org.uplift.orbweaver-feature-warden", pool_headroom=70, org_name="Feature org", ticket_window_s=86400))
+        self.assertFalse(paused)
+        self.assertIn("RESUMED: develop green at aaaaaaaaa", logs)
+
+    def active_world(self, bug_cfg):
+        """Both companies active, one fake GitHub, a red feature merge at the head of develop."""
+        pr = dict(merged_pr(), head={"ref": "feature/pc-add-thing", "sha": "h1"})
+        gh = FakeGH(merged=[pr], comments={7: ["[feature-org] QA osx-arm64 win-x64"]},
+                    checks={"abc": dict(DevelopRerunTests.RED)}, push_runs={"abc": ci_run("abc", run_id=55)})
+        gh.develop_sha = "abc"
+        gh.failures = {(55, 1): ["A"], (55, 2): ["A", "B"]}
+        bug_pc, feat_pc = FakePC(), FakePC()
+        bug_state, feat_state = {}, {}
+        feat_cfg = dict(self.FEATURE, company_id="feat")
+        self.reran_by_bug = None
+        for n in range(2):
+            tick(gh=gh, pc=bug_pc, state=bug_state, cfg=dict({"company_id": "bug"}, **bug_cfg))
+            if n == 0:
+                self.reran_by_bug = list(gh.reran)
+            tick(gh=gh, pc=feat_pc, state=feat_state, cfg=feat_cfg)
+        return gh, bug_pc, feat_pc
+
+    def test_a_red_feature_merge_is_rerun_once_by_the_feature_warden_and_pauses_only_its_company(self):
+        gh, bug_pc, feat_pc = self.active_world({"other_org_prefixes": ["feature/pc-"]})
+        self.assertEqual(self.reran_by_bug, [], "the bug warden made no rerun call")
+        self.assertEqual(gh.reran, [55], "the primary:false warden's audit made exactly one")
+        self.assertEqual(len(feat_pc.pauses), 1, feat_pc.pauses)
+        self.assertIn("failed twice: A", feat_pc.pauses[0])
+        self.assertEqual(bug_pc.pauses, [], "the bug org is never paused by the feature org's merge")
+
+    def test_the_feature_warden_stops_after_two_reruns_and_pauses_only_its_company(self):
+        pr = dict(merged_pr(), head={"ref": "feature/pc-add-thing", "sha": "h1"})
+        gh = FakeGH(merged=[pr], comments={7: ["[feature-org] QA osx-arm64 win-x64"]},
+                    checks={"abc": dict(DevelopRerunTests.RED)}, push_runs={"abc": ci_run("abc", run_id=55)})
+        gh.develop_sha = "abc"
+        gh.failures = {(55, 1): ["A"], (55, 2): ["B"], (55, 3): ["C"]}  # a different test each attempt: flakes
+        bug_pc, feat_pc = FakePC(), FakePC()
+        bug_state, feat_state = {}, {}
+        feat_cfg = dict(self.FEATURE, company_id="feat")
+        for _ in range(4):
+            tick(gh=gh, pc=bug_pc, state=bug_state, cfg={"company_id": "bug", "other_org_prefixes": ["feature/pc-"]})
+            tick(gh=gh, pc=feat_pc, state=feat_state, cfg=feat_cfg)
+        self.assertEqual(gh.reran, [55, 55], "two reruns, then no more")
+        self.assertEqual(len(feat_pc.pauses), 1)
+        self.assertIn("still red after 2 reruns", feat_pc.pauses[0])
+        self.assertEqual(bug_pc.pauses, [])
+
+    def test_control_without_other_org_prefixes_the_bug_warden_reruns_and_pauses_too(self):
+        gh, bug_pc, feat_pc = self.active_world({})
+        self.assertTrue(bug_pc.pauses, "the bug org is paused for the feature org's merge")
+        self.assertTrue(feat_pc.pauses)
+
+    def test_two_wardens_one_github_only_the_owner_reruns_and_pauses(self):
+        # The same fake GitHub, the same red feature merge, each org's own config.
+        gh = FakeGH(merged=[self.feature_merge()], comments={7: ["[feature-org] QA osx-arm64 win-x64 aaaa"]},
+                    push_runs={self.SHA: ci_run(self.SHA, run_id=55, conclusion="failure")})
+        gh.develop_sha, gh.failures = self.SHA, {(55, 1): ["A"]}
+        bug_pc, feat_pc = FakePC(paused=True), FakePC(paused=True)
+        bug_state = {"warden_pause": {"at": 10_000, "reasons": [DevelopRedPauseTests.REASON]}}
+        feat_state = {"warden_pause": {"at": 10_000, "reasons": [DevelopRedPauseTests.REASON]}}
+        tick(gh=gh, pc=bug_pc, state=bug_state, cfg={"company_id": "bug", "other_org_prefixes": ["feature/pc-"]})
+        self.assertEqual(gh.reran, [], "the bug warden stays out")
+        tick(gh=gh, pc=feat_pc, state=feat_state, cfg=dict(self.FEATURE, company_id="feat"))
+        self.assertEqual(gh.reran, [], "primary false never reruns from the paused watch either")
 
 
 if __name__ == "__main__":

@@ -1699,6 +1699,430 @@ class RunOnceTests(unittest.TestCase):
             remote.load_config(self.config)
 
 
+class CompanyHarness(Harness):
+    """Harness whose write() takes the company the answer is for."""
+
+    def write(self, rid, result, output, files, company=None):
+        key = (company, rid)
+        assert key not in self.results, f"{key} answered twice"
+        self.results[key] = (result, output, files)
+
+
+class TwoCompaniesRemoteTests(unittest.TestCase):
+    """CB-573: the remote test runner serving the bug and the feature company."""
+    FEAT = "/feature-company"
+
+    def test_answers_go_to_the_company_that_asked_and_the_first_keeps_todays_call(self):
+        h = CompanyHarness()
+        h.ask(req("t1"), dict(req("t2"), company=self.FEAT))
+        h.remote.accept([(dict(req("t3", run="shell"), company=self.FEAT), "run must be one of x")])
+        self.assertIn((self.FEAT, "t3"), h.results, "a refusal goes to the asking company")
+        for _ in range(3):
+            h.remote.step()
+            if h.air.state == "running":
+                h.air.state = "done"
+        for _ in range(4):
+            h.remote.step()
+        self.assertIn((None, "t1"), h.results)
+        self.assertIn((self.FEAT, "t2"), h.results)
+        self.assertNotIn((self.FEAT, "t1"), h.results)
+
+    def failed_start(self, setup, company):
+        h = CompanyHarness()
+        setup(h.air)
+        r = req("t9") if company is None else dict(req("t9"), company=company)
+        h.ask(r)
+        for _ in range(3):
+            h.remote.step()
+        return h
+
+    def test_a_start_that_fails_answers_the_company_that_asked_on_every_path(self):
+        paths = {"the target is this machine": lambda a: setattr(a, "is_this_machine", True),
+                 "the connection drops at start": lambda a: setattr(a, "start_error", "ssh: connection reset"),
+                 "the checkout lands on the wrong commit": lambda a: setattr(a, "head", "f" * 40)}
+        for name, setup in paths.items():
+            h = self.failed_start(setup, self.FEAT)
+            self.assertIn((self.FEAT, "t9"), h.results, f"feature: {name}")
+            self.assertNotIn((None, "t9"), h.results, f"feature answer did not reach the bug org: {name}")
+            self.assertFalse(h.results[(self.FEAT, "t9")][0]["ok"], name)
+            # control: a bug org request lands where it always did
+            h = self.failed_start(setup, None)
+            self.assertIn((None, "t9"), h.results, f"bug: {name}")
+            self.assertNotIn((self.FEAT, "t9"), h.results, name)
+
+    def test_the_primarys_answers_are_written_with_the_four_argument_call_of_today(self):
+        calls = []
+        h = Harness()
+        h.remote.write = lambda *a, **kw: calls.append((a, kw))
+        h.ask(req("t1"))
+        h.remote.accept([(req("bad", run="shell"), "no")])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls[0][0]), 4)
+        self.assertEqual(calls[0][1], {})
+
+    def test_one_id_in_both_companies_is_queued_twice_not_dropped(self):
+        h = CompanyHarness()
+        h.ask(req("same"), dict(req("same"), company=self.FEAT))
+        self.assertEqual(len(h.state["queue"]), 2)
+        h.ask(req("same"))
+        self.assertEqual(len(h.state["queue"]), 2, "control: a repeat in one company still drops")
+        self.assertTrue(any("dropped a repeat" in l for l in h.logs))
+
+    def test_a_queued_job_keeps_its_company_in_the_saved_state(self):
+        h = CompanyHarness()
+        h.ask(dict(req("t2"), company=self.FEAT))
+        self.assertEqual(h.state["queue"][0]["req"]["company"], self.FEAT)
+        h.ask(req("t1"))
+        self.assertNotIn("company", h.state["queue"][1]["req"])
+
+    def test_status_for_a_company_shows_only_its_own_jobs(self):
+        h = CompanyHarness()
+        h.ask(req("a1"), dict(req("f1"), company=self.FEAT), dict(req("f2"), company=self.FEAT))
+        st = h.remote.step()
+        mine = remote.status_for(st, h.state, None)
+        theirs = remote.status_for(st, h.state, self.FEAT)
+        self.assertEqual((mine["running"] or {}).get("id"), "a1")
+        self.assertEqual([q["id"] for q in mine["queued"]], [])
+        self.assertIsNone(theirs["running"])
+        self.assertEqual([q["id"] for q in theirs["queued"]], ["f1", "f2"])
+        self.assertEqual(mine["targets"], theirs["targets"], "the target's load is shared")
+
+    def conf(self, **kw):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "r.json")
+            with open(p, "w") as f:
+                json.dump(dict({"company_dir": "~/bug"}, **kw), f)
+            return remote.load_config(p)
+
+    def test_the_mirror_prefixes_accept_both_orgs_and_still_need_a_slash(self):
+        self.assertEqual(self.conf()["branch_prefixes"], ["bugfix/"])
+        self.assertEqual(self.conf(branch_prefixes=["bugfix/", "feature/"])["branch_prefixes"], ["bugfix/", "feature/"])
+        with self.assertRaises(SystemExit):
+            self.conf(branch_prefixes=["bugfix/", "feature/pc-"])
+
+    def test_a_bad_company_list_is_dropped_and_the_first_company_is_still_served(self):
+        feat = {"company_dir": "~/feat", "branch_prefix": "feature/pc-"}
+        for name, kw in {
+            "duplicate folder": dict(branch_prefix="bugfix/pc-", other_companies=[dict(feat, company_dir="~/bug")]),
+            "no prefix on the entry": dict(branch_prefix="bugfix/pc-", other_companies=[{"company_dir": "~/feat"}]),
+            "no prefix on the first": dict(other_companies=[feat]),
+        }.items():
+            c = self.conf(**kw)
+            self.assertNotIn("other_companies", c, name)
+            self.assertEqual([k for k, _, _ in remote.companies_of(c)], [None], name)
+            self.assertIn("remote.json: other_companies ignored", c["companies_dropped"], name)
+        c = self.conf(branch_prefix="bugfix/pc-", other_companies=[feat])
+        self.assertEqual(len(remote.companies_of(c)), 2)
+        self.assertNotIn("companies_dropped", c, "control: a valid list is kept")
+        self.assertEqual(self.conf()["company_dir"], os.path.expanduser("~/bug"))
+
+    def test_a_bad_first_company_still_refuses_to_start(self):
+        for bad in ("", 3):
+            with self.assertRaises(SystemExit, msg=repr(bad)) as cm:
+                self.conf(branch_prefix=bad)
+            self.assertIn("remote.json", str(cm.exception))
+
+
+@unittest.skipIf(os.name == "nt", "the runner lives on the mini")
+class TwoCompaniesRunOnceTests(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.bug, self.feat = os.path.join(self.d, "bug"), os.path.join(self.d, "feat")
+        self.config = os.path.join(self.d, "remote.json")
+        with open(self.config, "w") as f:
+            json.dump({"company_dir": self.bug, "branch_prefix": "bugfix/pc-",
+                       "other_companies": [{"company_dir": self.feat, "branch_prefix": "feature/pc-"}],
+                       "branch_prefixes": ["bugfix/", "feature/"],
+                       "state_dir": os.path.join(self.d, "state"), "log_path": os.path.join(self.d, "remote.log"),
+                       "tick_s": 0, "poll_s": 0}, f)
+        self.mirror, self.air, self.t = FakeMirror(), FakeTarget(), 0
+
+    def drop(self, company, r):
+        spool = os.path.join(company, "remote-spool")
+        os.makedirs(spool, exist_ok=True)
+        self.t += 1
+        path = os.path.join(spool, r["id"] + ".json")
+        with open(path, "w") as f:
+            json.dump(r, f)
+        os.utime(path, (self.t, self.t))
+
+    def tick(self):
+        return remote.run_once(self.config, mirror=self.mirror, local_hostname=MINI, targets={"air": self.air},
+                               local_addrs=("192.168.0.127",), resolve=lambda h: h, addrs_of=lambda h: (),
+                               sleep=lambda s: None)
+
+    def read(self, company, *parts):
+        with open(os.path.join(company, "remote-results", *parts)) as f:
+            return json.load(f)
+
+    def test_both_companies_get_a_status_file_with_only_their_own_jobs(self):
+        self.drop(self.feat, req("f1", run="unit"))
+        self.drop(self.bug, req("b1", run="unit"))
+        self.tick()
+        self.assertEqual(self.read(self.feat, "status.json")["running"]["id"], "f1", "oldest first")
+        self.assertIsNone(self.read(self.bug, "status.json")["running"])
+        self.assertEqual([q["id"] for q in self.read(self.bug, "status.json")["queued"]], ["b1"])
+        self.assertEqual(self.read(self.feat, "status.json")["queued"], [])
+
+    def test_answers_land_in_their_own_results_and_a_shared_id_does_not_collide(self):
+        self.drop(self.feat, req("same", run="unit"))
+        self.drop(self.bug, req("same", run="unit"))
+        for _ in range(4):
+            self.tick()
+            self.air.state = "done"
+        for co in (self.bug, self.feat):
+            self.assertTrue(self.read(co, "same", "result.json")["ok"], co)
+
+    def test_a_refusal_from_the_feature_company_is_in_its_own_results(self):
+        self.drop(self.feat, req("bad", run="shell"))
+        self.tick()
+        self.assertIn("run must be one of", self.read(self.feat, "bad", "result.json")["refused"])
+        self.assertFalse(os.path.exists(os.path.join(self.bug, "remote-results", "bad")))
+
+    def remove_other_companies(self):
+        with open(self.config) as f:
+            cfg = json.load(f)
+        del cfg["other_companies"]
+        with open(self.config, "w") as f:
+            json.dump(cfg, f)
+
+    def test_removing_other_companies_while_a_feature_job_runs_still_answers_the_bug_org(self):
+        self.drop(self.feat, req("f1", run="unit"))
+        self.tick()
+        self.assertEqual(self.read(self.feat, "status.json")["running"]["id"], "f1")
+        self.remove_other_companies()
+        self.drop(self.bug, req("b1", run="unit"))
+        for _ in range(6):
+            self.air.state = "done"
+            self.tick()  # used to raise KeyError on every tick
+        self.assertTrue(self.read(self.bug, "b1", "result.json")["ok"], "the bug request is answered")
+        state = json.load(open(os.path.join(self.d, "state", "state.json")))
+        self.assertIsNone(state["running"], "the orphan finished and nothing holds the target")
+        self.assertIn(("cleanup", "f1"), [c[:2] for c in self.air.calls], "its target folder was cleaned up")
+        log = open(os.path.join(self.d, "remote.log")).read()
+        self.assertIn("id=f1 belongs to a company no longer configured", log)
+        self.assertFalse(os.path.exists(os.path.join(self.feat, "remote-results", "f1")), "no answer is written")
+
+    def write_conf(self, **over):
+        with open(self.config) as f:
+            cfg = json.load(f)
+        cfg.update(over)
+        for k in [k for k, v in over.items() if v is None]:
+            del cfg[k]
+        with open(self.config, "w") as f:
+            json.dump(cfg, f)
+
+    def test_a_typo_in_the_second_company_is_logged_once_per_tick_and_the_bug_org_is_still_answered(self):
+        for name, over in {"an entry with no prefix": dict(other_companies=[{"company_dir": self.feat}]),
+                           "no prefix for the first company": dict(branch_prefix=None)}.items():
+            self.write_conf(**over)
+            self.drop(self.bug, req("b-" + str(self.t), run="unit"))
+            for _ in range(4):
+                self.air.state = "done"
+                self.tick()
+            self.assertEqual(self.read(self.bug, "b-" + str(self.t - 1), "result.json")["ok"], True, name)
+            self.assertIn("remote.json: other_companies ignored, serving only the first company",
+                          open(os.path.join(self.d, "remote.log")).read(), name)
+
+    def test_an_unusable_second_company_never_stops_the_first(self):
+        blocker = os.path.join(self.d, "a-file")
+        open(blocker, "w").close()
+        entry = lambda d: [{"company_dir": d, "branch_prefix": "feature/pc-"}]
+        cases = {"a number": 5, "true": True, "a relative path": entry("feat-typo"),
+                 "a path that is a file": entry(blocker), "a path under a file": entry(os.path.join(blocker, "x"))}
+        for n, (name, others) in enumerate(cases.items()):
+            self.write_conf(other_companies=others)
+            open(os.path.join(self.d, "remote.log"), "w").close()
+            rid = f"b{n}"
+            self.drop(self.bug, req(rid, run="unit"))
+            for _ in range(4):
+                self.air.state = "done"
+                self.tick()
+            self.assertTrue(self.read(self.bug, rid, "result.json")["ok"], f"{name}: the bug request is answered")
+            log = open(os.path.join(self.d, "remote.log")).read()
+            self.assertGreaterEqual(log.count("remote.json: other_companies ignored, serving only the first company"), 1, name)
+
+    def bad_shapes(self):
+        """Every way other_companies can be wrong, in one table."""
+        blocker = os.path.join(self.d, "a-file")
+        open(blocker, "w").close()
+        ok = lambda d: {"company_dir": d, "branch_prefix": "feature/pc-"}
+        shapes = {
+            "a number": 5, "true": True, "false": False, "a string": "feat", "an object": ok(self.feat),
+            "an empty list": [], "an entry that is a string": ["x"], "an entry that is null": [None],
+            "an entry that is a number": [5], "an entry that is a list": [[ok(self.feat)]],
+            "an entry with no folder": [{"branch_prefix": "feature/pc-"}],
+            "an entry with a number for a folder": [{"company_dir": 5, "branch_prefix": "feature/pc-"}],
+            "an entry with an empty folder": [ok("")], "a relative folder": [ok("feat-typo")],
+            "a folder that is a file": [ok(blocker)], "a folder under a file": [ok(os.path.join(blocker, "x"))],
+            "the first company's own folder": [ok(self.bug)],
+            "a folder with a null character": [ok(os.path.join(self.d, "nul\0x"))],
+            "an entry with a number for a prefix": [{"company_dir": self.feat, "branch_prefix": 5}],
+            "a prefix inside the first company's": [dict(ok(self.feat), branch_prefix="bugfix/pc-x")],
+        }
+        if os.name == "posix":
+            shapes["a folder that cannot be created"] = [ok("/nonexistent-orbweaver-root/feat")]
+        return shapes
+
+    def test_every_bad_other_companies_shape_is_dropped_and_the_bug_request_is_answered(self):
+        for n, (name, others) in enumerate(self.bad_shapes().items()):
+            self.write_conf(other_companies=others)
+            open(os.path.join(self.d, "remote.log"), "w").close()
+            rid = f"t{n}"
+            self.drop(self.bug, req(rid, run="unit"))
+            for _ in range(4):
+                self.air.state = "done"
+                self.tick()
+            self.assertTrue(self.read(self.bug, rid, "result.json")["ok"], f"{name}: answered")
+            self.assertGreaterEqual(open(os.path.join(self.d, "remote.log")).read().count("other_companies ignored"), 1, name)
+        self.write_conf(other_companies=[{"company_dir": self.feat, "branch_prefix": "feature/pc-"}])
+        self.drop(self.feat, req("ok1", run="unit"))
+        for _ in range(4):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.feat, "ok1", "result.json")["ok"], "control: a valid second company is served")
+
+    def test_a_second_company_folder_that_goes_bad_between_ticks_never_stops_the_first(self):
+        self.drop(self.feat, req("f1", run="unit"))
+        for _ in range(3):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.feat, "f1", "result.json")["ok"])
+        shutil.rmtree(self.feat)
+        self.drop(self.bug, req("b1", run="unit"))
+        for _ in range(4):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.bug, "b1", "result.json")["ok"], "a vanished folder is made again")
+        self.assertTrue(os.path.isdir(os.path.join(self.feat, "remote-spool")))
+        shutil.rmtree(self.feat)
+        open(self.feat, "w").close()  # the company folder is now a file
+        self.drop(self.bug, req("b2", run="unit"))
+        for _ in range(4):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.bug, "b2", "result.json")["ok"])
+        self.assertIn("other_companies ignored", open(os.path.join(self.d, "remote.log")).read())
+
+    def test_a_second_company_folder_that_vanishes_during_a_run_never_stops_the_first(self):
+        with open(self.config) as f:
+            cfg = json.load(f)
+        cfg.update(tick_s=60, poll_s=1)
+        with open(self.config, "w") as f:
+            json.dump(cfg, f)
+        self.drop(self.bug, req("b1", run="unit"))
+        t = [0.0]
+        def clock():
+            t[0] += 0.5
+            return t[0]
+        gone = []
+        def sleep(s):
+            self.air.state = "done"
+            if not gone:
+                gone.append(1)
+                shutil.rmtree(self.feat)
+                open(self.feat, "w").close()
+        remote.run_once(self.config, clock=clock, sleep=sleep, mirror=self.mirror, local_hostname=MINI,
+                        targets={"air": self.air}, local_addrs=("192.168.0.127",), resolve=lambda h: h,
+                        addrs_of=lambda h: ())
+        self.assertTrue(self.read(self.bug, "b1", "result.json")["ok"], "the bug request is answered in the same run")
+
+    def test_a_symlink_to_the_first_companys_folder_is_a_duplicate_and_dropped(self):
+        os.makedirs(self.bug)
+        link = os.path.join(self.d, "link-to-bug")
+        os.symlink(self.bug, link)
+        self.write_conf(other_companies=[{"company_dir": link, "branch_prefix": "feature/pc-"}])
+        self.drop(self.bug, req("b1", run="unit"))
+        for _ in range(4):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.bug, "b1", "result.json")["ok"])
+        log = open(os.path.join(self.d, "remote.log")).read()
+        self.assertIn("other_companies ignored", log)
+        self.assertIn("share one company_dir", log)
+
+    def test_control_a_first_company_whose_own_path_runs_through_a_symlink_is_still_served(self):
+        real = os.path.join(self.d, "real-bug")
+        os.makedirs(real)
+        link = os.path.join(self.d, "via-link")
+        os.symlink(real, link)
+        self.write_conf(company_dir=link)
+        self.drop(link, req("b1", run="unit"))
+        self.drop(self.feat, req("f1", run="unit"))
+        for _ in range(6):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(link, "b1", "result.json")["ok"])
+        self.assertTrue(self.read(self.feat, "f1", "result.json")["ok"], "and the second company is still kept")
+        self.assertNotIn("ignored", open(os.path.join(self.d, "remote.log")).read())
+
+    def test_a_first_company_folder_that_cannot_be_created_still_fails(self):
+        blocker = os.path.join(self.d, "a-file")
+        open(blocker, "w").close()
+        self.write_conf(company_dir=os.path.join(blocker, "bug"))
+        with self.assertRaises(OSError):
+            self.tick()
+
+    def test_a_typo_while_a_feature_job_runs_does_not_stop_the_runner(self):
+        self.drop(self.feat, req("f1", run="unit"))
+        self.tick()
+        self.assertEqual(self.read(self.feat, "status.json")["running"]["id"], "f1")
+        self.write_conf(other_companies=[{"company_dir": self.feat}])  # a typo: no branch_prefix
+        self.drop(self.bug, req("b1", run="unit"))
+        for _ in range(6):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.bug, "b1", "result.json")["ok"])
+        state = json.load(open(os.path.join(self.d, "state", "state.json")))
+        self.assertIsNone(state["running"])
+        self.assertIn(("cleanup", "f1"), [c[:2] for c in self.air.calls])
+        self.assertFalse(os.path.exists(os.path.join(self.feat, "remote-results", "f1")))
+
+    def test_a_queued_feature_job_is_dropped_when_its_company_is_removed(self):
+        self.drop(self.bug, req("b0", run="unit"))
+        self.drop(self.feat, req("f1", run="unit"))
+        self.tick()
+        state = json.load(open(os.path.join(self.d, "state", "state.json")))
+        self.assertEqual(state["running"]["req"]["id"], "b0")
+        self.assertEqual([i["req"]["id"] for i in state["queue"]], ["f1"])
+        self.remove_other_companies()
+        self.drop(self.bug, req("b1", run="unit"))
+        for _ in range(8):
+            self.air.state = "done"
+            self.tick()
+        for rid in ("b0", "b1"):
+            self.assertTrue(self.read(self.bug, rid, "result.json")["ok"], rid)
+        self.assertNotIn("f1", [c[1] for c in self.air.calls if c[0] == "start"], "it never ran, for nobody")
+        self.assertIn("dropped queued id=f1", open(os.path.join(self.d, "remote.log")).read())
+
+    def test_control_with_the_company_still_configured_the_feature_job_runs_and_is_answered(self):
+        self.drop(self.bug, req("b0", run="unit"))
+        self.drop(self.feat, req("f1", run="unit"))
+        for _ in range(8):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.feat, "f1", "result.json")["ok"])
+
+    def test_both_companies_results_are_pruned(self):
+        for co in (self.bug, self.feat):
+            old = os.path.join(co, "remote-results", "old")
+            os.makedirs(old)
+            os.utime(old, (1, 1))
+        self.tick()
+        for co in (self.bug, self.feat):
+            self.assertFalse(os.path.exists(os.path.join(co, "remote-results", "old")), co)
+
+    def test_a_single_company_config_writes_one_unfiltered_status_as_before(self):
+        with open(self.config, "w") as f:
+            json.dump({"company_dir": self.bug, "state_dir": os.path.join(self.d, "state"),
+                       "log_path": os.path.join(self.d, "remote.log"), "tick_s": 0, "poll_s": 0}, f)
+        self.drop(self.bug, req("b1", run="unit"))
+        self.tick()
+        self.assertEqual(self.read(self.bug, "status.json")["running"]["id"], "b1")
+        self.assertFalse(os.path.exists(self.feat))
+
+
 class WiringTests(unittest.TestCase):
     def test_plist_runs_remote_py_every_minute_outside_the_sandbox(self):
         with open(os.path.join(ROOT, "host", "launchd", "org.uplift.orbweaver-bugfix-remote.plist"), "rb") as f:

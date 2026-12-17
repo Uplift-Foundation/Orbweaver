@@ -62,6 +62,11 @@ import urllib.request
 REPO = "Uplift-Foundation/Orbweaver"
 BOT_LOGIN = "orbweaver-bugfix[bot]"
 BRANCH_PREFIX = "bugfix/pc-"
+BUG_WARDEN_LABEL = "org.uplift.orbweaver-bugfix-warden"
+# A second org (primary: false) must say these itself: each default is the bug
+# org's, and taking it silently restarts the wrong warden, applies the wrong
+# pool threshold, mislabels escalations or counts pauses over the wrong window.
+SECOND_ORG_EXPLICIT = ("warden_label", "pool_headroom", "org_name", "ticket_window_s")
 RIDS = ("osx-arm64", "win-x64")
 REQUIRED_CHECKS = ("build (macos-latest, osx-arm64)", "build (windows-latest, win-x64)")
 # Paperclip resolves BUGFIX_GH_TOKEN once, when a run starts, and an
@@ -119,6 +124,11 @@ MOBILE = {
     "ci_workflows": ["relay-tests.yml", "android-tests.yml", "ios-snapshots.yml"],
     "push_ci": False, "stress": False, "workflow_edits": False,
 }
+# The feature org's `repos` (CB-573): both entries, desktop with
+# `workflow_edits` off, so no workflow token is minted for that company and a
+# workflow file in a feature PR pauses it. Here for the README and tests; the
+# warden reads it only from the config.
+FEATURE_REPOS = [dict(DESKTOP, workflow_edits=False), MOBILE]
 REPO_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 # The everyday token's permissions, asked for by name so it never inherits a
@@ -135,18 +145,57 @@ WORKFLOW_SECRET = "GITHUB_TOKEN_WORKFLOWS"
 ORG_KEYS = ("branch_prefix", "qa_prefix", "other_org_prefixes")
 
 
+def _org_shape_problem(d, where):
+    """The three org keys of one object (the config or one repos entry)."""
+    for k in ("branch_prefix", "qa_prefix"):
+        v = d.get(k)
+        if v is not None and (not isinstance(v, str) or not v):
+            raise ValueError(f"{where} {k} must be a non-empty string")
+    v = d.get("other_org_prefixes")
+    if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) and x for x in v)):
+        raise ValueError(f"{where} other_org_prefixes must be a list of non-empty strings")
+
+
 def org_keys_problem(cfg):
     """Refuse a malformed org key loudly (CB-573): an empty prefix matches every
     head, and a bare string iterates as characters, so either would make the
     bug warden skip PRs it must audit. Raises ValueError, which fails the run
     and the medic's read of the config instead of guessing a meaning."""
-    for k in ("branch_prefix", "qa_prefix"):
+    _org_shape_problem(cfg, "warden.json")
+    if cfg.get("primary") is False:
+        # Its own folders, or it would read and overwrite the first org's
+        # state.json and requests through the defaults.
+        for k in ("dir", "spool"):
+            if not isinstance(cfg.get(k), str) or not cfg[k]:
+                raise ValueError(f"warden.json {k} must be set when primary is false: "
+                                 "the default is the first org's")
+        for k in SECOND_ORG_EXPLICIT:
+            if cfg.get(k) is None:
+                raise ValueError(f"warden.json {k} must be set when primary is false: "
+                                 "the default is the bug org's")
+        if cfg.get("warden_label") == BUG_WARDEN_LABEL:
+            raise ValueError("warden.json warden_label is the bug warden's: its medic would restart the wrong job")
+    repos = cfg.get("repos")
+    if repos is not None:
+        if not isinstance(repos, list) or not all(isinstance(r, dict) for r in repos):
+            raise ValueError("warden.json repos must be a list of objects")
+        # A key inside an entry overrides the top-level one, so it gets the
+        # same check: an empty prefix there would swallow every head too.
+        for r in repos:
+            _org_shape_problem(r, f"warden.json repos entry {r.get('key', '?')!r}")
+    for k in ("app_dir", "deploy_lock_dir", "org_name", "warden_label"):
         v = cfg.get(k)
         if v is not None and (not isinstance(v, str) or not v):
             raise ValueError(f"warden.json {k} must be a non-empty string")
-    v = cfg.get("other_org_prefixes")
-    if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) and x for x in v)):
-        raise ValueError("warden.json other_org_prefixes must be a list of non-empty strings")
+    if cfg.get("primary") is not None and not isinstance(cfg["primary"], bool):
+        raise ValueError("warden.json primary must be true or false")
+    v = cfg.get("pool_headroom")
+    if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100):
+        raise ValueError("warden.json pool_headroom must be a number from 0 to 100")
+    for k in ("ticket_window_s", "heartbeat_limit_s"):
+        v = cfg.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0):
+            raise ValueError(f"warden.json {k} must be a positive number")
 
 
 def repos_from(cfg):
@@ -161,6 +210,12 @@ def repos_from(cfg):
     org_keys_problem(cfg)
     org = {k: cfg[k] for k in ORG_KEYS if cfg.get(k)}
     return [dict(org, **r) if org else r for r in (cfg.get("repos") or DEFAULT_REPOS)]
+
+
+def org_dir(cfg, key):
+    """A folder key of warden.json with `~` expanded; `app_dir` and
+    `deploy_lock_dir` fall back to `dir`, which is today's behaviour."""
+    return os.path.expanduser(cfg.get(key) or cfg.get("dir") or DEFAULT_DIR)
 
 
 def branch_prefix(r):
@@ -1613,6 +1668,36 @@ class Warden:
             cache[str(a)] = names
         return [cache.get(str(a), []) for a in range(1, attempt + 1)]
 
+    def primary(self):
+        """Whether this warden does the host-wide duties (deploy watch, triage
+        company, router plugin, develop reruns); only a second org's warden
+        sets `primary: false`. Reruns of a red develop at a merge of the org's own
+        PR are not among them: the audit does those for whichever org merged
+        it, so only the hourly paused watch is the primary's."""
+        return self.cfg.get("primary", True) is not False
+
+    def pool_headroom(self):
+        return self.cfg.get("pool_headroom", POOL_HEADROOM)
+
+    def ticket_window(self):
+        return self.cfg.get("ticket_window_s", TICKET_WINDOW)
+
+    def other_org_merge(self, head):
+        """True when develop's head is a merge of a PR another org owns, whose
+        red the other org's warden reruns (CB-573). A failed lookup says True:
+        better no rerun than a second owner of one CI run."""
+        prefixes = [x for r in repos_from(self.cfg) for x in (r.get("other_org_prefixes") or [])]
+        if not prefixes:
+            return False
+        try:
+            for pr in self.gh.merged_bot_prs():
+                if pr.get("merge_commit_sha") == head:
+                    return str((pr.get("head") or {}).get("ref", "")).startswith(tuple(prefixes))
+        except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as e:
+            self.log(f"merged PRs unreadable for the red-develop owner check: {type(e).__name__}")
+            return True
+        return False
+
     def watch_develop_red(self, paused):
         """CB-541: lift a pause the warden made for a red develop once develop's
         push CI is green at its head, and while it is red with only flake-shaped
@@ -1642,6 +1727,11 @@ class Warden:
             self.log(f"RESUMED: develop green at {head[:9]}")
             return True
         if run.get("conclusion") not in RED_CONCLUSIONS:
+            return False
+        if not self.primary():
+            return False
+        if self.other_org_merge(head):
+            self.log(f"develop red at {head[:9]} is another org's merge: its warden reruns it")
             return False
         reruns = self.state.get("develop_red_reruns")
         if not reruns or reruns.get("sha") != head:
@@ -1765,7 +1855,7 @@ class Warden:
                 counted.append(key)
                 # Checked after the key is recorded, so a second engineer
                 # issue of the same ticket seen later is still deduplicated.
-                if paused_within(self.state.get("pauses", []), self.now):
+                if paused_within(self.state.get("pauses", []), self.now, self.ticket_window()):
                     self.log(f"{key} released, not counted: the company was paused during this "
                              f"ticket's window (issue {issue_id[:8]})")
                     continue
@@ -2022,7 +2112,7 @@ class Warden:
     def watch_deploy(self):
         """CB-499: say when develop has host/ or shim changes this checkout has
         not deployed. Never raises into the tick."""
-        if not self.deploy_watch:
+        if not self.deploy_watch or not self.primary():
             return
         try:
             self.deploy_watch.check(self.state, self.pc, self.now, self.log)
@@ -2037,10 +2127,14 @@ class Warden:
         root = self.cfg.get("worktrees_root")
         if not root:
             return
-        base = os.path.join(root, "bugfix")
+        # The folder and the name prefix come from the org's own branch prefix:
+        # `feature/pc-` is folder `feature`, names starting `pc-`. No key is
+        # today's `bugfix` and `pc-`.
+        folder, _, stem = (self.cfg.get("branch_prefix") or BRANCH_PREFIX).rpartition("/")
+        base = os.path.join(root, folder)
         try:
             names = sorted(n for n in os.listdir(base)
-                           if n.startswith("pc-") and os.path.isdir(os.path.join(base, n))
+                           if n.startswith(stem) and os.path.isdir(os.path.join(base, n))
                            and not os.path.islink(os.path.join(base, n)))
             if not names:
                 return
@@ -2158,6 +2252,9 @@ class Warden:
             # installing or anything unknown may be a person's doing, so it is
             # left exactly as it is (lead's ruling, CB-501).
             self.log(f"router plugin is {plugin.get('status')}, not error: not re-enabling")
+            return False
+        if not self.primary():
+            self.log("router plugin is in error; the primary warden re-enables it, not this one")
             return False
         err = " ".join(str(plugin.get("lastError") or "").split())[:120]
         was = f"{plugin.get('status')} ({err})" if err else str(plugin.get("status"))
@@ -2330,7 +2427,7 @@ class Warden:
                 continue
             try:
                 pool = self.pc.pool_usage(self.cfg.get("pool_usage", POOL_USAGE))
-                pool_ok = pool_has_headroom(pool)
+                pool_ok = pool_has_headroom(pool, self.pool_headroom())
                 self.note_stale_pool(pool, st)
             except (OSError, ValueError) as e:
                 # No reading is no headroom: rule 3 waits, the others go on.
@@ -2374,6 +2471,8 @@ class Warden:
         """The second company the sweep reads, for its stuck routine fires only
         (CB-469): `triage_company_id` in warden.json, else the instance's
         triage-company-id.txt (`triage_company_file`). None when neither says."""
+        if not self.primary():
+            return None
         if self.cfg.get("triage_company_id"):
             return self.cfg["triage_company_id"]
         # Beside pool-usage.json, which is in the Paperclip instance folder.
@@ -2413,7 +2512,7 @@ class Warden:
                     fresh = reading_fresh(pool, conn, self.now)
                     out[iid] = {"connection": conn,
                                 "free_at": account_free_at(pool, conn) if fresh else None,
-                                "room": fresh_headroom(pool, self.now)}
+                                "room": fresh_headroom(pool, self.now, self.pool_headroom())}
                     break
         return out
 
@@ -2720,7 +2819,8 @@ class AppMinter:
 
 
 class PaperclipHttp:
-    def __init__(self, login_file, company_id):
+    def __init__(self, login_file, company_id, org_name="Bug-fix org"):
+        self.org_name = org_name
         kv = dict(l.split(": ", 1) for l in open(login_file).read().splitlines() if ": " in l)
         self.base, self.company = kv["url"].rstrip("/"), company_id
         self.creds = {"email": kv["email"], "password": kv["password"]}
@@ -2824,7 +2924,7 @@ class PaperclipHttp:
         (the medic's mechanism)."""
         self.call("POST", f"/api/companies/{self.company}/approvals", {
             "type": "request_board_approval",
-            "payload": {"title": "Bug-fix org stopped: " + line[:160], "summary": line, "source": source}})
+            "payload": {"title": f"{self.org_name} stopped: " + line[:160], "summary": line, "source": source}})
 
     def pool_usage(self, path):
         with open(path) as f:
@@ -3016,7 +3116,7 @@ def run_once(config_path):
     d = cfg.get("dir", DEFAULT_DIR)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import ticklock
-    with ticklock.tick(d) as free:
+    with ticklock.tick(org_dir(cfg, "deploy_lock_dir")) as free:
         if not free:
             print("a deploy holds deploy.lock; this tick skipped", flush=True)
             return 0
@@ -3037,8 +3137,9 @@ def _run_once(cfg, d):
 
     ghs = {r["key"]: GhCli(r["repo"], r["base"]) for r in repos_from(cfg)}
     import deploy
-    w = Warden(cfg, ghs, AppMinter(d, api=cfg.get("github_api", "https://api.github.com")),
-               PaperclipHttp(cfg["paperclip_login"], cfg["company_id"]),
+    w = Warden(cfg, ghs, AppMinter(org_dir(cfg, "app_dir"), api=cfg.get("github_api", "https://api.github.com")),
+               PaperclipHttp(cfg["paperclip_login"], cfg["company_id"],
+                             **({"org_name": cfg["org_name"]} if cfg.get("org_name") else {})),
                state, time.time(), log, deploy_watch=deploy.DeployWatch(deploy.RepoProbe(), cfg["company_id"]))
     try:
         paused = w.tick(read_spool(cfg["spool"], log))

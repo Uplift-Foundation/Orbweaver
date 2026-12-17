@@ -64,7 +64,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from host.machines.base import SSH_KEEPALIVE, MachineError, default_sh  # noqa: E402
-from host.machines.runner import ID_RE, SHA_RE, iso, read_spool, save_state  # noqa: E402
+from host.machines.runner import (ID_RE, SHA_RE, companies_of, companies_problem, settle_companies, expand_other_dirs, make_company_folders, iso, read_spool,  # noqa: E402
+                                  read_spools, save_state)
 
 # Disposable state lives outside ~/.config, where the org's credentials are:
 # a disk-cleanup agent once deleted this runner's 2.7 GB mirror as stale and
@@ -403,6 +404,14 @@ class Remote:
 
     # -- answers
 
+    def put(self, req, result, output, files):
+        """write() for the company that asked. The first company's answers go
+        through exactly today's call; another company's carry its key, which
+        run_once turns into that company's results folder."""
+        if req.get("company") is None:
+            return self.write(req["id"], result, output, files)
+        return self.write(req["id"], result, output, files, company=req["company"])
+
     def result(self, req, ok, refused=None, **extra):
         r = {"id": req["id"], "verb": req.get("verb"), "sha": req.get("sha"), "run": req.get("run"),
              "filter": req.get("filter"), "ok": ok, "refused": refused, "queued_at": None,
@@ -414,7 +423,7 @@ class Remote:
 
     def refuse(self, req, why, **extra):
         self.log(f"refused id={req['id']} run={req.get('run')} sha={req.get('sha')}: {why}")
-        self.write(req["id"], self.result(req, False, why, **extra), "", {})
+        self.put(req, self.result(req, False, why, **extra), "", {})
 
     # -- requests in
 
@@ -423,8 +432,8 @@ class Remote:
         refused here, before any target is asked to do anything, or queued."""
         for req, why in requests:
             job = self.state["running"]
-            if any(i["req"]["id"] == req["id"] for i in self.state["queue"]) or (
-                    job is not None and job["req"]["id"] == req["id"]):
+            same = lambda r: r["id"] == req["id"] and r.get("company") == req.get("company")
+            if any(same(i["req"]) for i in self.state["queue"]) or (job is not None and same(job["req"])):
                 # The same rule as an id that already has an answer: the
                 # first request stands and the repeat does nothing.
                 self.log(f"dropped a repeat of id={req['id']}, which is already waiting or running")
@@ -499,7 +508,7 @@ class Remote:
                                             clean_all=req["run"] == "coverage", png=req["run"] == "screenshots")
         except LocalTarget as e:
             self.log(f"NEEDS ATTENTION: not run id={req['id']} target={name}: {e}")
-            self.write(req["id"], self.result(req, False, error=str(e), **base), "", {})
+            self.put(req, self.result(req, False, error=str(e), **base), "", {})
             self.save(self.state)
             return
         except MachineError as e:
@@ -508,7 +517,7 @@ class Remote:
             # so this request is answered as failed, and the next start asks
             # the target itself and waits for whatever is there.
             self.log(f"start failed id={req['id']} target={name}: {e}")
-            self.write(req["id"], self.result(
+            self.put(req, self.result(
                 req, False, error=f"could not start on {name}: {e}; if the job did start there, its "
                                   "result is lost and the next request waits for it to end", **base), "", {})
             self.save(self.state)
@@ -539,7 +548,7 @@ class Remote:
             # that script is one day wrong.
             self.targets[name].kill(req["id"])
             self.targets[name].cleanup(req["id"])
-            self.write(req["id"], self.result(req, False, error=why, **base), "", {})
+            self.put(req, self.result(req, False, error=why, **base), "", {})
             self.save(self.state)
             return
         self.state["running"] = dict(base, req=req, deadline=now + cap, cap_s=cap, started=now,
@@ -597,7 +606,7 @@ class Remote:
                           exit_code=code, timed_out=was_timed_out, files=sorted(files), error=error, **extra)
         self.log(f"finished id={req['id']} target={job['target']} exit={code} timed_out={was_timed_out} "
                  f"ok={res['ok']} files={len(files)}" + (f" error={error}" if error else ""))
-        self.write(req["id"], res, output, files)
+        self.put(req, res, output, files)
         self.state["running"] = None
         self.save(self.state)
 
@@ -1104,6 +1113,18 @@ def write_status(results_dir, status):
     os.replace(tmp, os.path.join(results_dir, "status.json"))
 
 
+def status_for(status, state, company):
+    """`status` as one company may read it: the same targets and load, and
+    only its own running and queued jobs, so one org never reads the other's
+    request ids."""
+    mine = lambda req: req.get("company") == company
+    job = state.get("running")
+    own = {i["req"]["id"] for i in state.get("queue", []) if mine(i["req"])}
+    return dict(status,
+                running=status["running"] if job is not None and mine(job["req"]) else None,
+                queued=[q for q in status["queued"] if q["id"] in own])
+
+
 def prune(results_dir, spool_dir, now, days):
     """Drop answers and read requests older than `days`: a screenshot run's
     answer is megabytes, and nobody reads last week's."""
@@ -1138,6 +1159,11 @@ def load_config(path):
     branch_prefixes(merged)
     if "company_dir" not in merged:
         raise SystemExit("remote.json needs company_dir (the folder holding bugfix-spool)")
+    expand_other_dirs(merged)
+    why = companies_problem(merged)
+    if why:
+        raise SystemExit(why.replace("machines.json", "remote.json"))
+    settle_companies(merged, "remote.json")
     return merged
 
 
@@ -1160,10 +1186,10 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
         logf.write(f"{iso(clock())} {msg}\n")
         logf.flush()
 
-    spool = os.path.join(cfg["company_dir"], "remote-spool")
-    results = os.path.join(cfg["company_dir"], "remote-results")
-    for d in (spool, results):
-        os.makedirs(d, mode=0o755, exist_ok=True)
+    if cfg.get("companies_dropped"):
+        log(cfg["companies_dropped"])
+    entries = make_company_folders(cfg, ("remote-spool", "remote-results"), log, "remote.json")
+    results_of = {key: results for key, _, results in entries}
     state_path = os.path.join(cfg["state_dir"], "state.json")
     try:
         with open(state_path) as f:
@@ -1181,6 +1207,18 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
         log(f"state file unreadable ({e}); kept at {aside}; any running or queued request is forgotten")
         state = {}
 
+    # A queued job of a company that is gone is dropped (it would run for
+    # nobody); a running one is left to finish, and write() above skips its
+    # answer. Neither may stop the tick for the companies that remain.
+    kept = []
+    for item in state.get("queue") or []:
+        if item["req"].get("company") in results_of:
+            kept.append(item)
+        else:
+            log(f"dropped queued id={item['req']['id']}: its company is no longer configured")
+    if "queue" in state:
+        state["queue"] = kept
+
     local_hostname = local_hostname or socket.gethostname()
     try:
         why = targets_problem(cfg["targets"], local_hostname, resolve or ssh_hostname,
@@ -1195,16 +1233,35 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
             targets = {t["name"]: Target(t["name"], t["ssh"], cfg, forbidden=local_names(local_hostname))
                        for t in cfg["targets"]}
 
-        def write(rid, result, output, files):
-            if not write_result(results, rid, result, output, files, cfg["tail_bytes"]):
+        def write(rid, result, output, files, company=None):
+            if company not in results_of:
+                # A saved job of a company that is no longer in remote.json
+                # (other_companies removed while it ran): nobody can be
+                # answered, so say so and let the job finish and clean up.
+                log(f"id={rid} belongs to a company no longer configured; its answer was not written")
+                return
+            try:
+                written = write_result(results_of[company], rid, result, output, files, cfg["tail_bytes"])
+            except (OSError, ValueError) as e:
+                if company is None:
+                    raise
+                log(f"id={rid}: another company's results folder is unusable ({type(e).__name__}); answer not written")
+                return
+            if not written:
                 log(f"id={rid} already has a result; this answer was not written: {json.dumps(result)}")
 
         remote = Remote(cfg, mirror or Mirror(cfg), targets, state, clock, log,
                         lambda s: save_state(state_path, s), write, local_hostname)
-        prune(results, spool, clock(), cfg["keep_results_days"])
+        for key, spool, results in entries:
+            try:
+                prune(results, spool, clock(), cfg["keep_results_days"])
+            except (OSError, ValueError) as e:
+                if key is None:
+                    raise
+                log(f"{key}: results folder not pruned ({type(e).__name__})")
         end, last_status, idle_probe = clock() + cfg["tick_s"], None, True
         while True:
-            remote.accept(read_spool(spool, results, log, parse=parse_request))
+            remote.accept([(req, why) for _, req, why in read_spools(entries, log, parse=parse_request)])
             if idle_probe and not state["queue"] and state["running"] is None:
                 # Once a tick while idle, so status.json always carries the
                 # target's load and whether it answers.
@@ -1213,7 +1270,13 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
             status = remote.step()
             comparable = dict(status, at=None)
             if comparable != last_status:
-                write_status(results, status)
+                for key, _, results in entries:
+                    try:
+                        write_status(results, status if len(entries) == 1 else status_for(status, state, key))
+                    except (OSError, ValueError) as e:
+                        if key is None:
+                            raise
+                        log(f"{key}: status.json not written ({type(e).__name__})")
                 last_status = comparable
             if clock() + cfg["poll_s"] >= end:
                 break
