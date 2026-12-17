@@ -992,7 +992,16 @@ def read_spools(entries, log, parse=None):
     an agent's own JSON cannot name one: the schema refuses unknown fields."""
     merged = []
     for n, (key, spool, results) in enumerate(entries):
-        for mtime, req, why in _read_spool(spool, results, log, parse):
+        try:
+            rows = _read_spool(spool, results, log, parse)
+        except OSError as e:
+            # Another company's folder gone bad between two reads (replaced by
+            # a file, unmounted): skip it this round, never stop the first.
+            if key is None:
+                raise
+            log(f"spool of {key} unreadable ({type(e).__name__}); skipped this round")
+            continue
+        for mtime, req, why in rows:
             if key is not None:
                 req = dict(req, company=key)
             merged.append((mtime, n, key, req, why))
@@ -1111,7 +1120,14 @@ def run_once(config_path, clock=time.time, gh=None, machines=None, lock=None, sl
         batch = read_spools(entries, log)
         answers = runner.tick([(req, why) for _, req, why in batch])
         for (key, _, _), (rid, result, out, err) in zip(batch, answers):
-            if not write_result(results_of[key], rid, result, out, err):
+            try:
+                written = write_result(results_of[key], rid, result, out, err)
+            except OSError as e:
+                if key is None:
+                    raise
+                log(f"id={rid}: another company's results folder is unusable ({type(e).__name__}); answer not written")
+                continue
+            if not written:
                 log(f"id={rid} already has a result; this answer was not written: {json.dumps(result)}")
     finally:
         save_state(state_path, runner.state)

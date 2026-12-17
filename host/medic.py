@@ -1351,11 +1351,10 @@ def build(config_path):
     # to Warren, instead of ending the medic before it can.
     d = cfg.get("dir", W.DEFAULT_DIR)
     if cfg.get("primary") is False and not (isinstance(cfg.get("dir"), str) and cfg["dir"]):
-        # A second org's config with no dir is refused by the warden and
-        # reported by the medic's check, but the medic still needs somewhere
-        # to write: the folder its own config is in, never the first org's
-        # default, whose medic-state.json it would otherwise replace.
-        d = os.path.dirname(os.path.abspath(config_path))
+        # The default is the first org's folder, whose medic-state.json this
+        # medic would replace. Nothing is created or written: main prints this
+        # to stderr and exits non-zero (the warden refuses the same config).
+        raise ValueError("warden.json dir must be set when primary is false: the default is the first org's")
     os.makedirs(d, exist_ok=True)
     logf = open_log(d)
 
@@ -1368,7 +1367,6 @@ def build(config_path):
               time.time(), log, real_launcher(cfg, log),
               lambda: real_restart(cfg.get("warden_label", WARDEN_LABEL)),
               lambda: real_warden_busy(config_path))
-    m.dir = d
     return m, logf
 
 
@@ -1377,7 +1375,7 @@ def lock_dir(m):
     malformed value falls back to the medic's folder, so the cycle still runs
     and says what is wrong."""
     try:
-        return W.org_dir(dict(getattr(m, "cfg", {}), dir=m.dir), "deploy_lock_dir")
+        return W.org_dir(getattr(m, "cfg", {"dir": m.dir}), "deploy_lock_dir")
     except (TypeError, AttributeError):
         return m.dir
 
@@ -1390,7 +1388,7 @@ def main(argv=None):
     try:
         m, logf = build(a.config)
     except Exception as e:
-        print(f"medic: cannot start: {type(e).__name__}", file=sys.stderr)
+        print(f"medic: cannot start: {e if isinstance(e, ValueError) else type(e).__name__}", file=sys.stderr)
         return 1
     import ticklock
     try:

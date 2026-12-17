@@ -1240,13 +1240,25 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
                 # answered, so say so and let the job finish and clean up.
                 log(f"id={rid} belongs to a company no longer configured; its answer was not written")
                 return
-            if not write_result(results_of[company], rid, result, output, files, cfg["tail_bytes"]):
+            try:
+                written = write_result(results_of[company], rid, result, output, files, cfg["tail_bytes"])
+            except OSError as e:
+                if company is None:
+                    raise
+                log(f"id={rid}: another company's results folder is unusable ({type(e).__name__}); answer not written")
+                return
+            if not written:
                 log(f"id={rid} already has a result; this answer was not written: {json.dumps(result)}")
 
         remote = Remote(cfg, mirror or Mirror(cfg), targets, state, clock, log,
                         lambda s: save_state(state_path, s), write, local_hostname)
         for key, spool, results in entries:
-            prune(results, spool, clock(), cfg["keep_results_days"])
+            try:
+                prune(results, spool, clock(), cfg["keep_results_days"])
+            except OSError as e:
+                if key is None:
+                    raise
+                log(f"{key}: results folder not pruned ({type(e).__name__})")
         end, last_status, idle_probe = clock() + cfg["tick_s"], None, True
         while True:
             remote.accept([(req, why) for _, req, why in read_spools(entries, log, parse=parse_request)])
@@ -1259,7 +1271,12 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
             comparable = dict(status, at=None)
             if comparable != last_status:
                 for key, _, results in entries:
-                    write_status(results, status if len(entries) == 1 else status_for(status, state, key))
+                    try:
+                        write_status(results, status if len(entries) == 1 else status_for(status, state, key))
+                    except OSError as e:
+                        if key is None:
+                            raise
+                        log(f"{key}: status.json not written ({type(e).__name__})")
                 last_status = comparable
             if clock() + cfg["poll_s"] >= end:
                 break

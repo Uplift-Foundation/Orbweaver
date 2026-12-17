@@ -1942,6 +1942,90 @@ class TwoCompaniesRunOnceTests(unittest.TestCase):
             log = open(os.path.join(self.d, "remote.log")).read()
             self.assertGreaterEqual(log.count("remote.json: other_companies ignored, serving only the first company"), 1, name)
 
+    def bad_shapes(self):
+        """Every way other_companies can be wrong, in one table."""
+        blocker = os.path.join(self.d, "a-file")
+        open(blocker, "w").close()
+        ok = lambda d: {"company_dir": d, "branch_prefix": "feature/pc-"}
+        shapes = {
+            "a number": 5, "true": True, "false": False, "a string": "feat", "an object": ok(self.feat),
+            "an empty list": [], "an entry that is a string": ["x"], "an entry that is null": [None],
+            "an entry that is a number": [5], "an entry that is a list": [[ok(self.feat)]],
+            "an entry with no folder": [{"branch_prefix": "feature/pc-"}],
+            "an entry with a number for a folder": [{"company_dir": 5, "branch_prefix": "feature/pc-"}],
+            "an entry with an empty folder": [ok("")], "a relative folder": [ok("feat-typo")],
+            "a folder that is a file": [ok(blocker)], "a folder under a file": [ok(os.path.join(blocker, "x"))],
+            "the first company's own folder": [ok(self.bug)],
+            "an entry with a number for a prefix": [{"company_dir": self.feat, "branch_prefix": 5}],
+            "a prefix inside the first company's": [dict(ok(self.feat), branch_prefix="bugfix/pc-x")],
+        }
+        if os.name == "posix":
+            shapes["a folder that cannot be created"] = [ok("/nonexistent-orbweaver-root/feat")]
+        return shapes
+
+    def test_every_bad_other_companies_shape_is_dropped_and_the_bug_request_is_answered(self):
+        for n, (name, others) in enumerate(self.bad_shapes().items()):
+            self.write_conf(other_companies=others)
+            open(os.path.join(self.d, "remote.log"), "w").close()
+            rid = f"t{n}"
+            self.drop(self.bug, req(rid, run="unit"))
+            for _ in range(4):
+                self.air.state = "done"
+                self.tick()
+            self.assertTrue(self.read(self.bug, rid, "result.json")["ok"], f"{name}: answered")
+            self.assertGreaterEqual(open(os.path.join(self.d, "remote.log")).read().count("other_companies ignored"), 1, name)
+        self.write_conf(other_companies=[{"company_dir": self.feat, "branch_prefix": "feature/pc-"}])
+        self.drop(self.feat, req("ok1", run="unit"))
+        for _ in range(4):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.feat, "ok1", "result.json")["ok"], "control: a valid second company is served")
+
+    def test_a_second_company_folder_that_goes_bad_between_ticks_never_stops_the_first(self):
+        self.drop(self.feat, req("f1", run="unit"))
+        for _ in range(3):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.feat, "f1", "result.json")["ok"])
+        shutil.rmtree(self.feat)
+        self.drop(self.bug, req("b1", run="unit"))
+        for _ in range(4):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.bug, "b1", "result.json")["ok"], "a vanished folder is made again")
+        self.assertTrue(os.path.isdir(os.path.join(self.feat, "remote-spool")))
+        shutil.rmtree(self.feat)
+        open(self.feat, "w").close()  # the company folder is now a file
+        self.drop(self.bug, req("b2", run="unit"))
+        for _ in range(4):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.bug, "b2", "result.json")["ok"])
+        self.assertIn("other_companies ignored", open(os.path.join(self.d, "remote.log")).read())
+
+    def test_a_second_company_folder_that_vanishes_during_a_run_never_stops_the_first(self):
+        with open(self.config) as f:
+            cfg = json.load(f)
+        cfg.update(tick_s=60, poll_s=1)
+        with open(self.config, "w") as f:
+            json.dump(cfg, f)
+        self.drop(self.bug, req("b1", run="unit"))
+        t = [0.0]
+        def clock():
+            t[0] += 0.5
+            return t[0]
+        gone = []
+        def sleep(s):
+            self.air.state = "done"
+            if not gone:
+                gone.append(1)
+                shutil.rmtree(self.feat)
+                open(self.feat, "w").close()
+        remote.run_once(self.config, clock=clock, sleep=sleep, mirror=self.mirror, local_hostname=MINI,
+                        targets={"air": self.air}, local_addrs=("192.168.0.127",), resolve=lambda h: h,
+                        addrs_of=lambda h: ())
+        self.assertTrue(self.read(self.bug, "b1", "result.json")["ok"], "the bug request is answered in the same run")
+
     def test_a_first_company_folder_that_cannot_be_created_still_fails(self):
         blocker = os.path.join(self.d, "a-file")
         open(blocker, "w").close()

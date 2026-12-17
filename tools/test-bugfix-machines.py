@@ -15,6 +15,7 @@ Not covered, and said plainly: GhCli against real GitHub, and windows.ps1 on a
 real PC (only its text is checked here). Those are QA's real-machine proof.
 """
 import json
+import shutil
 import os
 import plistlib
 import subprocess
@@ -1581,6 +1582,59 @@ class TwoCompaniesRunOnceTests(unittest.TestCase):
             self.assertIn("PR does not hold", self.res(self.bug, rid)["refused"], f"{name}: the bug request is answered")
             log = open(self.conf["log_path"]).read()
             self.assertEqual(log.count("other_companies ignored, serving only the first company"), 1, name)
+
+    def bad_shapes(self):
+        """Every way other_companies can be wrong, in one table: a value that is
+        not a list, an entry that is not an object, a missing or unusable
+        folder, and a prefix problem."""
+        blocker = os.path.join(self.tmp.name, "a-file")
+        open(blocker, "w").close()
+        ok = lambda d: {"company_dir": d, "branch_prefix": "feature/pc-"}
+        shapes = {
+            "a number": 5, "true": True, "false": False, "a string": "feat", "an object": ok(self.feat),
+            "an empty list": [], "an entry that is a string": ["x"], "an entry that is null": [None],
+            "an entry that is a number": [5], "an entry that is a list": [[ok(self.feat)]],
+            "an entry with no folder": [{"branch_prefix": "feature/pc-"}],
+            "an entry with a number for a folder": [{"company_dir": 5, "branch_prefix": "feature/pc-"}],
+            "an entry with an empty folder": [ok("")], "a relative folder": [ok("feat-typo")],
+            "a folder that is a file": [ok(blocker)], "a folder under a file": [ok(os.path.join(blocker, "x"))],
+            "the first company's own folder": [ok(self.bug)],
+            "an entry with a number for a prefix": [{"company_dir": self.feat, "branch_prefix": 5}],
+            "a prefix inside the first company's": [dict(ok(self.feat), branch_prefix="bugfix/pc-x")],
+        }
+        if os.name == "posix":
+            shapes["a folder that cannot be created"] = [ok("/nonexistent-orbweaver-root/feat")]
+        return shapes
+
+    def test_every_bad_other_companies_shape_is_dropped_and_the_bug_request_is_answered(self):
+        for n, (name, others) in enumerate(self.bad_shapes().items()):
+            self.write_conf(other_companies=others)
+            open(self.conf["log_path"], "w").close()
+            rid = f"t{n}"
+            self.drop(self.bug, release(i=rid, n=7))
+            self.tick()
+            self.assertIn("PR does not hold", self.res(self.bug, rid)["refused"], f"{name}: answered")
+            self.assertEqual(open(self.conf["log_path"]).read().count("other_companies ignored"), 1, name)
+        # control: the same harness with a valid second company serves it
+        self.write_conf()
+        self.drop(self.feat, release(i="ok1", n=8))
+        self.tick()
+        self.assertIn("PR does not hold", self.res(self.feat, "ok1")["refused"])
+
+    def test_a_second_company_folder_that_goes_bad_between_ticks_never_stops_the_first(self):
+        self.drop(self.feat, release(i="f1", n=8))
+        self.tick()
+        self.assertTrue(os.path.isdir(os.path.join(self.feat, "machine-results", "f1")))
+        shutil.rmtree(self.feat)
+        self.drop(self.bug, release(i="b1", n=7))
+        self.tick()
+        self.assertTrue(os.path.isdir(os.path.join(self.feat, "machine-spool")), "a vanished folder is made again")
+        shutil.rmtree(self.feat)
+        open(self.feat, "w").close()  # now the company folder is a file
+        self.drop(self.bug, release(i="b2", n=7))
+        self.tick()
+        self.assertIn("PR does not hold", self.res(self.bug, "b2")["refused"])
+        self.assertEqual(open(self.conf["log_path"]).read().count("other_companies ignored"), 1)
 
     def test_a_first_company_folder_that_cannot_be_created_still_fails(self):
         blocker = os.path.join(self.tmp.name, "a-file")
