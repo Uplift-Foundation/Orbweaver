@@ -108,6 +108,16 @@ def second_org_problems(cfg, primary, default_dir):
         out.append("warden.json lacks other_org_prefixes: it would audit the other org's merges")
     if not cfg.get("medic_config_dirs"):
         out.append("warden.json lacks medic_config_dirs: the medic would fall back to the default account")
+    # Without its own dir and spool the warden would use the first org's
+    # defaults and overwrite its state.json and requests. The warden does not
+    # expand ~ in these two, so only an absolute path is what it will use.
+    first_spool = primary.get("spool")
+    for key, theirs in (("dir", primary.get("dir") or default_dir), ("spool", first_spool)):
+        v = cfg.get(key)
+        if not isinstance(v, str) or not os.path.isabs(v):
+            out.append(f"{key} must be set to an absolute path of this org's own (the warden does not expand ~)")
+        elif theirs and os.path.normpath(v) == os.path.normpath(os.path.expanduser(theirs)):
+            out.append(f"{key} is the first org's ({v}): the two wardens would share it")
     app = os.path.expanduser(cfg.get("app_dir") or "")
     if not app or not os.path.isfile(os.path.join(app, "app.pem")):
         out.append("app_dir is not set or holds no app.pem: this org cannot mint a token")

@@ -818,6 +818,7 @@ The feature org's warden and medic are the same code as the bug-fix org's, run w
 | --- | --- | --- | --- |
 | `branch_prefix`, `qa_prefix` | `bugfix/pc-`, `[bugfix-org] QA` | `feature/pc-`, `[feature-org] QA` | which PRs are the org's, and the marker its QA comment starts with |
 | `other_org_prefixes` | none | `["bugfix/pc-"]` | heads another org owns; the warden does not audit or guard them. **The bug config must list `feature/pc-` before the first feature PR exists**: with no key a warden audits every App PR, which is deliberate |
+| `dir`, `spool` | the bug org's own folders | the feature org's own absolute paths, e.g. `~/.config/orbweaver-feature` spelled out | **Required when `primary` is `false`**: left out, the defaults are the first org's, and the warden would read and overwrite its `state.json` and requests. Absolute only (the warden does not expand `~` here), and never the first org's; the warden refuses to load and `check_host.py` reports it |
 | `app_dir` | `dir` | the bug org's folder | where `app.json` and `app.pem` are read; the feature folder never holds a copy of the key |
 | `deploy_lock_dir` | `dir` | the bug org's folder | the folder the tick lock is taken from, so one deploy holds off both wardens and both medics |
 | `primary` | `true` | `false` | who does the host-wide duties: deploy watch, the triage company, re-enabling the router plugin, and reruns from the paused develop-red watch |

@@ -1727,6 +1727,29 @@ class TwoCompaniesRemoteTests(unittest.TestCase):
         self.assertIn((self.FEAT, "t2"), h.results)
         self.assertNotIn((self.FEAT, "t1"), h.results)
 
+    def failed_start(self, setup, company):
+        h = CompanyHarness()
+        setup(h.air)
+        r = req("t9") if company is None else dict(req("t9"), company=company)
+        h.ask(r)
+        for _ in range(3):
+            h.remote.step()
+        return h
+
+    def test_a_start_that_fails_answers_the_company_that_asked_on_every_path(self):
+        paths = {"the target is this machine": lambda a: setattr(a, "is_this_machine", True),
+                 "the connection drops at start": lambda a: setattr(a, "start_error", "ssh: connection reset"),
+                 "the checkout lands on the wrong commit": lambda a: setattr(a, "head", "f" * 40)}
+        for name, setup in paths.items():
+            h = self.failed_start(setup, self.FEAT)
+            self.assertIn((self.FEAT, "t9"), h.results, f"feature: {name}")
+            self.assertNotIn((None, "t9"), h.results, f"feature answer did not reach the bug org: {name}")
+            self.assertFalse(h.results[(self.FEAT, "t9")][0]["ok"], name)
+            # control: a bug org request lands where it always did
+            h = self.failed_start(setup, None)
+            self.assertIn((None, "t9"), h.results, f"bug: {name}")
+            self.assertNotIn((self.FEAT, "t9"), h.results, name)
+
     def test_the_primarys_answers_are_written_with_the_four_argument_call_of_today(self):
         calls = []
         h = Harness()
@@ -1849,6 +1872,55 @@ class TwoCompaniesRunOnceTests(unittest.TestCase):
         self.tick()
         self.assertIn("run must be one of", self.read(self.feat, "bad", "result.json")["refused"])
         self.assertFalse(os.path.exists(os.path.join(self.bug, "remote-results", "bad")))
+
+    def remove_other_companies(self):
+        with open(self.config) as f:
+            cfg = json.load(f)
+        del cfg["other_companies"]
+        with open(self.config, "w") as f:
+            json.dump(cfg, f)
+
+    def test_removing_other_companies_while_a_feature_job_runs_still_answers_the_bug_org(self):
+        self.drop(self.feat, req("f1", run="unit"))
+        self.tick()
+        self.assertEqual(self.read(self.feat, "status.json")["running"]["id"], "f1")
+        self.remove_other_companies()
+        self.drop(self.bug, req("b1", run="unit"))
+        for _ in range(6):
+            self.air.state = "done"
+            self.tick()  # used to raise KeyError on every tick
+        self.assertTrue(self.read(self.bug, "b1", "result.json")["ok"], "the bug request is answered")
+        state = json.load(open(os.path.join(self.d, "state", "state.json")))
+        self.assertIsNone(state["running"], "the orphan finished and nothing holds the target")
+        self.assertIn(("cleanup", "f1"), [c[:2] for c in self.air.calls], "its target folder was cleaned up")
+        log = open(os.path.join(self.d, "remote.log")).read()
+        self.assertIn("id=f1 belongs to a company no longer configured", log)
+        self.assertFalse(os.path.exists(os.path.join(self.feat, "remote-results", "f1")), "no answer is written")
+
+    def test_a_queued_feature_job_is_dropped_when_its_company_is_removed(self):
+        self.drop(self.bug, req("b0", run="unit"))
+        self.drop(self.feat, req("f1", run="unit"))
+        self.tick()
+        state = json.load(open(os.path.join(self.d, "state", "state.json")))
+        self.assertEqual(state["running"]["req"]["id"], "b0")
+        self.assertEqual([i["req"]["id"] for i in state["queue"]], ["f1"])
+        self.remove_other_companies()
+        self.drop(self.bug, req("b1", run="unit"))
+        for _ in range(8):
+            self.air.state = "done"
+            self.tick()
+        for rid in ("b0", "b1"):
+            self.assertTrue(self.read(self.bug, rid, "result.json")["ok"], rid)
+        self.assertNotIn("f1", [c[1] for c in self.air.calls if c[0] == "start"], "it never ran, for nobody")
+        self.assertIn("dropped queued id=f1", open(os.path.join(self.d, "remote.log")).read())
+
+    def test_control_with_the_company_still_configured_the_feature_job_runs_and_is_answered(self):
+        self.drop(self.bug, req("b0", run="unit"))
+        self.drop(self.feat, req("f1", run="unit"))
+        for _ in range(8):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.feat, "f1", "result.json")["ok"])
 
     def test_both_companies_results_are_pruned(self):
         for co in (self.bug, self.feat):

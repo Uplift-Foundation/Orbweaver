@@ -5658,8 +5658,10 @@ class SecondOrgCheckHostTests(unittest.TestCase):
         self.bug = os.path.join(self.d, "bug")
         os.makedirs(self.bug)
         open(os.path.join(self.bug, "app.pem"), "w").close()
-        self.primary = {"dir": self.bug, "company_id": "bug-co"}
-        self.good = {"primary": False, "company_id": "feat-co", "paperclip_login": "x", "spool": "s",
+        self.primary = {"dir": self.bug, "company_id": "bug-co", "spool": os.path.join(self.bug, "bugfix-spool")}
+        self.feat = os.path.join(self.d, "feat")
+        self.good = {"primary": False, "company_id": "feat-co", "paperclip_login": "x",
+                     "dir": self.feat, "spool": os.path.join(self.feat, "feature-spool"),
                      "branch_prefix": "feature/pc-", "qa_prefix": "[feature-org] QA",
                      "other_org_prefixes": ["bugfix/pc-"], "routine_id": "r1",
                      "medic_config_dirs": ["~/.claude-board"], "app_dir": self.bug, "deploy_lock_dir": self.bug}
@@ -5716,6 +5718,13 @@ class SecondOrgCheckHostTests(unittest.TestCase):
             "app_dir without the key": ("holds no app.pem", lambda c: c.update(app_dir=self.d)),
             "another lock folder": ("deploy_lock_dir must be", lambda c: c.update(deploy_lock_dir=self.d)),
             "no lock folder": ("deploy_lock_dir must be", lambda c: c.pop("deploy_lock_dir")),
+            "no dir": ("dir must be set", lambda c: c.pop("dir")),
+            "no spool": ("spool must be set", lambda c: c.pop("spool")),
+            "a relative dir": ("dir must be set", lambda c: c.update(dir="feat")),
+            "a ~ dir (the warden does not expand it)": ("dir must be set", lambda c: c.update(dir="~/feat")),
+            "a relative spool": ("spool must be set", lambda c: c.update(spool="feature-spool")),
+            "the first org's dir": ("dir is the first org's", lambda c: c.update(dir=self.bug)),
+            "the first org's spool": ("spool is the first org's", lambda c: c.update(spool=self.primary["spool"])),
             "the same company": ("company_id is the first org's", lambda c: c.update(company_id="bug-co")),
         }
         for name, (want, mutate) in cases.items():
@@ -5747,6 +5756,24 @@ class SecondOrgCheckHostTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("PROBLEM: company_id is the first org's company", out.getvalue())
 
+    def test_the_default_dir_counts_as_the_first_orgs_when_its_file_names_none(self):
+        got = check_host.second_org_problems(dict(self.good, dir="/default"), {"company_id": "bug-co"}, "/default")
+        self.assertTrue(any("dir is the first org's" in p for p in got), got)
+
+    def test_a_second_org_with_no_dir_or_spool_is_refused_at_load_and_a_first_org_is_not(self):
+        for k in ("dir", "spool"):
+            for bad in (None, "", 3):
+                cfg = dict(self.good)
+                cfg.pop(k)
+                if bad is not None:
+                    cfg[k] = bad
+                with self.assertRaises(ValueError, msg=f"{k}={bad!r}") as cm:
+                    warden.org_keys_problem(cfg)
+                self.assertIn(k, str(cm.exception))
+        warden.org_keys_problem(dict(self.good))
+        warden.org_keys_problem({})  # control: the first org needs neither
+        warden.org_keys_problem({"primary": True})
+
     def test_a_malformed_new_key_is_a_problem_too(self):
         self.assertTrue(check_host.org_key_problems(dict(self.good, other_org_prefixes=[""])))
         self.assertTrue(check_host.org_key_problems(dict(self.good, pool_headroom=500)))
@@ -5759,7 +5786,7 @@ class TwoInstancesTests(unittest.TestCase):
     first."""
     DEFAULTS = {"primary": True, "pool_headroom": 90, "ticket_window_s": 5400,
                 "org_name": "Bug-fix org"}
-    FEATURE = {"primary": False, "pool_headroom": 70, "ticket_window_s": 86400, "org_name": "Feature org",
+    FEATURE = {"primary": False, "dir": "/feat", "spool": "/feat/spool", "pool_headroom": 70, "ticket_window_s": 86400, "org_name": "Feature org",
                "branch_prefix": "feature/pc-", "qa_prefix": "[feature-org] QA",
                "other_org_prefixes": ["bugfix/pc-"]}
     SHA = "a" * 40
@@ -5871,7 +5898,7 @@ class TwoInstancesTests(unittest.TestCase):
             class Watch:
                 def check(self, *a):
                     checks.append(1)
-            w = warden.Warden({"primary": primary}, FakeGH(), FakeMinter(), FakePC(), {}, 10_000.0,
+            w = warden.Warden(dict({"primary": primary}, **({} if primary else {"dir": "/feat", "spool": "/feat/spool"})), FakeGH(), FakeMinter(), FakePC(), {}, 10_000.0,
                               lambda m: None, deploy_watch=Watch())
             w.tick([])
             self.assertEqual(len(checks), want, primary)
@@ -5879,18 +5906,18 @@ class TwoInstancesTests(unittest.TestCase):
     def test_a_second_orgs_warden_has_no_triage_company_and_never_enables_the_router(self):
         cfg = {"company_id": "co", "triage_company_id": "tri"}
         self.assertEqual(warden.Warden(cfg, FakeGH(), FakeMinter(), FakePC(), {}, 1.0, lambda m: None).triage_company(), "tri")
-        second = dict(cfg, primary=False)
+        second = dict(cfg, primary=False, dir="/feat", spool="/feat/spool")
         self.assertIsNone(warden.Warden(second, FakeGH(), FakeMinter(), FakePC(), {}, 1.0, lambda m: None).triage_company())
         for primary, enables in ((True, ["pl1"]), (False, [])):
             pc = FakePC()
             pc.all, pc.pool = [], POOL_OK
             router_down(pc)
-            _, _, logs = tick(pc=pc, state={}, now=NOW, cfg={"company_id": "co", "primary": primary})
+            _, _, logs = tick(pc=pc, state={}, now=NOW, cfg=dict({"company_id": "co", "primary": primary}, **({} if primary else {"dir": "/feat", "spool": "/feat/spool"})))
             self.assertEqual(pc.enables, enables, primary)
         self.assertTrue(any("the primary warden re-enables it" in l for l in logs))
         pc = FakePC()
         pc.all, pc.pool = [], POOL_OK
-        _, _, logs = tick(pc=pc, state={}, now=NOW, cfg={"company_id": "co", "primary": False})
+        _, _, logs = tick(pc=pc, state={}, now=NOW, cfg={"company_id": "co", "primary": False, "dir": "/feat", "spool": "/feat/spool"})
         self.assertEqual((pc.enables, pc.escalations), ([], []), "a ready plugin is left alone either way")
 
     def test_the_escalation_names_the_org(self):
@@ -6067,13 +6094,40 @@ class TwoInstancesTests(unittest.TestCase):
         gh = FakeGH(push_runs={self.SHA: ci_run(self.SHA, run_id=55, conclusion="failure")})
         gh.develop_sha, gh.failures = self.SHA, {(55, 1): ["A"]}
         state = {"warden_pause": {"at": 10_000, "reasons": [DevelopRedPauseTests.REASON]}}
-        tick(gh=gh, pc=FakePC(paused=True), state=state, cfg={"primary": False})
+        tick(gh=gh, pc=FakePC(paused=True), state=state, cfg={"primary": False, "dir": "/feat", "spool": "/feat/spool"})
         self.assertEqual(gh.reran, [])
         gh.push_runs[self.SHA] = ci_run(self.SHA, run_id=55, conclusion="success")
         pc = FakePC(paused=True)
-        _, paused, logs = tick(gh=gh, pc=pc, state=state, cfg={"primary": False})
+        _, paused, logs = tick(gh=gh, pc=pc, state=state, cfg={"primary": False, "dir": "/feat", "spool": "/feat/spool"})
         self.assertFalse(paused)
         self.assertIn("RESUMED: develop green at aaaaaaaaa", logs)
+
+    def active_world(self, bug_cfg):
+        """Both companies active, one fake GitHub, a red feature merge at the head of develop."""
+        pr = dict(merged_pr(), head={"ref": "feature/pc-add-thing", "sha": "h1"})
+        gh = FakeGH(merged=[pr], comments={7: ["[feature-org] QA osx-arm64 win-x64"]},
+                    checks={"abc": dict(DevelopRerunTests.RED)}, push_runs={"abc": ci_run("abc", run_id=55)})
+        gh.develop_sha = "abc"
+        gh.failures = {(55, 1): ["A"], (55, 2): ["A", "B"]}
+        bug_pc, feat_pc = FakePC(), FakePC()
+        bug_state, feat_state = {}, {}
+        feat_cfg = dict(self.FEATURE, company_id="feat")
+        for _ in range(2):
+            tick(gh=gh, pc=bug_pc, state=bug_state, cfg=dict({"company_id": "bug"}, **bug_cfg))
+            tick(gh=gh, pc=feat_pc, state=feat_state, cfg=feat_cfg)
+        return gh, bug_pc, feat_pc
+
+    def test_a_red_feature_merge_is_rerun_once_by_the_feature_warden_and_pauses_only_its_company(self):
+        gh, bug_pc, feat_pc = self.active_world({"other_org_prefixes": ["feature/pc-"]})
+        self.assertEqual(gh.reran, [55], "the only rerun is the feature warden's audit")
+        self.assertEqual(len(feat_pc.pauses), 1, feat_pc.pauses)
+        self.assertIn("failed twice: A", feat_pc.pauses[0])
+        self.assertEqual(bug_pc.pauses, [], "the bug org is never paused by the feature org's merge")
+
+    def test_control_without_other_org_prefixes_the_bug_warden_reruns_and_pauses_too(self):
+        gh, bug_pc, feat_pc = self.active_world({})
+        self.assertTrue(bug_pc.pauses, "the bug org is paused for the feature org's merge")
+        self.assertTrue(feat_pc.pauses)
 
     def test_two_wardens_one_github_only_the_owner_reruns_and_pauses(self):
         # The same fake GitHub, the same red feature merge, each org's own config.

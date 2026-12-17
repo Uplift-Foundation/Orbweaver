@@ -508,7 +508,7 @@ class Remote:
                                             clean_all=req["run"] == "coverage", png=req["run"] == "screenshots")
         except LocalTarget as e:
             self.log(f"NEEDS ATTENTION: not run id={req['id']} target={name}: {e}")
-            self.write(req["id"], self.result(req, False, error=str(e), **base), "", {})
+            self.put(req, self.result(req, False, error=str(e), **base), "", {})
             self.save(self.state)
             return
         except MachineError as e:
@@ -517,7 +517,7 @@ class Remote:
             # so this request is answered as failed, and the next start asks
             # the target itself and waits for whatever is there.
             self.log(f"start failed id={req['id']} target={name}: {e}")
-            self.write(req["id"], self.result(
+            self.put(req, self.result(
                 req, False, error=f"could not start on {name}: {e}; if the job did start there, its "
                                   "result is lost and the next request waits for it to end", **base), "", {})
             self.save(self.state)
@@ -548,7 +548,7 @@ class Remote:
             # that script is one day wrong.
             self.targets[name].kill(req["id"])
             self.targets[name].cleanup(req["id"])
-            self.write(req["id"], self.result(req, False, error=why, **base), "", {})
+            self.put(req, self.result(req, False, error=why, **base), "", {})
             self.save(self.state)
             return
         self.state["running"] = dict(base, req=req, deadline=now + cap, cap_s=cap, started=now,
@@ -1212,6 +1212,18 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
         log(f"state file unreadable ({e}); kept at {aside}; any running or queued request is forgotten")
         state = {}
 
+    # A queued job of a company that is gone is dropped (it would run for
+    # nobody); a running one is left to finish, and write() above skips its
+    # answer. Neither may stop the tick for the companies that remain.
+    kept = []
+    for item in state.get("queue") or []:
+        if item["req"].get("company") in results_of:
+            kept.append(item)
+        else:
+            log(f"dropped queued id={item['req']['id']}: its company is no longer configured")
+    if "queue" in state:
+        state["queue"] = kept
+
     local_hostname = local_hostname or socket.gethostname()
     try:
         why = targets_problem(cfg["targets"], local_hostname, resolve or ssh_hostname,
@@ -1227,6 +1239,12 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
                        for t in cfg["targets"]}
 
         def write(rid, result, output, files, company=None):
+            if company not in results_of:
+                # A saved job of a company that is no longer in remote.json
+                # (other_companies removed while it ran): nobody can be
+                # answered, so say so and let the job finish and clean up.
+                log(f"id={rid} belongs to a company no longer configured; its answer was not written")
+                return
             if not write_result(results_of[company], rid, result, output, files, cfg["tail_bytes"]):
                 log(f"id={rid} already has a result; this answer was not written: {json.dumps(result)}")
 

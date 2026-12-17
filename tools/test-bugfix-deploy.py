@@ -636,7 +636,7 @@ class TickLockTests(Base):
 
     def test_a_feature_tick_holding_the_shared_lock_makes_a_deploy_wait(self):
         feature_dir = os.path.join(self.env.state, "feature")
-        cfg = {"dir": feature_dir, "primary": False, "deploy_lock_dir": self.env.state}
+        cfg = {"dir": feature_dir, "spool": feature_dir + "/spool", "primary": False, "deploy_lock_dir": self.env.state}
         self.assertTrue(self.feature_tick_holds(cfg), "the deploy cannot take the bug folder's lock mid-tick")
         got = deploy.ticklock.try_lock(self.env.state, exclusive=True)
         self.assertIsNotNone(got, "and gets it once the tick has ended")
@@ -644,7 +644,7 @@ class TickLockTests(Base):
 
     def test_control_without_deploy_lock_dir_a_feature_tick_would_not_hold_a_deploy_off(self):
         feature_dir = os.path.join(self.env.state, "feature")
-        self.assertFalse(self.feature_tick_holds({"dir": feature_dir, "primary": False}))
+        self.assertFalse(self.feature_tick_holds({"dir": feature_dir, "spool": feature_dir + "/spool", "primary": False}))
 
     def test_a_tick_that_starts_during_a_deploy_is_told_to_skip(self):
         d = self.env.state

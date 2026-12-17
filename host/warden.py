@@ -157,6 +157,13 @@ def org_keys_problem(cfg):
     bug warden skip PRs it must audit. Raises ValueError, which fails the run
     and the medic's read of the config instead of guessing a meaning."""
     _org_shape_problem(cfg, "warden.json")
+    if cfg.get("primary") is False:
+        # Its own folders, or it would read and overwrite the first org's
+        # state.json and requests through the defaults.
+        for k in ("dir", "spool"):
+            if not isinstance(cfg.get(k), str) or not cfg[k]:
+                raise ValueError(f"warden.json {k} must be set when primary is false: "
+                                 "the default is the first org's")
     repos = cfg.get("repos")
     if repos is not None:
         if not isinstance(repos, list) or not all(isinstance(r, dict) for r in repos):
