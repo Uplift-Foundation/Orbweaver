@@ -1242,7 +1242,7 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
                 return
             try:
                 written = write_result(results_of[company], rid, result, output, files, cfg["tail_bytes"])
-            except OSError as e:
+            except (OSError, ValueError) as e:
                 if company is None:
                     raise
                 log(f"id={rid}: another company's results folder is unusable ({type(e).__name__}); answer not written")
@@ -1255,7 +1255,7 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
         for key, spool, results in entries:
             try:
                 prune(results, spool, clock(), cfg["keep_results_days"])
-            except OSError as e:
+            except (OSError, ValueError) as e:
                 if key is None:
                     raise
                 log(f"{key}: results folder not pruned ({type(e).__name__})")
@@ -1273,7 +1273,7 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
                 for key, _, results in entries:
                     try:
                         write_status(results, status if len(entries) == 1 else status_for(status, state, key))
-                    except OSError as e:
+                    except (OSError, ValueError) as e:
                         if key is None:
                             raise
                         log(f"{key}: status.json not written ({type(e).__name__})")

@@ -932,7 +932,7 @@ def make_company_folders(cfg, subdirs, log, name="machines.json"):
         try:
             for d in folders:
                 os.makedirs(d, mode=0o755, exist_ok=True)
-        except OSError as e:
+        except (OSError, ValueError) as e:  # ValueError: a null character in the path
             if n == 0:
                 raise
             log(f"{name}: other_companies ignored, serving only the first company: "
@@ -970,7 +970,7 @@ def others_problem(cfg):
             return f"other_companies company_dir {c['company_dir']!r} must be an absolute path (or start with ~)"
     if not _nonempty(cfg.get("branch_prefix")):
         return "machines.json needs branch_prefix for the first company when other_companies is set"
-    dirs = [os.path.normpath(d) for _, d, _ in companies_of(cfg)]
+    dirs = [_real(d) for _, d, _ in companies_of(cfg)]
     if len(set(dirs)) != len(dirs):
         return "two companies share one company_dir"
     prefixes = [p for _, _, p in companies_of(cfg)]
@@ -979,6 +979,16 @@ def others_problem(cfg):
             if a.startswith(b) or b.startswith(a):
                 return f"branch prefixes {a!r} and {b!r} overlap; a PR would belong to both"
     return None
+
+
+def _real(path):
+    """The folder as the disk sees it, so a symlink to another company's
+    folder counts as that folder. A path realpath cannot read (a null
+    character) is left as it is: creating it fails later and is handled there."""
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return os.path.normpath(path)
 
 
 def _nonempty(v):
@@ -994,7 +1004,7 @@ def read_spools(entries, log, parse=None):
     for n, (key, spool, results) in enumerate(entries):
         try:
             rows = _read_spool(spool, results, log, parse)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             # Another company's folder gone bad between two reads (replaced by
             # a file, unmounted): skip it this round, never stop the first.
             if key is None:
@@ -1122,7 +1132,7 @@ def run_once(config_path, clock=time.time, gh=None, machines=None, lock=None, sl
         for (key, _, _), (rid, result, out, err) in zip(batch, answers):
             try:
                 written = write_result(results_of[key], rid, result, out, err)
-            except OSError as e:
+            except (OSError, ValueError) as e:
                 if key is None:
                     raise
                 log(f"id={rid}: another company's results folder is unusable ({type(e).__name__}); answer not written")

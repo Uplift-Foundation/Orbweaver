@@ -1956,6 +1956,7 @@ class TwoCompaniesRunOnceTests(unittest.TestCase):
             "an entry with an empty folder": [ok("")], "a relative folder": [ok("feat-typo")],
             "a folder that is a file": [ok(blocker)], "a folder under a file": [ok(os.path.join(blocker, "x"))],
             "the first company's own folder": [ok(self.bug)],
+            "a folder with a null character": [ok(os.path.join(self.d, "nul\0x"))],
             "an entry with a number for a prefix": [{"company_dir": self.feat, "branch_prefix": 5}],
             "a prefix inside the first company's": [dict(ok(self.feat), branch_prefix="bugfix/pc-x")],
         }
@@ -2025,6 +2026,35 @@ class TwoCompaniesRunOnceTests(unittest.TestCase):
                         targets={"air": self.air}, local_addrs=("192.168.0.127",), resolve=lambda h: h,
                         addrs_of=lambda h: ())
         self.assertTrue(self.read(self.bug, "b1", "result.json")["ok"], "the bug request is answered in the same run")
+
+    def test_a_symlink_to_the_first_companys_folder_is_a_duplicate_and_dropped(self):
+        os.makedirs(self.bug)
+        link = os.path.join(self.d, "link-to-bug")
+        os.symlink(self.bug, link)
+        self.write_conf(other_companies=[{"company_dir": link, "branch_prefix": "feature/pc-"}])
+        self.drop(self.bug, req("b1", run="unit"))
+        for _ in range(4):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.bug, "b1", "result.json")["ok"])
+        log = open(os.path.join(self.d, "remote.log")).read()
+        self.assertIn("other_companies ignored", log)
+        self.assertIn("share one company_dir", log)
+
+    def test_control_a_first_company_whose_own_path_runs_through_a_symlink_is_still_served(self):
+        real = os.path.join(self.d, "real-bug")
+        os.makedirs(real)
+        link = os.path.join(self.d, "via-link")
+        os.symlink(real, link)
+        self.write_conf(company_dir=link)
+        self.drop(link, req("b1", run="unit"))
+        self.drop(self.feat, req("f1", run="unit"))
+        for _ in range(6):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(link, "b1", "result.json")["ok"])
+        self.assertTrue(self.read(self.feat, "f1", "result.json")["ok"], "and the second company is still kept")
+        self.assertNotIn("ignored", open(os.path.join(self.d, "remote.log")).read())
 
     def test_a_first_company_folder_that_cannot_be_created_still_fails(self):
         blocker = os.path.join(self.d, "a-file")

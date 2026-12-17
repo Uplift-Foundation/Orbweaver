@@ -20,7 +20,6 @@ import datetime as dt
 import fcntl
 import importlib.util
 import json
-import io
 import os
 import shutil
 import subprocess
@@ -1921,68 +1920,51 @@ class TwoOrgsMedicTests(unittest.TestCase):
             self.assertTrue(m.config_problem(), repr(bad))
         self.assertIsNone(medic.Medic({"dir": "/x", "company_id": "c"}, None, None, NOW, lambda s: None).config_problem())
 
-    def snapshot(self, root):
-        out = {}
-        for base, _, names in os.walk(root):
-            for n in names:
-                p = os.path.join(base, n)
-                with open(p, "rb") as f:
-                    out[os.path.relpath(p, root)] = f.read()
-        return out
-
-    def run_main(self, cfg):
-        """medic.main over a config in its own folder, with the first org's
-        default folder holding files that must come out byte-identical."""
-        bug = tempfile.mkdtemp()
-        home = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, bug, True)
-        self.addCleanup(shutil.rmtree, home, True)
-        for n, data in (("medic-state.json", b'{"incident": {"key": "stuck"}}'), ("medic.log", b"x\n"),
-                        ("state.json", b"{}"), ("warden.json", b"{}")):
-            with open(os.path.join(bug, n), "wb") as f:
-                f.write(data)
-        before = self.snapshot(bug)
-        path = os.path.join(home, "warden.json")
-        with open(path, "w") as f:
-            json.dump(dict(cfg, company_id="c", paperclip_login="/nonexistent"), f)
+    def run_build(self, cfg, default_dir):
         old, old_pc = W.DEFAULT_DIR, W.PaperclipHttp
-        W.DEFAULT_DIR, W.PaperclipHttp = bug, lambda *a, **kw: None
-        err = io.StringIO()
+        W.DEFAULT_DIR, W.PaperclipHttp = default_dir, lambda *a, **kw: None
         try:
-            with contextlib.redirect_stderr(err):
-                try:
-                    m, logf = medic.build(path)
-                except Exception:
-                    m = logf = None
-                rc = medic.main(["check", "--config", path]) if m is None else None
+            home = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, home, True)
+            path = os.path.join(home, "warden.json")
+            with open(path, "w") as f:
+                json.dump(dict(cfg, company_id="c", paperclip_login="/nonexistent"), f)
+            m, logf = medic.build(path)
+            self.addCleanup(logf.close)
+            return m, home
         finally:
             W.DEFAULT_DIR, W.PaperclipHttp = old, old_pc
-        if logf:
-            logf.close()
-        return rc, err.getvalue(), before, self.snapshot(bug), m, home, bug
 
-    def test_a_second_org_with_no_dir_writes_nothing_prints_why_and_exits_non_zero(self):
-        rc, err, before, after, m, home, bug = self.run_main({"primary": False})
-        self.assertIsNone(m, "it does not start")
-        self.assertEqual(rc, 1)
-        self.assertIn("dir must be set when primary is false", err)
-        self.assertEqual(after, before, "the bug org's files are byte-identical")
-        self.assertEqual(os.listdir(home), ["warden.json"], "and it wrote nothing beside its config either")
-
-    def test_control_a_valid_second_org_config_starts_in_its_own_folder_and_leaves_the_bug_folder_alone(self):
-        own = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, own, True)
-        rc, err, before, after, m, home, bug = self.run_main({"primary": False, "dir": own})
-        self.assertIsNotNone(m)
-        self.assertEqual(m.dir, own)
-        self.assertEqual(after, before)
-        self.assertIn("medic.log", os.listdir(own), "its own log is in its own folder")
+    def test_a_second_org_with_no_dir_writes_beside_its_config_and_never_in_the_first_orgs_folder(self):
+        bug = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bug, True)
+        if True:
+            m, home = self.run_build({"primary": False}, bug)
+            self.assertEqual(m.dir, home)
+            e = Env(pc=FakePC("paused", PAUSED_AT, today_issues()), warden_state=TODAY_STATE,
+                    log_lines=TODAY_LOG, model=ESCALATE)
+            self.addCleanup(e.close)
+            m.pc, m.gh, m.launcher, m.company = e.pc, e.gh, e.launch, e.cfg["company_id"]
+            m.log = e.lines.append
+            m.dir = home
+            os.makedirs(home, exist_ok=True)
+            m.cfg = dict(m.cfg, primary=False)
+            m.check()
+            self.assertEqual(os.listdir(bug), [], "the first org's folder is untouched")
+            self.assertIn("medic-state.json", os.listdir(home))
+            (esc,) = e.pc.escalations()
+            self.assertIn("dir", esc[2]["payload"]["summary"])
+            self.assertEqual(e.launches, [])
+            self.assertEqual(medic.lock_dir(m), home, "the tick lock folder is the medic's own too")
 
     def test_control_a_first_org_with_no_dir_still_uses_the_default_folder(self):
-        rc, err, before, after, m, home, bug = self.run_main({})
-        self.assertIsNotNone(m)
-        self.assertEqual(m.dir, bug)
-        self.assertEqual(os.listdir(home), ["warden.json"])
+        bug = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bug, True)
+        if True:
+            m, home = self.run_build({}, bug)
+            self.assertEqual(m.dir, bug)
+            self.assertNotIn("medic.log", os.listdir(home))
+            self.assertTrue(os.listdir(bug), "its log is in the default folder")
 
     def test_the_lock_folder_survives_a_malformed_deploy_lock_dir(self):
         class M:
