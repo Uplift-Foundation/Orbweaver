@@ -491,7 +491,7 @@ class SkillRuleTests(unittest.TestCase):
                        "**Settled today.**", "**The org is working it.**", "**Merged.**",
                        "no comment after the merge that does not start `[feature-org]`", "status CHANGED AFTER -<m>m",
                        "an older non-terminal one is left over from a stopped pass",
-                       "**`org-ready` was removed by a person.** That is Warren's stop order, and it comes before anything else below.",
+                       "**`org-ready` was removed by a person.** That is Warren's stop order.",
                        "close any open PR, keep every branch", "`[feature-org] stopped: org-ready removed; <anything already merged",
                        "**The org's lost claim.**", "never `cancelled`", "The third loss is a release", "**Nothing else.**",
                        "whose head branch starts `feature/pc-`"):
@@ -537,7 +537,7 @@ class SkillRuleTests(unittest.TestCase):
         self.assertIn("continue from branch <name> at <sha>", two)
         self.assertIn("a retake starts there (**Continuing kept work**)", two)
         self.assertNotIn("the ticket is released with that said", two)
-        self.assertIn("**A feature with one of its two PRs merged is here until the second is merged**",
+        self.assertIn("**A feature with one of its two PRs merged is here until the second is merged (unless outcome 2 stopped it)**",
                       section(SKILL, "Features outside Refinement"))
         # The retake rule exists and is for the feature org's own branches.
         kept = section(SKILL, "Continuing kept work")
@@ -570,12 +570,13 @@ class SkillRuleTests(unittest.TestCase):
         qa = section(SKILL, "QA and merge")
         for needle in ("**A PR that conflicts with `develop`**", "`CONFLICTING`", "gets no CI",
                        "The lead reads `mergeable` on every open org PR each pass",
-                       "opens an engineer task to rebase (not a fix round, at most three per ticket)",
+                       "counts the ticket's earlier rebase tasks and, if fewer than three, opens an engineer task to rebase (not a fix round); a fourth conflict is a release",
                        "`git push --force-with-lease` on that `feature/pc-` branch only",
                        "then gives QA a fresh task at the new sha: an old verdict never carries over"):
             with self.subTest(needle):
                 self.assertIn(needle, qa)
-        self.assertIn("**three rebases** onto `develop` (a rebase is not a fix round)", section(SKILL, "Limits"))
+        self.assertIn("**three rebases** onto `develop` (a rebase is not a fix round, and a fourth conflict is a release)", section(SKILL, "Limits"))
+        self.assertIn("counting the ticket's earlier rebase tasks first", read("agents", LEAD, "AGENTS.md"))
         # AGENTS.md points here instead of restating the rule.
         for slug in (ENG1, ENG2):
             doc = read("agents", slug, "AGENTS.md")
@@ -591,7 +592,7 @@ class SkillRuleTests(unittest.TestCase):
         for needle in ("**but finishing beats releasing**: first merge whatever meets every merge condition at the moment of the pass",
                        "a release closes a green PR",
                        "waits only on the machine proof is not released for time; it gets one more working day, and is then put back",
-                       "**A run that dies with no product-code push is not a fix round either:**",
+                       "**A run that dies with no product-code push is never a fix round, neither the first death nor the retry's:**",
                        "three dead runs in a row on one task is a release"):
             with self.subTest(needle):
                 self.assertIn(needle, limits)
@@ -600,6 +601,24 @@ class SkillRuleTests(unittest.TestCase):
         self.assertIn("(finishing beats releasing)", lead)
         self.assertIn("count the failure as the skill's **Limits** says", lead)
         self.assertNotIn("count it as a failed round (skill", lead)
+
+    def test_removing_org_ready_is_always_a_stop_and_is_tested_before_working_or_merging(self):
+        outside = section(SKILL, "Features outside Refinement")
+        order = [outside.index(m) for m in ("**Settled today.**", "**`org-ready` was removed by a person.**",
+                                            "**The org is working it.**", "**Merged.**")]
+        self.assertEqual(order, sorted(order))
+        for needle in ("It is tested before anything else below and before any merge in the pass",
+                       "whatever the ticket's tasks and PRs are doing", "it outranks finishing a half-merged feature",
+                       "(unless outcome 2 stopped it)", "close any open PR, keep every branch",
+                       "<anything already merged, by repository, PR and sha>"):
+            with self.subTest(needle):
+                self.assertIn(needle, outside)
+        lead = read("agents", LEAD, "AGENTS.md")
+        self.assertIn("when `org-ready` has been removed, do not merge, it is a stop", lead)
+        self.assertLess(lead.index("when `org-ready` has been removed"), lead.index("Merge one now"))
+        self.assertIn("except to stop it for a removed `org-ready` (outcome 2)", lead)
+        # Control: the old "nothing is merged" qualifier is gone.
+        self.assertNotIn("and nothing is merged", outside)
 
     def test_qa_names_the_checks_of_the_prs_own_repository(self):
         qa = section(SKILL, "QA and merge")
