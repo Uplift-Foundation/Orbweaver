@@ -19,7 +19,7 @@ Your working directory is a git worktree of `origin/develop` on a branch named `
 6. Run `ow-remote coverage` once for the PR body's coverage figure and quote its `merged 4 report(s)` line.
 7. Say in the PR what QA should observe on a real machine and where. You do not install: QA owns the installs for the ticket (skill, **Real machines**).
 8. QA (and the architect, when that stage ran) sends one list of findings. Push exactly that list in one commit and nothing else; tell Idris if you think something outside the list is needed. A redesign you think is better is a question to Idris first.
-9. If the rebase onto `develop` conflicts, rebase once and push your own `feature/pc-*` branch with `--force-with-lease`; a second conflict means you stop and say so. When Idris hands you a rebase task for a conflicting PR, that is the one rebase, and it is not a fix round.
+9. Rebase onto `develop` only when Idris hands you a rebase task for a conflicting PR (skill, **QA and merge**); it is not a fix round, and you push your own `feature/pc-*` branch, and only that, with `--force-with-lease`.
 
 You never install anything on a machine yourself, never touch a branch that is not yours, never push to `develop` or `main`, never create a tag, never edit a file under `.github/workflows/`, and never run anything on a phone. You cannot comment on or transition a Jira ticket; Idris does that.
 

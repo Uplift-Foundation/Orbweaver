@@ -397,7 +397,7 @@ class SkillRuleTests(unittest.TestCase):
     def test_one_feature_in_flight_and_the_limits_are_stated_once(self):
         limits = section(SKILL, "Limits")
         for needle in ("one feature", "**three fix rounds**", "**one working day**", "eight hours",
-                       "480 minutes", "**one rebase**", "less paused time", "$BUGFIX_SPOOL/pauses.json"):
+                       "480 minutes", "**three rebases**", "less paused time", "$BUGFIX_SPOOL/pauses.json"):
             with self.subTest(needle):
                 self.assertIn(needle, limits)
         self.assertIn("**One feature is in flight at a time.**", section(SKILL, "One feature in flight"))
@@ -491,7 +491,8 @@ class SkillRuleTests(unittest.TestCase):
                        "**Settled today.**", "**The org is working it.**", "**Merged.**",
                        "no comment after the merge that does not start `[feature-org]`", "status CHANGED AFTER -<m>m",
                        "an older non-terminal one is left over from a stopped pass",
-                       "**`org-ready` was removed by a person and nothing is merged.**", "`[feature-org] stopped: org-ready removed;",
+                       "**`org-ready` was removed by a person.** That is Warren's stop order, and it comes before anything else below.",
+                       "close any open PR, keep every branch", "`[feature-org] stopped: org-ready removed; <anything already merged",
                        "**The org's lost claim.**", "never `cancelled`", "The third loss is a release", "**Nothing else.**",
                        "whose head branch starts `feature/pc-`"):
             with self.subTest(needle):
@@ -527,7 +528,6 @@ class SkillRuleTests(unittest.TestCase):
         self.assertIn("Not claimed; no write.", outcomes)
         # The paused span is part of the Limits arithmetic.
         self.assertIn("`[feature-org] paused: mobile access not live at <UTC>`", section(SKILL, "Limits"))
-        self.assertIn("The wait for QA's machine proof counts toward the day.", section(SKILL, "Limits"))
 
     def test_a_half_merged_feature_is_never_released_and_finishing_it_comes_first(self):
         two = section(SKILL, "Two repositories, one code base")
@@ -552,6 +552,9 @@ class SkillRuleTests(unittest.TestCase):
         self.assertIn("nothing is built until every question has one", q)
         self.assertRegex(q, r"(?m)^1\. <the question")
         self.assertRegex(q, r"(?m)^2\. \.\.\.")
+        rest = section(SKILL, "Resting while a question is open")
+        self.assertIn("**a recommendation is never applied to a question nobody answered**", rest)
+        self.assertIn("A later change of mind is a scope change: finish the current step, then re-plan.", rest)
         # Control: the old "one comment ends it" rule and the apply-the-rest rule are gone.
         self.assertNotIn("applies each stated recommendation to the rest", SKILL)
         self.assertNotIn("Answer in one comment; answers are final", SKILL)
@@ -566,26 +569,37 @@ class SkillRuleTests(unittest.TestCase):
     def test_a_conflicting_pr_gets_a_rebase_task_then_a_fresh_qa_sha(self):
         qa = section(SKILL, "QA and merge")
         for needle in ("**A PR that conflicts with `develop`**", "`CONFLICTING`", "gets no CI",
-                       "hands the engineer one rebase task", "not a fix round", "`--force-with-lease`",
-                       "then gives QA a fresh task at the new sha", "a rebase changes the sha"):
+                       "The lead reads `mergeable` on every open org PR each pass",
+                       "opens an engineer task to rebase (not a fix round, at most three per ticket)",
+                       "`git push --force-with-lease` on that `feature/pc-` branch only",
+                       "then gives QA a fresh task at the new sha: an old verdict never carries over"):
             with self.subTest(needle):
                 self.assertIn(needle, qa)
-        lead = read("agents", LEAD, "AGENTS.md")
-        self.assertIn("`CONFLICTING`", lead)
+        self.assertIn("**three rebases** onto `develop` (a rebase is not a fix round)", section(SKILL, "Limits"))
+        # AGENTS.md points here instead of restating the rule.
         for slug in (ENG1, ENG2):
-            self.assertIn("--force-with-lease", read("agents", slug, "AGENTS.md"))
-        self.assertIn("one rebase** onto `develop` (the rebase a conflicting PR needs is that one", section(SKILL, "Limits"))
+            doc = read("agents", slug, "AGENTS.md")
+            self.assertIn("(skill, **QA and merge**)", doc)
+            self.assertIn("--force-with-lease", doc)
+            self.assertIn("and only that", doc)
+        self.assertIn("as the skill's **QA and merge** says", read("agents", LEAD, "AGENTS.md"))
         # Control: force-pushing anything else is still forbidden.
         self.assertIn("never force-push anything else", SKILL)
 
-    def test_merge_wins_over_a_limit_and_a_dead_run_is_a_failed_round(self):
+    def test_finishing_beats_releasing_and_a_dead_run_is_not_a_fix_round(self):
         limits = section(SKILL, "Limits")
-        self.assertIn("except that merge wins", limits)
-        self.assertIn("a release closes a green PR", limits)
-        self.assertIn("an engineer run that died without pushing is a failed round, counted after the lead has re-created the engineer's task once with the same title", limits)
+        for needle in ("**but finishing beats releasing**: first merge whatever meets every merge condition at the moment of the pass",
+                       "a release closes a green PR",
+                       "waits only on the machine proof is not released for time; it gets one more working day, and is then put back",
+                       "**A run that dies with no product-code push is not a fix round either:**",
+                       "three dead runs in a row on one task is a release"):
+            with self.subTest(needle):
+                self.assertIn(needle, limits)
+        self.assertNotIn("failed round, counted after", limits)
         lead = read("agents", LEAD, "AGENTS.md")
-        self.assertIn("**merge wins** over a limit", lead)
-        self.assertIn("re-create its task once with the same title", lead)
+        self.assertIn("(finishing beats releasing)", lead)
+        self.assertIn("count the failure as the skill's **Limits** says", lead)
+        self.assertNotIn("count it as a failed round (skill", lead)
 
     def test_qa_names_the_checks_of_the_prs_own_repository(self):
         qa = section(SKILL, "QA and merge")
