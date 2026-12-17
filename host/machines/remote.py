@@ -64,7 +64,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from host.machines.base import SSH_KEEPALIVE, MachineError, default_sh  # noqa: E402
-from host.machines.runner import (ID_RE, SHA_RE, companies_of, companies_problem, iso, read_spool,  # noqa: E402
+from host.machines.runner import (ID_RE, SHA_RE, companies_of, companies_problem, settle_companies, iso, read_spool,  # noqa: E402
                                   read_spools, save_state)
 
 # Disposable state lives outside ~/.config, where the org's credentials are:
@@ -1165,6 +1165,7 @@ def load_config(path):
     why = companies_problem(merged)
     if why:
         raise SystemExit(why.replace("machines.json", "remote.json"))
+    settle_companies(merged, "remote.json")
     return merged
 
 
@@ -1187,6 +1188,8 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
         logf.write(f"{iso(clock())} {msg}\n")
         logf.flush()
 
+    if cfg.get("companies_dropped"):
+        log(cfg["companies_dropped"])
     entries = []
     for key, company, _ in companies_of(cfg):
         spool = os.path.join(company, "remote-spool")

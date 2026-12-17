@@ -902,13 +902,33 @@ def companies_of(cfg):
 
 
 def companies_problem(cfg):
-    """Why this config may not start (SystemExit text), or None. A second
-    company needs its own folder and its own branch prefix, and no prefix may
-    contain another's, or one PR would belong to two companies."""
+    """Why this config may not start (SystemExit text), or None: only a bad
+    primary company. A bad other_companies never stops the runner, because the
+    runner is shared and a typo in the second company's entry must not take the
+    first down; see others_problem."""
+    if cfg.get("branch_prefix") is not None and not _nonempty(cfg["branch_prefix"]):
+        return "machines.json branch_prefix must be a non-empty string"
+    return None
+
+
+def settle_companies(cfg, name="machines.json"):
+    """Drop every other company when other_companies is invalid, so the runner
+    keeps serving the primary, and say why in cfg["companies_dropped"], which
+    run_once logs once at startup. Returns cfg."""
+    why = others_problem(cfg)
+    if why:
+        cfg.pop("other_companies", None)
+        cfg["companies_dropped"] = (f"{name}: other_companies ignored, serving only the first company: "
+                                    + why.replace("machines.json", name))
+    return cfg
+
+
+def others_problem(cfg):
+    """Why other_companies is unusable, or None. A second company needs its
+    own folder and its own branch prefix, the first company needs one too, and
+    no prefix may contain another's, or one PR would belong to two companies."""
     others = cfg.get("other_companies")
     if others is None:
-        if cfg.get("branch_prefix") is not None and not _nonempty(cfg["branch_prefix"]):
-            return "machines.json branch_prefix must be a non-empty string"
         return None
     if not isinstance(others, list) or not others:
         return "machines.json other_companies must be a non-empty list"
@@ -983,6 +1003,7 @@ def load_config(path):
     why = companies_problem(merged)
     if why:
         raise SystemExit(why)
+    settle_companies(merged)
     if merged.get("other_companies") or merged.get("branch_prefix"):
         merged["company_prefixes"] = {k: p for k, _, p in companies_of(merged) if p}
     return merged
@@ -1018,6 +1039,8 @@ def run_once(config_path, clock=time.time, gh=None, machines=None, lock=None, sl
         logf.write(f"{iso(clock())} {msg}\n")
         logf.flush()
 
+    if cfg.get("companies_dropped"):
+        log(cfg["companies_dropped"])
     entries = []
     for key, company, _ in companies_of(cfg):
         spool, results = os.path.join(company, "machine-spool"), os.path.join(company, "machine-results")

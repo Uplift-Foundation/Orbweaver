@@ -1908,6 +1908,9 @@ class TwoOrgsMedicTests(unittest.TestCase):
         facts = env.launches[0].split("\n\n---\n\n", 1)[1].split("=== BEGIN ORG DATA ", 1)[0]
         self.assertEqual(json.loads(facts.split("## Facts computed by medic.py", 1)[1])["org"], "Feature org")
 
+    def test_the_medics_default_label_is_the_wardens_one_source(self):
+        self.assertEqual(medic.WARDEN_LABEL, W.BUG_WARDEN_LABEL)
+
     def test_a_malformed_key_is_seen_by_the_check_not_by_start_up(self):
         # build() no longer refuses it: a medic that cannot start cannot tell anyone.
         for bad in ({"heartbeat_limit_s": 0}, {"warden_label": ""}, {"org_name": 3}, {"deploy_lock_dir": ""},

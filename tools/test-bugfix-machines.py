@@ -1440,9 +1440,9 @@ class TwoCompaniesTests(unittest.TestCase):
                                                   (os.path.expanduser("~/feat"), os.path.expanduser("~/feat"), self.FEAT)])
         self.assertEqual(c["company_prefixes"], {None: self.BUG, os.path.expanduser("~/feat"): self.FEAT})
 
-    def test_a_bad_company_list_refuses_to_start(self):
+    def bad_lists(self):
         feat = {"company_dir": "~/feat", "branch_prefix": self.FEAT}
-        for name, kw in {
+        return {
             "a duplicate folder": dict(branch_prefix=self.BUG, other_companies=[dict(feat, company_dir="~/bug")]),
             "the same folder spelled two ways": dict(branch_prefix=self.BUG,
                                                      other_companies=[dict(feat, company_dir="~/bug/")]),
@@ -1453,11 +1453,26 @@ class TwoCompaniesTests(unittest.TestCase):
             "no prefix for the first company": dict(other_companies=[feat]),
             "an empty list": dict(branch_prefix=self.BUG, other_companies=[]),
             "not a list": dict(branch_prefix=self.BUG, other_companies=feat),
-            "an empty first prefix": dict(branch_prefix="", other_companies=[feat]),
             "the same prefix twice": dict(branch_prefix=self.FEAT, other_companies=[feat]),
             "one prefix inside the other": dict(branch_prefix="feature/", other_companies=[feat]),
-            "a prefix alone that is empty": dict(branch_prefix=""),
-        }.items():
+        }
+
+    def test_a_bad_company_list_is_dropped_and_the_first_company_is_still_served(self):
+        for name, kw in self.bad_lists().items():
+            c = self.conf(**kw)
+            self.assertNotIn("other_companies", c, name)
+            self.assertEqual([k for k, _, _ in runner.companies_of(c)], [None], name)
+            self.assertIn("other_companies ignored, serving only the first company", c["companies_dropped"], name)
+            self.assertIn("machines.json", c["companies_dropped"], name)
+        c = self.conf(branch_prefix=self.BUG, other_companies=[{"company_dir": "~/feat", "branch_prefix": self.FEAT}])
+        self.assertNotIn("companies_dropped", c, "control: a valid list is kept")
+        self.assertEqual(len(runner.companies_of(c)), 2)
+
+    def test_a_bad_first_company_still_refuses_to_start(self):
+        feat = {"company_dir": "~/feat", "branch_prefix": self.FEAT}
+        for name, kw in {"an empty first prefix": dict(branch_prefix="", other_companies=[feat]),
+                         "a prefix alone that is empty": dict(branch_prefix=""),
+                         "a prefix that is not a string": dict(branch_prefix=3)}.items():
             with self.assertRaises(SystemExit, msg=name):
                 self.conf(**kw)
 
@@ -1523,6 +1538,35 @@ class TwoCompaniesRunOnceTests(unittest.TestCase):
         self.assertEqual(self.log_ids(), ["a1", "b1", "a2"], "arrival order, not company order")
         self.assertEqual(sorted(os.listdir(os.path.join(self.feat, "machine-results"))), ["a1", "a2"])
         self.assertEqual(sorted(os.listdir(os.path.join(self.bug, "machine-results"))), ["b1"])
+
+    def write_conf(self, **over):
+        with open(self.cpath, "w") as f:
+            json.dump(dict(self.conf, **over), f)
+
+    def test_a_typo_in_the_second_company_still_serves_the_first_and_logs_one_line(self):
+        for name, over in {"an entry with no prefix": dict(other_companies=[{"company_dir": self.feat}]),
+                           "no prefix for the first company": dict(branch_prefix=None)}.items():
+            self.write_conf(**over)
+            if over.get("branch_prefix", 1) is None:
+                with open(self.cpath) as f:
+                    c = json.load(f)
+                c.pop("branch_prefix")
+                with open(self.cpath, "w") as f:
+                    json.dump(c, f)
+            open(self.conf["log_path"], "w").close()
+            self.drop(self.bug, release(i="b-" + str(self.t), n=7))
+            self.drop(self.feat, release(i="f-" + str(self.t), n=8))
+            self.tick()
+            self.tick()
+            log = open(self.conf["log_path"]).read()
+            self.assertEqual(log.count("other_companies ignored, serving only the first company"), 2, name)
+            self.assertEqual(len(os.listdir(os.path.join(self.bug, "machine-results"))) >= 1, True, name)
+            self.assertTrue(os.listdir(os.path.join(self.feat, "machine-spool")), f"{name}: the feature spool is not read")
+            self.assertFalse(os.path.isdir(os.path.join(self.feat, "machine-results")), name)
+
+    def test_control_a_valid_config_logs_no_dropped_line(self):
+        self.tick()
+        self.assertNotIn("ignored", open(self.conf["log_path"]).read())
 
     def test_one_id_in_both_companies_does_not_collide(self):
         self.drop(self.bug, release(i="same", n=7))

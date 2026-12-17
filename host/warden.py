@@ -62,6 +62,11 @@ import urllib.request
 REPO = "Uplift-Foundation/Orbweaver"
 BOT_LOGIN = "orbweaver-bugfix[bot]"
 BRANCH_PREFIX = "bugfix/pc-"
+BUG_WARDEN_LABEL = "org.uplift.orbweaver-bugfix-warden"
+# A second org (primary: false) must say these itself: each default is the bug
+# org's, and taking it silently restarts the wrong warden, applies the wrong
+# pool threshold, mislabels escalations or counts pauses over the wrong window.
+SECOND_ORG_EXPLICIT = ("warden_label", "pool_headroom", "org_name", "ticket_window_s")
 RIDS = ("osx-arm64", "win-x64")
 REQUIRED_CHECKS = ("build (macos-latest, osx-arm64)", "build (windows-latest, win-x64)")
 # Paperclip resolves BUGFIX_GH_TOKEN once, when a run starts, and an
@@ -164,6 +169,12 @@ def org_keys_problem(cfg):
             if not isinstance(cfg.get(k), str) or not cfg[k]:
                 raise ValueError(f"warden.json {k} must be set when primary is false: "
                                  "the default is the first org's")
+        for k in SECOND_ORG_EXPLICIT:
+            if cfg.get(k) is None:
+                raise ValueError(f"warden.json {k} must be set when primary is false: "
+                                 "the default is the bug org's")
+        if cfg.get("warden_label") == BUG_WARDEN_LABEL:
+            raise ValueError("warden.json warden_label is the bug warden's: its medic would restart the wrong job")
     repos = cfg.get("repos")
     if repos is not None:
         if not isinstance(repos, list) or not all(isinstance(r, dict) for r in repos):
@@ -1660,7 +1671,9 @@ class Warden:
     def primary(self):
         """Whether this warden does the host-wide duties (deploy watch, triage
         company, router plugin, develop reruns); only a second org's warden
-        sets `primary: false`."""
+        sets `primary: false`. Reruns of a red develop at a merge of the org's own
+        PR are not among them: the audit does those for whichever org merged
+        it, so only the hourly paused watch is the primary's."""
         return self.cfg.get("primary", True) is not False
 
     def pool_headroom(self):

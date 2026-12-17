@@ -95,6 +95,12 @@ def org_key_problems(cfg):
     return []
 
 
+def warden_keys(name):
+    sys.path.insert(0, HERE)
+    import warden
+    return getattr(warden, name)
+
+
 def second_org_problems(cfg, primary, default_dir):
     """What a second org's warden.json (`primary: false`) must carry (CB-573).
     A missing `other_org_prefixes` would make it audit the first org's merges;
@@ -118,6 +124,11 @@ def second_org_problems(cfg, primary, default_dir):
             out.append(f"{key} must be set to an absolute path of this org's own (the warden does not expand ~)")
         elif theirs and os.path.normpath(v) == os.path.normpath(os.path.expanduser(theirs)):
             out.append(f"{key} is the first org's ({v}): the two wardens would share it")
+    for k in warden_keys("SECOND_ORG_EXPLICIT"):
+        if cfg.get(k) is None:
+            out.append(f"warden.json lacks {k}: the default is the bug org's")
+    if cfg.get("warden_label") == warden_keys("BUG_WARDEN_LABEL"):
+        out.append("warden_label is the bug warden's: the feature medic would restart the bug warden")
     app = os.path.expanduser(cfg.get("app_dir") or "")
     if not app or not os.path.isfile(os.path.join(app, "app.pem")):
         out.append("app_dir is not set or holds no app.pem: this org cannot mint a token")

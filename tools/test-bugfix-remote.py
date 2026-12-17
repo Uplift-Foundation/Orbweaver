@@ -1800,21 +1800,27 @@ class TwoCompaniesRemoteTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.conf(branch_prefixes=["bugfix/", "feature/pc-"])
 
-    def test_a_bad_company_list_refuses_to_start(self):
+    def test_a_bad_company_list_is_dropped_and_the_first_company_is_still_served(self):
         feat = {"company_dir": "~/feat", "branch_prefix": "feature/pc-"}
         for name, kw in {
             "duplicate folder": dict(branch_prefix="bugfix/pc-", other_companies=[dict(feat, company_dir="~/bug")]),
             "no prefix on the entry": dict(branch_prefix="bugfix/pc-", other_companies=[{"company_dir": "~/feat"}]),
             "no prefix on the first": dict(other_companies=[feat]),
         }.items():
-            with self.assertRaises(SystemExit, msg=name):
-                self.conf(**kw)
+            c = self.conf(**kw)
+            self.assertNotIn("other_companies", c, name)
+            self.assertEqual([k for k, _, _ in remote.companies_of(c)], [None], name)
+            self.assertIn("remote.json: other_companies ignored", c["companies_dropped"], name)
         c = self.conf(branch_prefix="bugfix/pc-", other_companies=[feat])
         self.assertEqual(len(remote.companies_of(c)), 2)
+        self.assertNotIn("companies_dropped", c, "control: a valid list is kept")
         self.assertEqual(self.conf()["company_dir"], os.path.expanduser("~/bug"))
-        with self.assertRaises(SystemExit) as cm:
-            self.conf(other_companies=[feat])
-        self.assertIn("remote.json", str(cm.exception))
+
+    def test_a_bad_first_company_still_refuses_to_start(self):
+        for bad in ("", 3):
+            with self.assertRaises(SystemExit, msg=repr(bad)) as cm:
+                self.conf(branch_prefix=bad)
+            self.assertIn("remote.json", str(cm.exception))
 
 
 class TwoCompaniesRunOnceTests(unittest.TestCase):
@@ -1896,6 +1902,42 @@ class TwoCompaniesRunOnceTests(unittest.TestCase):
         log = open(os.path.join(self.d, "remote.log")).read()
         self.assertIn("id=f1 belongs to a company no longer configured", log)
         self.assertFalse(os.path.exists(os.path.join(self.feat, "remote-results", "f1")), "no answer is written")
+
+    def write_conf(self, **over):
+        with open(self.config) as f:
+            cfg = json.load(f)
+        cfg.update(over)
+        for k in [k for k, v in over.items() if v is None]:
+            del cfg[k]
+        with open(self.config, "w") as f:
+            json.dump(cfg, f)
+
+    def test_a_typo_in_the_second_company_is_logged_once_per_tick_and_the_bug_org_is_still_answered(self):
+        for name, over in {"an entry with no prefix": dict(other_companies=[{"company_dir": self.feat}]),
+                           "no prefix for the first company": dict(branch_prefix=None)}.items():
+            self.write_conf(**over)
+            self.drop(self.bug, req("b-" + str(self.t), run="unit"))
+            for _ in range(4):
+                self.air.state = "done"
+                self.tick()
+            self.assertEqual(self.read(self.bug, "b-" + str(self.t - 1), "result.json")["ok"], True, name)
+            self.assertIn("remote.json: other_companies ignored, serving only the first company",
+                          open(os.path.join(self.d, "remote.log")).read(), name)
+
+    def test_a_typo_while_a_feature_job_runs_does_not_stop_the_runner(self):
+        self.drop(self.feat, req("f1", run="unit"))
+        self.tick()
+        self.assertEqual(self.read(self.feat, "status.json")["running"]["id"], "f1")
+        self.write_conf(other_companies=[{"company_dir": self.feat}])  # a typo: no branch_prefix
+        self.drop(self.bug, req("b1", run="unit"))
+        for _ in range(6):
+            self.air.state = "done"
+            self.tick()
+        self.assertTrue(self.read(self.bug, "b1", "result.json")["ok"])
+        state = json.load(open(os.path.join(self.d, "state", "state.json")))
+        self.assertIsNone(state["running"])
+        self.assertIn(("cleanup", "f1"), [c[:2] for c in self.air.calls])
+        self.assertFalse(os.path.exists(os.path.join(self.feat, "remote-results", "f1")))
 
     def test_a_queued_feature_job_is_dropped_when_its_company_is_removed(self):
         self.drop(self.bug, req("b0", run="unit"))

@@ -49,7 +49,7 @@ import warden as W  # noqa: E402
 
 DEFAULT_CONFIG = os.path.join(W.DEFAULT_DIR, "warden.json")
 ROUTINE_ID = "ae58ad12-1e09-429b-be93-c5bb56c85dcf"
-WARDEN_LABEL = "org.uplift.orbweaver-bugfix-warden"
+WARDEN_LABEL = W.BUG_WARDEN_LABEL
 WARDEN_ARGV = "host/warden.py run-once"
 
 PAUSE_LIMIT = 10 * 60        # paused longer than this is stopped
