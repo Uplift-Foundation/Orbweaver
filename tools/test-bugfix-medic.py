@@ -1688,6 +1688,31 @@ class MobileAnswers(unittest.TestCase):
         self.assertEqual(d.asked, [])
         self.assertEqual(e.pc.writes, [])
 
+    FEATURE_DESKTOP = dict(W.DESKTOP, branch_prefix="feature/pc-")
+    FEATURE_PR = dict(BOT, head={"ref": "feature/pc-add-thing"})
+
+    def test_close_task_reads_a_feature_pr_through_its_repo_entry(self):
+        # CB-573: dropping the repo argument at pr_over makes the feature org's
+        # merged PR "not an org PR". The control has the bug entry refuse it.
+        merged = dict(self.FEATURE_PR, state="closed", merged_at="2026-11-27T00:10:00Z")
+        e, d, m = self.env(desktop={168: merged}, thread_=mobile_thread(
+            "ANSWER CB-499: I reviewed PR 168 and the verdict is merge."), repos=[self.FEATURE_DESKTOP])
+        ok, line = e.act("close-task", issue="QAF-194")
+        self.assertTrue(ok, line)
+        e, d, m = self.env(desktop={168: merged}, thread_=mobile_thread(
+            "ANSWER CB-499: I reviewed PR 168 and the verdict is merge."), repos=[W.DESKTOP])
+        self.assertFalse(e.act("close-task", issue="QAF-194")[0], "control: the bug entry refuses it")
+
+    def test_the_snapshot_reads_a_feature_pr_through_its_repo_entry(self):
+        # merged=True with state "open" is the one shape only pr_over answers
+        # ("merged"); the snapshot's own fallback would say "open".
+        pr = dict(self.FEATURE_PR, state="open", merged=True)
+        thread_ = mobile_thread("ANSWER CB-499: I reviewed PR 168 and the verdict is merge.")
+        e, _, _ = self.env(desktop={168: pr}, thread_=thread_, repos=[self.FEATURE_DESKTOP])
+        self.assertEqual(e.m.answered_prs(e.pc.issues)["QAF-194"]["state"], "merged")
+        e, _, _ = self.env(desktop={168: pr}, thread_=thread_, repos=[W.DESKTOP])
+        self.assertEqual(e.m.answered_prs(e.pc.issues)["QAF-194"]["state"], "open", "control")
+
     def test_an_unknown_repository_is_refused_not_guessed_as_desktop(self):
         cases = {
             "https://github.com/Uplift-Foundation/Elsewhere/pull/168": "does not list",
