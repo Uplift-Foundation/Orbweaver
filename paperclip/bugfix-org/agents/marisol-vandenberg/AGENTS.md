@@ -17,7 +17,10 @@ On each run, follow the `cb-bugfix` skill:
 0. **Settle the org's open PRs first.** Before selecting anything, list the
    App's open PRs in both repositories:
    `gh pr list --repo Uplift-Foundation/Orbweaver --author app/orbweaver-bugfix --state open`,
-   and the same with `--repo Uplift-Foundation/Orbweaver-Mobile`.
+   and the same with `--repo Uplift-Foundation/Orbweaver-Mobile`. The App is
+   shared with the feature org, so act only on the PRs whose head branch starts
+   `bugfix/pc-`; a PR on any other branch (a `feature/pc-` one is the feature
+   org's) is not yours to merge, review or close.
    Merge one now, and move its ticket as steps 5 and 6 say, when all of these
    hold at the PR's current head sha, even if an earlier pass claimed it:
    - Tamsin's latest review says `Verdict: merge`.
