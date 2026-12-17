@@ -1058,4 +1058,118 @@ public class HeadlessSnapshotTests
         Assert.Equal(expectedState, status.State);
         Assert.Equal(expectedFlag, status.RecordWaiting);
     }
+
+    // CB-571: two Codex TUIs in one folder. The hook cannot pick one process, so
+    // it records no pid and no terminal field and leaves the transcript path.
+    private static SessionStatus AmbiguousCodex() => new()
+    {
+        Source = SessionSource.Codex,
+        State = "generating",
+        Cli = "codex",
+        Cwd = "/Users/x/shared",
+        SessionPid = 0,
+        TranscriptPath = "/Users/x/.codex/sessions/rollout-1.jsonl"
+    };
+
+    private static List<(string SessionId, SessionStatus Status)> SnapshotWithLifetime(
+        string dir, int minutes, Func<int, bool>? isRunning = null)
+    {
+        var before = OrbweaverSettings.OrbLifetimeMinutes;
+        try
+        {
+            OrbweaverSettings.OrbLifetimeMinutes = minutes;
+            return SessionManager.HeadlessSnapshot(
+                dir, NoJobs, isRunning: isRunning ?? (_ => true), nowUtc: DateTime.UtcNow,
+                onWindows: false);
+        }
+        finally
+        {
+            OrbweaverSettings.OrbLifetimeMinutes = before;
+        }
+    }
+
+    [Fact]
+    public void AFreshCodexFileWithNoPidIsKeptBecauseItsProcessIsAmbiguousNotDead()
+    {
+        var dir = NewStatusDir();
+        try
+        {
+            WriteStatus(dir, "cx1", AmbiguousCodex());
+
+            Assert.Equal("cx1", Assert.Single(SnapshotWithLifetime(dir, 30)).SessionId);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AStaleCodexFileWithNoPidIsStillDropped()
+    {
+        var dir = NewStatusDir();
+        try
+        {
+            WriteStatus(dir, "cx1", AmbiguousCodex());
+            File.SetLastWriteTimeUtc(Path.Combine(dir, "cx1.txt"), DateTime.UtcNow.AddHours(-2));
+
+            Assert.Empty(SnapshotWithLifetime(dir, 30));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ACodexFileWithADeadPidIsStillDropped()
+    {
+        var dir = NewStatusDir();
+        try
+        {
+            var status = AmbiguousCodex();
+            status.SessionPid = 4242;
+            status.TermProgram = "iTerm.app";
+            WriteStatus(dir, "cx1", status);
+
+            Assert.Empty(SnapshotWithLifetime(dir, 30, isRunning: _ => false));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ACodexFileWithALivePidIsKeptAsBefore()
+    {
+        var dir = NewStatusDir();
+        try
+        {
+            var status = AmbiguousCodex();
+            status.SessionPid = 4242;
+            status.TermProgram = "iTerm.app";
+            WriteStatus(dir, "cx1", status);
+
+            Assert.Equal("cx1", Assert.Single(SnapshotWithLifetime(dir, 30)).SessionId);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AKeptCodexFileWithNoPidHasNoRouteToTypeInto()
+    {
+        // The shape above records no pane, tty or terminal, so no route exists
+        // on any platform and the existing refusal is what a chat attempt gets.
+        foreach (var (mac, win) in new[] { (true, false), (false, true), (false, false) })
+        {
+            Assert.Equal(
+                TerminalTyping.Route.None,
+                TerminalTyping.RouteFor(AmbiguousCodex(), mac, win, TerminalTyping.Tools.None));
+        }
+        Assert.False(SessionManager.KnowsATerminal(AmbiguousCodex()));
+    }
 }
