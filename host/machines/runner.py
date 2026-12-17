@@ -155,9 +155,13 @@ def parse_request(raw):
     return dict(req), None
 
 
-def pr_problem(pr, allowed_authors, sha=None):
+def pr_problem(pr, allowed_authors, sha=None, prefix=None):
     """Why this PR may NOT use the machines (None = go). `pr` is the object
     `gh pr view --json state,author,headRefOid` returns, or None.
+
+    `prefix` is the head-branch prefix of the company asking (CB-573). The two
+    orgs share one App, so the author cannot tell their PRs apart; a request
+    from one company naming the other's PR is refused on its branch.
 
     `sha` is checked against the head when given: an install of anything but
     the current head would put a build on the machines that no reviewer will
@@ -170,6 +174,8 @@ def pr_problem(pr, allowed_authors, sha=None):
     author = (pr.get("author") or {}).get("login")
     if author not in allowed_authors:
         return f"PR author {author!r} is not allowed to use the machines"
+    if prefix and not str(pr.get("headRefName") or "").startswith(prefix):
+        return f"PR branch is not one of this company's ({prefix}*)"
     if sha is not None and pr.get("headRefOid") != sha:
         return "sha is not the PR's current head"
     return None
@@ -216,7 +222,7 @@ def hold_expired(hold, now, cap_s):
 
 def run_problem(req, hold, pr):
     """Why a machine_run may NOT go ahead, given the hold and the PR now."""
-    if hold is None or hold["pr"] != req["pr"]:
+    if hold is None or hold["pr"] != req["pr"] or hold.get("company") != req.get("company"):
         return "PR does not hold the machines; send machine_install first"
     if req["machine"] not in hold["machines"]:
         return f"{req['machine']} is not one of the machines this PR installed on"
@@ -290,6 +296,8 @@ def install_problem(req, hold, configured):
         return "machine(s) not available on this runner: " + ", ".join(absent)
     if hold is not None and hold["pr"] != req["pr"]:
         return f"machines are held by PR #{hold['pr']}; try again after it releases"
+    if hold is not None and hold.get("company") != req.get("company"):
+        return f"machines are held by PR #{hold['pr']} of another company; try again after it releases"
     return None
 
 
@@ -332,6 +340,12 @@ class Runner:
         if machine is not None:
             tags.append(f"machine={machine}")
         self.log_line(" ".join(tags + [msg]))
+
+    def pr_gate(self, req, pr, sha=None):
+        """pr_problem() for the company that sent `req`: its authors and, when
+        the config names one, its branch prefix."""
+        prefix = (self.cfg.get("company_prefixes") or {}).get(req.get("company"))
+        return pr_problem(pr, self.cfg["allowed_authors"], sha=sha, prefix=prefix)
 
     def machine_log(self, pr, name):
         return lambda msg: self.log(msg, pr=pr, machine=name)
@@ -390,6 +404,8 @@ class Runner:
         report = self.restore_all()
         self.release_lock()
         self.state["expired"] = {"pr": h["pr"], "at": self.clock(), "machines": report}
+        if h.get("company") is not None:
+            self.state["expired"]["company"] = h["company"]
         self.save(self.state)
 
     def take_lock(self, pr_n):
@@ -409,7 +425,7 @@ class Runner:
         pr_n = req["pr"]
         # The PR gate first: a PR that may not use the machines learns
         # nothing about who holds them (QA round 1).
-        why = pr_problem(self.gh.pr(pr_n), self.cfg["allowed_authors"], sha=req["sha"])
+        why = self.pr_gate(req, self.gh.pr(pr_n), sha=req["sha"])
         if why is None:
             why = workflow_problem(self.gh.pr_files(pr_n))
         if why is None:
@@ -417,7 +433,7 @@ class Runner:
             # necessarily `sha`'s: a push between the two reads could hide a
             # workflow edit in `sha` that the newer head reverted (QA round 1).
             # So the head is read again and must still be `sha`.
-            why = pr_problem(self.gh.pr(pr_n), self.cfg["allowed_authors"], sha=req["sha"])
+            why = self.pr_gate(req, self.gh.pr(pr_n), sha=req["sha"])
         if why is None:
             marker = self.attention.read()
             if marker is not None:
@@ -444,7 +460,7 @@ class Runner:
                                                         "error": f"could not prepare the build: {e}"}},
                                        hold_expires_at=None)
             # The prepare can take twenty minutes: the head may have moved.
-            why = pr_problem(self.gh.pr(pr_n), self.cfg["allowed_authors"], sha=req["sha"])
+            why = self.pr_gate(req, self.gh.pr(pr_n), sha=req["sha"])
         if why is None and self.hold is None:
             token = self.take_lock(pr_n)
             if token is None:
@@ -453,6 +469,8 @@ class Runner:
             else:
                 self.state["hold"] = {"pr": pr_n, "sha": req["sha"], "since": None,
                                       "machines": [], "before": {}, "lock_token": token}
+                if req.get("company") is not None:
+                    self.state["hold"]["company"] = req["company"]
                 self.state.pop("expired", None)
         if why is not None:
             return self.refuse(req, why)
@@ -528,13 +546,14 @@ class Runner:
         run_fields = dict(machine=name, exit_code=None, timed_out=False,
                           stdout_truncated=False, stderr_truncated=False)
         pr = self.gh.pr(req["pr"])
-        why = (pr_problem(pr, self.cfg["allowed_authors"]) or run_problem(req, self.hold, pr)
+        why = (self.pr_gate(req, pr) or run_problem(req, self.hold, pr)
                or input_problem(req))
         if why is None and name not in self.machines:
             why = f"{name} is not available on this runner"
         if why is not None:
             exp = self.state.get("expired")
-            if exp and exp["pr"] == req["pr"] and self.hold is None:
+            if (exp and exp["pr"] == req["pr"] and self.hold is None
+                    and exp.get("company") == req.get("company")):
                 why += f" (this PR's hold reached its cap at {iso(exp['at'])} and was restored)"
             return self.refuse(req, why, **run_fields)
         try:
@@ -554,9 +573,10 @@ class Runner:
         # No PR check here on purpose: a PR that merged or closed while it held
         # the machines must still be able to give them back.
         h = self.hold
-        if h is None or h["pr"] != req["pr"]:
+        if h is None or h["pr"] != req["pr"] or h.get("company") != req.get("company"):
             exp = self.state.get("expired")
-            if exp and exp["pr"] == req["pr"] and h is None:
+            if (exp and exp["pr"] == req["pr"] and h is None
+                    and exp.get("company") == req.get("company")):
                 report = exp.get("machines") or {}
                 return self.answer(req, all(r["ok"] for r in report.values()), machines=report,
                                    hold_expires_at=None,
@@ -704,8 +724,10 @@ def bound(text, limit):
 # ---------------------------------------------------------------- real seams
 
 class GhCli:
-    def __init__(self, repo, sh=None):
-        self.repo = repo
+    def __init__(self, repo, sh=None, branch=False):
+        # `branch` adds headRefName to what is asked, only when a company
+        # prefix is configured: with no new keys the call is today's call.
+        self.repo, self.fields = repo, "state,author,headRefOid" + (",headRefName" if branch else "")
         self.sh = sh or (lambda argv: subprocess.run(argv, capture_output=True, text=True,
                                                      errors="replace", timeout=60))
 
@@ -716,7 +738,7 @@ class GhCli:
         The head is asked afresh for every request, never cached."""
         try:
             r = self.sh(["gh", "pr", "view", str(int(n)), "--repo", self.repo,
-                         "--json", "state,author,headRefOid"])
+                         "--json", self.fields])
         except (subprocess.TimeoutExpired, OSError):
             return None
         return self._json(r)
@@ -818,7 +840,8 @@ def make_machines(cfg):
 
 # ---------------------------------------------------------------- spool, main
 
-def read_spool(spool, results, log, parse=None):
+def _read_spool(spool, results, log, parse=None):
+    """read_spool() with each pair's file time in front: (mtime, request, why)."""
     """(request, why) pairs from spool/<id>.json in arrival order; every file
     is moved to done/ or bad/ so it is read once. Agents write <id>.json.tmp
     and rename, so only names ending .json are read.
@@ -839,6 +862,10 @@ def read_spool(spool, results, log, parse=None):
     for path in paths:
         base = os.path.basename(path)
         try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        try:
             with open(path, "rb") as f:
                 raw = f.read(MAX_REQUEST_BYTES + 1)
         except OSError:
@@ -854,9 +881,70 @@ def read_spool(spool, results, log, parse=None):
         if req is None:
             log(f"dropped {base}: {why}")
         else:
-            out.append((req, why))
+            out.append((mtime, req, why))
         os.replace(path, os.path.join(spool, "done" if why is None else "bad", base))
     return out
+
+
+def read_spool(spool, results, log, parse=None):
+    return [(req, why) for _, req, why in _read_spool(spool, results, log, parse)]
+
+
+def companies_of(cfg):
+    """[(key, company_dir, branch_prefix)] for every company this runner serves,
+    the primary first. The primary's key is None, so a request, a hold or a
+    state file written before there were two companies reads as the primary's
+    with nothing added to it (CB-573)."""
+    out = [(None, cfg["company_dir"], cfg.get("branch_prefix"))]
+    for c in cfg.get("other_companies") or []:
+        out.append((c["company_dir"], c["company_dir"], c["branch_prefix"]))
+    return out
+
+
+def companies_problem(cfg):
+    """Why this config may not start (SystemExit text), or None. A second
+    company needs its own folder and its own branch prefix, and no prefix may
+    contain another's, or one PR would belong to two companies."""
+    others = cfg.get("other_companies")
+    if others is None:
+        if cfg.get("branch_prefix") is not None and not _nonempty(cfg["branch_prefix"]):
+            return "machines.json branch_prefix must be a non-empty string"
+        return None
+    if not isinstance(others, list) or not others:
+        return "machines.json other_companies must be a non-empty list"
+    for c in others:
+        if not (isinstance(c, dict) and _nonempty(c.get("company_dir")) and _nonempty(c.get("branch_prefix"))):
+            return "every other_companies entry needs a company_dir and a branch_prefix"
+    if not _nonempty(cfg.get("branch_prefix")):
+        return "machines.json needs branch_prefix for the first company when other_companies is set"
+    dirs = [os.path.normpath(d) for _, d, _ in companies_of(cfg)]
+    if len(set(dirs)) != len(dirs):
+        return "two companies share one company_dir"
+    prefixes = [p for _, _, p in companies_of(cfg)]
+    for i, a in enumerate(prefixes):
+        for b in prefixes[i + 1:]:
+            if a.startswith(b) or b.startswith(a):
+                return f"branch prefixes {a!r} and {b!r} overlap; a PR would belong to both"
+    return None
+
+
+def _nonempty(v):
+    return isinstance(v, str) and bool(v)
+
+
+def read_spools(entries, log, parse=None):
+    """(company key, request, why) triples from several spools, oldest file
+    first across all of them, ties by company order. `entries` is
+    [(key, spool, results)]. The company is attached here, after parsing, so
+    an agent's own JSON cannot name one: the schema refuses unknown fields."""
+    merged = []
+    for n, (key, spool, results) in enumerate(entries):
+        for mtime, req, why in _read_spool(spool, results, log, parse):
+            if key is not None:
+                req = dict(req, company=key)
+            merged.append((mtime, n, key, req, why))
+    merged.sort(key=lambda t: (t[0], t[1]))
+    return [(key, req, why) for _, _, key, req, why in merged]
 
 
 def write_result(results_dir, rid, result, stdout, stderr):
@@ -889,6 +977,14 @@ def load_config(path):
             merged[k] = os.path.expanduser(merged[k])
     if "company_dir" not in merged:
         raise SystemExit("machines.json needs company_dir (the folder holding bugfix-spool)")
+    for c in merged.get("other_companies") or []:
+        if isinstance(c, dict) and isinstance(c.get("company_dir"), str):
+            c["company_dir"] = os.path.expanduser(c["company_dir"])
+    why = companies_problem(merged)
+    if why:
+        raise SystemExit(why)
+    if merged.get("other_companies") or merged.get("branch_prefix"):
+        merged["company_prefixes"] = {k: p for k, _, p in companies_of(merged) if p}
     return merged
 
 
@@ -922,13 +1018,18 @@ def run_once(config_path, clock=time.time, gh=None, machines=None, lock=None, sl
         logf.write(f"{iso(clock())} {msg}\n")
         logf.flush()
 
-    company = cfg["company_dir"]
-    spool, results = os.path.join(company, "machine-spool"), os.path.join(company, "machine-results")
-    # The runner makes both folders (lead's ruling), 755 like bugfix-spool:
-    # the org writes requests, only the runner writes results.
-    for d in (spool, results):
-        os.makedirs(d, mode=0o755, exist_ok=True)
-    attention = FileMarker(os.path.join(results, "NEEDS-ATTENTION.json"))
+    entries = []
+    for key, company, _ in companies_of(cfg):
+        spool, results = os.path.join(company, "machine-spool"), os.path.join(company, "machine-results")
+        # The runner makes both folders (lead's ruling), 755 like bugfix-spool:
+        # the org writes requests, only the runner writes results.
+        for d in (spool, results):
+            os.makedirs(d, mode=0o755, exist_ok=True)
+        entries.append((key, spool, results))
+    results_of = {key: results for key, _, results in entries}
+    # One NEEDS-ATTENTION.json, in the first company's results: it stops
+    # installs for every company, because the machines are shared.
+    attention = FileMarker(os.path.join(entries[0][2], "NEEDS-ATTENTION.json"))
     state = {}
     try:
         with open(state_path) as f:
@@ -955,11 +1056,13 @@ def run_once(config_path, clock=time.time, gh=None, machines=None, lock=None, sl
     if not names or state.get("machines_logged") != names:
         log("machines on this runner: " + (", ".join(names) if names else "NONE (check machines.json)"))
         state["machines_logged"] = names
-    runner = Runner(cfg, gh or GhCli(cfg["repo"]), lock or DirLock(cfg["lock_path"], clock),
+    runner = Runner(cfg, gh or GhCli(cfg["repo"], branch=bool(cfg.get("company_prefixes"))), lock or DirLock(cfg["lock_path"], clock),
                     ms, state, clock, log, lambda s: save_state(state_path, s), sleep, attention)
     try:
-        for rid, result, out, err in runner.tick(read_spool(spool, results, log)):
-            if not write_result(results, rid, result, out, err):
+        batch = read_spools(entries, log)
+        answers = runner.tick([(req, why) for _, req, why in batch])
+        for (key, _, _), (rid, result, out, err) in zip(batch, answers):
+            if not write_result(results_of[key], rid, result, out, err):
                 log(f"id={rid} already has a result; this answer was not written: {json.dumps(result)}")
     finally:
         save_state(state_path, runner.state)
