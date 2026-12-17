@@ -1568,6 +1568,33 @@ class TwoCompaniesRunOnceTests(unittest.TestCase):
         self.tick()
         self.assertNotIn("ignored", open(self.conf["log_path"]).read())
 
+    def test_an_expired_hold_of_a_company_no_longer_configured_still_restores_and_unlocks(self):
+        # other_companies removed (or dropped as invalid) while its company held the machines.
+        del self.conf["other_companies"]
+        with open(self.cpath, "w") as f:
+            json.dump(self.conf, f)
+        os.makedirs(self.conf["state_dir"])
+        m, lock = self.machines["windows"], FakeLock()
+        m.kept, m.stamp = OLD, SHA
+        lock.held = True
+        hold = {"pr": 8, "sha": SHA, "since": 1.0, "machines": ["windows"], "before": {"windows": OLD},
+                "lock_token": "tok", "company": self.feat}
+        with open(os.path.join(self.conf["state_dir"], "state.json"), "w") as f:
+            json.dump({"hold": hold}, f)
+        self.clock.t = 1.0 + 10_000  # far past the 300 s cap
+        self.drop(self.bug, release(i="b1", n=7))
+        runner.run_once(self.cpath, clock=self.clock, gh=self.gh, machines=self.machines, lock=lock,
+                        sleep=lambda s: None)
+        state = json.load(open(os.path.join(self.conf["state_dir"], "state.json")))
+        self.assertIsNone(state.get("hold"), "the hold is gone")
+        self.assertEqual(m.stamp, OLD, "the machine is back as it was")
+        self.assertFalse(lock.held, "and the install lock is released")
+        self.assertEqual(lock.released, ["tok"])
+        self.assertEqual(state["expired"]["company"], self.feat)
+        self.assertIn("hold reached its", open(self.conf["log_path"]).read())
+        self.assertFalse(os.path.exists(os.path.join(self.feat, "machine-results")), "nothing written for it")
+        self.assertIn("PR does not hold", self.res(self.bug, "b1")["refused"], "the tick went on to answer the first company")
+
     def test_one_id_in_both_companies_does_not_collide(self):
         self.drop(self.bug, release(i="same", n=7))
         self.drop(self.feat, release(i="same", n=8))

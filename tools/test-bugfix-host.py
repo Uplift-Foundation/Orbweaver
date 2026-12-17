@@ -6150,6 +6150,23 @@ class TwoInstancesTests(unittest.TestCase):
         self.assertIn("failed twice: A", feat_pc.pauses[0])
         self.assertEqual(bug_pc.pauses, [], "the bug org is never paused by the feature org's merge")
 
+    def test_the_feature_warden_stops_after_two_reruns_and_pauses_only_its_company(self):
+        pr = dict(merged_pr(), head={"ref": "feature/pc-add-thing", "sha": "h1"})
+        gh = FakeGH(merged=[pr], comments={7: ["[feature-org] QA osx-arm64 win-x64"]},
+                    checks={"abc": dict(DevelopRerunTests.RED)}, push_runs={"abc": ci_run("abc", run_id=55)})
+        gh.develop_sha = "abc"
+        gh.failures = {(55, 1): ["A"], (55, 2): ["B"], (55, 3): ["C"]}  # a different test each attempt: flakes
+        bug_pc, feat_pc = FakePC(), FakePC()
+        bug_state, feat_state = {}, {}
+        feat_cfg = dict(self.FEATURE, company_id="feat")
+        for _ in range(4):
+            tick(gh=gh, pc=bug_pc, state=bug_state, cfg={"company_id": "bug", "other_org_prefixes": ["feature/pc-"]})
+            tick(gh=gh, pc=feat_pc, state=feat_state, cfg=feat_cfg)
+        self.assertEqual(gh.reran, [55, 55], "two reruns, then no more")
+        self.assertEqual(len(feat_pc.pauses), 1)
+        self.assertIn("still red after 2 reruns", feat_pc.pauses[0])
+        self.assertEqual(bug_pc.pauses, [])
+
     def test_control_without_other_org_prefixes_the_bug_warden_reruns_and_pauses_too(self):
         gh, bug_pc, feat_pc = self.active_world({})
         self.assertTrue(bug_pc.pauses, "the bug org is paused for the feature org's merge")
