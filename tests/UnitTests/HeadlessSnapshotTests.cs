@@ -1061,15 +1061,23 @@ public class HeadlessSnapshotTests
 
     // CB-571: two Codex TUIs in one folder. The hook cannot pick one process, so
     // it records no pid and no terminal field and leaves the transcript path.
-    private static SessionStatus AmbiguousCodex() => new()
+    // The transcript is a real file beside the status folder: JudgeReachability
+    // drops a local CLI session with no terminal whose recorded transcript is
+    // missing (NothingToShow), and a real Codex hook records one that exists.
+    private static SessionStatus AmbiguousCodex(string dir)
     {
-        Source = SessionSource.Codex,
-        State = "generating",
-        Cli = "codex",
-        Cwd = "/Users/x/shared",
-        SessionPid = 0,
-        TranscriptPath = "/Users/x/.codex/sessions/rollout-1.jsonl"
-    };
+        var transcript = dir + ".rollout-1.jsonl";
+        File.WriteAllText(transcript, "{}\n");
+        return new()
+        {
+            Source = SessionSource.Codex,
+            State = "generating",
+            Cli = "codex",
+            Cwd = "/Users/x/shared",
+            SessionPid = 0,
+            TranscriptPath = transcript
+        };
+    }
 
     private static List<(string SessionId, SessionStatus Status)> SnapshotWithLifetime(
         string dir, int minutes, Func<int, bool>? isRunning = null)
@@ -1094,13 +1102,14 @@ public class HeadlessSnapshotTests
         var dir = NewStatusDir();
         try
         {
-            WriteStatus(dir, "cx1", AmbiguousCodex());
+            WriteStatus(dir, "cx1", AmbiguousCodex(dir));
 
             Assert.Equal("cx1", Assert.Single(SnapshotWithLifetime(dir, 30)).SessionId);
         }
         finally
         {
             Directory.Delete(dir, recursive: true);
+            File.Delete(dir + ".rollout-1.jsonl");
         }
     }
 
@@ -1110,7 +1119,7 @@ public class HeadlessSnapshotTests
         var dir = NewStatusDir();
         try
         {
-            WriteStatus(dir, "cx1", AmbiguousCodex());
+            WriteStatus(dir, "cx1", AmbiguousCodex(dir));
             File.SetLastWriteTimeUtc(Path.Combine(dir, "cx1.txt"), DateTime.UtcNow.AddHours(-2));
 
             Assert.Empty(SnapshotWithLifetime(dir, 30));
@@ -1118,6 +1127,7 @@ public class HeadlessSnapshotTests
         finally
         {
             Directory.Delete(dir, recursive: true);
+            File.Delete(dir + ".rollout-1.jsonl");
         }
     }
 
@@ -1127,7 +1137,7 @@ public class HeadlessSnapshotTests
         var dir = NewStatusDir();
         try
         {
-            var status = AmbiguousCodex();
+            var status = AmbiguousCodex(dir);
             status.SessionPid = 4242;
             status.TermProgram = "iTerm.app";
             WriteStatus(dir, "cx1", status);
@@ -1137,6 +1147,7 @@ public class HeadlessSnapshotTests
         finally
         {
             Directory.Delete(dir, recursive: true);
+            File.Delete(dir + ".rollout-1.jsonl");
         }
     }
 
@@ -1146,7 +1157,7 @@ public class HeadlessSnapshotTests
         var dir = NewStatusDir();
         try
         {
-            var status = AmbiguousCodex();
+            var status = AmbiguousCodex(dir);
             status.SessionPid = 4242;
             status.TermProgram = "iTerm.app";
             WriteStatus(dir, "cx1", status);
@@ -1156,6 +1167,7 @@ public class HeadlessSnapshotTests
         finally
         {
             Directory.Delete(dir, recursive: true);
+            File.Delete(dir + ".rollout-1.jsonl");
         }
     }
 
@@ -1164,12 +1176,22 @@ public class HeadlessSnapshotTests
     {
         // The shape above records no pane, tty or terminal, so no route exists
         // on any platform and the existing refusal is what a chat attempt gets.
-        foreach (var (mac, win) in new[] { (true, false), (false, true), (false, false) })
+        var dir = NewStatusDir();
+        try
         {
-            Assert.Equal(
-                TerminalTyping.Route.None,
-                TerminalTyping.RouteFor(AmbiguousCodex(), mac, win, TerminalTyping.Tools.None));
+            var status = AmbiguousCodex(dir);
+            foreach (var (mac, win) in new[] { (true, false), (false, true), (false, false) })
+            {
+                Assert.Equal(
+                    TerminalTyping.Route.None,
+                    TerminalTyping.RouteFor(status, mac, win, TerminalTyping.Tools.None));
+            }
+            Assert.False(SessionManager.KnowsATerminal(status));
         }
-        Assert.False(SessionManager.KnowsATerminal(AmbiguousCodex()));
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+            File.Delete(dir + ".rollout-1.jsonl");
+        }
     }
 }
