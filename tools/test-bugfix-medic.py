@@ -15,6 +15,7 @@ Not covered here, and said plainly: the real seams (PaperclipHttp, GhCli, the
 validate_plan, which is covered here; the no-tools launch itself was checked
 by hand with a real `claude -p`; see the PR body.
 """
+import contextlib
 import datetime as dt
 import fcntl
 import importlib.util
@@ -24,6 +25,7 @@ import subprocess
 import plistlib
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1822,6 +1824,128 @@ class MobileAnswers(unittest.TestCase):
         e.m.check()
         facts = e.launches[0].split("## Facts computed by medic.py", 1)[1].split("=== BEGIN ORG DATA", 1)[0]
         self.assertEqual(json.loads(facts)["answered_prs"]["QAF-194"]["state"], "merged")
+
+
+class TwoOrgsMedicTests(unittest.TestCase):
+    """CB-573: a second org's medic beside the bug org's. Every key is optional
+    and defaults to today's value."""
+
+    def test_the_defaults_are_todays_literals(self):
+        self.assertEqual((medic.WARDEN_LABEL, medic.HEARTBEAT_LIMIT), ("org.uplift.orbweaver-bugfix-warden", 2700))
+        self.assertEqual(medic.warden_pattern(), r"host/warden\.py run-once$")
+        self.assertEqual(medic.warden_pattern(medic.DEFAULT_CONFIG), r"host/warden\.py run-once$")
+        self.assertEqual(medic.warden_pattern("/x/y/warden.json"), r"host/warden\.py run-once --config /x/y/warden\.json$")
+        self.assertIn("Bug-fix org", medic.Medic({"company_id": "c"}, None, None, NOW, lambda m: None).org_name)
+
+    def spawn(self, *extra):
+        """A process whose command line reads like a warden tick."""
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "host/warden.py", "run-once", *extra])
+
+    def test_the_bug_medic_ignores_the_feature_wardens_tick_and_the_reverse(self):
+        feature_cfg = "/tmp/orbweaver-feature-test/warden.json"
+        feature = self.spawn("--config", feature_cfg)
+        self.addCleanup(lambda: (feature.kill(), feature.wait()))
+        time.sleep(0.4)
+        self.assertFalse(medic.real_warden_busy(), "the bug medic must not wait on the feature tick")
+        self.assertTrue(medic.real_warden_busy(feature_cfg))
+        self.assertTrue(subprocess.run(["pgrep", "-f", medic.WARDEN_ARGV], capture_output=True).returncode == 0,
+                        "control: the old bare pattern did match it")
+        bug = self.spawn()
+        self.addCleanup(lambda: (bug.kill(), bug.wait()))
+        time.sleep(0.4)
+        self.assertTrue(medic.real_warden_busy())
+        feature.kill()
+        feature.wait()
+        time.sleep(0.2)
+        self.assertFalse(medic.real_warden_busy(feature_cfg), "a bug tick is not the feature warden's")
+        self.assertTrue(medic.real_warden_busy())
+
+    def test_a_longer_config_path_is_not_mistaken_for_a_shorter_one(self):
+        other = self.spawn("--config", "/tmp/orbweaver-feature-test/warden.json.old")
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        time.sleep(0.4)
+        self.assertFalse(medic.real_warden_busy("/tmp/orbweaver-feature-test/warden.json"))
+
+    def test_restart_kickstarts_the_configured_label(self):
+        seen = []
+        real = medic.subprocess.run
+        medic.subprocess.run = lambda argv, **kw: seen.append(argv)
+        try:
+            medic.real_restart()
+            medic.real_restart("org.uplift.orbweaver-feature-warden")
+        finally:
+            medic.subprocess.run = real
+        self.assertTrue(seen[0][-1].endswith("/org.uplift.orbweaver-bugfix-warden"))
+        self.assertTrue(seen[1][-1].endswith("/org.uplift.orbweaver-feature-warden"))
+
+    def test_the_heartbeat_limit_is_per_org(self):
+        runs = [{"startedAt": iso(NOW - 50 * 60)}]
+        self.assertTrue(medic.check_heartbeat({"status": "active"}, runs, NOW))
+        self.assertIsNone(medic.check_heartbeat({"status": "active"}, runs, NOW, 7200))
+        self.assertTrue(medic.check_heartbeat({"status": "active"}, [{"startedAt": iso(NOW - 7300)}], NOW, 7200))
+        quiet = lambda lim: [n for n, _ in medic.trips({"status": "active"}, [], {"status": "active"}, runs, [], [],
+                                                         {}, NOW - 60, NOW, lim)]
+        self.assertIn("no_heartbeat", quiet(2700))
+        self.assertNotIn("no_heartbeat", quiet(7200))
+
+    def test_the_escalation_and_the_snapshot_name_the_org(self):
+        for org, want in ((None, "Bug-fix org stopped: merge audit pause"),
+                          ("Feature org", "Feature org stopped: merge audit pause")):
+            env = Env(pc=FakePC("active"), medic_state={"incident": {"key": "paused", "since": NOW - 7200, "launches": 1,
+                                                                    "escalated": None}})
+            self.addCleanup(env.tmp.cleanup)
+            if org:
+                env.cfg["org_name"] = org
+                env.m = env.medic()
+            env.act("escalate", line="merge audit pause")
+            self.assertEqual(env.pc.escalations()[0][2]["payload"]["title"], want)
+        pc = FakePC("paused", PAUSED_AT, today_issues())
+        env = Env(pc=pc, warden_state=TODAY_STATE, log_lines=TODAY_LOG)
+        self.addCleanup(env.tmp.cleanup)
+        env.cfg["org_name"] = "Feature org"
+        env.m = env.medic()
+        env.m.check()
+        facts = env.launches[0].split("\n\n---\n\n", 1)[1].split("=== BEGIN ORG DATA ", 1)[0]
+        self.assertEqual(json.loads(facts.split("## Facts computed by medic.py", 1)[1])["org"], "Feature org")
+
+    def test_a_malformed_key_stops_the_medic_before_it_starts(self):
+        with tempfile.TemporaryDirectory() as d:
+            for bad in ({"heartbeat_limit_s": 0}, {"warden_label": ""}, {"org_name": 3}, {"deploy_lock_dir": ""}):
+                path = os.path.join(d, "w.json")
+                with open(path, "w") as f:
+                    json.dump(dict(bad, dir=d, company_id="c", paperclip_login="/nonexistent"), f)
+                with self.assertRaises(ValueError, msg=repr(bad)):
+                    medic.build(path)
+                self.assertEqual(medic.main(["check", "--config", path]), 1)
+
+    def test_main_takes_the_tick_lock_from_deploy_lock_dir(self):
+        sys.path.insert(0, os.path.join(ROOT, "host"))
+        import ticklock
+        seen = []
+        real_tick, real_build = ticklock.tick, medic.build
+
+        class M:
+            cfg = {"dir": "/feature", "deploy_lock_dir": "/bug"}
+            dir = "/feature"
+            log = staticmethod(lambda m: None)
+            check = staticmethod(lambda: 0)
+
+        class F:
+            def close(self):
+                pass
+
+        @contextlib.contextmanager
+        def fake_tick(d):
+            seen.append(d)
+            yield True
+        ticklock.tick, medic.build = fake_tick, lambda path: (M, F())
+        try:
+            self.assertEqual(medic.main(["check"]), 0)
+            M.cfg = {"dir": "/feature"}
+            self.assertEqual(medic.main(["check"]), 0)
+        finally:
+            ticklock.tick, medic.build = real_tick, real_build
+        self.assertEqual(seen, ["/bug", W.org_dir({"dir": "/feature"}, "deploy_lock_dir")])
 
 
 if __name__ == "__main__":

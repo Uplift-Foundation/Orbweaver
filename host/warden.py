@@ -144,7 +144,7 @@ def org_keys_problem(cfg):
         v = cfg.get(k)
         if v is not None and (not isinstance(v, str) or not v):
             raise ValueError(f"warden.json {k} must be a non-empty string")
-    for k in ("app_dir", "deploy_lock_dir", "org_name"):
+    for k in ("app_dir", "deploy_lock_dir", "org_name", "warden_label"):
         v = cfg.get(k)
         if v is not None and (not isinstance(v, str) or not v):
             raise ValueError(f"warden.json {k} must be a non-empty string")
@@ -153,9 +153,10 @@ def org_keys_problem(cfg):
     v = cfg.get("pool_headroom")
     if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100):
         raise ValueError("warden.json pool_headroom must be a number from 0 to 100")
-    v = cfg.get("ticket_window_s")
-    if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0):
-        raise ValueError("warden.json ticket_window_s must be a positive number")
+    for k in ("ticket_window_s", "heartbeat_limit_s"):
+        v = cfg.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0):
+            raise ValueError(f"warden.json {k} must be a positive number")
     v = cfg.get("other_org_prefixes")
     if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) and x for x in v)):
         raise ValueError("warden.json other_org_prefixes must be a list of non-empty strings")
