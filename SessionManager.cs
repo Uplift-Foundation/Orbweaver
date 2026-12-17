@@ -2162,7 +2162,8 @@ namespace Orbweaver
                 if (verdict == ScanVerdict.Keep && entry.Status.SessionPid <= 0)
                 {
                     verdict = JudgeReachability(
-                        entry.SessionId, entry.Status, new HashSet<string>(), phase, FileExists);
+                        entry.SessionId, entry.Status, new HashSet<string>(), phase, FileExists,
+                        FreshEnoughToKeepWithoutPid(entry.Written, now, StaleAfter));
                 }
 
                 if (verdict == ScanVerdict.Keep) kept.Add((entry.SessionId, entry.Status));
@@ -2318,10 +2319,18 @@ namespace Orbweaver
         // SessionPresence.RuledOutAsAJob, which is now what both exemptions below
         // ask, and which keeps the fail-open direction: a listing that could not
         // be read rules nothing out.
+        // Whether a status file was written recently enough, by the user's own
+        // "Keep orbs for" rule, to vouch for a session that names no process.
+        // "Forever" vouches for nothing: with no clock, a leftover would never go.
+        internal static bool FreshEnoughToKeepWithoutPid(
+            DateTime written, DateTime now, TimeSpan? staleAfter) =>
+            staleAfter is not null && now - written <= staleAfter;
+
         internal static ScanVerdict JudgeReachability(
             string sessionId, SessionStatus status,
             ISet<string> leadsWithLiveAgents, JobPhase phase,
-            Func<string, bool> transcriptExists)
+            Func<string, bool> transcriptExists,
+            bool freshWithoutPid = false)
         {
             // An orb is good for two things: clicking it to reach the session's
             // terminal, and opening its chat to read the conversation. A session
@@ -2470,6 +2479,20 @@ namespace Orbweaver
             // the liveness check treats pid 0 as alive, so nothing else
             // would ever have removed it. With the orb lifetime set to
             // "forever", nothing would have removed it at all.
+            //
+            // CB-571: except a Codex file whose hook could not choose between
+            // two TUIs in one folder. It deliberately records no pid there
+            // (OrbweaverHook.sh, "Two TUIs in one folder"), so the file alone
+            // cannot tell that session from a leftover, and the only fact left
+            // is whether it is still being written. freshWithoutPid is that
+            // fact, from FreshEnoughToKeepWithoutPid. Kept, it has no terminal
+            // fields, so TerminalTyping.RouteFor gives it Route.None and no
+            // click or typed line can be sent to it.
+            if (status.Source == SessionSource.Codex && status.SessionPid <= 0 && freshWithoutPid)
+            {
+                return ScanVerdict.Keep;
+            }
+
             if ((status.Source == SessionSource.Codex || status.Source == SessionSource.Grok)
                 && status.SessionPid <= 0)
             {
@@ -3506,7 +3529,8 @@ namespace Orbweaver
                     probes.AdoptViewer(status);
                 }
 
-                if (JudgeReachability(sessionId, status, leadsWithLiveAgents, phase, File.Exists)
+                if (JudgeReachability(sessionId, status, leadsWithLiveAgents, phase, File.Exists,
+                                      FreshEnoughToKeepWithoutPid(written, now, StaleAfter))
                         != ScanVerdict.Keep)
                 {
                     StartupTimeline.Default.Mark($"session dropped: reachability"); continue;   // removed in the pass below
