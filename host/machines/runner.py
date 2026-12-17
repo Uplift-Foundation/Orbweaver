@@ -911,6 +911,37 @@ def companies_problem(cfg):
     return None
 
 
+def expand_other_dirs(cfg):
+    """Expand ~ in every other company's folder. Only a list of objects is
+    touched: anything else is for others_problem to refuse, never a crash here."""
+    others = cfg.get("other_companies")
+    if isinstance(others, list):
+        for c in others:
+            if isinstance(c, dict) and isinstance(c.get("company_dir"), str):
+                c["company_dir"] = os.path.expanduser(c["company_dir"])
+
+
+def make_company_folders(cfg, subdirs, log, name="machines.json"):
+    """[(key, *folders)] for every company, the first company's folders
+    created first and a failure there raised. If another company's folders
+    cannot be created (a path that is a file, a read-only parent), every other
+    company is dropped with one log line and the first is still served."""
+    out = []
+    for n, (key, company, _) in enumerate(companies_of(cfg)):
+        folders = [os.path.join(company, s) for s in subdirs]
+        try:
+            for d in folders:
+                os.makedirs(d, mode=0o755, exist_ok=True)
+        except OSError as e:
+            if n == 0:
+                raise
+            log(f"{name}: other_companies ignored, serving only the first company: "
+                f"cannot create {company} ({type(e).__name__})")
+            return out[:1]
+        out.append((key, *folders))
+    return out
+
+
 def settle_companies(cfg, name="machines.json"):
     """Drop every other company when other_companies is invalid, so the runner
     keeps serving the primary, and say why in cfg["companies_dropped"], which
@@ -935,6 +966,8 @@ def others_problem(cfg):
     for c in others:
         if not (isinstance(c, dict) and _nonempty(c.get("company_dir")) and _nonempty(c.get("branch_prefix"))):
             return "every other_companies entry needs a company_dir and a branch_prefix"
+        if not os.path.isabs(c["company_dir"]):
+            return f"other_companies company_dir {c['company_dir']!r} must be an absolute path (or start with ~)"
     if not _nonempty(cfg.get("branch_prefix")):
         return "machines.json needs branch_prefix for the first company when other_companies is set"
     dirs = [os.path.normpath(d) for _, d, _ in companies_of(cfg)]
@@ -997,9 +1030,7 @@ def load_config(path):
             merged[k] = os.path.expanduser(merged[k])
     if "company_dir" not in merged:
         raise SystemExit("machines.json needs company_dir (the folder holding bugfix-spool)")
-    for c in merged.get("other_companies") or []:
-        if isinstance(c, dict) and isinstance(c.get("company_dir"), str):
-            c["company_dir"] = os.path.expanduser(c["company_dir"])
+    expand_other_dirs(merged)
     why = companies_problem(merged)
     if why:
         raise SystemExit(why)
@@ -1041,14 +1072,9 @@ def run_once(config_path, clock=time.time, gh=None, machines=None, lock=None, sl
 
     if cfg.get("companies_dropped"):
         log(cfg["companies_dropped"])
-    entries = []
-    for key, company, _ in companies_of(cfg):
-        spool, results = os.path.join(company, "machine-spool"), os.path.join(company, "machine-results")
-        # The runner makes both folders (lead's ruling), 755 like bugfix-spool:
-        # the org writes requests, only the runner writes results.
-        for d in (spool, results):
-            os.makedirs(d, mode=0o755, exist_ok=True)
-        entries.append((key, spool, results))
+    # The runner makes both folders (lead's ruling), 755 like bugfix-spool:
+    # the org writes requests, only the runner writes results.
+    entries = make_company_folders(cfg, ("machine-spool", "machine-results"), log)
     results_of = {key: results for key, _, results in entries}
     # One NEEDS-ATTENTION.json, in the first company's results: it stops
     # installs for every company, because the machines are shared.

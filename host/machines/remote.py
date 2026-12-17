@@ -64,7 +64,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from host.machines.base import SSH_KEEPALIVE, MachineError, default_sh  # noqa: E402
-from host.machines.runner import (ID_RE, SHA_RE, companies_of, companies_problem, settle_companies, iso, read_spool,  # noqa: E402
+from host.machines.runner import (ID_RE, SHA_RE, companies_of, companies_problem, settle_companies, expand_other_dirs, make_company_folders, iso, read_spool,  # noqa: E402
                                   read_spools, save_state)
 
 # Disposable state lives outside ~/.config, where the org's credentials are:
@@ -1159,9 +1159,7 @@ def load_config(path):
     branch_prefixes(merged)
     if "company_dir" not in merged:
         raise SystemExit("remote.json needs company_dir (the folder holding bugfix-spool)")
-    for c in merged.get("other_companies") or []:
-        if isinstance(c, dict) and isinstance(c.get("company_dir"), str):
-            c["company_dir"] = os.path.expanduser(c["company_dir"])
+    expand_other_dirs(merged)
     why = companies_problem(merged)
     if why:
         raise SystemExit(why.replace("machines.json", "remote.json"))
@@ -1190,13 +1188,7 @@ def run_once(config_path, clock=time.time, sleep=time.sleep, mirror=None, target
 
     if cfg.get("companies_dropped"):
         log(cfg["companies_dropped"])
-    entries = []
-    for key, company, _ in companies_of(cfg):
-        spool = os.path.join(company, "remote-spool")
-        results = os.path.join(company, "remote-results")
-        for d in (spool, results):
-            os.makedirs(d, mode=0o755, exist_ok=True)
-        entries.append((key, spool, results))
+    entries = make_company_folders(cfg, ("remote-spool", "remote-results"), log, "remote.json")
     results_of = {key: results for key, _, results in entries}
     state_path = os.path.join(cfg["state_dir"], "state.json")
     try:

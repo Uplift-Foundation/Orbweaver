@@ -1564,6 +1564,31 @@ class TwoCompaniesRunOnceTests(unittest.TestCase):
             self.assertTrue(os.listdir(os.path.join(self.feat, "machine-spool")), f"{name}: the feature spool is not read")
             self.assertFalse(os.path.isdir(os.path.join(self.feat, "machine-results")), name)
 
+    def unusable_second_companies(self):
+        blocker = os.path.join(os.path.dirname(self.bug), "a-file")
+        open(blocker, "w").close()
+        entry = lambda d: [{"company_dir": d, "branch_prefix": "feature/pc-"}]
+        return {"a number": 5, "true": True, "a relative path": entry("feat-typo"),
+                "a path that is a file": entry(blocker), "a path under a file": entry(os.path.join(blocker, "x"))}
+
+    def test_an_unusable_second_company_never_stops_the_first(self):
+        for n, (name, others) in enumerate(self.unusable_second_companies().items()):
+            self.write_conf(other_companies=others)
+            open(self.conf["log_path"], "w").close()
+            rid = f"b{n}"
+            self.drop(self.bug, release(i=rid, n=7))
+            self.tick()
+            self.assertIn("PR does not hold", self.res(self.bug, rid)["refused"], f"{name}: the bug request is answered")
+            log = open(self.conf["log_path"]).read()
+            self.assertEqual(log.count("other_companies ignored, serving only the first company"), 1, name)
+
+    def test_a_first_company_folder_that_cannot_be_created_still_fails(self):
+        blocker = os.path.join(self.tmp.name, "a-file")
+        open(blocker, "w").close()
+        self.write_conf(company_dir=os.path.join(blocker, "bug"))
+        with self.assertRaises(OSError):
+            self.tick()
+
     def test_control_a_valid_config_logs_no_dropped_line(self):
         self.tick()
         self.assertNotIn("ignored", open(self.conf["log_path"]).read())

@@ -1924,6 +1924,31 @@ class TwoCompaniesRunOnceTests(unittest.TestCase):
             self.assertIn("remote.json: other_companies ignored, serving only the first company",
                           open(os.path.join(self.d, "remote.log")).read(), name)
 
+    def test_an_unusable_second_company_never_stops_the_first(self):
+        blocker = os.path.join(self.d, "a-file")
+        open(blocker, "w").close()
+        entry = lambda d: [{"company_dir": d, "branch_prefix": "feature/pc-"}]
+        cases = {"a number": 5, "true": True, "a relative path": entry("feat-typo"),
+                 "a path that is a file": entry(blocker), "a path under a file": entry(os.path.join(blocker, "x"))}
+        for n, (name, others) in enumerate(cases.items()):
+            self.write_conf(other_companies=others)
+            open(os.path.join(self.d, "remote.log"), "w").close()
+            rid = f"b{n}"
+            self.drop(self.bug, req(rid, run="unit"))
+            for _ in range(4):
+                self.air.state = "done"
+                self.tick()
+            self.assertTrue(self.read(self.bug, rid, "result.json")["ok"], f"{name}: the bug request is answered")
+            log = open(os.path.join(self.d, "remote.log")).read()
+            self.assertGreaterEqual(log.count("remote.json: other_companies ignored, serving only the first company"), 1, name)
+
+    def test_a_first_company_folder_that_cannot_be_created_still_fails(self):
+        blocker = os.path.join(self.d, "a-file")
+        open(blocker, "w").close()
+        self.write_conf(company_dir=os.path.join(blocker, "bug"))
+        with self.assertRaises(OSError):
+            self.tick()
+
     def test_a_typo_while_a_feature_job_runs_does_not_stop_the_runner(self):
         self.drop(self.feat, req("f1", run="unit"))
         self.tick()
