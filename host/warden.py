@@ -140,15 +140,31 @@ WORKFLOW_SECRET = "GITHUB_TOKEN_WORKFLOWS"
 ORG_KEYS = ("branch_prefix", "qa_prefix", "other_org_prefixes")
 
 
+def _org_shape_problem(d, where):
+    """The three org keys of one object (the config or one repos entry)."""
+    for k in ("branch_prefix", "qa_prefix"):
+        v = d.get(k)
+        if v is not None and (not isinstance(v, str) or not v):
+            raise ValueError(f"{where} {k} must be a non-empty string")
+    v = d.get("other_org_prefixes")
+    if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) and x for x in v)):
+        raise ValueError(f"{where} other_org_prefixes must be a list of non-empty strings")
+
+
 def org_keys_problem(cfg):
     """Refuse a malformed org key loudly (CB-573): an empty prefix matches every
     head, and a bare string iterates as characters, so either would make the
     bug warden skip PRs it must audit. Raises ValueError, which fails the run
     and the medic's read of the config instead of guessing a meaning."""
-    for k in ("branch_prefix", "qa_prefix"):
-        v = cfg.get(k)
-        if v is not None and (not isinstance(v, str) or not v):
-            raise ValueError(f"warden.json {k} must be a non-empty string")
+    _org_shape_problem(cfg, "warden.json")
+    repos = cfg.get("repos")
+    if repos is not None:
+        if not isinstance(repos, list) or not all(isinstance(r, dict) for r in repos):
+            raise ValueError("warden.json repos must be a list of objects")
+        # A key inside an entry overrides the top-level one, so it gets the
+        # same check: an empty prefix there would swallow every head too.
+        for r in repos:
+            _org_shape_problem(r, f"warden.json repos entry {r.get('key', '?')!r}")
     for k in ("app_dir", "deploy_lock_dir", "org_name", "warden_label"):
         v = cfg.get(k)
         if v is not None and (not isinstance(v, str) or not v):
@@ -162,9 +178,6 @@ def org_keys_problem(cfg):
         v = cfg.get(k)
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0):
             raise ValueError(f"warden.json {k} must be a positive number")
-    v = cfg.get("other_org_prefixes")
-    if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) and x for x in v)):
-        raise ValueError("warden.json other_org_prefixes must be a list of non-empty strings")
 
 
 def repos_from(cfg):
@@ -2094,10 +2107,14 @@ class Warden:
         root = self.cfg.get("worktrees_root")
         if not root:
             return
-        base = os.path.join(root, "bugfix")
+        # The folder and the name prefix come from the org's own branch prefix:
+        # `feature/pc-` is folder `feature`, names starting `pc-`. No key is
+        # today's `bugfix` and `pc-`.
+        folder, _, stem = (self.cfg.get("branch_prefix") or BRANCH_PREFIX).rpartition("/")
+        base = os.path.join(root, folder)
         try:
             names = sorted(n for n in os.listdir(base)
-                           if n.startswith("pc-") and os.path.isdir(os.path.join(base, n))
+                           if n.startswith(stem) and os.path.isdir(os.path.join(base, n))
                            and not os.path.islink(os.path.join(base, n)))
             if not names:
                 return

@@ -1908,15 +1908,67 @@ class TwoOrgsMedicTests(unittest.TestCase):
         facts = env.launches[0].split("\n\n---\n\n", 1)[1].split("=== BEGIN ORG DATA ", 1)[0]
         self.assertEqual(json.loads(facts.split("## Facts computed by medic.py", 1)[1])["org"], "Feature org")
 
-    def test_a_malformed_key_stops_the_medic_before_it_starts(self):
-        with tempfile.TemporaryDirectory() as d:
-            for bad in ({"heartbeat_limit_s": 0}, {"warden_label": ""}, {"org_name": 3}, {"deploy_lock_dir": ""}):
-                path = os.path.join(d, "w.json")
-                with open(path, "w") as f:
-                    json.dump(dict(bad, dir=d, company_id="c", paperclip_login="/nonexistent"), f)
-                with self.assertRaises(ValueError, msg=repr(bad)):
-                    medic.build(path)
-                self.assertEqual(medic.main(["check", "--config", path]), 1)
+    def test_a_malformed_key_is_seen_by_the_check_not_by_start_up(self):
+        # build() no longer refuses it: a medic that cannot start cannot tell anyone.
+        for bad in ({"heartbeat_limit_s": 0}, {"warden_label": ""}, {"org_name": 3}, {"deploy_lock_dir": ""},
+                    {"other_org_prefixes": [""]}, {"repos": [dict(W.DESKTOP, other_org_prefixes="x")]}):
+            m = medic.Medic(dict(bad, dir="/x", company_id="c"), None, None, NOW, lambda s: None)
+            self.assertTrue(m.config_problem(), repr(bad))
+        self.assertIsNone(medic.Medic({"dir": "/x", "company_id": "c"}, None, None, NOW, lambda s: None).config_problem())
+
+    def test_the_lock_folder_survives_a_malformed_deploy_lock_dir(self):
+        class M:
+            dir = "/own"
+            cfg = {"dir": "/own", "deploy_lock_dir": 3}
+        self.assertEqual(medic.lock_dir(M), "/own")
+        M.cfg = {"dir": "/own", "deploy_lock_dir": "/bug"}
+        self.assertEqual(medic.lock_dir(M), "/bug")
+
+    def paused_org(self, cfg_extra=None):
+        pc = FakePC("paused", PAUSED_AT, today_issues())
+        e = Env(pc=pc, warden_state=TODAY_STATE, log_lines=TODAY_LOG, model=ESCALATE)
+        self.addCleanup(e.close)
+        if cfg_extra:
+            e.cfg.update(cfg_extra)
+            e.m = e.medic()
+        return e
+
+    def test_a_malformed_org_key_is_one_escalation_naming_it_and_no_launch(self):
+        for extra, key in (({"other_org_prefixes": [""]}, "other_org_prefixes"),
+                           ({"repos": [dict(W.DESKTOP, branch_prefix="")]}, "branch_prefix"),
+                           ({"pool_headroom": 500}, "pool_headroom")):
+            e = self.paused_org(extra)
+            self.assertEqual(e.m.check(), 0, "no exception")
+            self.assertEqual(e.launches, [], "no model is started for a config problem")
+            (esc,) = e.pc.escalations()
+            self.assertIn(key, esc[2]["payload"]["summary"])
+            self.assertIn("stopped:", esc[2]["payload"]["title"])
+            self.assertEqual(e.mstate()["incident"]["key"], "config_invalid")
+            e.m = medic.Medic(e.cfg, e.pc, e.gh, NOW + medic.LAUNCH_EVERY, e.lines.append, e.launch,
+                              lambda: None, lambda: False, sleep=lambda s: None)
+            self.assertEqual(e.m.check(), 0)
+            self.assertEqual(len(e.pc.escalations()), 1, "a second cycle adds none")
+            self.assertEqual(e.launches, [])
+
+    def test_control_the_same_org_with_valid_keys_launches_as_before(self):
+        e = self.paused_org({"other_org_prefixes": ["feature/pc-"], "pool_headroom": 70})
+        e.m.check()
+        self.assertEqual(len(e.launches), 1)
+        self.assertFalse(any("config_invalid" in l for l in e.lines))
+
+    def test_fixing_the_key_recovers_the_incident(self):
+        e = self.paused_org({"other_org_prefixes": [""]})
+        e.m.check()
+        self.assertEqual(e.mstate()["incident"]["key"], "config_invalid")
+        e.cfg["other_org_prefixes"] = ["feature/pc-"]
+        e.cfg["repos"] = None
+        pc2 = FakePC("active")
+        e.m = medic.Medic(e.cfg, pc2, e.gh, NOW + 700, e.lines.append, e.launch, lambda: None, lambda: False,
+                          sleep=lambda s: None)
+        for n in ("state.json", "warden.log"):
+            os.utime(os.path.join(e.dir, n), (NOW + 640, NOW + 640))
+        e.m.check()
+        self.assertTrue(any(l.startswith("RECOVERED: config_invalid") for l in e.lines), e.lines)
 
     def plist(self, name):
         with open(os.path.join(ROOT, "host/launchd", f"org.uplift.orbweaver-{name}.plist"), "rb") as f:

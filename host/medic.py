@@ -676,7 +676,35 @@ class Medic:
             fcntl.flock(lock, fcntl.LOCK_UN)
             lock.close()
 
+    def config_problem(self):
+        """Why warden.json's org keys are malformed (the warden stops on them
+        too), or None."""
+        try:
+            W.org_keys_problem(self.cfg)
+        except ValueError as e:
+            return str(e)
+        return None
+
+    def config_incident(self, why):
+        """A malformed key is its own incident: Warren is told once, naming the
+        key, and no model is launched, because restarting the warden cannot fix
+        a config file."""
+        st = self.state()
+        inc = st.get("incident")
+        if inc and inc.get("key") == "config_invalid" and inc.get("escalated"):
+            return 0
+        if not inc or inc.get("key") != "config_invalid":
+            inc = st["incident"] = {"key": "config_invalid", "since": self.now, "launches": 0,
+                                    "escalated": None, "blocks": []}
+            self.log(f"TRIPPED: config_invalid: {why}")
+            self.save("medic-state.json", st)
+        self.try_escalate(f"{why}; every warden tick stops until it is fixed", by="medic.py")
+        return 0
+
     def _check(self):
+        why = self.config_problem()
+        if why:
+            return self.config_incident(why)
         now = self.now
         wst = self.warden_state()
         tail, entries = self.log_entries()
@@ -1319,7 +1347,8 @@ def open_log(d):
 
 def build(config_path):
     cfg = json.load(open(config_path))
-    W.org_keys_problem(cfg)
+    # Not validated here: a malformed org key must reach _check, which says so
+    # to Warren, instead of ending the medic before it can.
     d = cfg.get("dir", W.DEFAULT_DIR)
     os.makedirs(d, exist_ok=True)
     logf = open_log(d)
@@ -1336,6 +1365,16 @@ def build(config_path):
     return m, logf
 
 
+def lock_dir(m):
+    """The tick lock's folder: `deploy_lock_dir`, else the medic's own. A
+    malformed value falls back to the medic's folder, so the cycle still runs
+    and says what is wrong."""
+    try:
+        return W.org_dir(getattr(m, "cfg", {"dir": m.dir}), "deploy_lock_dir")
+    except (TypeError, AttributeError):
+        return m.dir
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("command", choices=["check"])
@@ -1348,7 +1387,7 @@ def main(argv=None):
         return 1
     import ticklock
     try:
-        with ticklock.tick(W.org_dir(getattr(m, "cfg", {"dir": m.dir}), "deploy_lock_dir")) as free:
+        with ticklock.tick(lock_dir(m)) as free:
             if not free:
                 m.log("a deploy holds deploy.lock; this cycle skipped")
                 return 0

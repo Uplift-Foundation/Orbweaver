@@ -5101,6 +5101,47 @@ class AnsweredOpenLeafTickTests(unittest.TestCase):
         self.assertEqual(pc.comments, [], "the same block wakes the parent once")
 
 
+class WorktreeCleanOrgTests(unittest.TestCase):
+    """CB-573: clean_worktrees follows the org's branch prefix."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="wt-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def make(self, folder, name):
+        base = os.path.join(self.root, folder, name)
+        for rel in ("src/App.csproj", "src/bin/x.dll", "src/obj/y", "src/Program.cs"):
+            p = os.path.join(base, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").write("x")
+        return base
+
+    def clean(self, cfg):
+        pc = FakePC()
+        pc.all = [I("a1", "done", title="t", description="Ticket: CB-9\nbody", idle=3 * 3600)]
+        tick(pc=pc, cfg=dict({"worktrees_root": self.root, "company_id": "co"}, **cfg), now=NOW)
+
+    def test_the_feature_prefix_cleans_the_feature_folder_and_leaves_the_bug_one(self):
+        feat = self.make("feature", "pc-t")
+        bug = self.make("bugfix", "pc-t")
+        self.clean({"branch_prefix": "feature/pc-"})
+        self.assertFalse(os.path.exists(os.path.join(feat, "src", "bin")))
+        self.assertTrue(os.path.exists(os.path.join(feat, "src", "Program.cs")))
+        self.assertTrue(os.path.exists(os.path.join(bug, "src", "bin")), "the bug org's worktree is untouched")
+
+    def test_control_with_no_key_it_is_the_reverse(self):
+        feat = self.make("feature", "pc-t")
+        bug = self.make("bugfix", "pc-t")
+        self.clean({})
+        self.assertFalse(os.path.exists(os.path.join(bug, "src", "bin")))
+        self.assertTrue(os.path.exists(os.path.join(feat, "src", "bin")))
+
+    def test_only_names_with_the_prefix_stem_are_considered(self):
+        other = self.make("feature", "xx-t")
+        self.clean({"branch_prefix": "feature/pc-"})
+        self.assertTrue(os.path.exists(os.path.join(other, "src", "bin")))
+
+
 class WorktreeCleanTests(unittest.TestCase):
     """CB-499: bin/ and obj/ of a settled ticket's worktree, and nothing else."""
 
@@ -5539,6 +5580,28 @@ class TwoOrgsOneAppTests(unittest.TestCase):
         warden.repos_from({"other_org_prefixes": []})  # control: an empty list is a valid "none"
         warden.repos_from({"other_org_prefixes": ["feature/pc-"], "branch_prefix": "x/", "qa_prefix": "y"})
 
+    def test_a_malformed_key_inside_a_repos_entry_is_refused_and_a_valid_override_wins(self):
+        for bad in ("feature/pc-", [""], [3], {"a": 1}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                warden.repos_from({"repos": [dict(warden.DESKTOP, other_org_prefixes=bad)]})
+        for k in ("branch_prefix", "qa_prefix"):
+            for bad in ("", 3, ["x"]):
+                with self.assertRaises(ValueError, msg=f"{k}={bad!r}"):
+                    warden.repos_from({"repos": [dict(warden.DESKTOP, **{k: bad})]})
+        for bad in ("desktop", [1], {"key": "x"}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                warden.repos_from({"repos": bad})
+        with self.assertRaises(ValueError) as cm:
+            warden.repos_from({"repos": [dict(warden.DESKTOP, other_org_prefixes=[""])]})
+        self.assertIn("'desktop'", str(cm.exception), "it names the entry")
+        ok = warden.repos_from({"branch_prefix": "x/", "repos": [dict(warden.DESKTOP, branch_prefix="feature/pc-")]})
+        self.assertEqual(warden.branch_prefix(ok[0]), "feature/pc-", "control: a valid entry override still wins")
+
+    def test_a_stray_bot_pr_is_still_audited_with_a_bad_entry_key_refused(self):
+        gh = FakeGH(merged=[self.feature_merge("hotfix/stray")], comments={7: ["looks fine"]})
+        with self.assertRaises(ValueError):
+            tick(gh=gh, cfg={"repos": [dict(warden.DESKTOP, other_org_prefixes=[""])]})
+
     def test_a_malformed_key_stops_a_real_run_before_it_takes_the_lock(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = os.path.join(d, "warden.json")
@@ -5604,6 +5667,34 @@ class SecondOrgCheckHostTests(unittest.TestCase):
     def problems(self, cfg=None, primary=None):
         return check_host.second_org_problems(self.good if cfg is None else cfg,
                                               self.primary if primary is None else primary, "/default")
+
+    def test_a_malformed_key_exits_1_at_the_top_level_and_inside_an_entry(self):
+        first = os.path.join(self.d, "p.json")
+        with open(first, "w") as f:
+            json.dump(self.primary, f)
+        bad = {"top level": dict(self.good, other_org_prefixes=[""]),
+               "inside an entry": dict(self.good, repos=[dict(warden.DESKTOP, branch_prefix="")]),
+               "first org's file": dict(self.primary, company_id="x", other_org_prefixes="feature/pc-")}
+        for name, cfg in bad.items():
+            path = os.path.join(self.d, "w.json")
+            with open(path, "w") as f:
+                json.dump(dict({"company_id": "x", "paperclip_login": "", "spool": "s"}, **cfg), f)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = check_host.main(["--config", path, "--primary-config", first, "--plist", "/nonexistent",
+                                      "--gitconfig", "/nonexistent", "--tools-bin", self.d])
+            self.assertEqual(rc, 1, name)
+            self.assertRegex(out.getvalue(), r"PROBLEM: warden\.json .*(other_org_prefixes|branch_prefix)", name)
+
+    def test_control_valid_keys_report_no_org_key_problem(self):
+        path = os.path.join(self.d, "w.json")
+        with open(path, "w") as f:
+            json.dump(dict(self.good, repos=[dict(warden.DESKTOP, branch_prefix="feature/pc-")]), f)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            check_host.main(["--config", path, "--primary-config", path, "--plist", "/nonexistent",
+                             "--gitconfig", "/nonexistent", "--tools-bin", self.d])
+        self.assertNotRegex(out.getvalue(), r"must be a|repos must")
 
     def test_a_complete_second_org_config_is_clean(self):
         self.assertEqual(self.problems(), [])
