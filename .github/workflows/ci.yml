@@ -248,6 +248,14 @@ jobs:
         if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-paperclip-bugfix-org.py
 
+      # CB-573: the Paperclip feature org package, on the bug org's pattern:
+      # YAML quirks, brakes, roles, the skill's rules and the PR-body shape
+      # against the real hook, plus that no persona is shared with the other
+      # two orgs. Pure stdlib, no Paperclip needed.
+      - name: Unit tests (paperclip feature-org package)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-paperclip-feature-org.py
+
       # CB-494: the bug-fix org's one-heavy-dotnet-at-a-time stand-in, driven
       # against a fake dotnet (never the SDK). Skips itself where lockf is
       # absent, i.e. on the Windows leg; the shim only runs on the mini.
