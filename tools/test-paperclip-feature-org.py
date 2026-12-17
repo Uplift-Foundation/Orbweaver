@@ -105,6 +105,12 @@ def section(text, heading):
     return m.group(1) if m else ""
 
 
+def picks_by_branch(text, prefix):
+    """True when the text tells the reader to act only on PRs whose head branch
+    starts with the prefix, which is what a shared App login needs."""
+    return f"head branch starts `{prefix}`" in text
+
+
 def personas_shared(feature_slugs, others):
     return set(feature_slugs) & set(others)
 
@@ -369,7 +375,7 @@ class SkillRuleTests(unittest.TestCase):
         q = section(SKILL, "Asking the scope questions")
         for needle in ("**Every open scope question goes in one comment, each with a recommendation, before any code.**",
                        "`[feature-org] questions`", "Recommendation:", "Cost:",
-                       "answers are final", "One comment, once.", "does not add a second round"):
+                       "Answers are final", "One comment, once.", "does not add a second round"):
             with self.subTest(needle):
                 self.assertIn(needle, q)
         self.assertIn("Post a second set of questions", section(SKILL, "Never"))
@@ -433,9 +439,20 @@ class SkillRuleTests(unittest.TestCase):
     def test_the_branch_prefix_and_comment_marker_are_the_feature_orgs_and_never_the_bug_orgs(self):
         # BUGFIX_* is deliberately absent: inside a run the names stay BUGFIX_*
         # because the shims are shared (ruling 5), pinned in the next test.
-        leaks = ("bugfix/pc-", "[bugfix-org]", "orbweaver-bugfix", "cb-bugfix")
-        files = [("skill", SKILL), ("readme", read("README.md")), ("company", read("COMPANY.md"))]
-        files += [(s, read("agents", s, "AGENTS.md")) for s in AGENTS]
+        # orbweaver-bugfix is absent too: the App and its bot login are shared
+        # with the bug org (pinned in the shared-App test).
+        leaks = ("bugfix/pc-", "[bugfix-org]", "cb-bugfix")
+        # The one place the bug org's prefix may appear is where it is named as
+        # the other org's, so a PR is never taken by author alone.
+        allowed = ("a `bugfix/pc-` one is the bug org's", "`bugfix/pc-` there",
+                   "`[feature-org]`, `[bugfix-org]`, `[triage]`,",
+                   "A `bugfix/pc-` PR is never merged, closed, reviewed or commented on by you.")
+        def scrubbed(text):
+            for phrase in allowed:
+                text = text.replace(phrase, "")
+            return text
+        files = [("skill", scrubbed(SKILL)), ("readme", scrubbed(read("README.md"))), ("company", read("COMPANY.md"))]
+        files += [(s, scrubbed(read("agents", s, "AGENTS.md"))) for s in AGENTS]
         for name, text in files:
             for leak in leaks:
                 if name == "readme" and leak == "cb-bugfix":
@@ -445,8 +462,144 @@ class SkillRuleTests(unittest.TestCase):
         # Control: the same scan does find them in the bug org's skill.
         for leak in ("bugfix/pc-", "[bugfix-org]"):
             self.assertIn(leak, BUG_SKILL)
+        # Control: the allowance is exactly those phrases; one more mention is caught.
+        self.assertIn("bugfix/pc-", scrubbed(SKILL + " push to bugfix/pc-x"))
+        self.assertNotIn("bugfix/pc-", scrubbed(SKILL))
         self.assertIn("`feature/pc-<change>`", SKILL)
         self.assertIn("[feature-org]", SKILL)
+
+    def test_the_app_is_shared_and_prs_are_recognised_by_head_branch_never_by_login(self):
+        readme = read("README.md")
+        self.assertIn("There is no second GitHub App.", readme)
+        self.assertIn("`orbweaver-bugfix[bot]`", readme)
+        self.assertIn("'user.name=orbweaver-bugfix[bot]'", SKILL)
+        for text in (SKILL, readme, read("COMPANY.md")):
+            self.assertNotRegex(text, r"(?i)feature org's (own )?(GitHub )?App\b|feature App\b|own App token")
+        # The login is shared, so each side picks its PRs by head branch.
+        self.assertTrue(picks_by_branch(read("agents", LEAD, "AGENTS.md"), "feature/pc-"))
+        self.assertIn("a PR is this org's only when its head branch starts `feature/pc-`", SKILL)
+        self.assertIn("never by author alone", readme)
+        # Controls: the login-only form, and a branch rule for the wrong prefix, fail.
+        login_only = "gh pr list --repo X --author app/orbweaver-bugfix --state open"
+        self.assertFalse(picks_by_branch(login_only, "feature/pc-"))
+        self.assertFalse(picks_by_branch(read("agents", LEAD, "AGENTS.md"), "bugfix/pc-"))
+
+    def test_the_org_acts_only_on_tickets_it_claimed_and_every_one_has_an_outcome(self):
+        outside = section(SKILL, "Features outside Refinement")
+        for needle in ("**The org acts only on a ticket carrying its own `[feature-org] claimed` comment.**",
+                       "not the org's business: never moved, never commented on, and not in the report",
+                       "**Settled today.**", "**The org is working it.**", "**Merged.**",
+                       "no comment after the merge that does not start `[feature-org]`", "status CHANGED AFTER -<m>m",
+                       "an older non-terminal one is left over from a stopped pass",
+                       "**`org-ready` was removed by a person and nothing is merged.**", "`[feature-org] stopped: org-ready removed;",
+                       "**The org's lost claim.**", "never `cancelled`", "The third loss is a release", "**Nothing else.**",
+                       "whose head branch starts `feature/pc-`"):
+            with self.subTest(needle):
+                self.assertIn(needle, outside)
+        outcomes = section(SKILL, "Every ticket gets an outcome")
+        for needle in ("**Put back earlier, waiting.**", "`Put back earlier, waiting`, which is not a defect of the pass",
+                       "retaken only after a newer comment from a person that answers the stop",
+                       "a comment that does not answer it changes nothing"):
+            with self.subTest(needle):
+                self.assertIn(needle, outcomes)
+        self.assertEqual(len(re.findall(r"(?m)^\d+\. \*\*", outcomes)), 8)
+        self.assertNotIn("Not the org's", outcomes)
+        # The settle move is only for a claimed ticket, and the 72-hour rule is only for settling.
+        table = section(SKILL, "Transitions: only the lead")
+        self.assertIn("only a ticket carrying the org's `claimed` comment", table)
+        self.assertIn("that never stops taking a ready ticket", table)
+        # Control: the lead's file points at the section and says unclaimed tickets are not its own.
+        lead = read("agents", LEAD, "AGENTS.md")
+        self.assertIn("carrying the org's own `[feature-org] claimed` comment", lead)
+        self.assertIn("Every other ticket the query returns is not yours", lead)
+
+    def test_mobile_access_not_live_is_a_wait_never_a_put_back(self):
+        two = section(SKILL, "Two repositories, one code base")
+        for needle in ("is **not claimed**: outcome 4, no Jira write",
+                       "**If access drops after the claim,** the ticket stays claimed and nothing is put back or released",
+                       "`[feature-org] paused: mobile access not live at <UTC>`", "`[feature-org] resumed: mobile access live at <UTC>`",
+                       "leaves that span out of the working day"):
+            with self.subTest(needle):
+                self.assertIn(needle, two)
+        self.assertNotIn("stopped: mobile access not live", SKILL)
+        outcomes = section(SKILL, "Every ticket gets an outcome")
+        self.assertIn("**Waiting on mobile access.**", outcomes)
+        self.assertIn("Not claimed; no write.", outcomes)
+        # The paused span is part of the Limits arithmetic.
+        self.assertIn("`[feature-org] paused: mobile access not live at <UTC>`", section(SKILL, "Limits"))
+        self.assertIn("The wait for QA's machine proof counts toward the day.", section(SKILL, "Limits"))
+
+    def test_a_half_merged_feature_is_never_released_and_finishing_it_comes_first(self):
+        two = section(SKILL, "Two repositories, one code base")
+        self.assertIn("**A feature with one PR merged is never released.**", two)
+        self.assertIn("It stays claimed in Development, and finishing the second PR comes before anything else.", two)
+        self.assertIn("`[feature-org] stopped: half merged;", two)
+        self.assertIn("continue from branch <name> at <sha>", two)
+        self.assertIn("a retake starts there (**Continuing kept work**)", two)
+        self.assertNotIn("the ticket is released with that said", two)
+        self.assertIn("**A feature with one of its two PRs merged is here until the second is merged**",
+                      section(SKILL, "Features outside Refinement"))
+        # The retake rule exists and is for the feature org's own branches.
+        kept = section(SKILL, "Continuing kept work")
+        for needle in ("its name starts `feature/pc-`", "git checkout -B <branch> origin/<branch>", "`--force-with-lease`",
+                       "`continuing kept work`", "no PR from it is open"):
+            with self.subTest(needle):
+                self.assertIn(needle, kept)
+
+    def test_questions_are_numbered_and_only_the_numbers_a_comment_answers_are_answered(self):
+        q = section(SKILL, "Asking the scope questions")
+        self.assertIn("Answer by number, in one or more comments; a comment answers only the numbers it names or clearly answers, and the rest stay open.", q)
+        self.assertIn("nothing is built until every question has one", q)
+        self.assertRegex(q, r"(?m)^1\. <the question")
+        self.assertRegex(q, r"(?m)^2\. \.\.\.")
+        # Control: the old "one comment ends it" rule and the apply-the-rest rule are gone.
+        self.assertNotIn("applies each stated recommendation to the rest", SKILL)
+        self.assertNotIn("Answer in one comment; answers are final", SKILL)
+
+    def test_a_bracketed_agent_marker_is_never_a_persons_answer(self):
+        rest = section(SKILL, "Resting while a question is open")
+        for marker in ("`[feature-org]`", "`[bugfix-org]`", "`[triage]`"):
+            self.assertIn(marker, rest)
+        self.assertIn("because agents post under a person's Jira account", rest)
+        self.assertNotIn("anyone whose comment does not start `[feature-org]`", SKILL)
+
+    def test_a_conflicting_pr_gets_a_rebase_task_then_a_fresh_qa_sha(self):
+        qa = section(SKILL, "QA and merge")
+        for needle in ("**A PR that conflicts with `develop`**", "`CONFLICTING`", "gets no CI",
+                       "hands the engineer one rebase task", "not a fix round", "`--force-with-lease`",
+                       "then gives QA a fresh task at the new sha", "a rebase changes the sha"):
+            with self.subTest(needle):
+                self.assertIn(needle, qa)
+        lead = read("agents", LEAD, "AGENTS.md")
+        self.assertIn("`CONFLICTING`", lead)
+        for slug in (ENG1, ENG2):
+            self.assertIn("--force-with-lease", read("agents", slug, "AGENTS.md"))
+        self.assertIn("one rebase** onto `develop` (the rebase a conflicting PR needs is that one", section(SKILL, "Limits"))
+        # Control: force-pushing anything else is still forbidden.
+        self.assertIn("never force-push anything else", SKILL)
+
+    def test_merge_wins_over_a_limit_and_a_dead_run_is_a_failed_round(self):
+        limits = section(SKILL, "Limits")
+        self.assertIn("except that merge wins", limits)
+        self.assertIn("a release closes a green PR", limits)
+        self.assertIn("an engineer run that died without pushing is a failed round, counted after the lead has re-created the engineer's task once with the same title", limits)
+        lead = read("agents", LEAD, "AGENTS.md")
+        self.assertIn("**merge wins** over a limit", lead)
+        self.assertIn("re-create its task once with the same title", lead)
+
+    def test_qa_names_the_checks_of_the_prs_own_repository(self):
+        qa = section(SKILL, "QA and merge")
+        self.assertIn("the checks its repository's row requires", qa)
+        self.assertIn("`relay`, `contracts` and `tools`", qa)
+        self.assertIn("never one repository's checks for the other's", qa)
+        self.assertIn("`relay`, `contracts` and `tools`", read("agents", QA, "AGENTS.md"))
+
+    def test_blocked_children_are_settled_done_by_the_lead_never_cancelled(self):
+        lead = read("agents", LEAD, "AGENTS.md")
+        self.assertIn("when the warden names a QA or architect child blocked with its answer posted, settle it", lead)
+        self.assertIn("never `cancelled`; and when you put a ticket back or release it, settle its open QA and architect tasks `done` too", lead)
+        self.assertIn("settle any open QA or architect task of the ticket `done` too", section(SKILL, "Putting a ticket back"))
+        self.assertIn("Any open QA or architect task of the ticket is settled `done`, never `cancelled`", section(SKILL, "Claiming and releasing"))
 
     def test_names_inside_a_run_stay_bugfix_because_the_shims_are_shared(self):
         for needle in ("$BUGFIX_SPOOL", "$BUGFIX_GH_TOKEN"):
@@ -477,15 +630,15 @@ class SkillRuleTests(unittest.TestCase):
 
     def test_it_works_in_both_repositories_and_never_puts_a_ticket_back_for_mobile(self):
         two = section(SKILL, "Two repositories, one code base")
-        for needle in ("`Uplift-Foundation/Orbweaver-Mobile`", "cloned at `mobile/`", "**A feature is never put back because it needs mobile.**",
+        for needle in ("`Uplift-Foundation/Orbweaver-Mobile`", "cloned at `mobile/`", "**A feature is never put back because it needs mobile;**",
                        "`relay`, `contracts` and `tools` green always", "`none (mobile repository)`",
-                       "git -C mobile checkout -b", "`feature/pc-<change>`", "gh api /installation/repositories",
-                       "`Mobile access not live yet`", "`[feature-org] stopped: mobile access not live yet;",
-                       "one ticket with two PRs", "**Never on mobile:**", "no real phone or Watch"):
+                       "git -C mobile checkout -b", "`feature/pc-<change>`", "`$BUGFIX_SPOOL/access.json`",
+                       "`Waiting on mobile access`", "one ticket with two PRs", "**Never on mobile:**", "no real phone or Watch"):
             with self.subTest(needle):
                 self.assertIn(needle, two)
         self.assertNotIn("the mobile repository, which the feature org does not hold", SKILL)
-        self.assertIn("Mobile access not live yet:", section(SKILL, "The pass report ends with counts"))
+        self.assertNotIn("Mobile access not live yet", SKILL)
+        self.assertIn("Waiting on mobile access:", section(SKILL, "The pass report ends with counts"))
         self.assertIn("`$BUGFIX_SPOOL/rerun-mobile-<PR number>.json`", section(SKILL, "A red check your change did not cause"))
         self.assertIn("--repo <the PR's repository>", section(SKILL, "QA and merge"))
         # Control: the table is the bug org's shape, not a new one.
@@ -542,7 +695,7 @@ class SkillRuleTests(unittest.TestCase):
         for verb in ("transitionJiraIssue", "addOrEditJiraIssueComment", "createJiraIssue", "editJiraIssue"):
             self.assertNotIn(verb, read("agents", ARCHITECT, "AGENTS.md"))
         # Nobody but the lead touches a Bug or another team's ticket.
-        self.assertIn("Move a ticket that is not a `Feature`, or one without `org-ready`.", section(SKILL, "Never"))
+        self.assertIn("Move a ticket that is not a `Feature`, or one that is neither `org-ready` nor claimed by this org.", section(SKILL, "Never"))
 
     def test_a_ticket_is_done_only_when_the_change_is_on_develop(self):
         self.assertIn("A ticket is Done when the change is on `develop`, never earlier.", SKILL)
@@ -583,11 +736,12 @@ class SkillRuleTests(unittest.TestCase):
     def test_the_pass_report_ends_with_counts_and_resting_lines_are_not_defects(self):
         rep = section(SKILL, "The pass report ends with counts")
         for line in ("Merged:", "In flight:", "Claimed this pass:", "Waiting on Warren:", "Ready, queued:",
-                     "Waiting on another team:", "Put back:", "Released:", "Drafts:", "Left untouched:",
-                     "Mobile access not live yet:"):
+                     "Put back earlier, waiting:", "Waiting on mobile access:", "Settled:", "Waiting on another team:",
+                     "Put back:", "Released:", "Drafts:", "Left untouched:"):
             with self.subTest(line):
                 self.assertIn(line, rep)
-        self.assertIn("`Waiting on Warren` and `Ready, queued` are resting states and not defects", rep)
+        self.assertIn("`Waiting on Warren`, `Put back earlier, waiting`, `Waiting on mobile access` and `Ready, queued` are resting states and not defects", rep)
+        self.assertNotIn("Not the org's", rep)
         self.assertIn("each one there is a defect of the pass", rep)
 
     def test_ticket_key_goes_on_the_first_description_line_never_the_title(self):
@@ -656,9 +810,13 @@ class RestingStateTests(unittest.TestCase):
         self.assertIn("Never mark your task blocked and never use `paperclip_block`", read("agents", ENG1, "AGENTS.md"))
 
     def test_an_answer_is_a_later_comment_from_a_person_and_is_read_every_pass(self):
-        for needle in ("a comment from a person (anyone whose comment does not start `[feature-org]`)",
-                       "newer than the newest `[feature-org] questions`", "decided afresh as **Take it**",
-                       "applies each stated recommendation to the rest"):
+        for needle in ("**A comment counts as a person's only when it does not start a bracketed agent marker**",
+                       "(`[feature-org]`, `[bugfix-org]`, `[triage]`", "agents post under a person's Jira account and the author proves nothing",
+                       "newer than the newest `[feature-org] questions`", "decided afresh as **Take it** only when every question has an answer",
+                       "answers question N only when it names N or answers it unmistakably",
+                       "\"go with the recommendations\" answers every question still open",
+                       "**Every other comment, a passing remark or \"let me think\", changes nothing.**",
+                       "the unanswered numbers stay open"):
             with self.subTest(needle):
                 self.assertIn(needle, self.rest)
         self.assertIn("Read for answers on every pass", read("agents", LEAD, "AGENTS.md"))
@@ -674,7 +832,7 @@ class RestingStateTests(unittest.TestCase):
         self.assertNotIn("Resting", BUG_SKILL)
 
     def test_the_readme_tells_the_lead_what_the_warden_must_not_count(self):
-        self.assertIn("must not read a `Waiting on Warren` line as a stall", read("README.md"))
+        self.assertIn("must not read a `Waiting on Warren` or a `Put back earlier, waiting` line as a stall", read("README.md"))
 
 
 @unittest.skipIf(bug.BASH is None or bug.shutil.which("jq") is None,

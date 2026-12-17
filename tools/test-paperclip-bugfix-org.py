@@ -288,6 +288,18 @@ class BrakeTests(unittest.TestCase):
 
 
 class InstructionTests(unittest.TestCase):
+    def test_the_lead_acts_only_on_bugfix_pc_prs_because_the_app_login_is_shared(self):
+        # The feature org (CB-573) uses the same GitHub App, so its PRs carry the
+        # same author. A listing by login alone would hand them to this lead.
+        lead = read("agents", "marisol-vandenberg", "AGENTS.md")
+        lead_flat = " ".join(lead.split())
+        self.assertIn("--author app/orbweaver-bugfix --state open", lead_flat)
+        self.assertIn("act only on the PRs whose head branch starts `bugfix/pc-`", lead_flat)
+        self.assertIn("a `feature/pc-` one is the feature org's", lead_flat)
+        # Control: the login-only form this replaced carries no branch rule.
+        old = lead_flat.replace("act only on the PRs whose head branch starts `bugfix/pc-`", "")
+        self.assertNotIn("head branch starts `bugfix/pc-`", old)
+
     def test_ticket_key_goes_on_the_first_description_line_never_the_title(self):
         lead = read("agents", "marisol-vandenberg", "AGENTS.md")
         skill = read("skills", "cb-bugfix", "SKILL.md")
