@@ -5490,5 +5490,64 @@ class TwoOrgsOneAppTests(unittest.TestCase):
         self.assertEqual(warden.repos_from(cfg)[0]["qa_prefix"], "[feature-org] QA")
 
 
+    # ---- QA batch on #602 (CB-573)
+    def test_a_malformed_org_key_fails_loudly_at_load(self):
+        for bad in ("feature/pc-", [""], ["feature/pc-", ""], [3], {"a": 1}, ""):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                warden.repos_from({"other_org_prefixes": bad})
+        for key in ("branch_prefix", "qa_prefix"):
+            for bad in ("", 3, ["x"]):
+                with self.assertRaises(ValueError, msg=f"{key}={bad!r}"):
+                    warden.repos_from({key: bad})
+        warden.repos_from({"other_org_prefixes": []})  # control: an empty list is a valid "none"
+        warden.repos_from({"other_org_prefixes": ["feature/pc-"], "branch_prefix": "x/", "qa_prefix": "y"})
+
+    def test_a_malformed_key_stops_a_real_run_before_it_takes_the_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "warden.json")
+            with open(cfg, "w") as f:
+                json.dump({"dir": d, "other_org_prefixes": [""]}, f)
+            with self.assertRaises(ValueError):
+                warden.run_once(cfg)
+            self.assertEqual(os.listdir(d), ["warden.json"], "no lock, state or log was written")
+
+    def test_a_stray_bot_pr_is_still_audited_whatever_the_key_shape(self):
+        # The shapes that used to swallow it: "" matches every head, "feature/pc-"
+        # as a bare string iterates as characters. Each is refused, so no tick
+        # ever runs with them, and the control shows the audit does run.
+        gh = FakeGH(merged=[self.feature_merge("hotfix/stray")], comments={7: ["looks fine"]})
+        _, paused, _ = tick(gh=gh, cfg={"other_org_prefixes": ["feature/pc-"]})
+        self.assertTrue(paused, "control: a stray head is audited")
+        for bad in ([""], "feature/pc-"):
+            gh = FakeGH(merged=[self.feature_merge("hotfix/stray")], comments={7: ["looks fine"]})
+            try:
+                _, paused, _ = tick(gh=gh, cfg={"other_org_prefixes": bad})
+            except ValueError:
+                continue
+            self.assertTrue(paused, f"{bad!r} must not hide a stray PR")
+
+    def test_with_no_keys_the_bug_warden_still_audits_a_feature_pr(self):
+        # Ruling: no code default. The live bug config gets other_org_prefixes
+        # from the lead before any feature PR exists; this pins that nothing
+        # else makes the choice, and that an explicit empty list means the same.
+        for cfg in ({}, {"other_org_prefixes": []}):
+            gh = FakeGH(merged=[self.feature_merge()], comments={7: ["looks fine"]})
+            _, paused, _ = tick(gh=gh, cfg=cfg)
+            self.assertTrue(paused, repr(cfg))
+        gh = FakeGH(merged=[self.feature_merge()], comments={7: ["looks fine"]})
+        _, paused, _ = tick(gh=gh, cfg=self.BUG_CFG)
+        self.assertFalse(paused, "control: the key is what stands it down")
+
+    def test_unstick_reads_a_feature_pr_through_its_repo_entry(self):
+        issues = qaf_night()
+        pr = BOTPR(head={"ref": "feature/pc-add-thing"})
+        for cfg, want in (({"company_id": "co", "branch_prefix": "feature/pc-"}, [("r", "done")]),
+                          ({"company_id": "co"}, [])):
+            pc = FakePC()
+            pc.all, pc.pool, pc.threads = issues, POOL_OK, {"r": qaf194_thread()}
+            tick(gh=FakeGH(prs={427: pr}), pc=pc, state={}, now=NOW, cfg=cfg)
+            self.assertEqual([x for x in pc.statuses if x[0] == "r"], want, repr(cfg))
+
+
 if __name__ == "__main__":
     sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)

@@ -135,6 +135,20 @@ WORKFLOW_SECRET = "GITHUB_TOKEN_WORKFLOWS"
 ORG_KEYS = ("branch_prefix", "qa_prefix", "other_org_prefixes")
 
 
+def org_keys_problem(cfg):
+    """Refuse a malformed org key loudly (CB-573): an empty prefix matches every
+    head, and a bare string iterates as characters, so either would make the
+    bug warden skip PRs it must audit. Raises ValueError, which fails the run
+    and the medic's read of the config instead of guessing a meaning."""
+    for k in ("branch_prefix", "qa_prefix"):
+        v = cfg.get(k)
+        if v is not None and (not isinstance(v, str) or not v):
+            raise ValueError(f"warden.json {k} must be a non-empty string")
+    v = cfg.get("other_org_prefixes")
+    if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) and x for x in v)):
+        raise ValueError("warden.json other_org_prefixes must be a list of non-empty strings")
+
+
 def repos_from(cfg):
     """The configured repository entries, DEFAULT_REPOS when none are given.
 
@@ -144,6 +158,7 @@ def repos_from(cfg):
     and `other_org_prefixes` (heads another org owns). A key the config does
     not set keeps today's value, and an entry that names its own wins.
     """
+    org_keys_problem(cfg)
     org = {k: cfg[k] for k in ORG_KEYS if cfg.get(k)}
     return [dict(org, **r) if org else r for r in (cfg.get("repos") or DEFAULT_REPOS)]
 
@@ -2997,6 +3012,7 @@ def write_token(d, filename, token):
 
 def run_once(config_path):
     cfg = json.load(open(config_path))
+    org_keys_problem(cfg)  # a malformed org key stops the run before it takes any lock
     d = cfg.get("dir", DEFAULT_DIR)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import ticklock
