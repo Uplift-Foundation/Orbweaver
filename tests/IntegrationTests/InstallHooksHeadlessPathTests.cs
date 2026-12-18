@@ -13,6 +13,7 @@ public class InstallHooksHeadlessPathTests : IDisposable
 {
     private static readonly string Tools = Path.Combine(FindRepoRoot(), "tools");
     private const string Start = "# >>> orbweaver headless-path >>>";
+    private const string Created = "# >>> orbweaver headless-path (created this file) >>>";
 
     private readonly string _dir = Directory.CreateTempSubdirectory("cb-hp-install-").FullName;
     private string Settings => Path.Combine(_dir, "settings");
@@ -67,7 +68,7 @@ public class InstallHooksHeadlessPathTests : IDisposable
 
         Assert.Equal(0, r.Exit);
         Assert.Contains("Headless shell PATH: add done", r.Out);
-        Assert.Contains(Start, File.ReadAllText(Zshenv));
+        Assert.StartsWith(Created, File.ReadAllText(Zshenv));
     }
 
     [MacZshenvTheory]
@@ -137,7 +138,7 @@ public class InstallHooksHeadlessPathTests : IDisposable
         var r = Install(Path.Combine(resources, "install-hooks.sh"), "--keepalive-only");
 
         Assert.Equal(0, r.Exit);
-        Assert.Contains(Start, File.ReadAllText(Zshenv));
+        Assert.StartsWith(Created, File.ReadAllText(Zshenv));
     }
 
     [MacZshenvFact]

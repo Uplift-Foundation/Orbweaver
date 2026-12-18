@@ -1416,13 +1416,10 @@ namespace Orbweaver
         // block, and says what happened on the line under it. macOS only; the
         // parameter is the seam that lets the Windows answer (no rows) be
         // asserted from a Mac.
-        private readonly TextBlock _headlessStatus = new()
-        {
-            FontSize = 12,
-            Opacity = 0.75,
-            TextWrapping = TextWrapping.Wrap,
-            IsVisible = false
-        };
+        //
+        // A new TextBlock for each build of the rows, as UpdateRows does for its status:
+        // a control can have one parent, and the window rebuilds its sections.
+        private TextBlock _headlessStatus = new();
 
         // The runner the switch calls; a test swaps in a fake. Never null.
         internal Func<bool, HookInstallResult> HeadlessShellRunner { get; set; } = on => HeadlessShellPath.Run(on);
@@ -1435,6 +1432,14 @@ namespace Orbweaver
         internal Control[] HeadlessShellRows(bool macOs)
         {
             if (!macOs) return Array.Empty<Control>();
+
+            _headlessStatus = new TextBlock
+            {
+                FontSize = 12,
+                Opacity = 0.75,
+                TextWrapping = TextWrapping.Wrap,
+                IsVisible = false
+            };
 
             return new[]
             {

@@ -211,17 +211,18 @@ public class HeadlessPathScriptTests : IDisposable
         Assert.Contains("usage: headless-path.sh add|remove|status", r.Err);
     }
 
-    // The block's own effect, in a real zsh with sshd's bare PATH: a fake tmux in
-    // a scratch ~/.local/bin is found WITH the block and not WITHOUT it (the
-    // paired negative), and a nested zsh adds no duplicate. Directories that are
-    // absent or already on the PATH are not added.
+    // The block's own effect, in a real zsh with sshd's bare PATH: a fake tool in a
+    // scratch ~/.local/bin is found WITH the block and not WITHOUT it (the paired
+    // negative), and a nested zsh adds no duplicate. The tool has its own name, not
+    // tmux's: a runner with Homebrew's tmux would (correctly) find that one first,
+    // because the block puts /opt/homebrew/bin ahead of ~/.local/bin.
     [MacZshenvFact]
-    public void The_block_makes_a_bare_zsh_find_tmux_and_without_it_it_does_not()
+    public void The_block_makes_a_bare_zsh_find_a_tool_and_without_it_it_does_not()
     {
         var home = Path.Combine(_dir, "home");
         var bin = Path.Combine(home, ".local", "bin");
         Directory.CreateDirectory(bin);
-        var fake = Path.Combine(bin, "tmux");
+        var fake = Path.Combine(bin, "owtool556");
         File.WriteAllText(fake, "#!/bin/sh\nexit 0\n");
         File.SetUnixFileMode(fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var zdot = Path.Combine(_dir, "zdot");
@@ -244,18 +245,15 @@ public class HeadlessPathScriptTests : IDisposable
             return o.Trim();
         }
 
-        Assert.Equal("", Zsh("command -v tmux"));
+        Assert.Equal("", Zsh("command -v owtool556"));
 
         Assert.Equal(0, Run(zshenv, "add").Exit);
 
-        Assert.Equal(fake, Zsh("command -v tmux"));
-        var path = Zsh("print -r -- $PATH");
-        Assert.StartsWith(bin + ":", path);
-        Assert.DoesNotContain("/opt/homebrew/sbin:" + bin, path);
-        Assert.Equal(1, Count(path + ":", bin + ":"));
+        Assert.Equal(fake, Zsh("command -v owtool556"));
+        Assert.Equal(1, Count(Zsh("print -r -- $PATH") + ":", bin + ":"));
         Assert.Equal(1, Count(Zsh("/bin/zsh -c 'print -r -- $PATH'") + ":", bin + ":"));
 
         Assert.Equal(0, Run(zshenv, "remove").Exit);
-        Assert.Equal("", Zsh("command -v tmux"));
+        Assert.Equal("", Zsh("command -v owtool556"));
     }
 }
