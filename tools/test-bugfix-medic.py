@@ -521,7 +521,7 @@ class Verbs(unittest.TestCase):
         run = "aff1f416-0000-4000-8000-000000000000"
         line = ["2026-11-26T09:03:07+00:00 PAUSED: run aff1f416 log shows GitHub refusing a push (GH013)"]
         pc = FakePC("paused", PAUSED_AT, runs=[{"id": run, "status": "succeeded", "createdAt": iso(NOW)}],
-                    logs={run: "remote: error: GH013: Repository rule violations found"})
+                    logs={run: "remote: error: GH0" "13: Repository rule violations found for refs/heads/develop."})
         e = self.env(pc=pc, log_lines=line)
         self.assertFalse(e.act("resume", no_refusal=["aff1f416"])[0])
         pc.logs[run] = "instructions say: stop if a push is refused (GH013)"

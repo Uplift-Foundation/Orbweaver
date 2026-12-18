@@ -34,6 +34,11 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
 
+# GitHub's two refusal lines, each built from two literals so that this file,
+# which agents read, never holds a match for warden.REFUSAL_RE (CB-573).
+GH013_LINE = "remote: error: GH0" "13: Repository rule violations found for refs/heads/develop."
+GH013_SUMMARY = " ! [remote rejected] HEAD -> develop (push declined due to repository" " rule violations)"
+
 
 def load(name, rel):
     spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, rel))
@@ -1510,10 +1515,10 @@ class PaperclipSignalTests(unittest.TestCase):
 
     def test_refusal_text_in_a_run_log_pauses_once_per_run(self):
         state = {}
-        pc = FakePC(logs={"run-11111111": "remote: error: GH013: Repository rule violations found"})
+        pc = FakePC(logs={"run-11111111": GH013_LINE})
         _, paused, _ = tick(pc=pc, state=state)
         self.assertTrue(paused)
-        pc2 = FakePC(logs={"run-11111111": "remote: error: GH013"})
+        pc2 = FakePC(logs={"run-11111111": GH013_LINE})
         _, paused, _ = tick(pc=pc2, state=state)
         self.assertFalse(paused, "a run already read is not read again")
 
@@ -1886,7 +1891,7 @@ class BrakeCoolOffTests(unittest.TestCase):
 REAL_LOG = {"runId": "r1", "store": "local_file", "logRef": "x/r1.ndjson",
             "content": '{"ts":"2026-11-24T10:00:00Z","stream":"stdout","chunk":"pushing\\n"}\n'
                        '{"ts":"2026-11-24T10:00:01Z","stream":"stderr","chunk":"remote: error: GH0"}\n'
-                       '{"ts":"2026-11-24T10:00:01Z","stream":"stderr","chunk":"13: Repository rule violations found\\n"}\n'}
+                       '{"ts":"2026-11-24T10:00:01Z","stream":"stderr","chunk":"13: Repository rule violations found for refs/heads/develop.\\n"}\n'}
 
 
 class PauseWindowTests(unittest.TestCase):
@@ -2016,12 +2021,38 @@ class RunLogTests(unittest.TestCase):
         self.assertFalse(warden.log_shows_refusal(warden.run_log_text(clean)))
 
     def test_odd_lines_are_kept_not_dropped(self):
-        odd = dict(REAL_LOG, content='not json remote: error: GH013: Repository rule violations found\n{"chunk": 5}\n[1]')
+        odd = dict(REAL_LOG, content="not json " + GH013_LINE + '\n{"chunk": 5}\n[1]')
         self.assertTrue(warden.log_shows_refusal(warden.run_log_text(odd)))
 
     def test_the_push_summary_form_is_a_refusal(self):
-        self.assertTrue(warden.log_shows_refusal(
-            " ! [remote rejected] HEAD -> feature/x (push declined due to repository rule violations)"))
+        self.assertTrue(warden.log_shows_refusal(GH013_SUMMARY))
+        # The first line git prints sits right after a JSON quote in a run log.
+        self.assertTrue(warden.log_shows_refusal('{"content":"' + GH013_LINE + '\\nremote: - Changes must be made through a pull request."}'))
+
+    def test_quoted_fixture_text_is_not_a_refusal(self):
+        # The run that paused the org on 2026-12-18 with no push at all (CB-573):
+        # an engineer read the medic tests with sed, and this fixture line, with
+        # no ref after "found", reached its run log inside a tool result.
+        read_back = ('logs={run: \\"remote: error: GH0' '13: Repository rule violations found\\"})\\n'
+                     'pc.logs[run] = \\"instructions say: stop if a push is refused (GH013)\\"')
+        self.assertFalse(warden.log_shows_refusal(read_back))
+        self.assertFalse(warden.log_shows_refusal("(push declined due to repository" " rule violations)"),
+                         "the summary's tail quoted from a doc is not a push")
+
+    def test_no_tracked_file_holds_refusal_text(self):
+        # Anything here can be read into a run log by an agent working on it, so
+        # nothing here may match. A fixture needs the text split across literals.
+        files = subprocess.run(["git", "-C", ROOT, "ls-files", "-z"], capture_output=True, check=True).stdout
+        hits = []
+        for rel in filter(None, files.decode().split("\0")):
+            try:
+                with open(os.path.join(ROOT, rel), "rb") as f:
+                    text = f.read().decode("utf-8", "replace")
+            except OSError:
+                continue
+            if warden.REFUSAL_RE.search(text):
+                hits.append(rel)
+        self.assertEqual(hits, [])
 
     def test_the_bare_code_in_instructions_or_quoted_text_is_not_a_refusal(self):
         # The two texts that paused the org on 2026-11-24 with no push refused (CB-462).

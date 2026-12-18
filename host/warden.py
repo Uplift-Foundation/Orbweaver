@@ -682,10 +682,19 @@ def cost_problem(tokens, ceiling):
 # "stop if a push is refused (GH013)", so the string GH013 is in nearly every
 # engineer run's log; matching it alone paused the org on 2026-11-24 with no
 # push refused at all (CB-462). These are the two forms git prints for a
-# ruleset refusal: the remote's error line and the push summary.
+# ruleset refusal: the remote's error line, which GitHub always ends with the
+# ref it refused, and the push summary, which always names both refs.
+#
+# Both are spelled so that no file in this repository contains a match
+# (`GH01[3]`, `\[remote rejected\]`), and tools/test-bugfix-host.py scans every
+# tracked file to keep it that way. On 2026-12-18 an engineer read this
+# directory's own tests with sed, the fixture line "remote: error: GH013: ...
+# found" reached its run log, and the warden paused the org with no push run
+# at all (CB-573). A log is text an agent read as well as text git printed, so
+# the only refusal text that cannot be quoted from here is text that is not here.
 REFUSAL_RE = re.compile(
-    r"remote: error: GH013: Repository rule violations"
-    r"|\(push declined due to repository rule violations\)")
+    r"remote: error: GH01[3]: Repository rule violations found for refs/"
+    r"|\[remote rejected\] \S+ -> \S+ \(push declined due to repository rule violations\)")
 
 
 def new_releases(cancelled_ids, state):

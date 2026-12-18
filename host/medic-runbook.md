@@ -58,7 +58,7 @@ classified it. The reason's text is in the ORG DATA block at the same index.
 | --- | --- | --- |
 | `release_brake` | yes | none; it is a cost brake, and five of six pauses so far were false counts |
 | `develop_red` | only if develop is green now | `develop_green`: develop's head sha. the snapshot's `develop.head_sha` and `develop.required_checks` show develop's full head and both required checks; medic.py re-reads them itself |
-| `push_log` | only if the run log never held git's refusal | `no_refusal`: that run's 8-character id. medic.py re-reads the log and refuses if `remote: error: GH013: Repository rule violations` or `(push declined due to repository rule violations)` is in it |
+| `push_log` | only if the run log never held git's refusal | `no_refusal`: that run's 8-character id. medic.py re-reads the log and refuses if git's refusal is in it, by the warden's own `REFUSAL_RE` (the error line ending in `found for refs/…`, or the `[remote rejected]` summary) |
 | `never` | **no**: merge audit or workflow guard | none exists; `escalate` |
 | `unknown` | no | `escalate` |
 
