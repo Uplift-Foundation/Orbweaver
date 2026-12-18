@@ -581,8 +581,35 @@ public class MuseRemoteThreadTests
         r.Convo.Say("message.assistant", "hi");
         await World.WaitAsync(() => { lock (r.Clock.Waits) return r.Clock.Waits.Count > 0; });
         r.Clock.Tick(TimeSpan.FromSeconds(2));
-        await r.Thread.Waiting!.WaitAsync(TimeSpan.FromSeconds(5));
+        await AwaitWaitingWithDiagnosticsAsync(r);
         Assert.DoesNotContain(r.Thread.Current().Lines, l => l.Text == MuseSend.UnconfirmedNote);
+    }
+
+    // CB-574 diagnostic: when the wait for the reply does not end, say what the thread saw instead of a bare timeout.
+    private static async Task AwaitWaitingWithDiagnosticsAsync(World w)
+    {
+        var waiting = w.Thread.Waiting;
+        try
+        {
+            if (waiting is null) throw new TimeoutException("Thread.Waiting was null");
+            await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception e) when (e is TimeoutException or OperationCanceledException)
+        {
+            int pending; lock (w.Clock.Waits) pending = w.Clock.Waits.Count;
+            var lines = w.Thread.Current().Lines;
+            var events = w.Convo.Events.Count;
+            throw new Xunit.Sdk.XunitException(
+                $"CB-574 diagnostic: {e.GetType().Name} waiting for the reply to end the wait. " +
+                $"waiting task: {(waiting is null ? "null" : waiting.Status.ToString())}; " +
+                $"reply found in thread lines: {lines.Any(l => l.Text == "hi")}; " +
+                $"unconfirmed note present: {lines.Any(l => l.Text == MuseSend.UnconfirmedNote)}; " +
+                $"lines: [{string.Join(" | ", lines.Select(l => l.Role + ":" + l.Text))}]; " +
+                $"convo events: {events}; history reads: {w.Convo.Reads}; " +
+                $"fake clock pending delays: {pending}; fake clock now: {w.Clock.Now:O}; " +
+                $"ThreadPool threads busy: {ThreadPool.ThreadCount}, pending work items: {ThreadPool.PendingWorkItemCount}. " +
+                "A read that threw inside ReadAsync is swallowed by its catch and not observable from the test.");
+        }
     }
 
     [Fact]
