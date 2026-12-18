@@ -704,7 +704,16 @@ namespace Orbweaver
             // when a desk first runs this build. A version the near desk does
             // not know (anything but 1 today) hides the item rather than sending
             // a body that desk may refuse.
-            [property: JsonPropertyName("end")] int? End = null);
+            [property: JsonPropertyName("end")] int? End = null,
+
+            // CB-556: a code (never free text) saying this session has a problem
+            // the near desk should word itself; today only "tmux_unreachable",
+            // set when the session was started with no tmux on its PATH so a
+            // teammate it spawns will fail (TmuxReach). Trailing and optional
+            // like every member since Status, and omitted when null, so an
+            // ordinary entry keeps its CB-216 hash; PeerProtocol.Version stays 1
+            // as it did for End. A near desk ignores a code it does not know.
+            [property: JsonPropertyName("warn")] string? Warn = null);
 
         // CB-521: what a near Buddy needs to draw another desktop's Muse orb: whether it is a
         // chat, a scheduled task or a heartbeat; the orb's first hover line (which carries "sign-in

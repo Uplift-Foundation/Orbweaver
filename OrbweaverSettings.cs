@@ -124,6 +124,8 @@ namespace Orbweaver
             // and Save() would then throw adding it twice.
             "autoCheckForUpdates", "includePrereleaseUpdates", "skippedUpdateVersion",
             "lastUpdateCheckUtc", "lastRunVersion",
+            // CB-556: the ~/.zshenv block that lets ssh commands find tmux.
+            "headlessShellPath",
             // CB-466, the anonymous install count. All four, for the same reason.
             "installPingEnabled", "installId", "lastInstallPingUtc", "internalInstall",
             "newChatRecentFolders", "newChatLastCli", "newChatLastProfile",
@@ -608,6 +610,12 @@ namespace Orbweaver
             // check is one anonymous GET to GitHub a day and installing is always
             // the user's click, so on-by-default asks nothing of them.
             public bool AutoCheckForUpdates { get; set; } = true;
+
+            // CB-556. On by default, so a Mac an agent is reached over ssh finds
+            // tmux without anyone opening Settings; turning it off is the opt-out
+            // and takes the block out of ~/.zshenv. install-hooks.sh reads this
+            // same key from the file, which makes it the single truth.
+            public bool HeadlessShellPath { get; set; } = true;
 
             // Off by default so a stable user is never offered a -beta; the
             // channel is the release's own prerelease flag, not its version text.
@@ -1852,6 +1860,12 @@ namespace Orbweaver
             set { Load(); lock (Gate) _model.RelayEnabled = value; Save(); }
         }
 
+        public static bool HeadlessShellPath
+        {
+            get { Load(); lock (Gate) return _model.HeadlessShellPath; }
+            set { Load(); lock (Gate) _model.HeadlessShellPath = value; Save(); }
+        }
+
         public static bool AutoCheckForUpdates
         {
             get { Load(); lock (Gate) return _model.AutoCheckForUpdates; }
@@ -2957,6 +2971,7 @@ namespace Orbweaver
                         PhoneBrowseHome = Bool(root["phoneBrowseHome"], false),
                         PeerLinkPort = root["peerLinkPort"]?.GetValue<int>() ?? 0,
                         AutoCheckForUpdates = Bool(root["autoCheckForUpdates"], true),
+                        HeadlessShellPath = Bool(root["headlessShellPath"], true),
                         IncludePrereleaseUpdates = Bool(root["includePrereleaseUpdates"], false),
                         SkippedUpdateVersion = Text(root["skippedUpdateVersion"]),
                         LastUpdateCheckUtc = Text(root["lastUpdateCheckUtc"]),
@@ -3756,6 +3771,7 @@ namespace Orbweaver
                         ["relayEnabled"] = _model.RelayEnabled,
                         ["peerLinkPort"] = _model.PeerLinkPort,
                         ["autoCheckForUpdates"] = _model.AutoCheckForUpdates,
+                        ["headlessShellPath"] = _model.HeadlessShellPath,
                         ["includePrereleaseUpdates"] = _model.IncludePrereleaseUpdates,
                         ["skippedUpdateVersion"] = _model.SkippedUpdateVersion,
                         ["lastUpdateCheckUtc"] = _model.LastUpdateCheckUtc,

@@ -390,6 +390,12 @@ namespace Orbweaver
                         ? (status.HoverLines.Count == 0 ? null : string.Join("\n", status.HoverLines))
                         : string.IsNullOrEmpty(status.Cwd) ? null : status.Cwd;
 
+            // CB-556: a session that cannot find tmux says so on the first line
+            // under the title, local or on another desk, where a person
+            // hovering to see why a teammate would not start will read it.
+            if (TmuxReach.CodeOf(status) is not null)
+                tipPath = string.IsNullOrEmpty(tipPath) ? TmuxReach.Headline : TmuxReach.Headline + "\n" + tipPath;
+
             // UpdateFrom runs on every session poll, but SetTip always builds
             // a fresh Border. Doing that while the pointer is resting on the
             // orb and the tooltip is already open made Avalonia close and
@@ -760,6 +766,9 @@ namespace Orbweaver
         }
 
         internal bool PaperclipNoteVisible => PaperclipNoteItem.IsVisible;
+
+        // The second part of the tooltip as last drawn, for a test to read.
+        internal string? TipBody => _lastTipPath;
 
         internal void DisarmPaperclip()
         {

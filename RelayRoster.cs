@@ -60,7 +60,11 @@ namespace Orbweaver
         string? MuseLastStatus = null,
         string? MuseLastSummary = null,
         // CB-524 (frames-v22): where Paperclip runs, on a Paperclip row only, after last_summary; null writes nothing.
-        string? Host = null)
+        string? Host = null,
+        // CB-556 (frames-v29): a code naming a problem the phone words itself, written after host, only on a local
+        // CLI row; today only "tmux_unreachable" (TmuxReach). Part of the shape, so a change re-sends the roster; never
+        // a delta.
+        string? Warn = null)
     {
         // When this session entered State, as this desktop saw it. Not part of
         // what Project produces — the book stamps it — and not compared when
@@ -73,7 +77,8 @@ namespace Orbweaver
             Cli == other.Cli && Cwd == other.Cwd && ParentSessionId == other.ParentSessionId && Persona == other.Persona
             && MuseKind == other.MuseKind && MuseDim == other.MuseDim && MuseClip == other.MuseClip
             && MuseNextRun == other.MuseNextRun && MuseLastRun == other.MuseLastRun
-            && MuseLastStatus == other.MuseLastStatus && MuseLastSummary == other.MuseLastSummary && Host == other.Host;
+            && MuseLastStatus == other.MuseLastStatus && MuseLastSummary == other.MuseLastSummary && Host == other.Host
+            && Warn == other.Warn;
         // `detail` is deliberately not in the shape (contract 2.13): it changes with every message, and is sent in a
         // roster when there is one and afterwards as a throttled delta.
     }
@@ -191,7 +196,8 @@ namespace Orbweaver
                     s.Status.Cwd,
                     MapState(s.Status.State),
                     s.Status.Source == SessionSource.ClaudeCode && !string.IsNullOrEmpty(s.Status.Lead) ? s.Status.Lead : null,
-                    persona(s.SessionId, s.Status))).ToList();
+                    persona(s.SessionId, s.Status),
+                    Warn: TmuxReach.Code(s.Status))).ToList();
         }
 
         // frames-v21 `clip`: written only when the clip the desktop plays is not the one the row's state implies
@@ -306,6 +312,7 @@ namespace Orbweaver
                     if (s.MuseLastStatus is { } lastStatus) w.WriteString("last_status", lastStatus);
                     if (s.MuseLastSummary is { } lastSummary) w.WriteString("last_summary", lastSummary);
                     if (s.Host is { } host) w.WriteString("host", host);
+                    if (s.Warn is { } warn) w.WriteString("warn", warn);
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();

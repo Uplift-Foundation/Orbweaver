@@ -125,7 +125,9 @@ namespace Orbweaver
             // desktop lets sends through, and the clip it is playing.
             MirrorProtocol.PeerMuse? Muse = null,
             // CB-437: the roster's `end` capability, 0 when the far desk never wrote it.
-            int End = 0)
+            int End = 0,
+            // CB-556: the roster's `warn` code, null when the far desk sent none.
+            string? Warn = null)
         {
             // CB-223: the key of this session's lead's own orb, when the far
             // machine said it is a team member and offered the lead too. Built
@@ -469,7 +471,8 @@ namespace Orbweaver
                     string.IsNullOrWhiteSpace(k.Entry.AgentColor) ? null : k.Entry.AgentColor,
                     k.Entry.Parked == true,
                     k.Entry.Muse,
-                    k.Entry.End ?? 0))
+                    k.Entry.End ?? 0,
+                    k.Entry.Warn))
                 .ToList();
 
         // CB-276: the session keys each peer's roster lists, as the keys the scan

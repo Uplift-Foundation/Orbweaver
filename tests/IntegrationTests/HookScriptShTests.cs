@@ -884,4 +884,129 @@ public class HookScriptShTests
         AssertSilentSuccess(result);
         Assert.Contains("generating", File.ReadAllText(StatusFile(tmp, "s-nest")));
     }
+
+    // CB-556. What sshd hands a command that no login shell has touched.
+    private const string BarePath = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+    private static string SessionStartPayload(string id, string eventName = "SessionStart") =>
+        Payload(new { session_id = id, cwd = "/tmp/proj", transcript_path = "", hook_event_name = eventName });
+
+    private static Dictionary<string, string> InPane(string path, string tmp) => new()
+    {
+        ["TMUX"] = "/tmp/tmux-501/default,1234,0",
+        ["TMUX_PANE"] = "%7",
+        ["PATH"] = path,
+        ["CODEX_HOME"] = EmptyCodexHome(tmp),
+    };
+
+    private static string WithFakeTmux(string tmp)
+    {
+        var bin = Path.Combine(tmp, "fake-bin");
+        Directory.CreateDirectory(bin);
+        var tmux = Path.Combine(bin, "tmux");
+        File.WriteAllText(tmux, "#!/bin/sh\nexit 0\n");
+        File.SetUnixFileMode(tmux, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return bin + ":" + BarePath;
+    }
+
+    [UnixFact]
+    public void TmuxSetWithABarePath_RecordsTmuxMissing_AndClaudeSessionStartPrintsOneContextObject()
+    {
+        var tmp = Directory.CreateTempSubdirectory("cb-hook-").FullName;
+
+        var result = RunHook("claude", "idle", SessionStartPayload("s-missing"), tmp, InPane(BarePath, tmp));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("", result.Stderr);
+        Assert.EndsWith("\n", result.Stdout);
+        using var doc = JsonDocument.Parse(result.Stdout);
+        var output = doc.RootElement.GetProperty("hookSpecificOutput");
+        Assert.Equal("SessionStart", output.GetProperty("hookEventName").GetString());
+        var context = output.GetProperty("additionalContext").GetString()!;
+        Assert.StartsWith("Orbweaver: this session is running in tmux pane %7, but tmux is not on this session's PATH (" + BarePath + ").", context);
+        Assert.Contains("Do not replace the teammate with a standalone session.", context);
+        Assert.Contains("Let SSH commands find tmux", context);
+        Assert.Single(doc.RootElement.EnumerateObject());
+
+        var status = JsonSerializer.Deserialize<SessionStatus>(File.ReadAllText(StatusFile(tmp, "s-missing")))!;
+        Assert.True(status.TmuxMissing);
+        Assert.Equal("", status.TmuxBin);
+        Assert.Equal("%7", status.TmuxPane);
+        Assert.Contains("\"tmux_missing\":true", File.ReadAllText(StatusFile(tmp, "s-missing")));
+    }
+
+    [UnixFact]
+    public void TmuxReachable_StaysSilent_AndRecordsTmuxMissingFalse()
+    {
+        var tmp = Directory.CreateTempSubdirectory("cb-hook-").FullName;
+
+        var result = RunHook("claude", "idle", SessionStartPayload("s-found"), tmp, InPane(WithFakeTmux(tmp), tmp));
+
+        AssertSilentSuccess(result);
+        var text = File.ReadAllText(StatusFile(tmp, "s-found"));
+        Assert.Contains("\"tmux_missing\":false", text);
+        Assert.False(JsonSerializer.Deserialize<SessionStatus>(text)!.TmuxMissing);
+        Assert.EndsWith("fake-bin/tmux", JsonSerializer.Deserialize<SessionStatus>(text)!.TmuxBin);
+    }
+
+    [UnixFact]
+    public void NoTmuxAtAll_IsNotMissing()
+    {
+        var tmp = Directory.CreateTempSubdirectory("cb-hook-").FullName;
+        var env = new Dictionary<string, string> { ["PATH"] = BarePath };
+
+        var result = RunHook("claude", "idle", SessionStartPayload("s-none"), tmp, env, new[] { "TMUX", "TMUX_PANE" });
+
+        AssertSilentSuccess(result);
+        Assert.Contains("\"tmux_missing\":false", File.ReadAllText(StatusFile(tmp, "s-none")));
+    }
+
+    [UnixFact]
+    public void TmuxMissing_OtherEventsStaySilent_EvenThoughTheStatusSaysMissing()
+    {
+        var tmp = Directory.CreateTempSubdirectory("cb-hook-").FullName;
+
+        var result = RunHook("claude", "idle", SessionStartPayload("s-stop", "Stop"), tmp, InPane(BarePath, tmp));
+
+        AssertSilentSuccess(result);
+        Assert.Contains("\"tmux_missing\":true", File.ReadAllText(StatusFile(tmp, "s-stop")));
+    }
+
+    [UnixFact]
+    public void TmuxMissing_CodexSessionStart_StaysSilent()
+    {
+        var tmp = Directory.CreateTempSubdirectory("cb-hook-").FullName;
+
+        var result = RunHook("codex", "idle", SessionStartPayload("s-codex"), tmp, InPane(BarePath, tmp));
+
+        AssertSilentSuccess(result);
+    }
+
+    [UnixFact]
+    public void TmuxMissing_GrokSessionStart_StaysSilent()
+    {
+        var tmp = Directory.CreateTempSubdirectory("cb-hook-").FullName;
+        var env = InPane(BarePath, tmp);
+        env["GROK_SESSION_ID"] = "g-1";
+        env["GROK_HOME"] = Path.Combine(tmp, "grok-home");
+
+        var result = RunHook("claude", "idle", SessionStartPayload("s-grok"), tmp, env);
+
+        AssertSilentSuccess(result);
+    }
+
+    // A quote or backslash in the PATH must not break the one JSON object.
+    [UnixFact]
+    public void TmuxMissing_AQuoteAndBackslashInThePath_StillMakeValidJson()
+    {
+        var tmp = Directory.CreateTempSubdirectory("cb-hook-").FullName;
+        var odd = Path.Combine(tmp, "a \"q\" b\\c");
+        Directory.CreateDirectory(odd);
+
+        var result = RunHook("claude", "idle", SessionStartPayload("s-odd"), tmp, InPane(odd + ":" + BarePath, tmp));
+
+        Assert.Equal(0, result.ExitCode);
+        using var doc = JsonDocument.Parse(result.Stdout);
+        Assert.Contains(odd, doc.RootElement.GetProperty("hookSpecificOutput").GetProperty("additionalContext").GetString());
+    }
 }

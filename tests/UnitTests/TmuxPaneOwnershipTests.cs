@@ -214,6 +214,20 @@ public class TmuxPaneOwnershipTests
         Assert.Equal("/opt/tmux", current.Status.TmuxBin);
     }
 
+    // CB-556: whether tmux could be found travels with the pane it belongs to.
+    [Fact]
+    public void ReconciliationDonatesTmuxMissingWithThePane()
+    {
+        var stale = Entry(A, "%9", "/tmp/tmux", "");
+        stale.Status.TmuxMissing = true;
+        var current = Entry(B, "", "", "");
+
+        SessionManager.ReconcileTmuxPaneClaims(new List<SessionManager.ScanEntry> { stale, current },
+            entry => entry.SessionId == A ? B : entry.SessionId);
+
+        Assert.True(current.Status.TmuxMissing);
+    }
+
     [Fact]
     public void ReconciliationKeepsClaimWhenCurrentOwnerStatusIsAbsentOrProbeIsUnknown()
     {

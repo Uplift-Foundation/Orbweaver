@@ -128,6 +128,7 @@ chmod +x "$CONTENTS/MacOS/$EXECUTABLE"
 cp OrbweaverHook.sh \
    OrbweaverAsk.sh \
    tools/install-hooks.sh \
+   tools/headless-path.sh \
    tools/install-macos-hooks.sh \
    tools/install-codex-hooks.sh \
    tools/install-grok-hooks.sh \
@@ -135,6 +136,7 @@ cp OrbweaverHook.sh \
 chmod +x "$CONTENTS/Resources/OrbweaverHook.sh" \
          "$CONTENTS/Resources/OrbweaverAsk.sh" \
          "$CONTENTS/Resources/install-hooks.sh" \
+         "$CONTENTS/Resources/headless-path.sh" \
          "$CONTENTS/Resources/install-macos-hooks.sh" \
          "$CONTENTS/Resources/install-codex-hooks.sh" \
          "$CONTENTS/Resources/install-grok-hooks.sh" \

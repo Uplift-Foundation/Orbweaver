@@ -232,6 +232,21 @@ public class PanelOverTheLinkTests
         Assert.Equal(now, row.Seen);
     }
 
+    // CB-556: the roster's warn code reaches the row, and an older far desk
+    // (which never writes it) reads as none.
+    [Fact]
+    public void ARosterEntrysWarnCodeReachesTheRowAndAbsentReadsAsNone()
+    {
+        var warned = new MirrorProtocol.MirrorRosterEntry("a", MirrorProtocol.CliClaudeCode, true, true, Warn: "tmux_unreachable");
+        var plain = new MirrorProtocol.MirrorRosterEntry("b", MirrorProtocol.CliClaudeCode, true, true);
+
+        var rows = RemoteControlSessions.RemotesFromRoster("acct",
+            new[] { ("mac-mini", warned), ("mac-mini", plain) }, DateTime.UtcNow);
+
+        Assert.Equal("tmux_unreachable", rows[0].Warn);
+        Assert.Null(rows[1].Warn);
+    }
+
     // CB-437: the roster's end capability reaches the row, and an older far
     // desk, which never writes it, reads as none.
     [Fact]

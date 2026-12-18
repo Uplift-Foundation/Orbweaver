@@ -931,6 +931,9 @@ namespace Orbweaver
             entries = WithOpenClawFields(entries, sessions,
                 OpenClawSessions.OwnerIndexSnapshot().AgentWorkspaces.Values.ToList());
 
+            // CB-556: and whether its own PATH could find tmux. A code, never text.
+            entries = WithWarnField(entries, sessions);
+
             // CB-437: and whether a peer may end it.
             if (_seams.EndOffered?.Invoke() == true) entries = WithEndField(entries, sessions);
 
@@ -1849,6 +1852,24 @@ namespace Orbweaver
                     OpenClawWorkspace = status.Cwd.TrimEnd('/', '\\')
                 };
             }).ToList();
+        }
+
+        // CB-556: stamps `warn` on every entry whose session the hook found
+        // unable to reach tmux (TmuxReach.Code), by route. Everything else is
+        // returned unchanged, so a roster with nothing to warn about keeps its
+        // bytes and its CB-216 hash.
+        internal static List<MirrorProtocol.MirrorRosterEntry> WithWarnField(
+            List<MirrorProtocol.MirrorRosterEntry> entries,
+            IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
+        {
+            var byRoute = new Dictionary<string, SessionStatus>(StringComparer.Ordinal);
+            foreach (var (sessionId, status) in sessions) byRoute[RouteFor(sessionId)] = status;
+
+            return entries.Select(entry =>
+                entry.Route is not null && byRoute.TryGetValue(entry.Route, out var status)
+                && TmuxReach.Code(status) is { } code
+                    ? entry with { Warn = code }
+                    : entry).ToList();
         }
 
         // CB-437: stamps End on every entry whose session this desk could end
