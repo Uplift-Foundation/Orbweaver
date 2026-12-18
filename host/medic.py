@@ -58,6 +58,7 @@ STUCK_LIMIT = 30 * 60        # blocked / awaiting approval this long, unswept
 WARDEN_SILENT = 15 * 60      # no warden tick this long
 LAUNCH_EVERY = 20 * 60       # at most one model launch per this
 LAUNCH_TIMEOUT = 15 * 60
+WAKE_LIMIT = 2               # wakes with no agent comment between them before the medic escalates
 SELF_ESCALATE_AFTER = 3      # launches in one incident before Python escalates itself
 WAKE_EVERY = 60 * 60         # one medic wake per task per hour
 RESTART_EVERY = 60 * 60
@@ -1032,8 +1033,25 @@ class Medic:
         rows = rows if isinstance(rows, list) else rows.get("comments", [])
         return W.last_agent_answer(rows, i.get("assigneeAgentId"))
 
+    def newer_pass(self, i, issues):
+        """A newer issue of the same routine than a blocked pass with no children
+        and no ANSWER, which replaced it; else None (CB-576)."""
+        if i.get("status") != "blocked" or not i.get("originId") or any(c.get("parentId") == i["id"] for c in issues):
+            return None
+        mine = ts(i.get("createdAt"))
+        newer = [c for c in issues if c is not i and c.get("originKind") == i.get("originKind")
+                 and c.get("originId") == i["originId"] and mine is not None
+                 and (ts(c.get("createdAt")) or 0) > mine]
+        return max(newer, key=lambda c: ts(c.get("createdAt")), default=None)
+
+    def newest_agent_comment(self, i):
+        rows = self.pc.call("GET", f"/api/issues/{i['id']}/comments") or []
+        rows = rows if isinstance(rows, list) else rows.get("comments", [])
+        stamps = [c.get("createdAt") for c in rows if c.get("authorAgentId") and not c.get("deletedAt")]
+        return max(stamps, key=lambda t: ts(t) or 0, default=None)
+
     def v_wake(self, args):
-        i, _ = self._issue(args)
+        i, issues = self._issue(args)
         if self._company().get("status") == "paused":
             raise Refused("the company is paused: the warden would block the task again; resume first")
         if i.get("status") not in ("blocked", "todo"):
@@ -1044,15 +1062,38 @@ class Medic:
         if self.answer_of(i):
             raise Refused(f"{i.get('identifier')}'s last agent comment is its ANSWER; "
                           "close-task it if its work is over, or escalate")
+        newer = self.newer_pass(i, issues)
+        if newer:
+            self.pc.set_issue_status(i["id"], "cancelled")
+            self.pc.comment(i["id"], f"Medic: cancelled; {newer.get('identifier')} is a newer pass of the same "
+                                     "routine and has replaced this one.")
+            return f"cancelled {i.get('identifier')}, replaced by {newer.get('identifier')}"
         st = self.state()
         last = st.setdefault("wakes", {}).get(i["id"])
         if last is not None and self.now - last < WAKE_EVERY:
             raise Refused(f"{i.get('identifier')} was woken by the medic less than an hour ago")
+        # Wakes with no agent comment between them: the task is not answering them (CB-576).
+        agent_ts = self.newest_agent_comment(i)
+        seen = st.setdefault("wake_counts", {}).get(i["id"]) or {"n": 0, "agent": None}
+        if seen["agent"] != agent_ts:
+            seen = {"n": 0, "agent": agent_ts}
+        if seen["n"] >= WAKE_LIMIT:
+            if seen.get("escalated"):
+                raise Refused(f"{i.get('identifier')} was woken {seen['n']} times with no reply and "
+                              "has been escalated; waking it again would change nothing")
+            self.escalate(f"{i.get('identifier')} was woken {seen['n']} times and posted nothing; "
+                          "it needs a person, not another wake", by="medic")
+            seen["escalated"] = True
+            st["wake_counts"][i["id"]] = seen
+            self.save("medic-state.json", st)
+            return f"escalated {i.get('identifier')} instead of waking it again"
         if i.get("status") == "blocked":
             self.pc.set_issue_status(i["id"], "todo")
         self.pc.comment(i["id"], "Medic: the org was stopped and has been restarted; this task was "
                                  "stopped with it. Please carry on from where it was.")
         st["wakes"][i["id"]] = self.now
+        seen["n"] += 1
+        st["wake_counts"][i["id"]] = seen
         self.save("medic-state.json", st)
         return f"woke {i.get('identifier')}"
 
