@@ -2091,5 +2091,79 @@ class TwoOrgsMedicTests(unittest.TestCase):
         self.assertEqual(seen, ["/bug", W.org_dir({"dir": "/feature"}, "deploy_lock_dir")])
 
 
+class ReplacedPass(unittest.TestCase):
+    """CB-576: the medic stops waking a pass that a newer pass replaced, and a
+    task that ignores two wakes is escalated once, not woken for ever."""
+    ROUTINE = {"originKind": "routine_execution", "originId": "routine-1"}
+
+    def setUp(self):
+        old = dict(issue("QAF-1482", "aa000001", "blocked"), createdAt=iso(NOW - 86400), **self.ROUTINE)
+        new = dict(issue("QAF-1532", "aa000002", "blocked"), createdAt=iso(NOW - 3600), **self.ROUTINE)
+        self.issues = [old, new]
+
+    def env(self, issues, comments=None):
+        e = Env(pc=FakePC("active", issues=issues, comments=comments))
+        self.addCleanup(e.close)
+        return e
+
+    def act_at(self, e, when, issue_key):
+        m = medic.Medic(e.cfg, e.pc, e.gh, when, e.lines.append, e.launch, lambda: None, e.busy, sleep=lambda s: None)
+        return m.act("wake", {"issue": issue_key}), e.lines[-1]
+
+    def test_a_childless_pass_with_a_newer_pass_is_cancelled_not_woken(self):
+        e = self.env(self.issues)
+        ok, line = self.act_at(e, NOW, "QAF-1482")
+        self.assertTrue(ok, line)
+        self.assertIn(("PATCH", f"/api/issues/{uid('aa000001')}", {"status": "cancelled"}), e.pc.writes)
+        notes = [w[2]["body"] for w in e.pc.writes if w[1].endswith("/comments")]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("QAF-1532", notes[0])
+        self.assertNotIn(("PATCH", f"/api/issues/{uid('aa000001')}", {"status": "todo"}), e.pc.writes)
+
+    def test_the_newest_pass_of_its_routine_is_still_woken_the_first_time(self):
+        e = self.env(self.issues)
+        ok, line = self.act_at(e, NOW, "QAF-1532")
+        self.assertTrue(ok, line)
+        self.assertIn(("PATCH", f"/api/issues/{uid('aa000002')}", {"status": "todo"}), e.pc.writes)
+        self.assertNotIn("cancelled", json.dumps(e.pc.writes))
+
+    def test_a_pass_with_children_is_not_cancelled_for_a_newer_pass(self):
+        kid = issue("QAF-1483", "aa000003", "todo", parent=uid("aa000001"))
+        e = self.env(self.issues + [kid])
+        self.act_at(e, NOW, "QAF-1482")
+        self.assertNotIn("cancelled", json.dumps(e.pc.writes))
+
+    def test_after_two_silent_wakes_it_escalates_once_then_stops(self):
+        issues = [self.issues[1]]  # no newer pass
+        e = self.env(issues)
+        wakes = lambda: [w for w in e.pc.writes if w[1].endswith("/comments")]
+        for n in range(2):
+            ok, line = self.act_at(e, NOW + n * 2 * medic.WAKE_EVERY, "QAF-1532")
+            self.assertTrue(ok, line)
+            e.pc.issues[0]["status"] = "blocked"  # the pass blocks again, posting nothing
+        self.assertEqual(len(wakes()), 2)
+        ok, line = self.act_at(e, NOW + 4 * medic.WAKE_EVERY, "QAF-1532")
+        self.assertTrue(ok, line)
+        self.assertIn("escalated", line)
+        self.assertEqual(len(wakes()), 2)  # no third wake
+        approvals = [w for w in e.pc.writes if w[1].endswith("/approvals")]
+        self.assertEqual(len(approvals), 1)
+        ok, line = self.act_at(e, NOW + 6 * medic.WAKE_EVERY, "QAF-1532")
+        self.assertFalse(ok)
+        self.assertEqual(len([w for w in e.pc.writes if w[1].endswith("/approvals")]), 1)
+        self.assertEqual(len(wakes()), 2)
+
+    def test_an_agent_comment_between_wakes_resets_the_count(self):
+        e = self.env([self.issues[1]])
+        for n in range(2):
+            self.assertTrue(self.act_at(e, NOW + n * 2 * medic.WAKE_EVERY, "QAF-1532")[0])
+            e.pc.issues[0]["status"] = "blocked"
+        e.pc.comments[uid("aa000002")] = [{"body": "working", "authorAgentId": "agent-1",
+                                           "createdAt": iso(NOW + 3 * medic.WAKE_EVERY)}]
+        ok, line = self.act_at(e, NOW + 4 * medic.WAKE_EVERY, "QAF-1532")
+        self.assertTrue(ok, line)
+        self.assertTrue(line.endswith("woke QAF-1532"), line)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
