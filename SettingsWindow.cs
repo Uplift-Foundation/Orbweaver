@@ -1383,6 +1383,12 @@ namespace Orbweaver
 
             cards.Add(Card(ClaudeCodeChatRows()));
 
+            // CB-556: not behind the Claude Code switch above. It is about how
+            // a session is reached over ssh, which is true whether or not this
+            // app is drawing orbs for it.
+            if (HeadlessShellRows(OperatingSystem.IsMacOS()) is { Length: > 0 } headless)
+                cards.Add(Card(headless));
+
             if (!OrbweaverSettings.ClaudeCodeEnabled) return cards.ToArray();
 
             cards.Add(Card(ProfileDirsCard(
@@ -1401,6 +1407,65 @@ namespace Orbweaver
             if (OperatingSystem.IsWindows()) AddWslCard(cards);
 
             return cards.ToArray();
+        }
+
+        // ---- CB-556: ssh commands finding tmux ----
+        //
+        // The switch applies at once: it saves the setting, then off the UI
+        // thread asks tools/headless-path.sh to add or remove the ~/.zshenv
+        // block, and says what happened on the line under it. macOS only; the
+        // parameter is the seam that lets the Windows answer (no rows) be
+        // asserted from a Mac.
+        private readonly TextBlock _headlessStatus = new()
+        {
+            FontSize = 12,
+            Opacity = 0.75,
+            TextWrapping = TextWrapping.Wrap,
+            IsVisible = false
+        };
+
+        // The runner the switch calls; a test swaps in a fake. Never null.
+        internal Func<bool, HookInstallResult> HeadlessShellRunner { get; set; } = on => HeadlessShellPath.Run(on);
+
+        // The newest apply, so a test can await it rather than sleep.
+        internal Task HeadlessShellApplied { get; private set; } = Task.CompletedTask;
+
+        internal string? HeadlessShellStatusText => _headlessStatus.Text;
+
+        internal Control[] HeadlessShellRows(bool macOs)
+        {
+            if (!macOs) return Array.Empty<Control>();
+
+            return new[]
+            {
+                Row(HeadlessShellPath.Label,
+                    Switch(OrbweaverSettings.HeadlessShellPath, OnHeadlessShellPathToggled),
+                    HeadlessShellPath.Help),
+                NoteRow(_headlessStatus)
+            };
+        }
+
+        internal void OnHeadlessShellPathToggled(bool on)
+        {
+            OrbweaverSettings.HeadlessShellPath = on;
+            _headlessStatus.Text = on ? "Adding the block…" : "Removing the block…";
+            _headlessStatus.IsVisible = true;
+
+            var runner = HeadlessShellRunner;
+            HeadlessShellApplied = Task.Run(() =>
+            {
+                HookInstallResult result;
+                try { result = runner(on); }
+                catch (Exception ex)
+                {
+                    result = new HookInstallResult(HookInstallOutcome.Threw, HeadlessShellPath.Script, Error: ex.Message);
+                    HookInstallerLog.Record(HeadlessShellPath.Script, result);
+                }
+                return HeadlessShellPath.StatusMessage(result, on);
+            }).ContinueWith(async done =>
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => _headlessStatus.Text = done.Result);
+            }).Unwrap();
         }
 
         private Control[] CodexSection()

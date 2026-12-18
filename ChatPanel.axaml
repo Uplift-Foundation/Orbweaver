@@ -619,6 +619,18 @@
                                    VerticalAlignment="Center"
                                    Foreground="#CCFFFFFF"/>
                     </Border>
+            <!-- CB-556: this session was started with no tmux on its PATH
+                     (an ssh command with no login shell), so a teammate it
+                     spawns will fail. Amber, like the other "something is
+                     off" surfaces; shown whether or not the panel is
+                     read-only, because it is true of the session either way. -->
+            <Border x:Name="TmuxWarningBox" IsVisible="False"
+                    Padding="10,7" CornerRadius="8"
+                    Background="#FF3A3020"
+                    BorderBrush="#66FFC107" BorderThickness="1">
+                <TextBlock x:Name="TmuxWarningText" TextWrapping="Wrap"
+                           FontSize="11" Foreground="#EEFFE9A8" />
+            </Border>
             <Border x:Name="FetchWaitBox" IsVisible="False"
                     Padding="10,7" CornerRadius="8"
                     Background="#FF2C2C31"

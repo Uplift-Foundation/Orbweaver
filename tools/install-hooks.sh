@@ -31,6 +31,10 @@
 #   install-hooks.sh --print-keepalive-plist <exe-path>  # print, don't write
 #   install-hooks.sh --keepalive-only                    # reconcile only this
 #
+# CB-556: --keepalive-only (and every full run) also reconciles the marked
+# ~/.zshenv block that lets ssh commands find tmux, through
+# tools/headless-path.sh, with the headlessShellPath setting as the truth.
+#
 # Gated behind the existing "Serve on launch" (Remote Control) setting rather
 # than on by default: KeepAlive relaunches the app after *any* exit, including
 # a deliberate Quit from the menu bar, which is exactly the "app that will not
@@ -250,6 +254,44 @@ reconcile_keepalive() {
     fi
 }
 
+# --- CB-556 headless shell PATH (the ~/.zshenv block) ------------------------
+#
+# Whether the block is wanted is the app's headlessShellPath setting, the single
+# truth: absent or true means present, false means absent, and --uninstall
+# means absent. Read with the same grep idiom as serve_on_launch_enabled, from
+# the same settings file. The work is tools/headless-path.sh's, so the Settings
+# switch and this script share one writer. Runs on every path that reaches this
+# script (the full install and --keepalive-only, which is what the app install,
+# the updater and the startup repair run), so a machine already set up gets the
+# block at its next update. Never fatal to the caller, for the same reason as
+# reconcile_keepalive.
+headless_path_wanted() {
+    local settings
+    settings="$(keepalive_settings_path)"
+    [[ -f "$settings" ]] || return 0
+    ! grep -Eo '"headlessShellPath"[[:space:]]*:[[:space:]]*false' "$settings" >/dev/null 2>&1
+}
+
+reconcile_headless_path() {
+    local uninstalling="$1" script="" verb candidate
+    for candidate in "$HERE/headless-path.sh" "$HERE/tools/headless-path.sh"; do
+        [[ -f "$candidate" ]] && { script="$candidate"; break; }
+    done
+    if [[ -z "$script" ]]; then
+        echo "=== Headless shell PATH: couldn't find headless-path.sh, skipping."
+        return 0
+    fi
+
+    verb=add
+    if [[ "$uninstalling" -eq 1 ]] || ! headless_path_wanted; then verb=remove; fi
+    if bash "$script" "$verb"; then
+        echo "=== Headless shell PATH: $verb done"
+    else
+        echo "=== Headless shell PATH: $verb failed, left as it was" >&2
+    fi
+    return 0
+}
+
 # Only the flag both sub-installers understand is accepted, and it is the only
 # one forwarded. Passing everything through looked tidier and was wrong: the
 # Codex installer takes --codex-home, the Claude Code one takes --settings, and
@@ -295,6 +337,7 @@ fi
 
 if [[ $KEEPALIVE_ONLY -eq 1 ]]; then
     reconcile_keepalive "$UNINSTALL"
+    reconcile_headless_path "$UNINSTALL"
     exit 0
 fi
 
@@ -368,6 +411,7 @@ done
 # keep-alive registration are unrelated outcomes, and one shouldn't be
 # skipped because of the other.
 reconcile_keepalive "$UNINSTALL"
+reconcile_headless_path "$UNINSTALL"
 
 if [[ ${#failed[@]} -gt 0 ]]; then
     echo "Finished with problems:"

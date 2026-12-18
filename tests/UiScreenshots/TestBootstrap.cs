@@ -35,6 +35,9 @@ internal static class TestBootstrap
 
         Environment.SetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR", scratch);
 
+        // CB-556: nothing here may touch a real ~/.zshenv (tools/headless-path.sh).
+        Environment.SetEnvironmentVariable("ORBWEAVER_ZSHENV", Path.Combine(scratch, "zshenv-guard"));
+
         // Where LocalPersona's walk up from a session's directory stops. The
         // scratch projects these tests build live under the temp directory,
         // which on Windows is inside the developer's home, so an unbounded walk

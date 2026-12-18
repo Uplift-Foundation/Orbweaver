@@ -1662,6 +1662,7 @@ namespace Orbweaver
 
             panel.ApplyBorrowedIdentity();
             panel.RefreshSoleSpeaker();
+            panel.ApplyTmuxWarning();
         }
 
         // Only the case that borrows from the orb. An agent with a portrait or
@@ -1756,12 +1757,33 @@ namespace Orbweaver
         // later — so this is re-run from ApplyTitle and from OnMachineChanged
         // rather than once at Bind. That is the same lesson ApplyTitle's own
         // comment records: the header used to keep whatever it was born with.
+        // CB-556: the warning block for a session that cannot find tmux, from
+        // the orb's own status (a remote orb carries the far desk's code and
+        // names that machine). Run at bind and on every status refresh, because
+        // the hook may write the key after the panel opened.
+        internal void ApplyTmuxWarning()
+        {
+            var status = _owner?.LastStatus
+                ?? SessionManager.Instance?.StatusFor(_session?.SessionId);
+            var code = status is null ? null : TmuxReach.CodeOf(status);
+
+            TmuxWarningBox.IsVisible = code is not null;
+            TmuxWarningText.Text = code is null
+                ? ""
+                : TmuxReach.PanelText(status!.Source == SessionSource.RemoteControl ? status.RemoteMachine : null);
+        }
+
+        internal bool TmuxWarningVisible => TmuxWarningBox.IsVisible;
+        internal string? TmuxWarningTextValue => TmuxWarningText.Text;
+
         private void ApplyMeta()
         {
             // The orb first, and SessionManager only where there is no orb
             // status to read — a panel can be bound before the session's first
             // hook write, and in that window the manager may already hold what
             // the orb has not been handed yet.
+            ApplyTmuxWarning();
+
             var status = _owner?.LastStatus
                 ?? SessionManager.Instance?.StatusFor(_session?.SessionId);
 

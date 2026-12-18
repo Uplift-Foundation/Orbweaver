@@ -421,7 +421,7 @@ namespace Orbweaver
         // " (last stderr line)", or nothing when stderr said nothing. A method
         // rather than a pattern-match in each arm above, whose null case could
         // never happen and so could never be covered.
-        private static string Detail(string error) =>
+        internal static string Detail(string error) =>
             LastLine(error) is var line && line.Length > 0 ? $" ({line})" : "";
 
         // The last non-blank line of an installer's stderr, which is where a

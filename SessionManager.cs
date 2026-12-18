@@ -244,6 +244,11 @@ namespace Orbweaver
         [JsonIgnore]
         public int RemoteEnd { get; set; }
 
+        // CB-556: the far desk's warning code for this session (roster `warn`),
+        // null when it sent none. See TmuxReach.
+        [JsonIgnore]
+        public string? RemoteWarn { get; set; }
+
         // Whether this session is a CLI running in a terminal on this machine.
         //
         // Most of the rules in this file that name ClaudeCode mean this and not
@@ -345,6 +350,14 @@ namespace Orbweaver
 
         [JsonPropertyName("tmux_bin")]
         public string TmuxBin { get; set; } = "";
+
+        // True when the hook ran inside a tmux pane and its own PATH could not
+        // find tmux (CB-556): the shell that started the session was an ssh
+        // command with no login shell, and a teammate it spawns will fail.
+        // Its own key because an empty tmux_bin beside a pane already means
+        // "the app's guess" (ScanProbes, ClickRouting). Absent reads false.
+        [JsonPropertyName("tmux_missing")]
+        public bool TmuxMissing { get; set; }
 
         // Windows hook only: PID of the terminal process that owns a window.
         [JsonPropertyName("term_pid")]
@@ -1618,6 +1631,7 @@ namespace Orbweaver
                     status.TmuxSocket = donor.Status.TmuxSocket;
                     status.TmuxPane = donor.Status.TmuxPane;
                     status.TmuxBin = donor.Status.TmuxBin;
+                    status.TmuxMissing = donor.Status.TmuxMissing;
 
                     if (string.IsNullOrEmpty(status.Tty)) status.Tty = donor.Status.Tty;
                 }
@@ -1659,6 +1673,7 @@ namespace Orbweaver
                     recipient.Status.TmuxSocket = claim.Status.TmuxSocket;
                     recipient.Status.TmuxPane = claim.Status.TmuxPane;
                     recipient.Status.TmuxBin = claim.Status.TmuxBin;
+                    recipient.Status.TmuxMissing = claim.Status.TmuxMissing;
                     if (string.IsNullOrEmpty(recipient.Status.Tty)) recipient.Status.Tty = claim.Status.Tty;
                 }
 
@@ -3104,6 +3119,7 @@ namespace Orbweaver
                         RemoteMachine = remote.Ref,
                         RemoteRoute = remote.Route ?? remote.Name,
                         RemoteEnd = remote.End,
+                        RemoteWarn = remote.Warn,
 
                         // The peer list's own word, translated into the two
                         // states an orb draws. Anything that isn't recognisably
