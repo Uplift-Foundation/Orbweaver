@@ -287,10 +287,27 @@ fi
 # Resources/ is untouched by this loop on purpose. It is not an executable
 # directory, so the hook scripts there are sealed as ordinary resources.
 MAIN_EXE="$APP/Contents/MacOS/$EXECUTABLE"
+#
+# A refusal prints codesign's own reason, which this loop used to discard: on
+# 18 Dec every macOS job on runner image 20261207.648 failed here on
+# libclrgc.dylib while every job on 20261111.635 passed, and the log said
+# nothing but the file name (CB-573). The usual cause of a new macOS refusing
+# a file the old one signed is an extended attribute codesign will not seal
+# ("resource fork, Finder information, or similar detritus not allowed"), so a
+# refused file has its attributes cleared and is tried once more, and the log
+# says which happened.
 while IFS= read -r nested; do
   [[ "$nested" == "$MAIN_EXE" ]] && continue
-  codesign "${SIGN_ARGS[@]}" "$nested" >/dev/null 2>&1 ||
-    { echo "    failed to sign $nested" >&2; exit 1; }
+  if ! sign_err=$(codesign "${SIGN_ARGS[@]}" "$nested" 2>&1 >/dev/null); then
+    echo "    codesign refused $nested: $sign_err" >&2
+    xattr -c "$nested" 2>/dev/null
+    if retry_err=$(codesign "${SIGN_ARGS[@]}" "$nested" 2>&1 >/dev/null); then
+      echo "    signed $nested after clearing its extended attributes" >&2
+    else
+      echo "    failed to sign $nested: $retry_err" >&2
+      exit 1
+    fi
+  fi
 done < <(find "$APP/Contents/MacOS" -type f -print)
 
 # The bundle last, and only here do the entitlements apply — they describe what
