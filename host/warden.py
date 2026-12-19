@@ -81,7 +81,7 @@ TOKEN_DIR = "bugfix-tokens"
 # bound to the engineers alone: a file is readable by every run, the lead
 # included, and CB-486 keeps it from the lead (lead's ruling, CB-489).
 TOKEN_FILES = {"GITHUB_TOKEN": "gh-token"}
-VERBS = ("dispatch_stress", "released", "push_refused", "rerun_failed", "merge_workflow_pr")
+VERBS = ("dispatch_stress", "released", "push_refused", "rerun_failed", "merge_workflow_pr", "workflow_timeout")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,199}$")
 SUITES = ("unit", "integration", "ui")
@@ -285,6 +285,17 @@ def parse_request(raw):
         if not (isinstance(sha, str) and SHA_RE.match(sha)):
             return None, "sha must be the full 40-hex head sha"
         return _with_repo({"verb": verb, "pr": pr, "sha": sha}, req)
+    if verb == "workflow_timeout":
+        f, job, m, t = req.get("file"), req.get("job"), req.get("minutes"), req.get("ticket")
+        if not (isinstance(f, str) and WORKFLOW_FILE_RE.match(f)):
+            return None, "file must be a workflow file name like ci.yml"
+        if not (isinstance(job, str) and JOB_ID_RE.match(job)):
+            return None, "job must be a job id"
+        if not (isinstance(m, int) and not isinstance(m, bool) and 1 <= m <= MAX_TIMEOUT_MINUTES):
+            return None, f"minutes must be 1..{MAX_TIMEOUT_MINUTES}"
+        if not (isinstance(t, str) and re.fullmatch(r"CB-\d{1,6}", t)):
+            return None, "ticket must look like CB-123"
+        return _with_repo({"verb": verb, "file": f, "job": job, "minutes": m, "ticket": t}, req)
     if verb == "released":
         t = req.get("ticket")
         if not (isinstance(t, str) and re.fullmatch(r"CB-\d{1,6}", t)):
@@ -588,6 +599,145 @@ def github_message(e):
     except Exception:
         return ""
     return f": {msg[:200]}" if isinstance(msg, str) and msg else ""
+
+
+# ---------------------------------------------------------------- job time limits (CB-573)
+#
+# The orgs never wait on a person (Warren, 19 Dec 2026). From 17 Dec every run
+# of Orbweaver-Mobile's required iOS `snapshots` job was cancelled at its
+# 45-minute limit with no test failing, and two finished PRs sat for two days
+# because no org may edit a mobile workflow. A job's time limit carries no code:
+# raising it cannot run anything new, or reach a secret or a runner it could not
+# reach before. So the warden makes that one change itself, in either
+# repository, on request: one number on one job's `timeout-minutes` line, on a
+# branch in the org's own lane (`<prefix>warden-timeout-...`, since the rulesets
+# let the App create no other), merged with a workflow token minted for the call
+# alone once the PR's checks are green. The audit and the workflow guard skip
+# that PR only while its number and head sha match the warden's own record: the
+# org pushes as the same App, so a branch name alone would prove nothing, and a
+# push on top of it changes the sha and makes it an org PR again. Everything
+# else about workflows keeps its rules.
+
+MAX_TIMEOUT_MINUTES = 120
+TIMEOUT_REPEAT = 24 * 60 * 60
+WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.ya?ml$")
+JOB_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
+_JOB_TIMEOUT_RE = re.compile(r"^(    timeout-minutes:[ \t]*)(\d+)([ \t]*(#.*)?)$")
+
+
+def raise_timeout(text, job, minutes):
+    """(new text, old limit) with only `job`'s job-level `timeout-minutes`
+    number changed, or raise ValueError saying why not. A job is a two-space
+    `<job>:` key under top-level `jobs:`; its limit is a four-space
+    `timeout-minutes: <n>` line before the next job. A step's limit (deeper
+    indent) is never touched. The new limit must be above the old, at most
+    twice it and at most MAX_TIMEOUT_MINUTES."""
+    lines = text.split("\n")
+    try:
+        jobs_at = lines.index("jobs:")
+    except ValueError:
+        raise ValueError("no top-level jobs: key")
+    start = None
+    for i in range(jobs_at + 1, len(lines)):
+        ln = lines[i]
+        if ln and not ln.startswith(" ") and not ln.startswith("#"):
+            break
+        if re.match(r"^  " + re.escape(job) + r":\s*(#.*)?$", ln):
+            start = i
+            break
+    if start is None:
+        raise ValueError(f"no job {job!r} under jobs:")
+    hit = None
+    for i in range(start + 1, len(lines)):
+        ln = lines[i]
+        if ln and not ln.startswith("   ") and not ln.startswith("#") and ln.strip():
+            break  # the next job, or the end of jobs:
+        m = _JOB_TIMEOUT_RE.match(ln)
+        if m:
+            if hit is not None:
+                raise ValueError(f"job {job!r} has two timeout-minutes lines")
+            hit = (i, m)
+    if hit is None:
+        raise ValueError(f"job {job!r} has no job-level timeout-minutes line")
+    i, m = hit
+    old = int(m.group(2))
+    if minutes <= old:
+        raise ValueError(f"{minutes} is not above the current {old}")
+    if minutes > min(2 * old, MAX_TIMEOUT_MINUTES):
+        raise ValueError(f"{minutes} is more than min(twice {old}, {MAX_TIMEOUT_MINUTES})")
+    lines[i] = m.group(1) + str(minutes) + m.group(3)
+    return "\n".join(lines), old
+
+
+def timeout_request_problem(r, req, rec, now):
+    """Why the warden must NOT open a time-limit PR for `req` on repository
+    `r` (None = go). `rec` is the last record for the same file and job."""
+    if req["file"] not in (r.get("ci_workflows") or []):
+        return f"{req['file']} is not one of {r['key']}'s CI workflows"
+    if req["file"] in (r.get("protected_workflows") or []):
+        return f"{req['file']} is protected"
+    if rec and not rec.get("merged") and not rec.get("closed"):
+        return f"PR {rec.get('pr')} for this job is still open"
+    if rec and now - rec.get("opened", 0) < TIMEOUT_REPEAT:
+        return "this job's limit was already raised in the last 24 hours"
+    return None
+
+
+class TimeoutChanger:
+    """Opens the one-number PR with a token minted for the call alone, carrying
+    WORKFLOW_PERMISSIONS for that one repository. The token is never stored."""
+
+    def __init__(self, minter):
+        self.minter = minter
+
+    def _token(self, repo):
+        inst = self.minter.installation(repo)
+        if not inst or (inst.get("permissions") or {}).get("workflows") != "write":
+            raise LookupError("installation lacks workflows: write")
+        return self.minter.mint(inst["id"], [repo.split("/", 1)[1]], WORKFLOW_PERMISSIONS)
+
+    def open(self, repo, base, req, prefix):
+        """(PR number, head sha, old limit). Raises ValueError when the file
+        cannot take the change, before anything is written."""
+        tok, call = self._token(repo), self.minter._call
+        path = f".github/workflows/{req['file']}"
+        cur = call(tok, f"/repos/{repo}/contents/{path}?ref={base}")
+        text = base64.b64decode(cur["content"]).decode()
+        new, old = raise_timeout(text, req["job"], req["minutes"])
+        stem = req["file"].rsplit(".", 1)[0]
+        branch = f"{prefix}warden-timeout-{stem}-{req['job']}-{req['minutes']}"
+        base_sha = call(tok, f"/repos/{repo}/git/ref/heads/{base}")["object"]["sha"]
+        call(tok, f"/repos/{repo}/git/refs", "POST", {"ref": f"refs/heads/{branch}", "sha": base_sha})
+        msg = (f"Give {req['job']} in {req['file']} {req['minutes']} minutes, not {old} ({req['ticket']})\n\n"
+               f"Requested by the org for {req['ticket']}: the job was cancelled at its {old}-minute limit "
+               f"with no test failing. The warden changes this one number and nothing else.")
+        put = call(tok, f"/repos/{repo}/contents/{path}", "PUT",
+                   {"message": msg, "content": base64.b64encode(new.encode()).decode(),
+                    "sha": cur["sha"], "branch": branch})
+        pr = call(tok, f"/repos/{repo}/pulls", "POST",
+                  {"title": f"{req['ticket']}: give {req['job']} in {req['file']} {req['minutes']} minutes (warden)",
+                   "head": branch, "base": base,
+                   "body": msg + "\n\nOpened by the warden on an org request; it merges this itself once the checks are green."})
+        return pr["number"], put["commit"]["sha"], old
+
+
+def timeout_merge_problem(pr, sha, checks):
+    """Why the warden must NOT merge its own time-limit PR yet (None = go).
+    Every check at the head must have finished and none failed; with no check
+    at all it waits, since a PR GitHub has not started CI on proves nothing."""
+    if not pr or pr.get("state") != "open":
+        return "not open"
+    if ((pr.get("head") or {}).get("sha") or "") != sha:
+        return "head moved since the warden opened it"
+    if not checks:
+        return "no checks yet"
+    pending = [n for n, c in checks.items() if c is None]
+    if pending:
+        return "checks pending: " + ", ".join(sorted(pending))
+    bad = [f"{n} {c}" for n, c in checks.items() if c not in ("success", "skipped", "neutral")]
+    if bad:
+        return "checks not green: " + ", ".join(sorted(bad))
+    return None
 
 
 class WorkflowMerger:
@@ -1577,6 +1727,78 @@ class Warden:
             self.rerun_failed(req["pr"], r)
         elif v == "merge_workflow_pr":
             self.merge_workflow_pr(req)
+        elif v == "workflow_timeout":
+            self.workflow_timeout(req)
+
+    def workflow_timeout(self, req):
+        """Open the one-number time-limit PR (CB-573). Never on a paused
+        company. A refusal is logged and never pauses."""
+        r, gh = self.request_repo(req)
+        tag = f"{req['file']} job {req['job']}"
+        if r is None:
+            return self.log(f"refused time limit for {tag}: unknown repo {req.get('repo')!r}")
+        tag = f"{r['key']} {tag}"
+        if self.pause_reasons or self.pc.is_paused():
+            return self.log(f"refused time limit for {tag}: the company is paused")
+        recs = self.repo_state(r).setdefault("timeout_prs", {})
+        key = f"{req['file']}:{req['job']}"
+        why = timeout_request_problem(r, req, recs.get(key), self.now)
+        if why:
+            return self.log(f"refused time limit for {tag}: {why}")
+        try:
+            n, sha, old = TimeoutChanger(self.minter).open(r["repo"], r["base"], req, branch_prefix(r))
+        except ValueError as e:
+            return self.log(f"refused time limit for {tag}: {e}")
+        except Exception as e:
+            return self.log(f"time limit PR for {tag} failed: {type(e).__name__} "
+                            f"{getattr(e, 'code', '')}{github_message(e)}".rstrip())
+        recs[key] = {"pr": n, "sha": sha, "opened": self.now, "ticket": req["ticket"]}
+        self.log(f"opened {r['key']} PR {n}: {tag} {old} -> {req['minutes']} minutes for {req['ticket']}")
+
+    def own_timeout_pr(self, r, pr):
+        """Whether `pr` is a time-limit PR the warden opened, unchanged since:
+        its number and head sha match the record (CB-573)."""
+        head = ((pr or {}).get("head") or {}).get("sha")
+        return any(rec.get("pr") == pr.get("number") and rec.get("sha") == head
+                   for rec in (self.repo_state(r).get("timeout_prs") or {}).values())
+
+    def watch_timeout_prs(self, paused):
+        """Merge each open time-limit PR the warden made once its checks are
+        green, with a workflow token minted for the call (CB-573)."""
+        if paused:
+            return
+        for r in self.repos():
+            gh = self.gh_for(r)
+            recs = self.repo_state(r).get("timeout_prs") or {}
+            for key, rec in recs.items():
+                if rec.get("merged") or rec.get("closed") or gh is None:
+                    continue
+                try:
+                    pr = gh.get_pr(rec["pr"])
+                    if pr and pr.get("merged_at"):
+                        rec["merged"] = True
+                        continue
+                    if not pr or pr.get("state") != "open":
+                        rec["closed"] = True
+                        self.log(f"{r['key']} time limit PR {rec['pr']} closed without a merge")
+                        continue
+                    why = timeout_merge_problem(pr, rec["sha"], gh.check_conclusions(rec["sha"]))
+                except Exception as e:
+                    self.log(f"time limit PR {rec['pr']} unreadable: {type(e).__name__}")
+                    continue
+                if why:
+                    if why.startswith("checks not green") and rec.get("why") != why:
+                        self.log(f"{r['key']} time limit PR {rec['pr']} not merged: {why}")
+                    rec["why"] = why
+                    continue
+                try:
+                    WorkflowMerger(self.minter).merge(r["repo"], rec["pr"], rec["sha"])
+                except Exception as e:
+                    self.log(f"time limit PR {rec['pr']} merge failed: {type(e).__name__} "
+                             f"{getattr(e, 'code', '')}{github_message(e)}".rstrip())
+                    continue
+                rec["merged"] = True
+                self.log(f"merged {r['key']} time limit PR {rec['pr']} at {rec['sha'][:9]} ({key})")
 
     def merge_workflow_pr(self, req):
         """Merge an org PR that changes a workflow file (CB-486), after checking
@@ -1998,7 +2220,7 @@ class Warden:
         PR's CI runs its own copy of a workflow as soon as it is pushed, so a
         guard at merge only would be too late."""
         for pr in self.gh_for(r).open_bot_prs():
-            if not is_org_pr(pr, r):
+            if not is_org_pr(pr, r) or self.own_timeout_pr(r, pr):
                 continue
             tag = f"PR {pr['number']}" if r["key"] == "desktop" else f"{r['key']} PR {pr['number']}"
             self.guard(r, pr["number"], (pr.get("head") or {}).get("sha"), tag)
@@ -2017,7 +2239,7 @@ class Warden:
         seen = set(st.setdefault("audited", []))
         pending = dict(st.get("audit_pending", {}))
         for pr in gh.merged_bot_prs():
-            if not is_org_pr(pr, r):
+            if not is_org_pr(pr, r) or self.own_timeout_pr(r, pr):
                 continue
             sha = pr["merge_commit_sha"]
             if sha in seen or sha in pending:
@@ -2113,6 +2335,7 @@ class Warden:
             self.stop_work()
         self.router_ready = self.watch_router_plugin()
         self.watch_quarantined_agents(paused)
+        self.watch_timeout_prs(paused)
         self.unstick(paused)
         self.clean_worktrees()
         self.watch_deploy()

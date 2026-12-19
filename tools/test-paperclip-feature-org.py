@@ -342,8 +342,10 @@ BUG_SKILL = read("skills", "cb-bugfix", "SKILL.md", base=BUG_PKG)
 class SkillRuleTests(unittest.TestCase):
     def test_only_labelled_features_are_taken(self):
         for needle in ("issuetype = Feature AND status = Refinement AND labels = org-ready",
-                       "**Only `Feature` tickets, and only with the label `org-ready`.**",
-                       "Only a person adds `org-ready`"):
+                       "issuetype = Feature AND status = Refinement AND assignee is EMPTY",
+                       "**Only `Feature` tickets.**", "`org-ready` Features come first",
+                       "an `org-ready` label is a person's priority, not a permission the org waits for",
+                       "never adds `org-ready` anywhere"):
             with self.subTest(needle):
                 self.assertIn(needle, SKILL)
         # Control: the bug skill's query is for Bugs and has no label.
@@ -355,7 +357,7 @@ class SkillRuleTests(unittest.TestCase):
         self.assertIn("another team has claimed", taken)
         self.assertIn("whose **title** names the key", taken)
         self.assertIn("CB-324 and CB-325", taken)
-        self.assertIn("a **secret**, or a **purchase**", taken)
+        self.assertIn("needs a **secret** or a **purchase**", taken)
         self.assertNotIn("Kawika", BUG_SKILL)
         self.assertIn("Take a Kawika Miller ticket or PR, or another team's.", section(SKILL, "Never"))
 
@@ -363,13 +365,14 @@ class SkillRuleTests(unittest.TestCase):
         drafts = section(SKILL, "Drafts")
         self.assertIn("**At most three unapproved drafts exist at a time**", drafts)
         self.assertIn("labels = org-draft AND labels != org-ready", SKILL)
-        self.assertIn("never taken until a person adds `org-ready`", drafts)
+        self.assertIn("Drafts are takeable like any unassigned Refinement Feature", drafts)
+        self.assertIn("a missing tool is never a reason to idle", drafts)
         self.assertIn("the problem and who has it", drafts)
         self.assertIn("local, remote and phone", drafts)
         self.assertIn("acceptance criteria", drafts)
         self.assertNotIn("**At most three unapproved drafts", section(SKILL, "Limits"))
         # The lead's file carries the same cap.
-        self.assertIn("fewer than three unapproved drafts", read("agents", LEAD, "AGENTS.md"))
+        self.assertIn("only when both queries had nothing takeable", read("agents", LEAD, "AGENTS.md"))
 
     def test_all_scope_questions_go_in_one_comment_with_recommendations_before_code(self):
         q = section(SKILL, "Asking the scope questions")
@@ -498,12 +501,14 @@ class SkillRuleTests(unittest.TestCase):
             with self.subTest(needle):
                 self.assertIn(needle, outside)
         outcomes = section(SKILL, "Every ticket gets an outcome")
-        for needle in ("**Put back earlier, waiting.**", "`Put back earlier, waiting`, which is not a defect of the pass",
-                       "retaken only after a newer comment from a person that answers the stop",
-                       "a comment that does not answer it changes nothing"):
+        for needle in ("**Put back, next try.**", "retaken by the first pass **six hours** after that comment",
+                       "the retake takes a route the stop sentence did not",
+                       "A ticket is never left waiting for a person to comment.",
+                       "**Stopped by a person.**", "That is an order, not a wait.", "**Out of the org's reach**"):
             with self.subTest(needle):
                 self.assertIn(needle, outcomes)
-        self.assertEqual(len(re.findall(r"(?m)^\d+\. \*\*", outcomes)), 8)
+        self.assertNotIn("retaken only after a newer comment from a person", outcomes)
+        self.assertEqual(len(re.findall(r"(?m)^\d+\. \*\*", outcomes)), 9)
         self.assertNotIn("Not the org's", outcomes)
         # The settle move is only for a claimed ticket, and the 72-hour rule is only for settling.
         table = section(SKILL, "Transitions: only the lead")
@@ -546,24 +551,25 @@ class SkillRuleTests(unittest.TestCase):
             with self.subTest(needle):
                 self.assertIn(needle, kept)
 
-    def test_questions_are_numbered_and_only_the_numbers_a_comment_answers_are_answered(self):
+    def test_questions_are_numbered_and_never_wait_for_an_answer(self):
         q = section(SKILL, "Asking the scope questions")
         self.assertIn("Answer by number, in one or more comments; a comment answers only the numbers it names or clearly answers, and the rest stay open.", q)
-        self.assertIn("nothing is built until every question has one", q)
         self.assertRegex(q, r"(?m)^1\. <the question")
         self.assertRegex(q, r"(?m)^2\. \.\.\.")
-        rest = section(SKILL, "Resting while a question is open")
-        self.assertIn("**a recommendation is never applied to a question nobody answered**", rest)
-        self.assertIn("A later change of mind is a scope change: finish the current step, then re-plan.", rest)
-        # Control: the old "one comment ends it" rule and the apply-the-rest rule are gone.
-        self.assertNotIn("applies each stated recommendation to the rest", SKILL)
-        self.assertNotIn("Answer in one comment; answers are final", SKILL)
+        self.assertIn("**The org does not wait for the answers.**", q)
+        self.assertIn("claims the ticket in the same pass and builds on its recommendations", q)
+        later = section(SKILL, "A later answer")
+        self.assertIn("**Questions never hold a ticket.**", later)
+        self.assertIn("is a scope change", later)
+        # Control: the resting state is gone everywhere, not renamed.
+        self.assertNotIn("Resting while a question is open", SKILL)
+        self.assertNotIn("No answer is a reason to guess", SKILL)
 
     def test_a_bracketed_agent_marker_is_never_a_persons_answer(self):
-        rest = section(SKILL, "Resting while a question is open")
+        later = section(SKILL, "A later answer")
         for marker in ("`[feature-org]`", "`[bugfix-org]`", "`[triage]`"):
-            self.assertIn(marker, rest)
-        self.assertIn("because agents post under a person's Jira account", rest)
+            self.assertIn(marker, later)
+        self.assertIn("because agents post under a person's Jira account", later)
         self.assertNotIn("anyone whose comment does not start `[feature-org]`", SKILL)
 
     def test_a_conflicting_pr_gets_a_rebase_task_then_a_fresh_qa_sha(self):
@@ -632,8 +638,8 @@ class SkillRuleTests(unittest.TestCase):
         limits = section(SKILL, "Limits")
         self.assertIn("which starts when the first ends, is another 480 minutes less paused time, and happens once per claim (960 minutes less paused time in all)", limits)
         outcomes = section(SKILL, "Every ticket gets an outcome")
-        self.assertIn("when the newest comment is `stopped: org-ready removed` and the ticket has `org-ready` again, that is Warren's go-ahead and needs no comment", outcomes)
-        self.assertIn("it is retaken from the kept branch", outcomes)
+        self.assertIn("The newest `[feature-org]` comment is `stopped: org-ready removed` and the ticket still lacks `org-ready`", outcomes)
+        self.assertIn("When `org-ready` is back, it is retaken from the kept branch", outcomes)
         readme = read("README.md")
         self.assertIn("this file does not repeat the numbers", readme)
         self.assertNotRegex(readme, r"(?i)\b(one|two|three|four|\d+) (rebases?|fix rounds?|working days?)\b")
@@ -688,10 +694,11 @@ class SkillRuleTests(unittest.TestCase):
 
     def test_the_feature_org_never_edits_a_workflow_in_either_repository(self):
         taken = section(SKILL, "Which tickets")
-        self.assertIn("a **workflow change** in either repository", taken)
-        self.assertIn("the line says which file and which line", taken)
-        self.assertIn("never edits a workflow file in Orbweaver or in Orbweaver-Mobile", taken)
-        self.assertIn("Edit `.github/workflows/` or `.github/actions/` in either repository.", section(SKILL, "Never"))
+        self.assertIn("a **workflow change other than a job's time limit**", taken)
+        self.assertIn("The org never edits a workflow file in either repository.", taken)
+        self.assertIn("A job's time limit is changed through the warden", taken)
+        self.assertIn("Edit `.github/workflows/` or `.github/actions/` in either repository (a job's time limit goes through the warden", section(SKILL, "Never"))
+        self.assertIn('{"verb": "workflow_timeout"', section(SKILL, "Nothing waits on a person"))
         self.assertNotIn("BUGFIX_GH_WORKFLOW_TOKEN", SKILL)
         self.assertNotIn("uses `$BUGFIX_GH_WORKFLOW_TOKEN`", read("README.md"))
         self.assertIn("never carries the workflows permission", section(SKILL, "GitHub access"))
@@ -768,7 +775,7 @@ class SkillRuleTests(unittest.TestCase):
         for verb in ("transitionJiraIssue", "addOrEditJiraIssueComment", "createJiraIssue", "editJiraIssue"):
             self.assertNotIn(verb, read("agents", ARCHITECT, "AGENTS.md"))
         # Nobody but the lead touches a Bug or another team's ticket.
-        self.assertIn("Move a ticket that is not a `Feature`, or one that is neither `org-ready` nor claimed by this org.", section(SKILL, "Never"))
+        self.assertIn("Move a ticket that is not a `Feature`, or one this org has not claimed.", section(SKILL, "Never"))
 
     def test_a_ticket_is_done_only_when_the_change_is_on_develop(self):
         self.assertIn("A ticket is Done when the change is on `develop`, never earlier.", SKILL)
@@ -808,12 +815,13 @@ class SkillRuleTests(unittest.TestCase):
 
     def test_the_pass_report_ends_with_counts_and_resting_lines_are_not_defects(self):
         rep = section(SKILL, "The pass report ends with counts")
-        for line in ("Merged:", "In flight:", "Claimed this pass:", "Waiting on Warren:", "Ready, queued:",
-                     "Put back earlier, waiting:", "Waiting on mobile access:", "Settled:", "Waiting on another team:",
+        for line in ("Merged:", "In flight:", "Claimed this pass:", "Stopped by a person:", "Ready, queued:",
+                     "Put back, next try:", "Out of reach:", "Waiting on mobile access:", "Settled:", "Waiting on another team:",
                      "Put back:", "Released:", "Drafts:", "Left untouched:"):
             with self.subTest(line):
                 self.assertIn(line, rep)
-        self.assertIn("`Waiting on Warren`, `Put back earlier, waiting`, `Waiting on mobile access` and `Ready, queued` are resting states and not defects", rep)
+        self.assertIn("**No line may say a ticket waits for a person**", rep)
+        self.assertNotIn("Waiting on Warren", SKILL)
         self.assertNotIn("Not the org's", rep)
         self.assertIn("each one there is a defect of the pass", rep)
 
@@ -849,63 +857,52 @@ class SkillRuleTests(unittest.TestCase):
         self.assertIn("never your own on a detached HEAD", read("agents", QA, "AGENTS.md"))
 
 
-class RestingStateTests(unittest.TestCase):
-    """A ticket with open questions must neither block other work nor leave the
-    org's orb reading 'needs you' for as long as the question lives."""
+class NoWaitTests(unittest.TestCase):
+    """Nothing the org does waits on Warren or the lead (19 Dec 2026): a stop
+    names its next try, questions never hold a ticket, a slow required job
+    goes to the warden, and the report has no line for waiting on a person."""
 
     def setUp(self):
-        self.rest = section(SKILL, "Resting while a question is open")
+        self.rule = section(SKILL, "Nothing waits on a person")
 
-    def test_it_is_a_resting_state_not_a_failure_or_a_task(self):
-        for needle in ("**Waiting for Warren is a resting state, not a failure and not a task.**",
-                       "stays in **Refinement**, unclaimed", "no Paperclip issue",
-                       "is **not in flight**, so it does not hold the one-feature slot",
-                       "has no clock", "the claim comes after the answers",
-                       "is not reposted, reminded or escalated", "`Waiting on Warren`",
-                       "and that line is not a defect of the pass"):
+    def test_the_rule_and_its_routes_are_in_the_skill(self):
+        for needle in ("**No ticket, task or PR of this org ever waits for Warren, the lead or any other person.**",
+                       "**Every stop names its next try.**", "; next try <UTC time>: <the route>",
+                       "**A slow required job is not a blocker.**", '"verb": "workflow_timeout"',
+                       "at most twice it and at most 120",
+                       "**An input the org cannot make is made another way.**",
+                       "**Out of reach is not waiting.**"):
             with self.subTest(needle):
-                self.assertIn(needle, self.rest)
+                self.assertIn(needle, self.rule)
 
-    def test_the_pass_never_blocks_on_the_answer(self):
-        for needle in ("finishes `done`, never blocked", "never uses `paperclip_block`",
-                       "never assigns the question to a board user",
-                       "what makes the org's orb read as \"needs you\"",
-                       "The question lives in Jira only"):
-            with self.subTest(needle):
-                self.assertIn(needle, self.rest)
+    def test_the_bug_org_carries_the_same_rule(self):
+        self.assertEqual(self.rule, section(BUG_SKILL, "Nothing waits on a person"))
+
+    def test_the_pass_never_blocks_on_an_answer(self):
+        later = section(SKILL, "A later answer")
+        self.assertIn("never uses `paperclip_block`", later)
+        self.assertIn("never assigns a question to a board user", later)
         lead = read("agents", LEAD, "AGENTS.md")
-        self.assertIn("finish the pass `done`", lead)
-        self.assertIn("no task, no block, no reminder", lead)
-        # Control: no agent file is told to block, and the helper files say never to.
+        self.assertIn("You never wait for an answer", lead)
         for slug in set(AGENTS) - {LEAD}:
             doc = read("agents", slug, "AGENTS.md")
             self.assertNotIn("mark your task blocked.", doc.replace("Never mark your task blocked", ""))
         self.assertIn("Never mark your task blocked and never use `paperclip_block`", read("agents", ENG1, "AGENTS.md"))
 
-    def test_an_answer_is_a_later_comment_from_a_person_and_is_read_every_pass(self):
-        for needle in ("**A comment counts as a person's only when it does not start a bracketed agent marker**",
-                       "(`[feature-org]`, `[bugfix-org]`, `[triage]`", "agents post under a person's Jira account and the author proves nothing",
-                       "newer than the newest `[feature-org] questions`", "decided afresh as **Take it** only when every question has an answer",
-                       "answers question N only when it names N or answers it unmistakably",
-                       "\"go with the recommendations\" answers every question still open",
-                       "**Every other comment, a passing remark or \"let me think\", changes nothing.**",
-                       "the unanswered numbers stay open"):
-            with self.subTest(needle):
-                self.assertIn(needle, self.rest)
-        self.assertIn("Read for answers on every pass", read("agents", LEAD, "AGENTS.md"))
-        self.assertIn("**Resting: waiting on Warren.**", section(SKILL, "Every ticket gets an outcome"))
+    def test_the_routine_task_and_readme_say_the_same(self):
+        self.assertIn("Nothing waits on a person", read("tasks", "run-cb-features", "TASK.md"))
+        self.assertNotIn("resting state", read("tasks", "run-cb-features", "TASK.md"))
+        self.assertIn("must not read a `Put back, next try` or `Out of reach` line as a stall", read("README.md"))
 
-    def test_the_routine_task_tells_the_lead_the_same(self):
-        task = read("tasks", "run-cb-features", "TASK.md")
-        self.assertIn("resting state, not work", task)
-        self.assertIn("never block it", task)
-
-    def test_the_bug_org_has_no_such_state(self):
-        # Control: the rule is the new text, not something already everywhere.
-        self.assertNotIn("Resting", BUG_SKILL)
-
-    def test_the_readme_tells_the_lead_what_the_warden_must_not_count(self):
-        self.assertIn("must not read a `Waiting on Warren` or a `Put back earlier, waiting` line as a stall", read("README.md"))
+    def test_no_file_of_the_org_tells_it_to_wait_for_a_person(self):
+        # Control for the whole change: the phrases the old rules used are gone.
+        for path in ("skills/cb-feature/SKILL.md", "README.md", "COMPANY.md", "tasks/run-cb-features/TASK.md",
+                     *[f"agents/{a}/AGENTS.md" for a in AGENTS]):
+            doc = read(*path.split("/"))
+            for phrase in ("Waiting on Warren", "until a person comments", "needs a person to look",
+                           "Put back earlier, waiting", "Resting while a question is open"):
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertNotIn(phrase, doc)
 
 
 @unittest.skipIf(bug.BASH is None or bug.shutil.which("jq") is None,
