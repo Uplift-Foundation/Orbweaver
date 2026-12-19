@@ -42,4 +42,16 @@ public class LaunchRunnerTrustCapturedTests
         Assert.NotEqual(PeerLaunchCodes.TrustNeeded, outcome.Code);
         Assert.Empty(d.Presses);
     }
+
+    // A trust screen the reader does not recognise as answerable (here the folder differs, and
+    // the policy is Report) is never "never started": it says the folder is not trusted yet.
+    [Fact]
+    public async Task A_trust_screen_the_launch_never_checked_in_on_says_the_folder_is_not_trusted()
+    {
+        var d = new LaunchRunnerTests.Desk { TrustOn = true, Screen = _ => Capture };
+        var outcome = await d.Runner().NeverCheckedInAsync(F(), "pane");
+        Assert.Equal(RelayReplies.LaunchFailed, outcome.Code);
+        Assert.Contains("not trusted on that machine yet", outcome.Why);
+        Assert.DoesNotContain("never started", outcome.Why);
+    }
 }

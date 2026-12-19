@@ -34,7 +34,13 @@ namespace Orbweaver
 
         internal const string ImportsDialogName = FirstRunDialogs.ExternalImports + "?";
         private const string Heading = "Accessing workspace:";
+        // CB-569: Claude Code 2.1.353 draws the question as "Trust this folder?", the folder on its
+        // own line, then one "Files here can run code without asking." line, with no "Accessing
+        // workspace:" or "Quick safety check:" and a lowercase footer. Both layouts are read.
+        private const string NewHeading = "Trust this folder?";
+        private const string NewWarning = "Files here can run code without asking";
         private const string Question = "Is this a project you created or one you trust?";
+        // Matched ignoring case: 2.1.353 draws it "enter to confirm · esc to cancel" (CB-569).
         private const string Footer = "Enter to confirm · Esc to cancel";
         // The imports dialog's own footer, as Claude Code 2.1.332 draws it
         // (CB-516 live capture); the 2.1.319 captures end "Esc to cancel".
@@ -76,24 +82,28 @@ namespace Orbweaver
             // whole with its two option lines and one marker, it is answerable
             // (the folder is not printed on it, so nothing binds); anything
             // else about it stays reported and never answered.
-            if (!flat.Contains(Heading, StringComparison.Ordinal) && flat.Contains(FirstRunDialogs.ExternalImports, StringComparison.Ordinal))
+            var oldLayout = flat.Contains(Heading, StringComparison.Ordinal);
+            var newLayout = flat.Contains(NewHeading, StringComparison.Ordinal)
+                && flat.Contains(NewWarning, StringComparison.Ordinal);
+
+            if (!oldLayout && !newLayout && flat.Contains(FirstRunDialogs.ExternalImports, StringComparison.Ordinal))
             {
                 var onImports = cli == NewChatCli.ClaudeCode
-                    && (flat.EndsWith(Footer, StringComparison.Ordinal) || flat.EndsWith(ImportsFooter, StringComparison.Ordinal))
+                    && (flat.EndsWith(Footer, StringComparison.OrdinalIgnoreCase) || flat.EndsWith(ImportsFooter, StringComparison.OrdinalIgnoreCase))
                     ? MarkerOn(screen, ImportsNoLine, ImportsYesLine) : null;
                 return onImports is { } at
                     ? new Reading(Kind.Answerable, at, Dialog: ImportsDialogName)
                     : new Reading(Kind.Unanswerable, Dialog: ImportsDialogName);
             }
 
-            if (!flat.Contains(Heading, StringComparison.Ordinal))
+            if (!oldLayout && !newLayout)
                 return OtherTrustWording.Any(w => flat.Contains(w, StringComparison.Ordinal))
                     ? new Reading(Kind.Unanswerable)
                     : Reading.Nothing;
 
             // The wording followed by anything but its own footer is a screen
             // that has moved on, or one that was cut off: nothing to answer.
-            if (!flat.Contains(Question, StringComparison.Ordinal) || !flat.EndsWith(Footer, StringComparison.Ordinal))
+            if ((oldLayout && !flat.Contains(Question, StringComparison.Ordinal)) || !flat.EndsWith(Footer, StringComparison.OrdinalIgnoreCase))
                 return Reading.Nothing;
 
             var marker = MarkerOn(screen, NoLine, YesLine);
@@ -103,6 +113,19 @@ namespace Orbweaver
                 return new Reading(Kind.Unanswerable);
 
             return new Reading(Kind.Answerable, marker.Value, flat.Contains(HooksWarning, StringComparison.Ordinal));
+        }
+
+        // CB-569: a pane that names a trust question in any wording, answerable or not. For the
+        // launch that never checked in, so it can say the folder is not trusted rather than
+        // quote the footer of a screen it could not read.
+        internal static bool Mentions(string? screen)
+        {
+            if (string.IsNullOrWhiteSpace(screen)) return false;
+            var flat = Collapse(screen);
+            return flat.Contains(Heading, StringComparison.OrdinalIgnoreCase)
+                || flat.Contains(NewHeading, StringComparison.OrdinalIgnoreCase)
+                || flat.Contains(Question, StringComparison.OrdinalIgnoreCase)
+                || OtherTrustWording.Any(w => flat.Contains(w, StringComparison.OrdinalIgnoreCase));
         }
 
         // Exactly the two option lines, exactly one carrying the marker.
@@ -126,10 +149,15 @@ namespace Orbweaver
         private static bool FolderBinds(string screen, string cwd, string? resolved)
         {
             var all = Regex.Replace(screen, @"\s+", "");
-            var from = all.IndexOf(Heading.Replace(" ", ""), StringComparison.Ordinal);
-            var to = all.IndexOf("Quicksafetycheck", StringComparison.Ordinal);
+            // The folder sits between the heading and the line after it: "Quick safety check:" in
+            // the older layout, "Files here can run code" in 2.1.353's.
+            var (head, next) = all.Contains(Heading.Replace(" ", ""), StringComparison.Ordinal)
+                ? (Heading, "Quicksafetycheck")
+                : (NewHeading, NewWarning.Replace(" ", ""));
+            var from = all.IndexOf(head.Replace(" ", ""), StringComparison.Ordinal);
+            var to = all.IndexOf(next, StringComparison.Ordinal);
             if (from < 0 || to < from) return false;
-            var shown = all[(from + Heading.Replace(" ", "").Length)..to];
+            var shown = all[(from + head.Replace(" ", "").Length)..to];
             static string Trim(string p) => p.Length > 1 ? p.TrimEnd('/') : p;
             bool Is(string? folder)
             {
