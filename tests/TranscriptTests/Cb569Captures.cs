@@ -11,6 +11,12 @@ namespace Orbweaver.Tests
 
         private static string Where([CallerFilePath] string path = "") => path;
 
-        internal static string Screen(string name) => File.ReadAllText(Path.Combine(Dir, name + ".txt"));
+        // The file is the capture script's whole stdout; its closing echo is not pane text.
+        internal static string Screen(string name)
+        {
+            var all = File.ReadAllText(Path.Combine(Dir, name + ".txt"));
+            var echo = all.IndexOf("live config unchanged", StringComparison.Ordinal);
+            return echo < 0 ? all : all[..echo];
+        }
     }
 }

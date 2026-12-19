@@ -3,17 +3,17 @@ using Xunit;
 namespace Orbweaver.Tests;
 
 /// <summary>
-/// CB-569: a remote New Chat into a folder Claude Code v2.1.349 has never
+/// CB-569: a remote New Chat into a folder Claude Code v2.1.353 has never
 /// trusted failed with "never started; its terminal says: enter to confirm ·
-/// esc to cancel". The screen is the real capture (Captures/cb569/trust-v2.1.349.txt),
+/// esc to cancel". The screen is the real capture (Captures/cb569/trust-v2.1.353.txt, Claude Code 2.1.353),
 /// read by the same runner; the negative control is a screen that is not the
 /// trust question and must press nothing.
 /// </summary>
 public class LaunchRunnerTrustCapturedTests
 {
     // The folder the capture was taken in; the capture names it on its heading.
-    private static readonly string Capture = Cb569Captures.Screen("trust-v2.1.349");
-    private const string Folder = "/private/tmp/cb569-untrusted";
+    private static readonly string Capture = Cb569Captures.Screen("trust-v2.1.353");
+    private const string Folder = "/private/tmp/cb569cap.Fs2r/proj";
 
     private static LaunchFields F() => new(Folder, "claude", "", "", "", "", "n", 0, "");
 
