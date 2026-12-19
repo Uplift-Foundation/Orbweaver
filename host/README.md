@@ -104,6 +104,8 @@ So the lead asks through the spool and the warden merges:
 everything again itself (`workflow_merge_problem`) and refuses, logging
 `refused workflow merge for PR N: <why>`, unless all of these hold:
 
+**`workflow_timeout` (CB-573).** `{"verb": "workflow_timeout", "repo": "desktop"|"mobile", "file": "<name>.yml", "job": "<id>", "minutes": N, "ticket": "CB-N"}`. A job's time limit carries no code, so the warden makes that one change itself, in either repository, on the org's request: the file must be one of the repository's `ci_workflows`, the new limit above the old, at most twice it and at most 120, and one per job per 24 hours. The warden opens the PR on `<org prefix>warden-timeout-<file>-<job>-<minutes>` (the rulesets let the App create no other branch), with a workflow token minted for the call, and merges it once every check at its head has finished green. The audit and the workflow guard skip that PR only while its number and head sha match the warden's record, so a push on top of it makes it an org PR again. This exists because no org may wait on a person (Warren, 19 Dec 2026): Orbweaver-Mobile's required iOS `snapshots` job was cancelled at 45 minutes on every run from 17 Dec, and two finished PRs sat for two days.
+
 * the repository allows workflow edits (desktop; mobile never);
 * the company is not paused, and this tick has no pause reason of its own;
 * the PR is the org's own: open, opened by the App, head in this repository on a

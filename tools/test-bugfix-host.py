@@ -14,6 +14,7 @@ check that goes blind turns red.
 Not covered, and said plainly: the real seams (GhCli, AppMinter, PaperclipHttp)
 and GitHub's real manifest flow. They need live services and live credentials.
 """
+import base64
 import contextlib
 import http.server
 import importlib.util
@@ -6217,6 +6218,191 @@ class TwoInstancesTests(unittest.TestCase):
         self.assertEqual(gh.reran, [], "the bug warden stays out")
         tick(gh=gh, pc=feat_pc, state=feat_state, cfg=dict(self.FEATURE, company_id="feat"))
         self.assertEqual(gh.reran, [], "primary false never reruns from the paused watch either")
+
+
+# ---------------------------------------------------------------- job time limits (CB-573)
+
+# Trimmed from Orbweaver-Mobile's real .github/workflows/ios-snapshots.yml on
+# develop (19 Dec 2026): the job-level limit that cancelled every run from 17
+# Dec, plus a step-level limit the change must never touch.
+IOS_SNAPSHOTS = """name: ios-snapshots
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  snapshots:
+    if: vars.IOS_SNAPSHOT_RUNNER != ''
+    runs-on: ${{ vars.IOS_SNAPSHOT_RUNNER || 'macos-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Snapshot tests
+        timeout-minutes: 40
+        run: app/Tools/run-snapshot-tests.sh
+  other:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: true
+"""
+TO_SHA = "c" * 40
+TO_REQ = {"verb": "workflow_timeout", "repo": "mobile", "file": "ios-snapshots.yml",
+          "job": "snapshots", "minutes": 90, "ticket": "CB-556"}
+
+
+class RaiseTimeoutTests(unittest.TestCase):
+    def test_only_the_jobs_own_number_changes(self):
+        new, old = warden.raise_timeout(IOS_SNAPSHOTS, "snapshots", 90)
+        self.assertEqual(old, 45)
+        diff = [(a, b) for a, b in zip(IOS_SNAPSHOTS.split("\n"), new.split("\n")) if a != b]
+        self.assertEqual(diff, [("    timeout-minutes: 45", "    timeout-minutes: 90")])
+        self.assertIn("        timeout-minutes: 40", new, "a step's limit is never touched")
+        self.assertIn("    timeout-minutes: 10", new, "another job's limit is never touched")
+
+    def test_the_other_job_is_found_by_its_own_block(self):
+        new, old = warden.raise_timeout(IOS_SNAPSHOTS, "other", 20)
+        self.assertEqual(old, 10)
+        self.assertIn("    timeout-minutes: 45", new)
+
+    def test_limits_refuse(self):
+        for job, m, why in (("snapshots", 45, "not above"), ("snapshots", 91, "more than"),
+                            ("other", 21, "more than"), ("missing", 60, "no job"),
+                            ("snapshots", 121, "more than")):
+            with self.subTest(job=job, m=m):
+                with self.assertRaisesRegex(ValueError, why):
+                    warden.raise_timeout(IOS_SNAPSHOTS, job, m)
+        with self.assertRaisesRegex(ValueError, "no job-level timeout-minutes"):
+            warden.raise_timeout(IOS_SNAPSHOTS.replace("    timeout-minutes: 45\n", ""), "snapshots", 60)
+        with self.assertRaisesRegex(ValueError, "two timeout-minutes"):
+            warden.raise_timeout(IOS_SNAPSHOTS.replace("    timeout-minutes: 45\n", "    timeout-minutes: 45\n    timeout-minutes: 50\n"), "snapshots", 60)
+        with self.assertRaisesRegex(ValueError, "no top-level jobs"):
+            warden.raise_timeout("name: x\n", "snapshots", 60)
+
+    def test_requests_parse_and_bad_ones_refuse(self):
+        ok, why = warden.parse_request(json.dumps(TO_REQ))
+        self.assertIsNone(why)
+        self.assertEqual(ok, TO_REQ)
+        for bad in ({"file": "../release.yml"}, {"file": "x.sh"}, {"job": "a b"}, {"minutes": 0},
+                    {"minutes": 121}, {"minutes": True}, {"ticket": "QAF-1"}):
+            with self.subTest(bad=bad):
+                req, why = warden.parse_request(json.dumps(dict(TO_REQ, **bad)))
+                self.assertIsNone(req)
+                self.assertTrue(why)
+
+
+class TimeoutMinter(FakeMinter):
+    """GitHub's contents, refs and pulls endpoints for one repository."""
+
+    def __init__(self, text=IOS_SNAPSHOTS, fail=None):
+        super().__init__({warden.REPO: WF_INSTALL, MOBILE_REPO: WF_INSTALL})
+        self.text, self.fail, self.calls = text, fail, []
+
+    def _call(self, token, path, method="GET", body=None):
+        if self.fail:
+            raise self.fail
+        self.calls.append((token, path, method, body))
+        if "/contents/" in path and method == "GET":
+            return {"content": base64.b64encode(self.text.encode()).decode(), "sha": "blob1"}
+        if "/git/ref/heads/" in path:
+            return {"object": {"sha": "base1"}}
+        if path.endswith("/git/refs"):
+            return {}
+        if "/contents/" in path and method == "PUT":
+            return {"commit": {"sha": TO_SHA}}
+        if path.endswith("/pulls"):
+            return {"number": 218}
+        return {"merged": True}
+
+
+class TimeoutTickTests(unittest.TestCase):
+    def world(self, **mob):
+        self.mob = FakeGH(**mob)
+        return {"desktop": FakeGH(), "mobile": self.mob}
+
+    def test_a_request_opens_one_pr_in_the_orgs_lane_with_one_number_changed(self):
+        m, state = TimeoutMinter(), {"last_mint": 10_000.0}
+        _, paused, logs = tick(gh=self.world(), minter=m, requests=[TO_REQ], state=state, cfg=TWO)
+        self.assertFalse(paused)
+        self.assertIn("opened mobile PR 218: mobile ios-snapshots.yml job snapshots 45 -> 90 minutes for CB-556", logs)
+        put = [c for c in m.calls if c[2] == "PUT"][0]
+        self.assertEqual(put[3]["branch"], "bugfix/pc-warden-timeout-ios-snapshots-snapshots-90")
+        new = base64.b64decode(put[3]["content"]).decode()
+        self.assertEqual(new, warden.raise_timeout(IOS_SNAPSHOTS, "snapshots", 90)[0])
+        ref = [c for c in m.calls if c[1].endswith("/git/refs")][0]
+        self.assertEqual(ref[3]["ref"], "refs/heads/bugfix/pc-warden-timeout-ios-snapshots-snapshots-90")
+        # The token is minted for that one repository, with workflows, and never stored.
+        self.assertIn((9, ["Orbweaver-Mobile"], dict(warden.WORKFLOW_PERMISSIONS)), m.minted)
+        self.assertEqual(state["repos"]["mobile"]["timeout_prs"]["ios-snapshots.yml:snapshots"]["pr"], 218)
+        self.assertFalse([l for l in logs if "tok" in l])
+
+    def test_refusals_write_nothing(self):
+        cases = (
+            (dict(TO_REQ, file="release.yml"), {}, "is not one of mobile's CI workflows"),
+            (dict(TO_REQ, minutes=100), {}, "more than"),
+            (TO_REQ, {"ios-snapshots.yml:snapshots": {"pr": 1, "opened": 10_000.0 - 60, "merged": True}},
+             "already raised in the last 24 hours"),
+            (TO_REQ, {"ios-snapshots.yml:snapshots": {"pr": 1, "opened": 0}}, "PR 1 for this job is still open"),
+        )
+        for req, recs, why in cases:
+            with self.subTest(why=why):
+                m = TimeoutMinter()
+                state = {"last_mint": 10_000.0, "repos": {"mobile": {"timeout_prs": dict(recs)}}}
+                _, _, logs = tick(gh=self.world(), minter=m, requests=[req], state=state, cfg=TWO)
+                self.assertTrue(any(why in l for l in logs), logs)
+                self.assertFalse([c for c in m.calls if c[2] in ("PUT", "POST")])
+        # Control: a record older than a day and merged allows the next raise.
+        m = TimeoutMinter(IOS_SNAPSHOTS.replace("timeout-minutes: 45", "timeout-minutes: 60"))
+        state = {"last_mint": 10_000.0, "repos": {"mobile": {"timeout_prs": {
+            "ios-snapshots.yml:snapshots": {"pr": 1, "opened": 10_000.0 - warden.TIMEOUT_REPEAT, "merged": True}}}}}
+        _, _, logs = tick(gh=self.world(), minter=m, requests=[TO_REQ], state=state, cfg=TWO)
+        self.assertTrue(any("opened mobile PR 218" in l for l in logs), logs)
+
+    def test_a_paused_company_refuses(self):
+        m = TimeoutMinter()
+        _, _, logs = tick(gh=self.world(), minter=m, pc=FakePC(paused=True), requests=[TO_REQ],
+                          state={"last_mint": 10_000.0}, cfg=TWO)
+        self.assertTrue(any("refused time limit" in l and "paused" in l for l in logs))
+        self.assertEqual(m.calls, [])
+
+    def opened(self, checks, head=TO_SHA, state_pr=None):
+        pr = {"number": 218, "state": "open", "head": {"sha": head, "ref": "bugfix/pc-warden-timeout-ios-snapshots-snapshots-90"}}
+        gh = self.world(prs={218: pr}, checks={TO_SHA: checks})
+        state = {"last_mint": 10_000.0, "repos": {"mobile": {"timeout_prs": {
+            "ios-snapshots.yml:snapshots": {"pr": 218, "sha": TO_SHA, "opened": 9_000.0}}}}}
+        m = TimeoutMinter()
+        _, paused, logs = tick(gh=gh, minter=m, state=state, cfg=TWO)
+        merges = [c for c in m.calls if c[1].endswith("/pulls/218/merge")]
+        return merges, state["repos"]["mobile"]["timeout_prs"]["ios-snapshots.yml:snapshots"], logs, paused
+
+    def test_it_merges_its_own_pr_once_every_check_is_green(self):
+        merges, rec, logs, paused = self.opened(dict(GREEN3))
+        self.assertFalse(paused)
+        self.assertEqual(len(merges), 1)
+        self.assertEqual(merges[0][3], {"merge_method": "squash", "sha": TO_SHA})
+        self.assertTrue(rec["merged"])
+        # Controls: pending, red, no checks yet and a moved head never merge.
+        for checks, head in ((dict(GREEN3, relay=None), TO_SHA), (dict(GREEN3, relay="failure"), TO_SHA),
+                             ({}, TO_SHA), (dict(GREEN3), "d" * 40)):
+            with self.subTest(checks=checks, head=head[:4]):
+                merges, rec, _, _ = self.opened(checks, head)
+                self.assertEqual(merges, [])
+                self.assertFalse(rec.get("merged"))
+
+    def test_the_audit_and_guard_skip_its_own_pr_but_not_one_pushed_on_top(self):
+        rec = {"ios-snapshots.yml:snapshots": {"pr": 218, "sha": TO_SHA, "opened": 9_000.0, "merged": True}}
+        merged = {"number": 218, "merge_commit_sha": "mm218", "merged_at": "2026-12-19T21:00:00Z",
+                  "head": {"sha": TO_SHA, "ref": "bugfix/pc-warden-timeout-ios-snapshots-snapshots-90"}}
+        gh = self.world(merged=[merged], checks={TO_SHA: GREEN3})
+        _, paused, logs = tick(gh=gh, state={"last_mint": 10_000.0, "repos": {"mobile": {"timeout_prs": dict(rec)}}}, cfg=TWO)
+        self.assertFalse(paused, logs)
+        # Control: the same PR with a head the warden never wrote is an org
+        # merge with no QA comment, and pauses as one.
+        moved = dict(merged, head=dict(merged["head"], sha="e" * 40))
+        gh = self.world(merged=[moved], checks={"e" * 40: GREEN3})
+        _, paused, logs = tick(gh=gh, state={"last_mint": 10_000.0, "repos": {"mobile": {"timeout_prs": dict(rec)}}}, cfg=TWO)
+        self.assertTrue(paused)
+        self.assertTrue(any("no QA comment" in l for l in logs))
 
 
 if __name__ == "__main__":

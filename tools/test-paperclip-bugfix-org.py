@@ -521,31 +521,30 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("as `file:line`", no_defect)
         only = section.split("- **Some code is reached only by the condition not exercised**", 1)[1].split("\n\n", 1)[0]
         for needle in ("the ticket is **not\n  closed**", "(**Putting a ticket back**)",
-                       "`[bugfix-org] stopped: needs an input the org cannot make (",
-                       "`Needs an input the org cannot make` line", "not a\n  release and not a close"):
+                       "`[bugfix-org] stopped: input not made yet (",
+                       "`Put back, next try` line", "That is not a release and not a close"):
             with self.subTest(needle):
                 self.assertIn(needle, only)
         # It is a real put-back: found again as a wait, counted on its own
         # line, and named among the rules that put a ticket back.
-        wait = skill.split("- **Wait: put back.**", 1)[1].split("\n- **", 1)[0]
-        self.assertIn("`Needs\n   an input the org cannot make`", wait)
+        wait = skill.split("- **Put back, next try.**", 1)[1].split("\n- **", 1)[0]
         back = skill.split("## Putting a ticket back", 1)[1].split("\n## ", 1)[0]
         self.assertIn("**A proof that seems to\nneed a person**", back)
         lead = read("agents", "marisol-vandenberg", "AGENTS.md")
         self.assertIn("if some code is reached only by that condition, do not close", lead)
-        self.assertIn("Needs an input the org cannot make, Open outside\n   Refinement), every ticket either query returned", lead)
+        self.assertIn("Put back, next\n   try, Out of reach, Open outside Refinement), every ticket either query returned", lead)
         qa = read("agents", "tamsin-oyelaran", "AGENTS.md")
         self.assertIn("names the code that would handle\nthe condition not exercised, as `file:line`", qa)
         self.assertIn("the lead then puts the ticket back and does not close it", qa)
         # The lead's two conditions on this outcome. It never feeds the
         # release brake: a put-back ends the engineer's issue `done`, and the
-        # warden counts only `cancelled`. And it is not claimed again until a
-        # person comments: a pass finds the `stopped:` comment and waits.
+        # warden counts only `cancelled`. And it is retried six hours later by
+        # a different route, never parked on a person.
         self.assertIn("Paperclip issue to `done` with that same sentence as its `comment`, never\n`cancelled`", back)
-        self.assertIn("It stays a\n   wait, with no Jira write", wait)
-        self.assertIn("until a\n   person comments after it", wait)
+        self.assertIn("no Jira write", wait)
+        self.assertIn("makes the input another way", only)
         first = skill.split("## Every ticket gets an outcome", 1)[1]
-        self.assertLess(first.index("- **Wait: put back.**"), first.index("- **Take it: fix or reproduce.**"))
+        self.assertLess(first.index("- **Put back, next try.**"), first.index("- **Take it: fix or reproduce.**"))
         # Control: the close bullet alone no longer covers that case, since
         # the put-back wording is not inside it.
         self.assertNotIn("stopped:", no_defect)
@@ -659,13 +658,16 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("counted on `Mobile access not live yet`, and not a defect of the pass", skill)
         self.assertIn("`[bugfix-org] stopped: mobile access not live\nyet; nothing merged; branch kept at <sha>`", skill)
 
-    def test_a_put_back_ticket_stays_a_wait_until_something_changes(self):
+    def test_a_put_back_ticket_is_retried_without_a_person(self):
         skill = read("skills", "cb-bugfix", "SKILL.md")
-        rule = skill.split("- **Wait: put back.**", 1)[1].split("\n- **", 1)[0]
-        for needle in ("`[bugfix-org] stopped:` put-back", "with no Jira write",
-                       "until a\n   person comments after it", "the check in **Two\n   repositories, one code base** passes"):
+        rule = skill.split("- **Put back, next try.**", 1)[1].split("\n- **", 1)[0]
+        for needle in ("`[bugfix-org] stopped:` put-back", "no Jira write", "afresh, with no person needed",
+                       "**six hours** after that\n   comment", "takes a route the stop sentence did not",
+                       "Never write in a report that a person must comment to un-park a ticket."):
             with self.subTest(needle):
                 self.assertIn(needle, rule)
+        # Control: the old wait-for-a-comment rule is gone.
+        self.assertNotIn("person comments after it", skill)
         self.assertIn("(it always starts\n`[bugfix-org] stopped:`", skill)
         # Every put-back sentence carries the prefix a later pass searches for.
         for m in re.finditer(r"`([^`]*)stopped: ", skill):
@@ -698,7 +700,9 @@ class InstructionTests(unittest.TestCase):
                        "`$BUGFIX_GH_WORKFLOW_TOKEN` (Orbweaver only)",
                        "**The proof is the PR's own CI run**",
                        "`Workflow change: <files>; no environment, secret, permission, trigger or runner line`",
-                       "`Needs a protected\n  workflow line`", "`[bugfix-org] stopped: needs a protected workflow\n  line"):
+                       "**A job's time limit is not one of those lines.**", "`workflow_timeout` request",
+                       "**A fix that needs one of those lines takes another route.**", "`Out\n  of reach` line",
+                       "Nothing waits for a person to add the line."):
             with self.subTest(needle):
                 self.assertIn(needle, section)
         self.assertIn("| Workflow files | allowed, under **Workflow files** | never |", skill)
@@ -726,7 +730,7 @@ class InstructionTests(unittest.TestCase):
         skill = read("skills", "cb-bugfix", "SKILL.md")
         section = skill.split("## Putting a ticket back", 1)[1].split("\n## ", 1)[0]
         self.assertIn("set the engineer's\nPaperclip issue to `done` with that same sentence as its `comment`, never\n`cancelled`", section)
-        self.assertIn("`[bugfix-org] stopped: needs a protected workflow\n  line (<the line it needs", skill)
+        self.assertNotIn("stopped: needs a protected workflow", skill)
 
     def test_the_lead_asks_the_warden_to_merge_a_workflow_pr(self):
         # CB-486: the lead's token is told BLOCKED on a workflow PR, so it asks
@@ -795,8 +799,8 @@ class InstructionTests(unittest.TestCase):
         skill = read("skills", "cb-bugfix", "SKILL.md")
         lines = ("Fixed: <n>", "Closed: <n>", "Waiting on triage: <n>", "Taken, in progress: <n>",
                  "Waiting on another team's PR: <n>", "Left untouched: <n>",
-                 "Mobile access not live yet: <n>", "Needs a protected workflow line: <n>",
-                 "Needs an input the org cannot make: <n>", "Open outside Refinement: <n>")
+                 "Mobile access not live yet: <n>", "Put back, next try: <n>",
+                 "Out of reach: <n>", "Open outside Refinement: <n>")
         block = re.search(r"```\n(Fixed: <n>.*?)```", skill, re.S)
         self.assertIsNotNone(block)
         got = [l.split(" (")[0] for l in block.group(1).strip().splitlines()]
