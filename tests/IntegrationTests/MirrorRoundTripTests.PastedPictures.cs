@@ -269,7 +269,7 @@ public partial class MirrorRoundTripTests
         harness.CanDeliverAnswer = true;
         harness.CaptureThrows = true;
 
-        var outcome = await harness.Client.SendPicturesAsync("past the gate", [PngOf(50)]);
+        var outcome = await harness.Client.SendPicturesAsync("painter", "past the gate", [PngOf(50)]);
 
         Assert.Null(outcome.Error);
         Assert.Equal(MirrorProtocol.ViaMessage, outcome.Via);
@@ -279,7 +279,7 @@ public partial class MirrorRoundTripTests
         // And with no socket to hand to, the same throw is an ordinary refusal of the terminal.
         var alone = await PicturesHarnessAsync();
         alone.CaptureThrows = true;
-        Assert.Equal(MirrorProtocol.ErrTypeFailed, (await alone.Client.SendPicturesAsync("x", [PngOf(50)])).Error);
+        Assert.Equal(MirrorProtocol.ErrTypeFailed, (await alone.Client.SendPicturesAsync("painter", "x", [PngOf(50)])).Error);
     }
 
     [Fact]
