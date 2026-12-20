@@ -1017,6 +1017,7 @@ namespace Orbweaver
                     // transcript will echo it and Echoes reconciles that.
                     _pending = mine;
                     _pendingText = line.Trim();
+            _pendingAlt = null;
                     _pendingAt = DateTimeOffset.Now;
                     _ = WatchForDialogAfterSlashAsync();
                     return ChatSendOutcome.Sent;
@@ -1075,6 +1076,7 @@ namespace Orbweaver
             // match itself and vanish on the spot.
             _pending = mine;
             _pendingText = text.Trim();
+            _pendingAlt = null;
             _pendingAt = DateTimeOffset.Now;
 
             var outcome = await client.SendInputDetailedAsync(_remoteName, text).ConfigureAwait(true);
@@ -1164,6 +1166,7 @@ namespace Orbweaver
 
             _pending = mine;
             _pendingText = text.Trim();
+            _pendingAlt = null;
             _pendingAt = DateTimeOffset.Now;
 
             var outcome = await client.SendInputDetailedAsync(_remoteName, text).ConfigureAwait(true);
@@ -1322,6 +1325,11 @@ namespace Orbweaver
 
         private ChatTurn? _pending;
         private string _pendingText = "";
+
+        // CB-583: the line a send with pictures typed on the far machine (the caption and the
+        // far paths), which that machine's transcript echoes back when its CLI did not turn the
+        // paths into pictures. The caption alone is _pendingText, for when it did.
+        private string? _pendingAlt;
         private DateTimeOffset _pendingAt;
 
         // The mirrored transcript will produce the message just sent, because it
@@ -1341,6 +1349,7 @@ namespace Orbweaver
         private bool ForgetPending()
         {
             _pending = null;
+            _pendingAlt = null;
             return false;
         }
 
@@ -1393,9 +1402,13 @@ namespace Orbweaver
             if (string.Equals(incomingText.Trim(), _pendingText, StringComparison.Ordinal))
                 return true;
 
+            if (_pendingAlt is not null && string.Equals(incomingText.Trim(), _pendingAlt, StringComparison.Ordinal))
+                return true;
+
             foreach (var carried in BridgeProtocol.ParseInboundMessages(incomingText))
             {
-                if (string.Equals(carried.Body.Trim(), _pendingText, StringComparison.Ordinal))
+                if (string.Equals(carried.Body.Trim(), _pendingText, StringComparison.Ordinal)
+                    || (_pendingAlt is not null && string.Equals(carried.Body.Trim(), _pendingAlt, StringComparison.Ordinal)))
                     return true;
             }
 

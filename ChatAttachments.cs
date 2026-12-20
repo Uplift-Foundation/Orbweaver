@@ -31,6 +31,22 @@ namespace Orbweaver
             return path;
         }
 
+        // CB-583: a picture that arrived over the peer link, kept where a local paste's file is
+        // and swept the same way. Always a new file under a name made here: the sent name is
+        // never used, so nothing a peer says can choose where bytes land or overwrite one. The
+        // kind is the one PeerPictures.KindOf read off the bytes ("png" or "jpg").
+        public static string SaveBytes(byte[] bytes, string kind) => SaveBytes(Directory_, bytes, kind);
+
+        internal static string SaveBytes(string directory, byte[] bytes, string kind)
+        {
+            System.IO.Directory.CreateDirectory(directory);
+            Sweep(directory);
+
+            var path = Path.Combine(directory, $"paste-{Guid.NewGuid():N}.{kind}");
+            File.WriteAllBytes(path, bytes);
+            return path;
+        }
+
         // Anything from a previous sitting. Swept on the way in rather than
         // the way out, the same reasoning as OpenClawMedia: there is no
         // reliable "on the way out" once the app can simply be killed.

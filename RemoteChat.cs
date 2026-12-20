@@ -829,7 +829,25 @@ namespace Orbweaver
         // one pasted picture; a message with none still goes through
         // SendAsync alone.
         Task<ChatSendOutcome> SendWithImagesAsync(string text, IReadOnlyList<string> imagePaths);
+
+        // CB-583: SendWithImagesAsync, and which pictures the panel should put back in its strip.
+        //
+        // A send that failed hands every picture back (the person has not lost them any more
+        // than their sentence), and a send that went but could not take some pictures (a remote
+        // session that is too old, one Claude Desktop hosts, a picture over a limit) hands back
+        // just those, with the text delivered. The default is the old contract read that way, so
+        // a session that never heard of this keeps behaving as it did: Sent keeps none, Failed
+        // keeps all.
+        async Task<ImageSendResult> SendPicturesAsync(string text, IReadOnlyList<string> imagePaths)
+        {
+            var outcome = await SendWithImagesAsync(text, imagePaths);
+            return new ImageSendResult(outcome, outcome == ChatSendOutcome.Sent ? Array.Empty<string>() : imagePaths);
+        }
     }
+
+    // CB-583: what a send with pictures came to. Kept are the paths of the pictures that did not
+    // go and belong back in the composer's strip.
+    public readonly record struct ImageSendResult(ChatSendOutcome Outcome, IReadOnlyList<string> Kept);
 
     // One option in a dialog the session is blocked on. Key is what gets sent —
     // a digit, for the numbered lists Claude Code puts up — and Label is the
