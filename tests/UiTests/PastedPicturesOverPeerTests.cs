@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using SkiaSharp;
@@ -123,7 +124,7 @@ public class PastedPicturesOverPeerTests : IDisposable
         {
             Source = SessionSource.ClaudeCode, Title = Name, State = "idle",
             TranscriptPath = transcript, Cwd = _root, SessionPid = 4242,
-            Entrypoint = desktop ? SessionManager.DesktopEntrypoint : "",
+            Entrypoint = desktop ? SessionStatus.DesktopEntrypoint : "",
         };
 
         _server = new RemoteMirrorServer(Account, new RemoteMirrorServer.Seams(

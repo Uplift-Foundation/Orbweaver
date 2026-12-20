@@ -37,10 +37,10 @@ public partial class MirrorRoundTripTests
 
     private async Task<Harness> PicturesHarnessAsync(
         bool wireDelivery = false, bool ungated = false, Func<byte[], string, string?>? save = null,
-        Action<SessionStatus>? shape = null, bool replyEnabled = true, string name = "painter")
+        Action<SessionStatus>? shape = null, bool replyEnabled = true, string name = "painter", bool typeFails = false)
     {
         var harness = new Harness(_dir, wireDelivery: wireDelivery, ungated: ungated,
-            savePicture: save ?? SavePictureInDir) { ReplyEnabled = replyEnabled };
+            savePicture: save ?? SavePictureInDir) { ReplyEnabled = replyEnabled, TypeFails = typeFails };
         harness.AddSession(name, WriteTranscript($"pics-{Guid.NewGuid():N}.jsonl", Conversation(2)), shape);
         Assert.True(await harness.HandshakeAsync(name));
         return harness;
@@ -117,7 +117,7 @@ public partial class MirrorRoundTripTests
     [Fact]
     public async Task ADesktopHostedSessionSaysDesktopAndGetsTheTextAloneWhateverThePicturesAre()
     {
-        var harness = await PicturesHarnessAsync(wireDelivery: true, shape: s => s.Entrypoint = SessionManager.DesktopEntrypoint);
+        var harness = await PicturesHarnessAsync(wireDelivery: true, shape: s => s.Entrypoint = SessionStatus.DesktopEntrypoint);
         harness.Paneless.Add("painter");
         harness.CanDeliverAnswer = true;
 
@@ -217,9 +217,8 @@ public partial class MirrorRoundTripTests
     [Fact]
     public async Task ATerminalThatRefusesTheTextHandsTheSameLineToTheMessagingSocket()
     {
-        var harness = await PicturesHarnessAsync(wireDelivery: true);
+        var harness = await PicturesHarnessAsync(wireDelivery: true, typeFails: true);
         harness.CanDeliverAnswer = true;
-        harness.TypeFails = true;
         harness.DeliverAgentStatus = "working";
 
         var outcome = await harness.Client.SendPicturesAsync("painter", "by the other route", [PngOf(50)]);
@@ -250,9 +249,8 @@ public partial class MirrorRoundTripTests
     [Fact]
     public async Task WhenEveryRouteRefusesTheErrorIsTheTerminalsAndTheKeptPicturesAreNamedInTheRejectionsOfNone()
     {
-        var harness = await PicturesHarnessAsync(wireDelivery: true);
+        var harness = await PicturesHarnessAsync(wireDelivery: true, typeFails: true);
         harness.CanDeliverAnswer = true;
-        harness.TypeFails = true;
         harness.DeliverResult = DeliveryResult.SocketRefused;
 
         var outcome = await harness.Client.SendPicturesAsync("painter", "nowhere", [PngOf(50), Encoding.UTF8.GetBytes("nope")]);

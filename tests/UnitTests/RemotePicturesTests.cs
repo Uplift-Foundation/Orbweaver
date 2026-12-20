@@ -127,7 +127,7 @@ public class RemotePicturesTests : IDisposable
         var sessions = new List<(string, SessionStatus)>
         {
             ("cli", new SessionStatus { Source = SessionSource.ClaudeCode }),
-            ("hosted", new SessionStatus { Source = SessionSource.ClaudeCode, Entrypoint = SessionManager.DesktopEntrypoint }),
+            ("hosted", new SessionStatus { Source = SessionSource.ClaudeCode, Entrypoint = SessionStatus.DesktopEntrypoint }),
             ("codex", new SessionStatus { Source = SessionSource.Codex }),
             ("grok", new SessionStatus { Source = SessionSource.Grok }),
             ("gateway", new SessionStatus { Source = SessionSource.OpenClaw }),
