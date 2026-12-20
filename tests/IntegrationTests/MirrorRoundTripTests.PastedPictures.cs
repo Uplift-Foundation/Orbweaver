@@ -263,11 +263,11 @@ public partial class MirrorRoundTripTests
     }
 
     [Fact]
-    public async Task AGateThatThrowsWhileTypingIsAFailedRouteAndTheLineGoesToTheSocket()
+    public async Task ATerminalThatThrowsWhileTypingIsAFailedRouteAndTheLineGoesToTheSocket()
     {
         var harness = await PicturesHarnessAsync(wireDelivery: true);
         harness.CanDeliverAnswer = true;
-        harness.CaptureThrows = true;
+        harness.TypeThrows = true;
 
         var outcome = await harness.Client.SendPicturesAsync("painter", "past the gate", [PngOf(50)]);
 
@@ -278,7 +278,7 @@ public partial class MirrorRoundTripTests
 
         // And with no socket to hand to, the same throw is an ordinary refusal of the terminal.
         var alone = await PicturesHarnessAsync();
-        alone.CaptureThrows = true;
+        alone.TypeThrows = true;
         Assert.Equal(MirrorProtocol.ErrTypeFailed, (await alone.Client.SendPicturesAsync("painter", "x", [PngOf(50)])).Error);
     }
 

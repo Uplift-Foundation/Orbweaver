@@ -5058,6 +5058,9 @@ public partial class MirrorRoundTripTests : IDisposable
             shape(_sessions.First(s => s.Status.Title == name).Status);
         public bool TypeFails { get; init; }
 
+        // CB-583: the terminal raising rather than answering, as a pane that vanished mid-type does.
+        public bool TypeThrows { get; set; }
+
         // CB-105's messaging fallback. Only wired at all when the constructor
         // is told to (see wireDelivery below) — every test written before
         // this feature keeps constructing a Harness with Seams.CanDeliver and
@@ -5125,6 +5128,7 @@ public partial class MirrorRoundTripTests : IDisposable
                 status => CanType && !Paneless.Contains(status.Title),
                 (status, text) =>
                 {
+                    if (TypeThrows) throw new InvalidOperationException("the terminal went away");
                     Typed.Add((NameOf(status), text));
                     return Task.FromResult(!TypeFails);
                 },
