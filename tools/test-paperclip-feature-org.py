@@ -858,6 +858,13 @@ class SkillRuleTests(unittest.TestCase):
 
 
 class NoWaitTests(unittest.TestCase):
+    def test_no_task_is_ever_blocked_on_the_board(self):
+        # 20 Dec 2026: ORBA-136/137 sat blocked on "the board needs to Retry"
+        # after their work merged another way, and their orbs read as waiting.
+        for text in (SKILL, BUG_SKILL):
+            self.assertIn("**No task is ever blocked on the board.**", text)
+            self.assertIn("closes or cancels every task still open under it", text)
+
     """Nothing the org does waits on Warren or the lead (19 Dec 2026): a stop
     names its next try, questions never hold a ticket, a slow required job
     goes to the warden, and the report has no line for waiting on a person."""
