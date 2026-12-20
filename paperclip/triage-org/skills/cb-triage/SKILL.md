@@ -5,6 +5,18 @@ description: Rules for triaging a bug on the CB Jira board for Orbweaver - which
 
 # Triaging a CB bug
 
+## A message always gets through
+
+**Whenever something carries a message — a person's text to a session, a session's answer to a person, an agent's message to another agent, a frame to the phone — the requirement is that it arrives.** Refusing, holding or failing with an explanatory note is never an acceptable outcome on its own, and never acceptance criteria. A guard that stops text from landing in the wrong place is necessary, but it only holds the message long enough to send it the right way. (Set by Warren, 20 Dec 2026, after CB-582: Orbweaver typed messages for a live session into a stale tmux pane, where "yes" ran as a shell command, and the first draft of the fix proposed refusing the send.)
+
+So, for any ticket, design or fix that touches delivery:
+
+- **Find the real destination from ground truth.** Use the process, its tty, the socket or the transcript. Never trust an inherited environment variable, a cached id or a stale record over what can be observed.
+- **Fall back through every route before giving up.** Try another transport, another terminal integration, the peer link, the relay, the session's own messaging socket, or reopening the session (same id, same account) and then delivering. Each route that fails hands the message to the next one.
+- **When the destination is truly gone, bring it back.** The session has exited, or the agent stopped. Offer one action that brings the destination back and then delivers, and keep the user's text until it does. A note saying what went wrong comes with that action, never instead of it.
+- **Acceptance criteria state the message arriving.** Say which routes it arrives by, including from the remote desktop and the phone. A test that only proves a refusal fired is a guard test, and it sits beside a delivery test, never in place of one.
+- **The same goes for agents and orgs.** An agent that can't reach another agent, a person or a service tries every other route it has, or reports the exact route that would work, instead of stopping at "could not send". This pairs with the orgs' "nothing waits on a person" rule.
+
 ## Which tickets
 
 Jira project `CB` on `uplifttech.atlassian.net`. Pick up:
