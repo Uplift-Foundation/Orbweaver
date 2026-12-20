@@ -267,6 +267,21 @@ public class SessionScanRulesTests
         Assert.Equal("/dev/ttys003", blind.Status.Tty);
     }
 
+    // CB-556: a sibling file for the same process inherits "tmux was not on the
+    // PATH" with the pane, so a thinner newer file does not lose the warning.
+    [Fact]
+    public void InheritTerminalInfo_CarriesTmuxMissingWithThePane()
+    {
+        var t = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+        var donor = Entry("donor", pid: 7, SessionSource.ClaudeCode, t, tmuxPane: "%2");
+        donor.Status.TmuxMissing = true;
+        var blind = Entry("blind", pid: 7, SessionSource.ClaudeCode, t.AddMinutes(1));
+
+        SessionManager.InheritTerminalInfo(new List<SessionManager.ScanEntry> { donor, blind });
+
+        Assert.True(blind.Status.TmuxMissing);
+    }
+
     [Fact]
     public void InheritTerminalInfo_LeavesTtyAloneWhenAlreadySetEvenWithoutOtherTerminalFields()
     {

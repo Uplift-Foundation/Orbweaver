@@ -192,6 +192,26 @@ public sealed class MacInstallFactAttribute : FactAttribute
     }
 }
 
+// CB-556: tools/headless-path.sh writes a ~/.zshenv block and exits 0 without
+// writing anywhere but macOS, so what it writes is only observable there.
+public sealed class MacZshenvFactAttribute : FactAttribute
+{
+    public MacZshenvFactAttribute()
+    {
+        if (!OperatingSystem.IsMacOS())
+            Skip = "the ~/.zshenv block is macOS-only";
+    }
+}
+
+public sealed class MacZshenvTheoryAttribute : TheoryAttribute
+{
+    public MacZshenvTheoryAttribute()
+    {
+        if (!OperatingSystem.IsMacOS())
+            Skip = "the ~/.zshenv block is macOS-only";
+    }
+}
+
 public sealed class MacKeepAliveFactAttribute : FactAttribute
 {
     public MacKeepAliveFactAttribute()

@@ -62,6 +62,11 @@ import urllib.request
 REPO = "Uplift-Foundation/Orbweaver"
 BOT_LOGIN = "orbweaver-bugfix[bot]"
 BRANCH_PREFIX = "bugfix/pc-"
+BUG_WARDEN_LABEL = "org.uplift.orbweaver-bugfix-warden"
+# A second org (primary: false) must say these itself: each default is the bug
+# org's, and taking it silently restarts the wrong warden, applies the wrong
+# pool threshold, mislabels escalations or counts pauses over the wrong window.
+SECOND_ORG_EXPLICIT = ("warden_label", "pool_headroom", "org_name", "ticket_window_s")
 RIDS = ("osx-arm64", "win-x64")
 REQUIRED_CHECKS = ("build (macos-latest, osx-arm64)", "build (windows-latest, win-x64)")
 # Paperclip resolves BUGFIX_GH_TOKEN once, when a run starts, and an
@@ -76,7 +81,7 @@ TOKEN_DIR = "bugfix-tokens"
 # bound to the engineers alone: a file is readable by every run, the lead
 # included, and CB-486 keeps it from the lead (lead's ruling, CB-489).
 TOKEN_FILES = {"GITHUB_TOKEN": "gh-token"}
-VERBS = ("dispatch_stress", "released", "push_refused", "rerun_failed", "merge_workflow_pr")
+VERBS = ("dispatch_stress", "released", "push_refused", "rerun_failed", "merge_workflow_pr", "workflow_timeout")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,199}$")
 SUITES = ("unit", "integration", "ui")
@@ -119,6 +124,11 @@ MOBILE = {
     "ci_workflows": ["relay-tests.yml", "android-tests.yml", "ios-snapshots.yml"],
     "push_ci": False, "stress": False, "workflow_edits": False,
 }
+# The feature org's `repos` (CB-573): both entries, desktop with
+# `workflow_edits` off, so no workflow token is minted for that company and a
+# workflow file in a feature PR pauses it. Here for the README and tests; the
+# warden reads it only from the config.
+FEATURE_REPOS = [dict(DESKTOP, workflow_edits=False), MOBILE]
 REPO_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 # The everyday token's permissions, asked for by name so it never inherits a
@@ -132,9 +142,101 @@ WORKFLOW_PERMISSIONS = dict(EVERYDAY_PERMISSIONS, workflows="write")
 WORKFLOW_SECRET = "GITHUB_TOKEN_WORKFLOWS"
 
 
+ORG_KEYS = ("branch_prefix", "qa_prefix", "other_org_prefixes")
+
+
+def _org_shape_problem(d, where):
+    """The three org keys of one object (the config or one repos entry)."""
+    for k in ("branch_prefix", "qa_prefix"):
+        v = d.get(k)
+        if v is not None and (not isinstance(v, str) or not v):
+            raise ValueError(f"{where} {k} must be a non-empty string")
+    v = d.get("other_org_prefixes")
+    if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) and x for x in v)):
+        raise ValueError(f"{where} other_org_prefixes must be a list of non-empty strings")
+
+
+def org_keys_problem(cfg):
+    """Refuse a malformed org key loudly (CB-573): an empty prefix matches every
+    head, and a bare string iterates as characters, so either would make the
+    bug warden skip PRs it must audit. Raises ValueError, which fails the run
+    and the medic's read of the config instead of guessing a meaning."""
+    _org_shape_problem(cfg, "warden.json")
+    if cfg.get("primary") is False:
+        # Its own folders, or it would read and overwrite the first org's
+        # state.json and requests through the defaults.
+        for k in ("dir", "spool"):
+            if not isinstance(cfg.get(k), str) or not cfg[k]:
+                raise ValueError(f"warden.json {k} must be set when primary is false: "
+                                 "the default is the first org's")
+        for k in SECOND_ORG_EXPLICIT:
+            if cfg.get(k) is None:
+                raise ValueError(f"warden.json {k} must be set when primary is false: "
+                                 "the default is the bug org's")
+        if cfg.get("warden_label") == BUG_WARDEN_LABEL:
+            raise ValueError("warden.json warden_label is the bug warden's: its medic would restart the wrong job")
+    repos = cfg.get("repos")
+    if repos is not None:
+        if not isinstance(repos, list) or not all(isinstance(r, dict) for r in repos):
+            raise ValueError("warden.json repos must be a list of objects")
+        # A key inside an entry overrides the top-level one, so it gets the
+        # same check: an empty prefix there would swallow every head too.
+        for r in repos:
+            _org_shape_problem(r, f"warden.json repos entry {r.get('key', '?')!r}")
+    for k in ("app_dir", "deploy_lock_dir", "org_name", "warden_label"):
+        v = cfg.get(k)
+        if v is not None and (not isinstance(v, str) or not v):
+            raise ValueError(f"warden.json {k} must be a non-empty string")
+    if cfg.get("primary") is not None and not isinstance(cfg["primary"], bool):
+        raise ValueError("warden.json primary must be true or false")
+    v = cfg.get("pool_headroom")
+    if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100):
+        raise ValueError("warden.json pool_headroom must be a number from 0 to 100")
+    for k in ("ticket_window_s", "heartbeat_limit_s"):
+        v = cfg.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0):
+            raise ValueError(f"warden.json {k} must be a positive number")
+
+
 def repos_from(cfg):
-    """The configured repository entries, DEFAULT_REPOS when none are given."""
-    return list(cfg.get("repos") or DEFAULT_REPOS)
+    """The configured repository entries, DEFAULT_REPOS when none are given.
+
+    Each entry carries the org's PR identity (CB-573), read once from the
+    config's top level so two orgs can share one App: `branch_prefix` (the
+    heads the org opens), `qa_prefix` (the marker its QA comment starts with)
+    and `other_org_prefixes` (heads another org owns). A key the config does
+    not set keeps today's value, and an entry that names its own wins.
+    """
+    org_keys_problem(cfg)
+    org = {k: cfg[k] for k in ORG_KEYS if cfg.get(k)}
+    return [dict(org, **r) if org else r for r in (cfg.get("repos") or DEFAULT_REPOS)]
+
+
+def org_dir(cfg, key):
+    """A folder key of warden.json with `~` expanded; `app_dir` and
+    `deploy_lock_dir` fall back to `dir`, which is today's behaviour."""
+    return os.path.expanduser(cfg.get(key) or cfg.get("dir") or DEFAULT_DIR)
+
+
+def branch_prefix(r):
+    """The head-branch prefix of the org that owns repository entry `r`."""
+    return (r or {}).get("branch_prefix") or BRANCH_PREFIX
+
+
+def qa_prefix(r):
+    return (r or {}).get("qa_prefix") or QA_PREFIX
+
+
+def is_org_pr(pr, r=None):
+    """Whether the bot PR `pr` is this org's to audit and guard: the org's own
+    prefix, or any App PR no other org has claimed by prefix. The second half is
+    the safety net: a PR whose branch has neither org's prefix is still caught
+    by the bug warden (no `other_org_prefixes`, so everything not claimed
+    elsewhere), never ignored by both."""
+    ref = str(((pr or {}).get("head") or {}).get("ref", ""))
+    if ref.startswith(branch_prefix(r)):
+        return True
+    return not any(ref.startswith(x) for x in (r or {}).get("other_org_prefixes") or [])
 
 
 def repo_by_key(cfg, key):
@@ -183,6 +285,17 @@ def parse_request(raw):
         if not (isinstance(sha, str) and SHA_RE.match(sha)):
             return None, "sha must be the full 40-hex head sha"
         return _with_repo({"verb": verb, "pr": pr, "sha": sha}, req)
+    if verb == "workflow_timeout":
+        f, job, m, t = req.get("file"), req.get("job"), req.get("minutes"), req.get("ticket")
+        if not (isinstance(f, str) and WORKFLOW_FILE_RE.match(f)):
+            return None, "file must be a workflow file name like ci.yml"
+        if not (isinstance(job, str) and JOB_ID_RE.match(job)):
+            return None, "job must be a job id"
+        if not (isinstance(m, int) and not isinstance(m, bool) and 1 <= m <= MAX_TIMEOUT_MINUTES):
+            return None, f"minutes must be 1..{MAX_TIMEOUT_MINUTES}"
+        if not (isinstance(t, str) and re.fullmatch(r"CB-\d{1,6}", t)):
+            return None, "ticket must look like CB-123"
+        return _with_repo({"verb": verb, "file": f, "job": job, "minutes": m, "ticket": t}, req)
     if verb == "released":
         t = req.get("ticket")
         if not (isinstance(t, str) and re.fullmatch(r"CB-\d{1,6}", t)):
@@ -220,8 +333,8 @@ def dispatch_problem(pr, r=None):
     head = pr.get("head") or {}
     if ((head.get("repo") or {}).get("full_name")) != r["repo"]:
         return "PR head is not in this repository"
-    if not str(head.get("ref", "")).startswith(BRANCH_PREFIX):
-        return f"head branch lacks the {BRANCH_PREFIX} prefix"
+    if not str(head.get("ref", "")).startswith(branch_prefix(r)):
+        return f"head branch lacks the {branch_prefix(r)} prefix"
     if ((pr.get("base") or {}).get("ref")) != r["base"]:
         return f"PR does not target {r['base']}"
     return None
@@ -269,6 +382,25 @@ def rerun_targets(pr, runs, reruns, r=None):
 def rerun_problem(pr, run, reruns, r=None):
     """rerun_targets for one run: the reason, or None to go."""
     return rerun_targets(pr, [run], reruns, r)[1]
+
+
+def newest_conclusions(runs):
+    """name -> conclusion of the newest check run of that name. `filter=latest`
+    collapses reruns only inside one workflow run: a head whose workflow ran
+    more than once (a PR closed and reopened, a run dispatched again) keeps one
+    run per name per run, and GitHub lists them newest first. Taking the last
+    row per name took the OLDEST: on 19 Dec mobile PR 215 merged with a green
+    snapshots run at its head, and the warden paused the org on a cancelled
+    one from two days earlier at the same sha. Newest is by start time, then
+    by id; a run not yet started counts as newest, since it is the one still
+    to report."""
+    best = {}
+    for c in runs:
+        key = (c.get("started_at") or "9999", c.get("id") or 0)
+        name = c["name"]
+        if name not in best or key > best[name][0]:
+            best[name] = (key, c.get("conclusion"))
+    return {n: v for n, (_, v) in best.items()}
 
 
 def has_qa_comment(bodies, names=RIDS):
@@ -432,10 +564,10 @@ def qa_verdict_problem(reviews, sha, r):
     """Why the latest QA comment does not clear a workflow merge at `sha`
     (None = it does). `reviews` are {"login", "body", "at"} rows from the PR's
     reviews and comments. Only the org's bot counts, and only its latest
-    comment starting QA_PREFIX: an older `Verdict: merge` does not survive a
+    comment starting the org's qa_prefix: an older `Verdict: merge` does not survive a
     later `Verdict: fix`."""
     qa = [x for x in reviews if x.get("login") == BOT_LOGIN
-          and str(x.get("body") or "").lstrip().startswith(QA_PREFIX)]
+          and str(x.get("body") or "").lstrip().startswith(qa_prefix(r))]
     if not qa:
         return "no QA comment from the org"
     body = max(qa, key=lambda x: x.get("at") or "")["body"]
@@ -486,6 +618,145 @@ def github_message(e):
     except Exception:
         return ""
     return f": {msg[:200]}" if isinstance(msg, str) and msg else ""
+
+
+# ---------------------------------------------------------------- job time limits (CB-573)
+#
+# The orgs never wait on a person (Warren, 19 Dec 2026). From 17 Dec every run
+# of Orbweaver-Mobile's required iOS `snapshots` job was cancelled at its
+# 45-minute limit with no test failing, and two finished PRs sat for two days
+# because no org may edit a mobile workflow. A job's time limit carries no code:
+# raising it cannot run anything new, or reach a secret or a runner it could not
+# reach before. So the warden makes that one change itself, in either
+# repository, on request: one number on one job's `timeout-minutes` line, on a
+# branch in the org's own lane (`<prefix>warden-timeout-...`, since the rulesets
+# let the App create no other), merged with a workflow token minted for the call
+# alone once the PR's checks are green. The audit and the workflow guard skip
+# that PR only while its number and head sha match the warden's own record: the
+# org pushes as the same App, so a branch name alone would prove nothing, and a
+# push on top of it changes the sha and makes it an org PR again. Everything
+# else about workflows keeps its rules.
+
+MAX_TIMEOUT_MINUTES = 120
+TIMEOUT_REPEAT = 24 * 60 * 60
+WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.ya?ml$")
+JOB_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
+_JOB_TIMEOUT_RE = re.compile(r"^(    timeout-minutes:[ \t]*)(\d+)([ \t]*(#.*)?)$")
+
+
+def raise_timeout(text, job, minutes):
+    """(new text, old limit) with only `job`'s job-level `timeout-minutes`
+    number changed, or raise ValueError saying why not. A job is a two-space
+    `<job>:` key under top-level `jobs:`; its limit is a four-space
+    `timeout-minutes: <n>` line before the next job. A step's limit (deeper
+    indent) is never touched. The new limit must be above the old, at most
+    twice it and at most MAX_TIMEOUT_MINUTES."""
+    lines = text.split("\n")
+    try:
+        jobs_at = lines.index("jobs:")
+    except ValueError:
+        raise ValueError("no top-level jobs: key")
+    start = None
+    for i in range(jobs_at + 1, len(lines)):
+        ln = lines[i]
+        if ln and not ln.startswith(" ") and not ln.startswith("#"):
+            break
+        if re.match(r"^  " + re.escape(job) + r":\s*(#.*)?$", ln):
+            start = i
+            break
+    if start is None:
+        raise ValueError(f"no job {job!r} under jobs:")
+    hit = None
+    for i in range(start + 1, len(lines)):
+        ln = lines[i]
+        if ln and not ln.startswith("   ") and not ln.startswith("#") and ln.strip():
+            break  # the next job, or the end of jobs:
+        m = _JOB_TIMEOUT_RE.match(ln)
+        if m:
+            if hit is not None:
+                raise ValueError(f"job {job!r} has two timeout-minutes lines")
+            hit = (i, m)
+    if hit is None:
+        raise ValueError(f"job {job!r} has no job-level timeout-minutes line")
+    i, m = hit
+    old = int(m.group(2))
+    if minutes <= old:
+        raise ValueError(f"{minutes} is not above the current {old}")
+    if minutes > min(2 * old, MAX_TIMEOUT_MINUTES):
+        raise ValueError(f"{minutes} is more than min(twice {old}, {MAX_TIMEOUT_MINUTES})")
+    lines[i] = m.group(1) + str(minutes) + m.group(3)
+    return "\n".join(lines), old
+
+
+def timeout_request_problem(r, req, rec, now):
+    """Why the warden must NOT open a time-limit PR for `req` on repository
+    `r` (None = go). `rec` is the last record for the same file and job."""
+    if req["file"] not in (r.get("ci_workflows") or []):
+        return f"{req['file']} is not one of {r['key']}'s CI workflows"
+    if req["file"] in (r.get("protected_workflows") or []):
+        return f"{req['file']} is protected"
+    if rec and not rec.get("merged") and not rec.get("closed"):
+        return f"PR {rec.get('pr')} for this job is still open"
+    if rec and now - rec.get("opened", 0) < TIMEOUT_REPEAT:
+        return "this job's limit was already raised in the last 24 hours"
+    return None
+
+
+class TimeoutChanger:
+    """Opens the one-number PR with a token minted for the call alone, carrying
+    WORKFLOW_PERMISSIONS for that one repository. The token is never stored."""
+
+    def __init__(self, minter):
+        self.minter = minter
+
+    def _token(self, repo):
+        inst = self.minter.installation(repo)
+        if not inst or (inst.get("permissions") or {}).get("workflows") != "write":
+            raise LookupError("installation lacks workflows: write")
+        return self.minter.mint(inst["id"], [repo.split("/", 1)[1]], WORKFLOW_PERMISSIONS)
+
+    def open(self, repo, base, req, prefix):
+        """(PR number, head sha, old limit). Raises ValueError when the file
+        cannot take the change, before anything is written."""
+        tok, call = self._token(repo), self.minter._call
+        path = f".github/workflows/{req['file']}"
+        cur = call(tok, f"/repos/{repo}/contents/{path}?ref={base}")
+        text = base64.b64decode(cur["content"]).decode()
+        new, old = raise_timeout(text, req["job"], req["minutes"])
+        stem = req["file"].rsplit(".", 1)[0]
+        branch = f"{prefix}warden-timeout-{stem}-{req['job']}-{req['minutes']}"
+        base_sha = call(tok, f"/repos/{repo}/git/ref/heads/{base}")["object"]["sha"]
+        call(tok, f"/repos/{repo}/git/refs", "POST", {"ref": f"refs/heads/{branch}", "sha": base_sha})
+        msg = (f"Give {req['job']} in {req['file']} {req['minutes']} minutes, not {old} ({req['ticket']})\n\n"
+               f"Requested by the org for {req['ticket']}: the job was cancelled at its {old}-minute limit "
+               f"with no test failing. The warden changes this one number and nothing else.")
+        put = call(tok, f"/repos/{repo}/contents/{path}", "PUT",
+                   {"message": msg, "content": base64.b64encode(new.encode()).decode(),
+                    "sha": cur["sha"], "branch": branch})
+        pr = call(tok, f"/repos/{repo}/pulls", "POST",
+                  {"title": f"{req['ticket']}: give {req['job']} in {req['file']} {req['minutes']} minutes (warden)",
+                   "head": branch, "base": base,
+                   "body": msg + "\n\nOpened by the warden on an org request; it merges this itself once the checks are green."})
+        return pr["number"], put["commit"]["sha"], old
+
+
+def timeout_merge_problem(pr, sha, checks):
+    """Why the warden must NOT merge its own time-limit PR yet (None = go).
+    Every check at the head must have finished and none failed; with no check
+    at all it waits, since a PR GitHub has not started CI on proves nothing."""
+    if not pr or pr.get("state") != "open":
+        return "not open"
+    if ((pr.get("head") or {}).get("sha") or "") != sha:
+        return "head moved since the warden opened it"
+    if not checks:
+        return "no checks yet"
+    pending = [n for n, c in checks.items() if c is None]
+    if pending:
+        return "checks pending: " + ", ".join(sorted(pending))
+    bad = [f"{n} {c}" for n, c in checks.items() if c not in ("success", "skipped", "neutral")]
+    if bad:
+        return "checks not green: " + ", ".join(sorted(bad))
+    return None
 
 
 class WorkflowMerger:
@@ -580,10 +851,19 @@ def cost_problem(tokens, ceiling):
 # "stop if a push is refused (GH013)", so the string GH013 is in nearly every
 # engineer run's log; matching it alone paused the org on 2026-11-24 with no
 # push refused at all (CB-462). These are the two forms git prints for a
-# ruleset refusal: the remote's error line and the push summary.
+# ruleset refusal: the remote's error line, which GitHub always ends with the
+# ref it refused, and the push summary, which always names both refs.
+#
+# Both are spelled so that no file in this repository contains a match
+# (`GH01[3]`, `\[remote rejected\]`), and tools/test-bugfix-host.py scans every
+# tracked file to keep it that way. On 2026-12-18 an engineer read this
+# directory's own tests with sed, the fixture line "remote: error: GH013: ...
+# found" reached its run log, and the warden paused the org with no push run
+# at all (CB-573). A log is text an agent read as well as text git printed, so
+# the only refusal text that cannot be quoted from here is text that is not here.
 REFUSAL_RE = re.compile(
-    r"remote: error: GH013: Repository rule violations"
-    r"|\(push declined due to repository rule violations\)")
+    r"remote: error: GH01[3]: Repository rule violations found for refs/"
+    r"|\[remote rejected\] \S+ -> \S+ \(push declined due to repository rule violations\)")
 
 
 def new_releases(cancelled_ids, state):
@@ -1038,14 +1318,14 @@ def answer_pr(answer):
     return n if r is DESKTOP else None
 
 
-def pr_over(pr):
+def pr_over(pr, r=None):
     """"merged" or "closed" for a finished PR the org itself opened (bot
-    author, bugfix/pc- head), else None: a person's PR of the same number
+    author, the org's branch prefix, bugfix/pc- by default), else None: a person's PR of the same number
     says nothing about the org's task."""
     if not isinstance(pr, dict):
         return None
     if ((pr.get("user") or {}).get("login") != BOT_LOGIN
-            or not str((pr.get("head") or {}).get("ref", "")).startswith(BRANCH_PREFIX)):
+            or not str((pr.get("head") or {}).get("ref", "")).startswith(branch_prefix(r))):
         return None
     if pr.get("merged_at") or pr.get("merged") is True:
         return "merged"
@@ -1466,6 +1746,78 @@ class Warden:
             self.rerun_failed(req["pr"], r)
         elif v == "merge_workflow_pr":
             self.merge_workflow_pr(req)
+        elif v == "workflow_timeout":
+            self.workflow_timeout(req)
+
+    def workflow_timeout(self, req):
+        """Open the one-number time-limit PR (CB-573). Never on a paused
+        company. A refusal is logged and never pauses."""
+        r, gh = self.request_repo(req)
+        tag = f"{req['file']} job {req['job']}"
+        if r is None:
+            return self.log(f"refused time limit for {tag}: unknown repo {req.get('repo')!r}")
+        tag = f"{r['key']} {tag}"
+        if self.pause_reasons or self.pc.is_paused():
+            return self.log(f"refused time limit for {tag}: the company is paused")
+        recs = self.repo_state(r).setdefault("timeout_prs", {})
+        key = f"{req['file']}:{req['job']}"
+        why = timeout_request_problem(r, req, recs.get(key), self.now)
+        if why:
+            return self.log(f"refused time limit for {tag}: {why}")
+        try:
+            n, sha, old = TimeoutChanger(self.minter).open(r["repo"], r["base"], req, branch_prefix(r))
+        except ValueError as e:
+            return self.log(f"refused time limit for {tag}: {e}")
+        except Exception as e:
+            return self.log(f"time limit PR for {tag} failed: {type(e).__name__} "
+                            f"{getattr(e, 'code', '')}{github_message(e)}".rstrip())
+        recs[key] = {"pr": n, "sha": sha, "opened": self.now, "ticket": req["ticket"]}
+        self.log(f"opened {r['key']} PR {n}: {tag} {old} -> {req['minutes']} minutes for {req['ticket']}")
+
+    def own_timeout_pr(self, r, pr):
+        """Whether `pr` is a time-limit PR the warden opened, unchanged since:
+        its number and head sha match the record (CB-573)."""
+        head = ((pr or {}).get("head") or {}).get("sha")
+        return any(rec.get("pr") == pr.get("number") and rec.get("sha") == head
+                   for rec in (self.repo_state(r).get("timeout_prs") or {}).values())
+
+    def watch_timeout_prs(self, paused):
+        """Merge each open time-limit PR the warden made once its checks are
+        green, with a workflow token minted for the call (CB-573)."""
+        if paused:
+            return
+        for r in self.repos():
+            gh = self.gh_for(r)
+            recs = self.repo_state(r).get("timeout_prs") or {}
+            for key, rec in recs.items():
+                if rec.get("merged") or rec.get("closed") or gh is None:
+                    continue
+                try:
+                    pr = gh.get_pr(rec["pr"])
+                    if pr and pr.get("merged_at"):
+                        rec["merged"] = True
+                        continue
+                    if not pr or pr.get("state") != "open":
+                        rec["closed"] = True
+                        self.log(f"{r['key']} time limit PR {rec['pr']} closed without a merge")
+                        continue
+                    why = timeout_merge_problem(pr, rec["sha"], gh.check_conclusions(rec["sha"]))
+                except Exception as e:
+                    self.log(f"time limit PR {rec['pr']} unreadable: {type(e).__name__}")
+                    continue
+                if why:
+                    if why.startswith("checks not green") and rec.get("why") != why:
+                        self.log(f"{r['key']} time limit PR {rec['pr']} not merged: {why}")
+                    rec["why"] = why
+                    continue
+                try:
+                    WorkflowMerger(self.minter).merge(r["repo"], rec["pr"], rec["sha"])
+                except Exception as e:
+                    self.log(f"time limit PR {rec['pr']} merge failed: {type(e).__name__} "
+                             f"{getattr(e, 'code', '')}{github_message(e)}".rstrip())
+                    continue
+                rec["merged"] = True
+                self.log(f"merged {r['key']} time limit PR {rec['pr']} at {rec['sha'][:9]} ({key})")
 
     def merge_workflow_pr(self, req):
         """Merge an org PR that changes a workflow file (CB-486), after checking
@@ -1566,6 +1918,36 @@ class Warden:
             cache[str(a)] = names
         return [cache.get(str(a), []) for a in range(1, attempt + 1)]
 
+    def primary(self):
+        """Whether this warden does the host-wide duties (deploy watch, triage
+        company, router plugin, develop reruns); only a second org's warden
+        sets `primary: false`. Reruns of a red develop at a merge of the org's own
+        PR are not among them: the audit does those for whichever org merged
+        it, so only the hourly paused watch is the primary's."""
+        return self.cfg.get("primary", True) is not False
+
+    def pool_headroom(self):
+        return self.cfg.get("pool_headroom", POOL_HEADROOM)
+
+    def ticket_window(self):
+        return self.cfg.get("ticket_window_s", TICKET_WINDOW)
+
+    def other_org_merge(self, head):
+        """True when develop's head is a merge of a PR another org owns, whose
+        red the other org's warden reruns (CB-573). A failed lookup says True:
+        better no rerun than a second owner of one CI run."""
+        prefixes = [x for r in repos_from(self.cfg) for x in (r.get("other_org_prefixes") or [])]
+        if not prefixes:
+            return False
+        try:
+            for pr in self.gh.merged_bot_prs():
+                if pr.get("merge_commit_sha") == head:
+                    return str((pr.get("head") or {}).get("ref", "")).startswith(tuple(prefixes))
+        except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as e:
+            self.log(f"merged PRs unreadable for the red-develop owner check: {type(e).__name__}")
+            return True
+        return False
+
     def watch_develop_red(self, paused):
         """CB-541: lift a pause the warden made for a red develop once develop's
         push CI is green at its head, and while it is red with only flake-shaped
@@ -1595,6 +1977,11 @@ class Warden:
             self.log(f"RESUMED: develop green at {head[:9]}")
             return True
         if run.get("conclusion") not in RED_CONCLUSIONS:
+            return False
+        if not self.primary():
+            return False
+        if self.other_org_merge(head):
+            self.log(f"develop red at {head[:9]} is another org's merge: its warden reruns it")
             return False
         reruns = self.state.get("develop_red_reruns")
         if not reruns or reruns.get("sha") != head:
@@ -1718,7 +2105,7 @@ class Warden:
                 counted.append(key)
                 # Checked after the key is recorded, so a second engineer
                 # issue of the same ticket seen later is still deduplicated.
-                if paused_within(self.state.get("pauses", []), self.now):
+                if paused_within(self.state.get("pauses", []), self.now, self.ticket_window()):
                     self.log(f"{key} released, not counted: the company was paused during this "
                              f"ticket's window (issue {issue_id[:8]})")
                     continue
@@ -1852,6 +2239,8 @@ class Warden:
         PR's CI runs its own copy of a workflow as soon as it is pushed, so a
         guard at merge only would be too late."""
         for pr in self.gh_for(r).open_bot_prs():
+            if not is_org_pr(pr, r) or self.own_timeout_pr(r, pr):
+                continue
             tag = f"PR {pr['number']}" if r["key"] == "desktop" else f"{r['key']} PR {pr['number']}"
             self.guard(r, pr["number"], (pr.get("head") or {}).get("sha"), tag)
 
@@ -1869,6 +2258,8 @@ class Warden:
         seen = set(st.setdefault("audited", []))
         pending = dict(st.get("audit_pending", {}))
         for pr in gh.merged_bot_prs():
+            if not is_org_pr(pr, r) or self.own_timeout_pr(r, pr):
+                continue
             sha = pr["merge_commit_sha"]
             if sha in seen or sha in pending:
                 continue
@@ -1963,6 +2354,7 @@ class Warden:
             self.stop_work()
         self.router_ready = self.watch_router_plugin()
         self.watch_quarantined_agents(paused)
+        self.watch_timeout_prs(paused)
         self.unstick(paused)
         self.clean_worktrees()
         self.watch_deploy()
@@ -1971,7 +2363,7 @@ class Warden:
     def watch_deploy(self):
         """CB-499: say when develop has host/ or shim changes this checkout has
         not deployed. Never raises into the tick."""
-        if not self.deploy_watch:
+        if not self.deploy_watch or not self.primary():
             return
         try:
             self.deploy_watch.check(self.state, self.pc, self.now, self.log)
@@ -1986,10 +2378,14 @@ class Warden:
         root = self.cfg.get("worktrees_root")
         if not root:
             return
-        base = os.path.join(root, "bugfix")
+        # The folder and the name prefix come from the org's own branch prefix:
+        # `feature/pc-` is folder `feature`, names starting `pc-`. No key is
+        # today's `bugfix` and `pc-`.
+        folder, _, stem = (self.cfg.get("branch_prefix") or BRANCH_PREFIX).rpartition("/")
+        base = os.path.join(root, folder)
         try:
             names = sorted(n for n in os.listdir(base)
-                           if n.startswith("pc-") and os.path.isdir(os.path.join(base, n))
+                           if n.startswith(stem) and os.path.isdir(os.path.join(base, n))
                            and not os.path.islink(os.path.join(base, n)))
             if not names:
                 return
@@ -2107,6 +2503,9 @@ class Warden:
             # installing or anything unknown may be a person's doing, so it is
             # left exactly as it is (lead's ruling, CB-501).
             self.log(f"router plugin is {plugin.get('status')}, not error: not re-enabling")
+            return False
+        if not self.primary():
+            self.log("router plugin is in error; the primary warden re-enables it, not this one")
             return False
         err = " ".join(str(plugin.get("lastError") or "").split())[:120]
         was = f"{plugin.get('status')} ({err})" if err else str(plugin.get("status"))
@@ -2279,7 +2678,7 @@ class Warden:
                 continue
             try:
                 pool = self.pc.pool_usage(self.cfg.get("pool_usage", POOL_USAGE))
-                pool_ok = pool_has_headroom(pool)
+                pool_ok = pool_has_headroom(pool, self.pool_headroom())
                 self.note_stale_pool(pool, st)
             except (OSError, ValueError) as e:
                 # No reading is no headroom: rule 3 waits, the others go on.
@@ -2323,6 +2722,8 @@ class Warden:
         """The second company the sweep reads, for its stuck routine fires only
         (CB-469): `triage_company_id` in warden.json, else the instance's
         triage-company-id.txt (`triage_company_file`). None when neither says."""
+        if not self.primary():
+            return None
         if self.cfg.get("triage_company_id"):
             return self.cfg["triage_company_id"]
         # Beside pool-usage.json, which is in the Paperclip instance folder.
@@ -2362,7 +2763,7 @@ class Warden:
                     fresh = reading_fresh(pool, conn, self.now)
                     out[iid] = {"connection": conn,
                                 "free_at": account_free_at(pool, conn) if fresh else None,
-                                "room": fresh_headroom(pool, self.now)}
+                                "room": fresh_headroom(pool, self.now, self.pool_headroom())}
                     break
         return out
 
@@ -2392,7 +2793,7 @@ class Warden:
                     self.log(f"unstick: no PR read for {i.get('identifier')}: {why or 'no GitHub seam for ' + r['key']}")
                 else:
                     try:
-                        prs = pr_over(gh.get_pr(n))
+                        prs = pr_over(gh.get_pr(n), r)
                     except Exception as e:
                         self.log(f"unstick: PR {n} unreadable for {i.get('identifier')}: {type(e).__name__}")
             out[i["id"]] = (answer, prs)
@@ -2619,7 +3020,7 @@ class GhCli:
     def check_conclusions(self, sha):
         # filter=latest: after a rerun, the rerun's result replaces the red one.
         data = self.api(f"repos/{self.repo}/commits/{sha}/check-runs?filter=latest&per_page=100")
-        return {c["name"]: c.get("conclusion") for c in data["check_runs"]}
+        return newest_conclusions(data["check_runs"])
 
 
 def b64url(b):
@@ -2669,7 +3070,8 @@ class AppMinter:
 
 
 class PaperclipHttp:
-    def __init__(self, login_file, company_id):
+    def __init__(self, login_file, company_id, org_name="Bug-fix org"):
+        self.org_name = org_name
         kv = dict(l.split(": ", 1) for l in open(login_file).read().splitlines() if ": " in l)
         self.base, self.company = kv["url"].rstrip("/"), company_id
         self.creds = {"email": kv["email"], "password": kv["password"]}
@@ -2773,7 +3175,7 @@ class PaperclipHttp:
         (the medic's mechanism)."""
         self.call("POST", f"/api/companies/{self.company}/approvals", {
             "type": "request_board_approval",
-            "payload": {"title": "Bug-fix org stopped: " + line[:160], "summary": line, "source": source}})
+            "payload": {"title": f"{self.org_name} stopped: " + line[:160], "summary": line, "source": source}})
 
     def pool_usage(self, path):
         with open(path) as f:
@@ -2961,10 +3363,11 @@ def write_token(d, filename, token):
 
 def run_once(config_path):
     cfg = json.load(open(config_path))
+    org_keys_problem(cfg)  # a malformed org key stops the run before it takes any lock
     d = cfg.get("dir", DEFAULT_DIR)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import ticklock
-    with ticklock.tick(d) as free:
+    with ticklock.tick(org_dir(cfg, "deploy_lock_dir")) as free:
         if not free:
             print("a deploy holds deploy.lock; this tick skipped", flush=True)
             return 0
@@ -2985,8 +3388,9 @@ def _run_once(cfg, d):
 
     ghs = {r["key"]: GhCli(r["repo"], r["base"]) for r in repos_from(cfg)}
     import deploy
-    w = Warden(cfg, ghs, AppMinter(d, api=cfg.get("github_api", "https://api.github.com")),
-               PaperclipHttp(cfg["paperclip_login"], cfg["company_id"]),
+    w = Warden(cfg, ghs, AppMinter(org_dir(cfg, "app_dir"), api=cfg.get("github_api", "https://api.github.com")),
+               PaperclipHttp(cfg["paperclip_login"], cfg["company_id"],
+                             **({"org_name": cfg["org_name"]} if cfg.get("org_name") else {})),
                state, time.time(), log, deploy_watch=deploy.DeployWatch(deploy.RepoProbe(), cfg["company_id"]))
     try:
         paused = w.tick(read_spool(cfg["spool"], log))

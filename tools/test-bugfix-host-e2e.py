@@ -513,7 +513,7 @@ class World(unittest.TestCase):
         self.assert_untouched(self.run_warden())
         self.pc.requests.clear()
         self.state["scanned_runs"] = []
-        self.pc.logs["ok1"]["content"] = line("remote: error: GH013: Repository rule violations found")
+        self.pc.logs["ok1"]["content"] = line("remote: error: GH0" "13: Repository rule violations found for refs/heads/develop.")
         self.assert_paused_and_stopped(self.run_warden())
 
     def test_unreadable_release_signal_pauses(self):

@@ -1,0 +1,71 @@
+{
+ "version": 29,
+ "cases": [
+  {
+   "name": "warn_tmux_unreachable_is_kept",
+   "row": {
+    "session_id": "claude:s1",
+    "cli": "claude",
+    "title": "Adrienne",
+    "cwd": "/work",
+    "state": "idle",
+    "since": 1800000000,
+    "warn": "tmux_unreachable"
+   },
+   "phone_warn": "tmux_unreachable"
+  },
+  {
+   "name": "absent_is_the_old_row",
+   "row": {
+    "session_id": "claude:s1",
+    "cli": "claude",
+    "title": "Adrienne",
+    "cwd": "/work",
+    "state": "idle",
+    "since": 1800000000
+   },
+   "phone_warn": null
+  },
+  {
+   "name": "unknown_code_is_dropped",
+   "row": {
+    "session_id": "claude:s1",
+    "cli": "claude",
+    "title": "Adrienne",
+    "cwd": "/work",
+    "state": "idle",
+    "since": 1800000000,
+    "warn": "disk_full"
+   },
+   "phone_warn": null
+  },
+  {
+   "name": "empty_is_dropped",
+   "row": {
+    "session_id": "claude:s1",
+    "cli": "claude",
+    "title": "Adrienne",
+    "cwd": "/work",
+    "state": "idle",
+    "since": 1800000000,
+    "warn": ""
+   },
+   "phone_warn": null
+  },
+  {
+   "name": "warn_after_host_in_key_order",
+   "row": {
+    "session_id": "claude:s1",
+    "cli": "claude",
+    "title": "Adrienne",
+    "cwd": "/work",
+    "state": "idle",
+    "since": 1800000000,
+    "parent_session_id": "claude:s0",
+    "host": "Warrens-Mini",
+    "warn": "tmux_unreachable"
+   },
+   "phone_warn": "tmux_unreachable"
+  }
+ ]
+}

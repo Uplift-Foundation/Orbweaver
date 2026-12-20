@@ -124,6 +124,8 @@ namespace Orbweaver
             // and Save() would then throw adding it twice.
             "autoCheckForUpdates", "includePrereleaseUpdates", "skippedUpdateVersion",
             "lastUpdateCheckUtc", "lastRunVersion",
+            // CB-556: the ~/.zshenv block that lets ssh commands find tmux.
+            "headlessShellPath",
             // CB-466, the anonymous install count. All four, for the same reason.
             "installPingEnabled", "installId", "lastInstallPingUtc", "internalInstall",
             "newChatRecentFolders", "newChatLastCli", "newChatLastProfile",
@@ -609,6 +611,12 @@ namespace Orbweaver
             // the user's click, so on-by-default asks nothing of them.
             public bool AutoCheckForUpdates { get; set; } = true;
 
+            // CB-556. On by default, so a Mac an agent is reached over ssh finds
+            // tmux without anyone opening Settings; turning it off is the opt-out
+            // and takes the block out of ~/.zshenv. install-hooks.sh reads this
+            // same key from the file, which makes it the single truth.
+            public bool HeadlessShellPath { get; set; } = true;
+
             // Off by default so a stable user is never offered a -beta; the
             // channel is the release's own prerelease flag, not its version text.
             public bool IncludePrereleaseUpdates { get; set; }
@@ -835,6 +843,11 @@ namespace Orbweaver
             public string? IdleColor { get; set; }
             public string? GeneratingColor { get; set; }
             public string? WaitingColor { get; set; }
+
+            // CB-577 (frames-v30): Unix seconds of the last real change to the three colours above, stamped by
+            // OrbColors.Set and sent to phones as orb_colors.changed_at so they can tell which desktop changed last.
+            // 0 means never stamped, which is also what a file without the key (or an older build that rewrote it) reads as.
+            public long OrbColorsChangedAt { get; set; }
 
             public Dictionary<string, ProfileSettings> Profiles { get; init; } =
                 new(StringComparer.Ordinal);
@@ -1852,6 +1865,12 @@ namespace Orbweaver
             set { Load(); lock (Gate) _model.RelayEnabled = value; Save(); }
         }
 
+        public static bool HeadlessShellPath
+        {
+            get { Load(); lock (Gate) return _model.HeadlessShellPath; }
+            set { Load(); lock (Gate) _model.HeadlessShellPath = value; Save(); }
+        }
+
         public static bool AutoCheckForUpdates
         {
             get { Load(); lock (Gate) return _model.AutoCheckForUpdates; }
@@ -2250,6 +2269,14 @@ namespace Orbweaver
         {
             get { Load(); lock (Gate) return _model.WaitingColor; }
             set { Load(); lock (Gate) _model.WaitingColor = value; SaveSoon(); }
+        }
+
+        // CB-577: when the three colours above last changed, in Unix seconds; 0 when never stamped. Written only by
+        // OrbColors.Set, in the same breath as the colour, so one picker drag is one stamp per write.
+        public static long OrbColorsChangedAt
+        {
+            get { Load(); lock (Gate) return _model.OrbColorsChangedAt; }
+            set { Load(); lock (Gate) _model.OrbColorsChangedAt = value; SaveSoon(); }
         }
 
         // ---- orb groups (CB-268) ---------------------------------------------
@@ -2957,6 +2984,7 @@ namespace Orbweaver
                         PhoneBrowseHome = Bool(root["phoneBrowseHome"], false),
                         PeerLinkPort = root["peerLinkPort"]?.GetValue<int>() ?? 0,
                         AutoCheckForUpdates = Bool(root["autoCheckForUpdates"], true),
+                        HeadlessShellPath = Bool(root["headlessShellPath"], true),
                         IncludePrereleaseUpdates = Bool(root["includePrereleaseUpdates"], false),
                         SkippedUpdateVersion = Text(root["skippedUpdateVersion"]),
                         LastUpdateCheckUtc = Text(root["lastUpdateCheckUtc"]),
@@ -3114,6 +3142,10 @@ namespace Orbweaver
                         model.IdleColor = Text(orbColors["idle"]);
                         model.GeneratingColor = Text(orbColors["generating"]);
                         model.WaitingColor = Text(orbColors["waiting"]);
+                        // CB-577: absent, not a number or negative all read as 0 (never stamped).
+                        model.OrbColorsChangedAt = Number(orbColors["changedAt"]) is { } stamp && stamp >= 0 && stamp <= long.MaxValue / 2
+                            ? (long)stamp
+                            : 0;
                     }
 
                     if (root["claudeCodeProfileDirs"] is JsonArray profileDirs)
@@ -3465,6 +3497,20 @@ namespace Orbweaver
             return node;
         }
 
+        // CB-577: the three colours and, once any has changed, when. changedAt is left out while it is 0 so a file never
+        // stamped keeps the bytes it had (a null would still write the key).
+        private static JsonObject OrbColorsNode(Model model)
+        {
+            var node = new JsonObject
+            {
+                ["idle"] = model.IdleColor,
+                ["generating"] = model.GeneratingColor,
+                ["waiting"] = model.WaitingColor
+            };
+            if (model.OrbColorsChangedAt > 0) node["changedAt"] = model.OrbColorsChangedAt;
+            return node;
+        }
+
         private static string? Text(JsonNode? node) =>
             node is JsonValue value
             && value.TryGetValue<string>(out var text)
@@ -3756,6 +3802,7 @@ namespace Orbweaver
                         ["relayEnabled"] = _model.RelayEnabled,
                         ["peerLinkPort"] = _model.PeerLinkPort,
                         ["autoCheckForUpdates"] = _model.AutoCheckForUpdates,
+                        ["headlessShellPath"] = _model.HeadlessShellPath,
                         ["includePrereleaseUpdates"] = _model.IncludePrereleaseUpdates,
                         ["skippedUpdateVersion"] = _model.SkippedUpdateVersion,
                         ["lastUpdateCheckUtc"] = _model.LastUpdateCheckUtc,
@@ -3839,12 +3886,7 @@ namespace Orbweaver
                         // the window. A null entry — which is what a colour left
                         // at its default writes — is the same shape the profile
                         // entries already use for "not set".
-                        ["orbColors"] = new JsonObject
-                        {
-                            ["idle"] = _model.IdleColor,
-                            ["generating"] = _model.GeneratingColor,
-                            ["waiting"] = _model.WaitingColor
-                        },
+                        ["orbColors"] = OrbColorsNode(_model),
                         ["claudeCodeProfileDirs"] = profileDirs,
                         ["collapsedSettingsSections"] = collapsedSections,
                         ["codexHomes"] = codexHomeDirs,

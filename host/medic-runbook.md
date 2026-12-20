@@ -58,7 +58,7 @@ classified it. The reason's text is in the ORG DATA block at the same index.
 | --- | --- | --- |
 | `release_brake` | yes | none; it is a cost brake, and five of six pauses so far were false counts |
 | `develop_red` | only if develop is green now | `develop_green`: develop's head sha. the snapshot's `develop.head_sha` and `develop.required_checks` show develop's full head and both required checks; medic.py re-reads them itself |
-| `push_log` | only if the run log never held git's refusal | `no_refusal`: that run's 8-character id. medic.py re-reads the log and refuses if `remote: error: GH013: Repository rule violations` or `(push declined due to repository rule violations)` is in it |
+| `push_log` | only if the run log never held git's refusal | `no_refusal`: that run's 8-character id. medic.py re-reads the log and refuses if git's refusal is in it, by the warden's own `REFUSAL_RE` (the error line ending in `found for refs/…`, or the `[remote rejected]` summary) |
 | `never` | **no**: merge audit or workflow guard | none exists; `escalate` |
 | `unknown` | no | `escalate` |
 
@@ -124,7 +124,7 @@ medic resumed the company within the last six hours and it is paused again,
 | verb | args | does | refuses when |
 | --- | --- | --- | --- |
 | `resume` | `{}` or `{"develop_green": "<40-hex sha>", "no_refusal": ["<run8>", ...]}` | company to active; release counters in the warden's state reset | not paused; any reason not lifted by its proof; resumed by the medic within 6 h; the warden is mid-tick |
-| `wake` | `{"issue": "QAF-n"}` | blocked to todo, plus a board comment that wakes the assignee | company paused; task not blocked or todo; a failed workspace validation awaiting repair; its last agent comment is its `ANSWER`; woken by the medic within the hour |
+| `wake` | `{"issue": "QAF-n"}` | blocked to todo, plus a board comment that wakes the assignee; a blocked pass with no children and no `ANSWER` that a newer pass of the same routine replaced is cancelled instead, with one line naming the newer pass; a task already woken twice with no agent comment since is escalated once instead of woken again | company paused; task not blocked or todo; a failed workspace validation awaiting repair; its last agent comment is its `ANSWER`; woken by the medic within the hour |
 | `close-pass` | `{"issue": "QAF-n"}` | a blocked pass to done | not blocked; no children; any child not done or cancelled |
 | `close-task` | `{"issue": "QAF-n"}` | a task that gave its answer and whose work is over to done | not blocked or todo; a run in flight; has children; its newest agent comment is not its assignee's `ANSWER`; the PR the answer names, read in the repository it names, is not merged or closed and its parent is not done or cancelled; the repository cannot be told (names both, an unlisted one, or none while the task mentions mobile) |
 | `restart-warden` | `{}` | `launchctl kickstart -k` the warden job | the warden saved its state within 15 minutes; restarted within the hour |

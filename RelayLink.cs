@@ -217,6 +217,9 @@ namespace Orbweaver
         // changed-bytes gate so a later capability needs no new plumbing.
         private string? _latestCaps;
 
+        // CB-577 (frames-v30): the orb_colors frame, after caps, through the same changed-bytes gate.
+        private string? _latestOrbColors;
+
         // A session this desktop saw go generating -> idle, by id.
         internal event Action<string> SessionFinished = delegate { };
 
@@ -1038,6 +1041,22 @@ namespace Orbweaver
             return frames;
         }
 
+        // frames-v30 orb_colors: this desk's state colours and when they last changed. class state, ck Ck("orb_colors"),
+        // to every online phone when its bytes changed and to a phone coming online after caps. The same rule as SendCaps.
+        internal IReadOnlyList<string> SendOrbColors(string plaintext)
+        {
+            if (plaintext == _latestOrbColors) return [];
+            _latestOrbColors = plaintext;
+            if (!Welcomed) return [];
+            var frames = new List<string>();
+            foreach (var c in _channels.Values.Where(c => c.Online))
+                frames.AddRange(Collect(OrbColorsFor(c, plaintext)));
+            return frames;
+        }
+
+        private string? OrbColorsFor(Channel c, string plaintext) =>
+            SealTo(c, "state", RelayCrypto.Ck(c.CkKey, RelayOrbColors.Ck), Encoding.UTF8.GetBytes(plaintext));
+
         private string? CapsFor(Channel c, string plaintext) =>
             SealTo(c, "state", RelayCrypto.Ck(c.CkKey, BrowseFrames.CapsCk), Encoding.UTF8.GetBytes(plaintext));
 
@@ -1112,6 +1131,7 @@ namespace Orbweaver
             if (_latestPersonas is { } personas) frames.AddRange(Collect(PersonasFor(c, personas)));
             if (_latestAccounts is { } accounts) frames.AddRange(Collect(AccountsFor(c, accounts)));
             if (_latestCaps is { } caps) frames.AddRange(Collect(CapsFor(c, caps)));
+            if (_latestOrbColors is { } orbColors) frames.AddRange(Collect(OrbColorsFor(c, orbColors)));
             return frames;
         }
 

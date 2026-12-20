@@ -42,10 +42,11 @@ namespace Orbweaver.Tests
         // CB-437 adds ORB_TEST_HOOKS, the opt-in gate on the orb-menu test seam.
         // CB-560 adds ASK_LIVE and ASK_LIVE_KEEP, the opt-in gate on the ask live proofs and its keep-the-scratch-folder option.
         // CB-568 adds TEAMMATE_LIVE_PROOF, _PANE and _ANSWER, the opt-in gate on the desk-panel teammate live proof and its two inputs.
+        // CB-556 adds ZSHENV, the file the ~/.zshenv block's writer targets in tests.
         [Fact]
-        public void TheListHoldsFiftyFourDistinctVariables()
+        public void TheListHoldsFiftyFiveDistinctVariables()
         {
-            Assert.Equal(54, BrandEnv.All.Count);
+            Assert.Equal(55, BrandEnv.All.Count);
             Assert.Equal(BrandEnv.All.Count, BrandEnv.All.Distinct().Count());
         }
 

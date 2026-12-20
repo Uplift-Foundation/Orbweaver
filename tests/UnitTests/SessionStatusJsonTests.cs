@@ -11,7 +11,7 @@ namespace Orbweaver.Tests;
 //
 //   printf '{"state":"%s","cli":"%s","entrypoint":"%s","host_session_id":"%s","cwd":"%s","title":"%s","color":"%s",
 //   "term_program":"%s","term_id":"%s","tty":"%s","tmux_socket":"%s",
-//   "tmux_pane":"%s","tmux_bin":"%s","session_pid":%s,"transcript_path":"%s"}'
+//   "tmux_pane":"%s","tmux_bin":"%s","tmux_missing":%s,"session_pid":%s,"transcript_path":"%s"}'
 //
 // (OrbweaverHook.sh, near the end). That field list and order is the real,
 // load-bearing contract — just as authoritative as a captured file, since it
@@ -25,8 +25,22 @@ public class SessionStatusJsonTests
         "{\"state\":\"generating\",\"cli\":\"codex\",\"entrypoint\":\"\",\"host_session_id\":\"\",\"cwd\":\"/Users/user/project\"," +
         "\"title\":\"Fix the login bug\",\"color\":\"green\"," +
         "\"term_program\":\"vscode\",\"term_id\":\"term-1\",\"tty\":\"/dev/ttys002\"," +
-        "\"tmux_socket\":\"default\",\"tmux_pane\":\"%3\",\"tmux_bin\":\"/opt/homebrew/bin/tmux\"," +
+        "\"tmux_socket\":\"default\",\"tmux_pane\":\"%3\",\"tmux_bin\":\"/opt/homebrew/bin/tmux\",\"tmux_missing\":false," +
         "\"session_pid\":12345,\"transcript_path\":\"/Users/user/.codex/sessions/2026/08/21/rollout.jsonl\"}";
+
+    // CB-556: the hook's own answer to "can this session find tmux", with an
+    // empty bin beside a pane (which on its own already means "the app's guess").
+    [Fact]
+    public void TmuxMissing_ParsesTrue_AndAnOlderFileWithoutTheKeyReadsFalse()
+    {
+        var missing = JsonSerializer.Deserialize<SessionStatus>(
+            "{\"tmux_pane\":\"%3\",\"tmux_bin\":\"\",\"tmux_missing\":true}")!;
+        var older = JsonSerializer.Deserialize<SessionStatus>("{\"tmux_pane\":\"%3\",\"tmux_bin\":\"\"}")!;
+
+        Assert.True(missing.TmuxMissing);
+        Assert.False(older.TmuxMissing);
+        Assert.False(JsonSerializer.Deserialize<SessionStatus>(HookProducedJson)!.TmuxMissing);
+    }
 
     [Fact]
     public void Deserialize_MapsEveryHookWrittenFieldOntoItsProperty()

@@ -15,6 +15,7 @@ Not covered, and said plainly: GhCli against real GitHub, and windows.ps1 on a
 real PC (only its text is checked here). Those are QA's real-machine proof.
 """
 import json
+import shutil
 import os
 import plistlib
 import subprocess
@@ -1312,6 +1313,447 @@ class ConfigTests(unittest.TestCase):
                 json.dump({}, f)
             with self.assertRaises(SystemExit):
                 runner.load_config(p)
+
+
+def branch_pr(branch, **kw):
+    return dict(pr(**kw), headRefName=branch)
+
+
+class TwoCompaniesTests(unittest.TestCase):
+    """CB-573: one runner serving the bug company and the feature company, one
+    install lock for both."""
+    BUG, FEAT = "bugfix/pc-", "feature/pc-"
+
+    def two(self, gh=None, lock=None, state=None, machines=None):
+        feat = "/feature-company"
+        r = make_runner(gh=gh or FakeGh(p7=branch_pr("bugfix/pc-a"), p8=branch_pr("feature/pc-b")),
+                        lock=lock, state=state, machines=machines,
+                        company_prefixes={None: self.BUG, feat: self.FEAT})
+        r.feat = feat
+        return r
+
+    def as_feature(self, r, req):
+        return dict(req, company=r.feat)
+
+    # -- the pure rule
+    def test_pr_problem_checks_the_branch_prefix_when_one_is_given(self):
+        ok = branch_pr("feature/pc-x")
+        self.assertIsNone(runner.pr_problem(ok, [BOT], prefix="feature/pc-"))
+        self.assertIn("not one of this company's", runner.pr_problem(ok, [BOT], prefix="bugfix/pc-"))
+        for branch in ("feature/pc", "x/feature/pc-x", "Feature/pc-x", ""):
+            self.assertTrue(runner.pr_problem(branch_pr(branch), [BOT], prefix="feature/pc-"), branch)
+        self.assertIsNone(runner.pr_problem(branch_pr("anything"), [BOT]), "no prefix: today's rule")
+        self.assertIsNone(runner.pr_problem(pr(), [BOT]), "and no headRefName needed")
+
+    # -- cross-company refusals through the runner
+    def test_a_company_cannot_install_the_other_companys_pr(self):
+        r = self.two()
+        res = one(r, self.as_feature(r, install(n=7)))
+        self.assertFalse(res["ok"])
+        self.assertIn("not one of this company's (feature/pc-*)", res["refused"])
+        res = one(r, install(n=8, i="i2"))
+        self.assertIn("not one of this company's (bugfix/pc-*)", res["refused"])
+        self.assertIsNone(r.hold)
+        res = one(r, self.as_feature(r, install(n=8, i="i3")))
+        self.assertTrue(res["ok"], res)
+
+    def test_a_hold_carries_its_company_and_only_a_non_primary_one(self):
+        r = self.two()
+        one(r, install(n=7))
+        self.assertNotIn("company", r.hold, "the primary's hold is today's hold")
+        one(r, release(n=7))
+        one(r, self.as_feature(r, install(i="i2", n=8)))
+        self.assertEqual(r.hold["company"], r.feat)
+
+    def test_the_other_company_cannot_release_or_run_on_a_hold(self):
+        lock = FakeLock()
+        r = self.two(lock=lock)
+        one(r, self.as_feature(r, install(n=8)))
+        for req in (release(i="x1", n=8), run(i="r1", n=8)):
+            res = one(r, req)
+            self.assertFalse(res["ok"], req["verb"])
+            self.assertTrue(res["refused"], req["verb"])
+        self.assertEqual(lock.released, [], "a wrong company's release never touches the lock")
+        self.assertEqual(r.hold["pr"], 8)
+        res = one(r, self.as_feature(r, release(i="x2", n=8)))
+        self.assertTrue(res["ok"], "control: the owner releases it")
+        self.assertEqual(lock.released, ["tok"])
+
+    def test_the_other_company_cannot_install_while_a_hold_stands(self):
+        r = self.two()
+        one(r, install(n=7))
+        res = one(r, self.as_feature(r, install(i="i2", n=8)))
+        self.assertIn("held by PR #7", res["refused"])
+
+    def test_the_same_pr_number_from_the_other_company_is_not_the_owner(self):
+        # No prefix configured: only the company check stands between them.
+        r = make_runner()
+        one(r, install(n=7))
+        res = one(r, dict(install(i="i2", n=7), company="/other"))
+        self.assertIn("another company", res["refused"])
+        self.assertIn("does not hold", one(r, dict(release(i="x1", n=7), company="/other"))["refused"])
+        self.assertTrue(one(r, release(i="x2", n=7))["ok"], "control: the owner still can")
+
+    def test_an_expired_hold_is_reported_only_to_its_own_company(self):
+        clock = Clock()
+        r = self.two()
+        r.clock = clock
+        one(r, self.as_feature(r, install(n=8)))
+        clock.t += 10_000
+        r.tick([])
+        self.assertEqual(r.state["expired"]["company"], r.feat)
+        res = one(r, release(i="x1", n=8))
+        self.assertFalse(res["ok"])
+        self.assertIn("PR does not hold the machines", res["refused"])
+        res = one(r, self.as_feature(r, release(i="x2", n=8)))
+        self.assertIn("already reached its cap", res["_stdout"])
+
+    def test_a_state_saved_without_a_company_is_the_primarys(self):
+        def held():
+            return {"hold": {"pr": 7, "sha": SHA, "since": 1_000_000.0, "machines": ["windows"],
+                             "before": {"windows": OLD}, "lock_token": "tok"}}
+        lock = FakeLock()
+        lock.held = True
+        r = self.two(state=held(), lock=lock)
+        res = one(r, release(n=7))
+        self.assertTrue(res["ok"], res)
+        lock = FakeLock()
+        lock.held = True
+        r = self.two(state=held(), lock=lock)
+        self.assertFalse(one(r, self.as_feature(r, release(n=7)))["ok"])
+
+    # -- config
+    def conf(self, **kw):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "m.json")
+            with open(p, "w") as f:
+                json.dump(dict({"company_dir": "~/bug"}, **kw), f)
+            return runner.load_config(p)
+
+    def test_no_new_keys_leaves_the_config_exactly_as_it_was(self):
+        c = self.conf()
+        self.assertEqual(c, dict(runner.DEFAULTS, company_dir=os.path.expanduser("~/bug")))
+        self.assertEqual(runner.companies_of(c), [(None, os.path.expanduser("~/bug"), None)])
+
+    def test_a_valid_two_company_config_loads(self):
+        c = self.conf(branch_prefix=self.BUG, other_companies=[{"company_dir": "~/feat", "branch_prefix": self.FEAT}])
+        self.assertEqual(runner.companies_of(c), [(None, os.path.expanduser("~/bug"), self.BUG),
+                                                  (os.path.expanduser("~/feat"), os.path.expanduser("~/feat"), self.FEAT)])
+        self.assertEqual(c["company_prefixes"], {None: self.BUG, os.path.expanduser("~/feat"): self.FEAT})
+
+    def bad_lists(self):
+        feat = {"company_dir": "~/feat", "branch_prefix": self.FEAT}
+        return {
+            "a duplicate folder": dict(branch_prefix=self.BUG, other_companies=[dict(feat, company_dir="~/bug")]),
+            "the same folder spelled two ways": dict(branch_prefix=self.BUG,
+                                                     other_companies=[dict(feat, company_dir="~/bug/")]),
+            "an entry with no prefix": dict(branch_prefix=self.BUG, other_companies=[{"company_dir": "~/feat"}]),
+            "an entry with an empty prefix": dict(branch_prefix=self.BUG, other_companies=[dict(feat, branch_prefix="")]),
+            "an entry with no folder": dict(branch_prefix=self.BUG, other_companies=[{"branch_prefix": self.FEAT}]),
+            "an entry that is not an object": dict(branch_prefix=self.BUG, other_companies=["x"]),
+            "no prefix for the first company": dict(other_companies=[feat]),
+            "an empty list": dict(branch_prefix=self.BUG, other_companies=[]),
+            "not a list": dict(branch_prefix=self.BUG, other_companies=feat),
+            "the same prefix twice": dict(branch_prefix=self.FEAT, other_companies=[feat]),
+            "one prefix inside the other": dict(branch_prefix="feature/", other_companies=[feat]),
+        }
+
+    def test_a_bad_company_list_is_dropped_and_the_first_company_is_still_served(self):
+        for name, kw in self.bad_lists().items():
+            c = self.conf(**kw)
+            self.assertNotIn("other_companies", c, name)
+            self.assertEqual([k for k, _, _ in runner.companies_of(c)], [None], name)
+            self.assertIn("other_companies ignored, serving only the first company", c["companies_dropped"], name)
+            self.assertIn("machines.json", c["companies_dropped"], name)
+        c = self.conf(branch_prefix=self.BUG, other_companies=[{"company_dir": "~/feat", "branch_prefix": self.FEAT}])
+        self.assertNotIn("companies_dropped", c, "control: a valid list is kept")
+        self.assertEqual(len(runner.companies_of(c)), 2)
+
+    def test_a_bad_first_company_still_refuses_to_start(self):
+        feat = {"company_dir": "~/feat", "branch_prefix": self.FEAT}
+        for name, kw in {"an empty first prefix": dict(branch_prefix="", other_companies=[feat]),
+                         "a prefix alone that is empty": dict(branch_prefix=""),
+                         "a prefix that is not a string": dict(branch_prefix=3)}.items():
+            with self.assertRaises(SystemExit, msg=name):
+                self.conf(**kw)
+
+    def test_the_gh_call_asks_for_the_branch_only_when_a_prefix_is_configured(self):
+        seen = []
+        def sh(argv):
+            seen.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "{}", "")
+        runner.GhCli("o/r", sh).pr(7)
+        runner.GhCli("o/r", sh, branch=True).pr(7)
+        self.assertEqual([a[-1] for a in seen], ["state,author,headRefOid", "state,author,headRefOid,headRefName"])
+
+
+@unittest.skipIf(os.name == "nt", "the runner runs on the mini; fcntl is POSIX")
+class TwoCompaniesRunOnceTests(unittest.TestCase):
+    """run_once over real files for two companies."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.bug, self.feat = os.path.join(t, "bug"), os.path.join(t, "feat")
+        self.conf = {"company_dir": self.bug, "branch_prefix": "bugfix/pc-",
+                     "other_companies": [{"company_dir": self.feat, "branch_prefix": "feature/pc-"}],
+                     "state_dir": os.path.join(t, "state"), "log_path": os.path.join(t, "machines.log"),
+                     "lock_path": os.path.join(t, "ow-install.lock"), "hold_cap_s": 300, "lock_wait_s": 30,
+                     "machines": {"windows": {}}}
+        self.cpath = os.path.join(t, "machines.json")
+        with open(self.cpath, "w") as f:
+            json.dump(self.conf, f)
+        self.clock, self.machines = Clock(), {"windows": FakeMachine("windows")}
+        self.gh = FakeGh(p7=branch_pr("bugfix/pc-a"), p8=branch_pr("feature/pc-b"))
+        self.t = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def drop(self, company, req, raw=None):
+        spool = os.path.join(company, "machine-spool")
+        os.makedirs(spool, exist_ok=True)
+        self.t += 1
+        path = os.path.join(spool, f"{req['id']}.json")
+        with open(path, "w") as f:
+            f.write(raw if raw is not None else json.dumps(req))
+        os.utime(path, (self.t, self.t))
+
+    def tick(self):
+        return runner.run_once(self.cpath, clock=self.clock, gh=self.gh, machines=self.machines,
+                               sleep=lambda s: None)
+
+    def res(self, company, rid):
+        with open(os.path.join(company, "machine-results", rid, "result.json")) as f:
+            return json.load(f)
+
+    def log_ids(self):
+        with open(self.conf["log_path"]) as f:
+            return [l.split("id=")[1].split()[0] for l in f if "refused id=" in l]
+
+    def test_requests_are_answered_oldest_first_across_companies_and_land_in_their_own_results(self):
+        # Three refusals (nothing held), dropped feature, bug, feature.
+        self.drop(self.feat, release(i="a1", n=8))
+        self.drop(self.bug, release(i="b1", n=7))
+        self.drop(self.feat, release(i="a2", n=8))
+        self.tick()
+        self.assertEqual(self.log_ids(), ["a1", "b1", "a2"], "arrival order, not company order")
+        self.assertEqual(sorted(os.listdir(os.path.join(self.feat, "machine-results"))), ["a1", "a2"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.bug, "machine-results"))), ["b1"])
+
+    def write_conf(self, **over):
+        with open(self.cpath, "w") as f:
+            json.dump(dict(self.conf, **over), f)
+
+    def test_a_typo_in_the_second_company_still_serves_the_first_and_logs_one_line(self):
+        for name, over in {"an entry with no prefix": dict(other_companies=[{"company_dir": self.feat}]),
+                           "no prefix for the first company": dict(branch_prefix=None)}.items():
+            self.write_conf(**over)
+            if over.get("branch_prefix", 1) is None:
+                with open(self.cpath) as f:
+                    c = json.load(f)
+                c.pop("branch_prefix")
+                with open(self.cpath, "w") as f:
+                    json.dump(c, f)
+            open(self.conf["log_path"], "w").close()
+            self.drop(self.bug, release(i="b-" + str(self.t), n=7))
+            self.drop(self.feat, release(i="f-" + str(self.t), n=8))
+            self.tick()
+            self.tick()
+            log = open(self.conf["log_path"]).read()
+            self.assertEqual(log.count("other_companies ignored, serving only the first company"), 2, name)
+            self.assertEqual(len(os.listdir(os.path.join(self.bug, "machine-results"))) >= 1, True, name)
+            self.assertTrue(os.listdir(os.path.join(self.feat, "machine-spool")), f"{name}: the feature spool is not read")
+            self.assertFalse(os.path.isdir(os.path.join(self.feat, "machine-results")), name)
+
+    def unusable_second_companies(self):
+        blocker = os.path.join(os.path.dirname(self.bug), "a-file")
+        open(blocker, "w").close()
+        entry = lambda d: [{"company_dir": d, "branch_prefix": "feature/pc-"}]
+        return {"a number": 5, "true": True, "a relative path": entry("feat-typo"),
+                "a path that is a file": entry(blocker), "a path under a file": entry(os.path.join(blocker, "x"))}
+
+    def test_an_unusable_second_company_never_stops_the_first(self):
+        for n, (name, others) in enumerate(self.unusable_second_companies().items()):
+            self.write_conf(other_companies=others)
+            open(self.conf["log_path"], "w").close()
+            rid = f"b{n}"
+            self.drop(self.bug, release(i=rid, n=7))
+            self.tick()
+            self.assertIn("PR does not hold", self.res(self.bug, rid)["refused"], f"{name}: the bug request is answered")
+            log = open(self.conf["log_path"]).read()
+            self.assertEqual(log.count("other_companies ignored, serving only the first company"), 1, name)
+
+    def bad_shapes(self):
+        """Every way other_companies can be wrong, in one table: a value that is
+        not a list, an entry that is not an object, a missing or unusable
+        folder, and a prefix problem."""
+        blocker = os.path.join(self.tmp.name, "a-file")
+        open(blocker, "w").close()
+        ok = lambda d: {"company_dir": d, "branch_prefix": "feature/pc-"}
+        shapes = {
+            "a number": 5, "true": True, "false": False, "a string": "feat", "an object": ok(self.feat),
+            "an empty list": [], "an entry that is a string": ["x"], "an entry that is null": [None],
+            "an entry that is a number": [5], "an entry that is a list": [[ok(self.feat)]],
+            "an entry with no folder": [{"branch_prefix": "feature/pc-"}],
+            "an entry with a number for a folder": [{"company_dir": 5, "branch_prefix": "feature/pc-"}],
+            "an entry with an empty folder": [ok("")], "a relative folder": [ok("feat-typo")],
+            "a folder that is a file": [ok(blocker)], "a folder under a file": [ok(os.path.join(blocker, "x"))],
+            "the first company's own folder": [ok(self.bug)],
+            "a folder with a null character": [ok(os.path.join(self.tmp.name, "nul\0x"))],
+            "an entry with a number for a prefix": [{"company_dir": self.feat, "branch_prefix": 5}],
+            "a prefix inside the first company's": [dict(ok(self.feat), branch_prefix="bugfix/pc-x")],
+        }
+        if os.name == "posix":
+            shapes["a folder that cannot be created"] = [ok("/nonexistent-orbweaver-root/feat")]
+        return shapes
+
+    def test_every_bad_other_companies_shape_is_dropped_and_the_bug_request_is_answered(self):
+        for n, (name, others) in enumerate(self.bad_shapes().items()):
+            self.write_conf(other_companies=others)
+            open(self.conf["log_path"], "w").close()
+            rid = f"t{n}"
+            self.drop(self.bug, release(i=rid, n=7))
+            self.tick()
+            self.assertIn("PR does not hold", self.res(self.bug, rid)["refused"], f"{name}: answered")
+            self.assertEqual(open(self.conf["log_path"]).read().count("other_companies ignored"), 1, name)
+        # control: the same harness with a valid second company serves it
+        self.write_conf()
+        self.drop(self.feat, release(i="ok1", n=8))
+        self.tick()
+        self.assertIn("PR does not hold", self.res(self.feat, "ok1")["refused"])
+
+    def test_a_second_company_folder_that_goes_bad_between_ticks_never_stops_the_first(self):
+        self.drop(self.feat, release(i="f1", n=8))
+        self.tick()
+        self.assertTrue(os.path.isdir(os.path.join(self.feat, "machine-results", "f1")))
+        shutil.rmtree(self.feat)
+        self.drop(self.bug, release(i="b1", n=7))
+        self.tick()
+        self.assertTrue(os.path.isdir(os.path.join(self.feat, "machine-spool")), "a vanished folder is made again")
+        shutil.rmtree(self.feat)
+        open(self.feat, "w").close()  # now the company folder is a file
+        self.drop(self.bug, release(i="b2", n=7))
+        self.tick()
+        self.assertIn("PR does not hold", self.res(self.bug, "b2")["refused"])
+        self.assertEqual(open(self.conf["log_path"]).read().count("other_companies ignored"), 1)
+
+    def test_a_symlink_to_the_first_companys_folder_is_a_duplicate_and_dropped(self):
+        os.makedirs(self.bug)
+        link = os.path.join(self.tmp.name, "link-to-bug")
+        os.symlink(self.bug, link)
+        self.write_conf(other_companies=[{"company_dir": link, "branch_prefix": "feature/pc-"}])
+        self.drop(self.bug, release(i="b1", n=7))
+        self.tick()
+        self.assertIn("PR does not hold", self.res(self.bug, "b1")["refused"])
+        log = open(self.conf["log_path"]).read()
+        self.assertIn("other_companies ignored", log)
+        self.assertIn("share one company_dir", log)
+
+    def test_control_a_first_company_whose_own_path_runs_through_a_symlink_is_still_served(self):
+        real = os.path.join(self.tmp.name, "real-bug")
+        os.makedirs(real)
+        link = os.path.join(self.tmp.name, "via-link")
+        os.symlink(real, link)
+        self.write_conf(company_dir=link)
+        self.drop(link, release(i="b1", n=7))
+        self.drop(self.feat, release(i="f1", n=8))
+        self.tick()
+        self.assertIn("PR does not hold", self.res(link, "b1")["refused"])
+        self.assertIn("PR does not hold", self.res(self.feat, "f1")["refused"], "and the second company is still kept")
+        self.assertNotIn("ignored", open(self.conf["log_path"]).read())
+
+    def test_a_first_company_folder_that_cannot_be_created_still_fails(self):
+        blocker = os.path.join(self.tmp.name, "a-file")
+        open(blocker, "w").close()
+        self.write_conf(company_dir=os.path.join(blocker, "bug"))
+        with self.assertRaises(OSError):
+            self.tick()
+
+    def test_control_a_valid_config_logs_no_dropped_line(self):
+        self.tick()
+        self.assertNotIn("ignored", open(self.conf["log_path"]).read())
+
+    def test_an_expired_hold_of_a_company_no_longer_configured_still_restores_and_unlocks(self):
+        # other_companies removed (or dropped as invalid) while its company held the machines.
+        del self.conf["other_companies"]
+        with open(self.cpath, "w") as f:
+            json.dump(self.conf, f)
+        os.makedirs(self.conf["state_dir"])
+        m, lock = self.machines["windows"], FakeLock()
+        m.kept, m.stamp = OLD, SHA
+        lock.held = True
+        hold = {"pr": 8, "sha": SHA, "since": 1.0, "machines": ["windows"], "before": {"windows": OLD},
+                "lock_token": "tok", "company": self.feat}
+        with open(os.path.join(self.conf["state_dir"], "state.json"), "w") as f:
+            json.dump({"hold": hold}, f)
+        self.clock.t = 1.0 + 10_000  # far past the 300 s cap
+        self.drop(self.bug, release(i="b1", n=7))
+        runner.run_once(self.cpath, clock=self.clock, gh=self.gh, machines=self.machines, lock=lock,
+                        sleep=lambda s: None)
+        state = json.load(open(os.path.join(self.conf["state_dir"], "state.json")))
+        self.assertIsNone(state.get("hold"), "the hold is gone")
+        self.assertEqual(m.stamp, OLD, "the machine is back as it was")
+        self.assertFalse(lock.held, "and the install lock is released")
+        self.assertEqual(lock.released, ["tok"])
+        self.assertEqual(state["expired"]["company"], self.feat)
+        self.assertIn("hold reached its", open(self.conf["log_path"]).read())
+        self.assertFalse(os.path.exists(os.path.join(self.feat, "machine-results")), "nothing written for it")
+        self.assertIn("PR does not hold", self.res(self.bug, "b1")["refused"], "the tick went on to answer the first company")
+
+    def test_one_id_in_both_companies_does_not_collide(self):
+        self.drop(self.bug, release(i="same", n=7))
+        self.drop(self.feat, release(i="same", n=8))
+        self.tick()
+        self.assertEqual(self.res(self.bug, "same")["pr"], 7)
+        self.assertEqual(self.res(self.feat, "same")["pr"], 8)
+
+    def test_a_request_cannot_name_its_own_company(self):
+        self.drop(self.bug, dict(release(i="sneak", n=8), company=self.feat))
+        self.tick()
+        res = self.res(self.bug, "sneak")
+        self.assertIn("unknown field(s): company", res["refused"])
+
+    def test_a_poison_request_in_one_company_does_not_block_the_other(self):
+        self.drop(self.feat, {"id": "poison"}, raw="{not json")
+        self.drop(self.bug, install(i="b1", n=7))
+        self.tick()
+        self.assertTrue(self.res(self.bug, "b1")["ok"])
+        self.assertEqual(os.listdir(os.path.join(self.feat, "machine-spool", "bad")), ["poison.json"])
+
+    def test_two_installs_at_once_only_one_holds_and_the_other_waits_for_a_retry(self):
+        self.drop(self.feat, install(i="f1", n=8))
+        self.drop(self.bug, install(i="b1", n=7))
+        self.tick()
+        self.assertTrue(self.res(self.feat, "f1")["ok"])
+        self.assertIn("held by PR #8", self.res(self.bug, "b1")["refused"])
+        with open(os.path.join(self.tmp.name, "state", "state.json")) as f:
+            self.assertEqual(json.load(f)["hold"]["company"], self.feat)
+
+    def test_the_wrong_company_naming_a_pr_is_refused_end_to_end(self):
+        self.drop(self.feat, install(i="f1", n=7))
+        self.tick()
+        self.assertIn("not one of this company's", self.res(self.feat, "f1")["refused"])
+
+    def test_the_attention_marker_lives_in_the_first_companys_results_and_stops_both(self):
+        os.makedirs(os.path.join(self.bug, "machine-results"), exist_ok=True)
+        with open(os.path.join(self.bug, "machine-results", "NEEDS-ATTENTION.json"), "w") as f:
+            json.dump({"reason": "unreadable restore"}, f)
+        self.drop(self.feat, install(i="f1", n=8))
+        self.drop(self.bug, install(i="b1", n=7))
+        self.tick()
+        for co, rid in ((self.feat, "f1"), (self.bug, "b1")):
+            self.assertIn("the machines need a person first", self.res(co, rid)["refused"])
+
+    def test_a_single_company_config_still_runs_as_before(self):
+        conf = dict(self.conf)
+        del conf["other_companies"], conf["branch_prefix"]
+        with open(self.cpath, "w") as f:
+            json.dump(conf, f)
+        self.drop(self.bug, install(i="b1", n=7))
+        self.tick()
+        self.assertTrue(self.res(self.bug, "b1")["ok"])
+        self.assertFalse(os.path.exists(self.feat), "no second company folder is made")
 
 
 class DefaultsAndKeepaliveTests(unittest.TestCase):

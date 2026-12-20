@@ -1,0 +1,804 @@
+{
+  "_source": "make_v30_vectors.py; recomputed independently by check_v30_vectors.py",
+  "_rules": "rows: the phone keeps color only when it is exactly a listed name. orb_colors.cases: parsed is what a phone keeps (null drops the frame). palette: the three stops of a custom colour. resolution: overrides and per-desk frames in, the colour each state is drawn with out (null = built-in). Sealed with session-vectors.json's epoch-0 key and ck key, direction 0, counters from 3000.",
+  "version": 30,
+  "inputs": {
+    "desktop_id": "dsk_5f3c9a0e1b7d2468",
+    "phone_id": "ph_a1b2c3d4e5f60718",
+    "names": [
+      "red",
+      "orange",
+      "yellow",
+      "green",
+      "teal",
+      "cyan",
+      "blue",
+      "purple",
+      "violet",
+      "magenta",
+      "pink",
+      "gray",
+      "grey",
+      "white"
+    ],
+    "desks": [
+      "dsk_5f3c9a0e1b7d2468",
+      "dsk_0a0a0a0a0a0a0a0a"
+    ],
+    "session_key_epoch0": "fd29e2fccfc9b572152a029f7daa4d30428fe4cd7e04a08aa4a2ad96e5dc2e52",
+    "ck_key": "92437d33c0840b762b12fb611f649fa9eb368478d7480db5965c5c69eea3e8cf"
+  },
+  "rows": {
+    "cases": [
+      {
+        "name": "named_red",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "red"
+        },
+        "phone_color": "red"
+      },
+      {
+        "name": "named_orange",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "orange"
+        },
+        "phone_color": "orange"
+      },
+      {
+        "name": "named_yellow",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "yellow"
+        },
+        "phone_color": "yellow"
+      },
+      {
+        "name": "named_green",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "green"
+        },
+        "phone_color": "green"
+      },
+      {
+        "name": "named_teal",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "teal"
+        },
+        "phone_color": "teal"
+      },
+      {
+        "name": "named_cyan",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "cyan"
+        },
+        "phone_color": "cyan"
+      },
+      {
+        "name": "named_blue",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "blue"
+        },
+        "phone_color": "blue"
+      },
+      {
+        "name": "named_purple",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "purple"
+        },
+        "phone_color": "purple"
+      },
+      {
+        "name": "named_violet",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "violet"
+        },
+        "phone_color": "violet"
+      },
+      {
+        "name": "named_magenta",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "magenta"
+        },
+        "phone_color": "magenta"
+      },
+      {
+        "name": "named_pink",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "pink"
+        },
+        "phone_color": "pink"
+      },
+      {
+        "name": "named_gray",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "gray"
+        },
+        "phone_color": "gray"
+      },
+      {
+        "name": "named_grey",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "grey"
+        },
+        "phone_color": "grey"
+      },
+      {
+        "name": "named_white",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "white"
+        },
+        "phone_color": "white"
+      },
+      {
+        "name": "absent_is_the_old_row",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000
+        },
+        "phone_color": null
+      },
+      {
+        "name": "color_after_warn_and_host",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "parent_session_id": "claude:s0",
+          "host": "Warrens-Mini",
+          "warn": "tmux_unreachable",
+          "color": "blue"
+        },
+        "phone_color": "blue"
+      },
+      {
+        "name": "color_on_a_paperclip_row",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "paperclip",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "teal"
+        },
+        "phone_color": "teal"
+      },
+      {
+        "name": "hex_is_dropped",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "#5F87D7"
+        },
+        "phone_color": null
+      },
+      {
+        "name": "case_and_space_is_dropped",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "Blue "
+        },
+        "phone_color": null
+      },
+      {
+        "name": "unknown_name_is_dropped",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": "chartreuse"
+        },
+        "phone_color": null
+      },
+      {
+        "name": "empty_is_dropped",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": ""
+        },
+        "phone_color": null
+      },
+      {
+        "name": "number_is_dropped",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": 7
+        },
+        "phone_color": null
+      },
+      {
+        "name": "null_is_dropped",
+        "row": {
+          "session_id": "claude:s1",
+          "cli": "claude",
+          "title": "Adrienne",
+          "cwd": "/work",
+          "state": "idle",
+          "since": 1800000000,
+          "color": null
+        },
+        "phone_color": null
+      }
+    ]
+  },
+  "orb_colors": {
+    "cases": [
+      {
+        "name": "all_three",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":1794100000,\"idle\":\"#5F87D7\",\"generating\":\"#AF5FD7\",\"waiting\":\"#D7875F\"}",
+        "parsed": {
+          "changed_at": 1794100000,
+          "idle": "#5F87D7",
+          "generating": "#AF5FD7",
+          "waiting": "#D7875F"
+        }
+      },
+      {
+        "name": "one_state",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":1794100001,\"generating\":\"#AF5FD7\"}",
+        "parsed": {
+          "changed_at": 1794100001,
+          "idle": null,
+          "generating": "#AF5FD7",
+          "waiting": null
+        }
+      },
+      {
+        "name": "every_state_built_in",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":0}",
+        "parsed": {
+          "changed_at": 0,
+          "idle": null,
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "unknown_keys_are_ignored",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":5,\"idle\":\"#112233\",\"extra\":\"x\"}",
+        "parsed": {
+          "changed_at": 5,
+          "idle": "#112233",
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "lowercase_hex_is_built_in",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":5,\"idle\":\"#5f87d7\",\"generating\":\"#AF5FD7\"}",
+        "parsed": {
+          "changed_at": 5,
+          "idle": null,
+          "generating": "#AF5FD7",
+          "waiting": null
+        }
+      },
+      {
+        "name": "eight_digit_hex_is_built_in",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":5,\"idle\":\"#5F87D7AA\",\"waiting\":\"#D7875F\"}",
+        "parsed": {
+          "changed_at": 5,
+          "idle": null,
+          "generating": null,
+          "waiting": "#D7875F"
+        }
+      },
+      {
+        "name": "no_hash_is_built_in",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":5,\"idle\":\"5F87D7\"}",
+        "parsed": {
+          "changed_at": 5,
+          "idle": null,
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "a_name_is_built_in",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":5,\"waiting\":\"blue\"}",
+        "parsed": {
+          "changed_at": 5,
+          "idle": null,
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "a_non_string_is_built_in",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":5,\"idle\":7}",
+        "parsed": {
+          "changed_at": 5,
+          "idle": null,
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "changed_at_a_string_drops_the_frame",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":\"1794100000\",\"idle\":\"#5F87D7\"}",
+        "parsed": null
+      },
+      {
+        "name": "changed_at_a_float_drops_the_frame",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":1.5,\"idle\":\"#5F87D7\"}",
+        "parsed": null
+      },
+      {
+        "name": "changed_at_negative_drops_the_frame",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":-1,\"idle\":\"#5F87D7\"}",
+        "parsed": null
+      },
+      {
+        "name": "changed_at_missing_drops_the_frame",
+        "frame": "{\"t\":\"orb_colors\",\"idle\":\"#5F87D7\"}",
+        "parsed": null
+      },
+      {
+        "name": "changed_at_a_bool_drops_the_frame",
+        "frame": "{\"t\":\"orb_colors\",\"changed_at\":true}",
+        "parsed": null
+      },
+      {
+        "name": "another_t_is_not_this_frame",
+        "frame": "{\"t\":\"orb_colors2\",\"changed_at\":5,\"idle\":\"#5F87D7\"}",
+        "parsed": null
+      }
+    ]
+  },
+  "palette": {
+    "cases": [
+      {
+        "colour": "#5F87D7",
+        "stops": [
+          "#BFCFEF",
+          "#5F87D7",
+          "#3F598E"
+        ]
+      },
+      {
+        "colour": "#000000",
+        "stops": [
+          "#999999",
+          "#000000",
+          "#000000"
+        ]
+      },
+      {
+        "colour": "#FFFFFF",
+        "stops": [
+          "#FFFFFF",
+          "#FFFFFF",
+          "#A8A8A8"
+        ]
+      },
+      {
+        "colour": "#5B7A94",
+        "stops": [
+          "#BDCAD4",
+          "#5B7A94",
+          "#3C5162"
+        ]
+      },
+      {
+        "colour": "#8B6FD1",
+        "stops": [
+          "#D1C5ED",
+          "#8B6FD1",
+          "#5C498A"
+        ]
+      },
+      {
+        "colour": "#F2A93B",
+        "stops": [
+          "#FADDB1",
+          "#F2A93B",
+          "#A07027"
+        ]
+      },
+      {
+        "colour": "#808080",
+        "stops": [
+          "#CCCCCC",
+          "#808080",
+          "#545454"
+        ]
+      },
+      {
+        "colour": "#010203",
+        "stops": [
+          "#999A9A",
+          "#010203",
+          "#010102"
+        ]
+      }
+    ]
+  },
+  "resolution": {
+    "cases": [
+      {
+        "name": "nothing_is_built_in",
+        "overrides": {},
+        "desks": [],
+        "expect": {
+          "idle": null,
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "an_older_desk_with_no_frame_is_the_control",
+        "overrides": {},
+        "desks": [
+          {
+            "desktop_id": "dsk_5f3c9a0e1b7d2468",
+            "orb_colors": null
+          }
+        ],
+        "expect": {
+          "idle": null,
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "one_desk_follows",
+        "overrides": {},
+        "desks": [
+          {
+            "desktop_id": "dsk_5f3c9a0e1b7d2468",
+            "orb_colors": {
+              "changed_at": 100,
+              "idle": "#111111",
+              "generating": "#222222",
+              "waiting": "#333333"
+            }
+          }
+        ],
+        "expect": {
+          "idle": "#111111",
+          "generating": "#222222",
+          "waiting": "#333333"
+        }
+      },
+      {
+        "name": "an_override_beats_a_newer_desk",
+        "overrides": {
+          "generating": "#ABCDEF"
+        },
+        "desks": [
+          {
+            "desktop_id": "dsk_5f3c9a0e1b7d2468",
+            "orb_colors": {
+              "changed_at": 100,
+              "idle": "#111111",
+              "generating": "#222222",
+              "waiting": "#333333"
+            }
+          },
+          {
+            "desktop_id": "dsk_0a0a0a0a0a0a0a0a",
+            "orb_colors": {
+              "changed_at": 200,
+              "idle": "#AAAAAA"
+            }
+          }
+        ],
+        "expect": {
+          "idle": "#AAAAAA",
+          "generating": "#ABCDEF",
+          "waiting": null
+        }
+      },
+      {
+        "name": "default_follows_a_later_desk_change",
+        "overrides": {},
+        "desks": [
+          {
+            "desktop_id": "dsk_5f3c9a0e1b7d2468",
+            "orb_colors": {
+              "changed_at": 300,
+              "idle": "#111111",
+              "generating": "#222222",
+              "waiting": "#333333"
+            }
+          }
+        ],
+        "expect": {
+          "idle": "#111111",
+          "generating": "#222222",
+          "waiting": "#333333"
+        }
+      },
+      {
+        "name": "two_desks_the_newer_wins",
+        "overrides": {},
+        "desks": [
+          {
+            "desktop_id": "dsk_5f3c9a0e1b7d2468",
+            "orb_colors": {
+              "changed_at": 100,
+              "idle": "#111111",
+              "generating": "#222222",
+              "waiting": "#333333"
+            }
+          },
+          {
+            "desktop_id": "dsk_0a0a0a0a0a0a0a0a",
+            "orb_colors": {
+              "changed_at": 200,
+              "idle": "#AAAAAA"
+            }
+          }
+        ],
+        "expect": {
+          "idle": "#AAAAAA",
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "two_desks_the_newer_wins_in_either_order",
+        "overrides": {},
+        "desks": [
+          {
+            "desktop_id": "dsk_0a0a0a0a0a0a0a0a",
+            "orb_colors": {
+              "changed_at": 200,
+              "idle": "#AAAAAA"
+            }
+          },
+          {
+            "desktop_id": "dsk_5f3c9a0e1b7d2468",
+            "orb_colors": {
+              "changed_at": 100,
+              "idle": "#111111",
+              "generating": "#222222",
+              "waiting": "#333333"
+            }
+          }
+        ],
+        "expect": {
+          "idle": "#AAAAAA",
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "equal_stamps_go_to_the_smallest_id",
+        "overrides": {},
+        "desks": [
+          {
+            "desktop_id": "dsk_5f3c9a0e1b7d2468",
+            "orb_colors": {
+              "changed_at": 200,
+              "idle": "#111111",
+              "generating": "#222222",
+              "waiting": "#333333"
+            }
+          },
+          {
+            "desktop_id": "dsk_0a0a0a0a0a0a0a0a",
+            "orb_colors": {
+              "changed_at": 200,
+              "idle": "#AAAAAA"
+            }
+          }
+        ],
+        "expect": {
+          "idle": "#AAAAAA",
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "a_newer_reset_desk_beats_an_older_custom_one",
+        "overrides": {},
+        "desks": [
+          {
+            "desktop_id": "dsk_5f3c9a0e1b7d2468",
+            "orb_colors": {
+              "changed_at": 100,
+              "idle": "#111111",
+              "generating": "#222222",
+              "waiting": "#333333"
+            }
+          },
+          {
+            "desktop_id": "dsk_0a0a0a0a0a0a0a0a",
+            "orb_colors": {
+              "changed_at": 200
+            }
+          }
+        ],
+        "expect": {
+          "idle": null,
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "the_winner_is_chosen_once_for_all_states",
+        "overrides": {},
+        "desks": [
+          {
+            "desktop_id": "dsk_5f3c9a0e1b7d2468",
+            "orb_colors": {
+              "changed_at": 100,
+              "idle": "#111111",
+              "generating": "#222222",
+              "waiting": "#333333"
+            }
+          },
+          {
+            "desktop_id": "dsk_0a0a0a0a0a0a0a0a",
+            "orb_colors": {
+              "changed_at": 200,
+              "idle": "#AAAAAA"
+            }
+          }
+        ],
+        "expect": {
+          "idle": "#AAAAAA",
+          "generating": null,
+          "waiting": null
+        }
+      },
+      {
+        "name": "an_override_alone",
+        "overrides": {
+          "waiting": "#123456"
+        },
+        "desks": [],
+        "expect": {
+          "idle": null,
+          "generating": null,
+          "waiting": "#123456"
+        }
+      }
+    ]
+  },
+  "sealed": {
+    "_rules": "class state, ck Ck('orb_colors'), push none; aad is from|to|class.",
+    "planted": [],
+    "boxes": [
+      {
+        "name": "orb_colors.all_three",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "state",
+        "push": "none",
+        "ck": "KEdRCEZHHtAbtlufPGyRSg",
+        "ck_name": "orb_colors",
+        "plaintext": "{\"t\":\"orb_colors\",\"changed_at\":1794100000,\"idle\":\"#5F87D7\",\"generating\":\"#AF5FD7\",\"waiting\":\"#D7875F\"}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+        "nonce": "000000000000000000000bb8",
+        "ct": "AAAAAAAAAAAAAAu4D8RQnDs5DKA/NYuT/60ya03r2kNAJEJaoT1errMHBxWDz5i8fuxEnLoYowjlTmR/6vExDkqVy6ecSvKI1kDsJokJIokpjRyEqEPlToayGAukffoLatPwRK5/4AaUHHKR3/nY/2oUjP2o1WyGNK38oUxJtuF50Q=="
+      },
+      {
+        "name": "orb_colors.every_state_built_in",
+        "from": "dsk_5f3c9a0e1b7d2468",
+        "to": "ph_a1b2c3d4e5f60718",
+        "class": "state",
+        "push": "none",
+        "ck": "KEdRCEZHHtAbtlufPGyRSg",
+        "ck_name": "orb_colors",
+        "plaintext": "{\"t\":\"orb_colors\",\"changed_at\":0}",
+        "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+        "nonce": "000000000000000000000bb9",
+        "ct": "AAAAAAAAAAAAAAu5nNbPho8R4JP+enAhnAlCF8F8PFfMBgOXda9kGuajf4l2woYhIJsOIwB+Ca8WnvnLbQ=="
+      }
+    ]
+  }
+}

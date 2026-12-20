@@ -108,6 +108,13 @@ internal static class TestBootstrap
         Directory.CreateDirectory(statusRoot);
         Environment.SetEnvironmentVariable("ORBWEAVER_STATUS_ROOT", statusRoot);
 
+        // CB-556: the ~/.zshenv block writer (tools/headless-path.sh) reads
+        // this before $HOME, so no suite can ever touch a real ~/.zshenv, not
+        // a test that runs install-hooks.sh and not the Settings switch's
+        // runner. A file that does not exist yet; the block's tests make it.
+        Environment.SetEnvironmentVariable(
+            "ORBWEAVER_ZSHENV", Path.Combine(statusRoot, "zshenv-guard"));
+
         // CB-168: no test in this assembly, including one nobody has
         // written yet, may reach a real speech engine or chime process — see
         // TextToSpeech.SilenceForTests and ChimePlayer.SilenceForTests.

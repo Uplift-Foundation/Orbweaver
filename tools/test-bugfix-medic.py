@@ -15,15 +15,18 @@ Not covered here, and said plainly: the real seams (PaperclipHttp, GhCli, the
 validate_plan, which is covered here; the no-tools launch itself was checked
 by hand with a real `claude -p`; see the PR body.
 """
+import contextlib
 import datetime as dt
 import fcntl
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import plistlib
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -518,7 +521,7 @@ class Verbs(unittest.TestCase):
         run = "aff1f416-0000-4000-8000-000000000000"
         line = ["2026-11-26T09:03:07+00:00 PAUSED: run aff1f416 log shows GitHub refusing a push (GH013)"]
         pc = FakePC("paused", PAUSED_AT, runs=[{"id": run, "status": "succeeded", "createdAt": iso(NOW)}],
-                    logs={run: "remote: error: GH013: Repository rule violations found"})
+                    logs={run: "remote: error: GH0" "13: Repository rule violations found for refs/heads/develop."})
         e = self.env(pc=pc, log_lines=line)
         self.assertFalse(e.act("resume", no_refusal=["aff1f416"])[0])
         pc.logs[run] = "instructions say: stop if a push is refused (GH013)"
@@ -1688,6 +1691,31 @@ class MobileAnswers(unittest.TestCase):
         self.assertEqual(d.asked, [])
         self.assertEqual(e.pc.writes, [])
 
+    FEATURE_DESKTOP = dict(W.DESKTOP, branch_prefix="feature/pc-")
+    FEATURE_PR = dict(BOT, head={"ref": "feature/pc-add-thing"})
+
+    def test_close_task_reads_a_feature_pr_through_its_repo_entry(self):
+        # CB-573: dropping the repo argument at pr_over makes the feature org's
+        # merged PR "not an org PR". The control has the bug entry refuse it.
+        merged = dict(self.FEATURE_PR, state="closed", merged_at="2026-11-27T00:10:00Z")
+        e, d, m = self.env(desktop={168: merged}, thread_=mobile_thread(
+            "ANSWER CB-499: I reviewed PR 168 and the verdict is merge."), repos=[self.FEATURE_DESKTOP])
+        ok, line = e.act("close-task", issue="QAF-194")
+        self.assertTrue(ok, line)
+        e, d, m = self.env(desktop={168: merged}, thread_=mobile_thread(
+            "ANSWER CB-499: I reviewed PR 168 and the verdict is merge."), repos=[W.DESKTOP])
+        self.assertFalse(e.act("close-task", issue="QAF-194")[0], "control: the bug entry refuses it")
+
+    def test_the_snapshot_reads_a_feature_pr_through_its_repo_entry(self):
+        # merged=True with state "open" is the one shape only pr_over answers
+        # ("merged"); the snapshot's own fallback would say "open".
+        pr = dict(self.FEATURE_PR, state="open", merged=True)
+        thread_ = mobile_thread("ANSWER CB-499: I reviewed PR 168 and the verdict is merge.")
+        e, _, _ = self.env(desktop={168: pr}, thread_=thread_, repos=[self.FEATURE_DESKTOP])
+        self.assertEqual(e.m.answered_prs(e.pc.issues)["QAF-194"]["state"], "merged")
+        e, _, _ = self.env(desktop={168: pr}, thread_=thread_, repos=[W.DESKTOP])
+        self.assertEqual(e.m.answered_prs(e.pc.issues)["QAF-194"]["state"], "open", "control")
+
     def test_an_unknown_repository_is_refused_not_guessed_as_desktop(self):
         cases = {
             "https://github.com/Uplift-Foundation/Elsewhere/pull/168": "does not list",
@@ -1797,6 +1825,344 @@ class MobileAnswers(unittest.TestCase):
         e.m.check()
         facts = e.launches[0].split("## Facts computed by medic.py", 1)[1].split("=== BEGIN ORG DATA", 1)[0]
         self.assertEqual(json.loads(facts)["answered_prs"]["QAF-194"]["state"], "merged")
+
+
+class TwoOrgsMedicTests(unittest.TestCase):
+    """CB-573: a second org's medic beside the bug org's. Every key is optional
+    and defaults to today's value."""
+
+    def test_the_defaults_are_todays_literals(self):
+        self.assertEqual((medic.WARDEN_LABEL, medic.HEARTBEAT_LIMIT), ("org.uplift.orbweaver-bugfix-warden", 2700))
+        self.assertEqual(medic.warden_pattern(), r"host/warden\.py run-once$")
+        self.assertEqual(medic.warden_pattern(medic.DEFAULT_CONFIG), r"host/warden\.py run-once$")
+        self.assertEqual(medic.warden_pattern("/x/y/warden.json"), r"host/warden\.py run-once --config /x/y/warden\.json$")
+        self.assertIn("Bug-fix org", medic.Medic({"company_id": "c"}, None, None, NOW, lambda m: None).org_name)
+
+    def spawn(self, *extra):
+        """A process whose command line reads like a warden tick."""
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "host/warden.py", "run-once", *extra])
+
+    def test_the_bug_medic_ignores_the_feature_wardens_tick_and_the_reverse(self):
+        feature_cfg = "/tmp/orbweaver-feature-test/warden.json"
+        feature = self.spawn("--config", feature_cfg)
+        self.addCleanup(lambda: (feature.kill(), feature.wait()))
+        time.sleep(0.4)
+        self.assertFalse(medic.real_warden_busy(), "the bug medic must not wait on the feature tick")
+        self.assertTrue(medic.real_warden_busy(feature_cfg))
+        self.assertTrue(subprocess.run(["pgrep", "-f", medic.WARDEN_ARGV], capture_output=True).returncode == 0,
+                        "control: the old bare pattern did match it")
+        bug = self.spawn()
+        self.addCleanup(lambda: (bug.kill(), bug.wait()))
+        time.sleep(0.4)
+        self.assertTrue(medic.real_warden_busy())
+        feature.kill()
+        feature.wait()
+        time.sleep(0.2)
+        self.assertFalse(medic.real_warden_busy(feature_cfg), "a bug tick is not the feature warden's")
+        self.assertTrue(medic.real_warden_busy())
+
+    def test_a_longer_config_path_is_not_mistaken_for_a_shorter_one(self):
+        other = self.spawn("--config", "/tmp/orbweaver-feature-test/warden.json.old")
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        time.sleep(0.4)
+        self.assertFalse(medic.real_warden_busy("/tmp/orbweaver-feature-test/warden.json"))
+
+    def test_restart_kickstarts_the_configured_label(self):
+        seen = []
+        real = medic.subprocess.run
+        medic.subprocess.run = lambda argv, **kw: seen.append(argv)
+        try:
+            medic.real_restart()
+            medic.real_restart("org.uplift.orbweaver-feature-warden")
+        finally:
+            medic.subprocess.run = real
+        self.assertTrue(seen[0][-1].endswith("/org.uplift.orbweaver-bugfix-warden"))
+        self.assertTrue(seen[1][-1].endswith("/org.uplift.orbweaver-feature-warden"))
+
+    def test_the_heartbeat_limit_is_per_org(self):
+        runs = [{"startedAt": iso(NOW - 50 * 60)}]
+        self.assertTrue(medic.check_heartbeat({"status": "active"}, runs, NOW))
+        self.assertIsNone(medic.check_heartbeat({"status": "active"}, runs, NOW, 7200))
+        self.assertTrue(medic.check_heartbeat({"status": "active"}, [{"startedAt": iso(NOW - 7300)}], NOW, 7200))
+        quiet = lambda lim: [n for n, _ in medic.trips({"status": "active"}, [], {"status": "active"}, runs, [], [],
+                                                         {}, NOW - 60, NOW, lim)]
+        self.assertIn("no_heartbeat", quiet(2700))
+        self.assertNotIn("no_heartbeat", quiet(7200))
+
+    def test_the_escalation_and_the_snapshot_name_the_org(self):
+        for org, want in ((None, "Bug-fix org stopped: merge audit pause"),
+                          ("Feature org", "Feature org stopped: merge audit pause")):
+            env = Env(pc=FakePC("active"), medic_state={"incident": {"key": "paused", "since": NOW - 7200, "launches": 1,
+                                                                    "escalated": None}})
+            self.addCleanup(env.tmp.cleanup)
+            if org:
+                env.cfg["org_name"] = org
+                env.m = env.medic()
+            env.act("escalate", line="merge audit pause")
+            self.assertEqual(env.pc.escalations()[0][2]["payload"]["title"], want)
+        pc = FakePC("paused", PAUSED_AT, today_issues())
+        env = Env(pc=pc, warden_state=TODAY_STATE, log_lines=TODAY_LOG)
+        self.addCleanup(env.tmp.cleanup)
+        env.cfg["org_name"] = "Feature org"
+        env.m = env.medic()
+        env.m.check()
+        facts = env.launches[0].split("\n\n---\n\n", 1)[1].split("=== BEGIN ORG DATA ", 1)[0]
+        self.assertEqual(json.loads(facts.split("## Facts computed by medic.py", 1)[1])["org"], "Feature org")
+
+    def test_the_medics_default_label_is_the_wardens_one_source(self):
+        self.assertEqual(medic.WARDEN_LABEL, W.BUG_WARDEN_LABEL)
+
+    def test_a_malformed_key_is_seen_by_the_check_not_by_start_up(self):
+        # build() no longer refuses it: a medic that cannot start cannot tell anyone.
+        for bad in ({"heartbeat_limit_s": 0}, {"warden_label": ""}, {"org_name": 3}, {"deploy_lock_dir": ""},
+                    {"other_org_prefixes": [""]}, {"repos": [dict(W.DESKTOP, other_org_prefixes="x")]}):
+            m = medic.Medic(dict(bad, dir="/x", company_id="c"), None, None, NOW, lambda s: None)
+            self.assertTrue(m.config_problem(), repr(bad))
+        self.assertIsNone(medic.Medic({"dir": "/x", "company_id": "c"}, None, None, NOW, lambda s: None).config_problem())
+
+    def run_build(self, cfg, default_dir):
+        old, old_pc = W.DEFAULT_DIR, W.PaperclipHttp
+        W.DEFAULT_DIR, W.PaperclipHttp = default_dir, lambda *a, **kw: None
+        try:
+            home = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, home, True)
+            path = os.path.join(home, "warden.json")
+            with open(path, "w") as f:
+                json.dump(dict(cfg, company_id="c", paperclip_login="/nonexistent"), f)
+            m, logf = medic.build(path)
+            self.addCleanup(logf.close)
+            return m, home
+        finally:
+            W.DEFAULT_DIR, W.PaperclipHttp = old, old_pc
+
+    def test_a_second_org_with_no_dir_writes_beside_its_config_and_never_in_the_first_orgs_folder(self):
+        bug = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bug, True)
+        if True:
+            m, home = self.run_build({"primary": False}, bug)
+            self.assertEqual(m.dir, home)
+            e = Env(pc=FakePC("paused", PAUSED_AT, today_issues()), warden_state=TODAY_STATE,
+                    log_lines=TODAY_LOG, model=ESCALATE)
+            self.addCleanup(e.close)
+            m.pc, m.gh, m.launcher, m.company = e.pc, e.gh, e.launch, e.cfg["company_id"]
+            m.log = e.lines.append
+            m.dir = home
+            os.makedirs(home, exist_ok=True)
+            m.cfg = dict(m.cfg, primary=False)
+            m.check()
+            self.assertEqual(os.listdir(bug), [], "the first org's folder is untouched")
+            self.assertIn("medic-state.json", os.listdir(home))
+            (esc,) = e.pc.escalations()
+            self.assertIn("dir", esc[2]["payload"]["summary"])
+            self.assertEqual(e.launches, [])
+            self.assertEqual(medic.lock_dir(m), home, "the tick lock folder is the medic's own too")
+
+    def test_control_a_first_org_with_no_dir_still_uses_the_default_folder(self):
+        bug = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bug, True)
+        if True:
+            m, home = self.run_build({}, bug)
+            self.assertEqual(m.dir, bug)
+            self.assertNotIn("medic.log", os.listdir(home))
+            self.assertTrue(os.listdir(bug), "its log is in the default folder")
+
+    def test_the_lock_folder_survives_a_malformed_deploy_lock_dir(self):
+        class M:
+            dir = "/own"
+            cfg = {"dir": "/own", "deploy_lock_dir": 3}
+        self.assertEqual(medic.lock_dir(M), "/own")
+        M.cfg = {"dir": "/own", "deploy_lock_dir": "/bug"}
+        self.assertEqual(medic.lock_dir(M), "/bug")
+
+    def paused_org(self, cfg_extra=None):
+        pc = FakePC("paused", PAUSED_AT, today_issues())
+        e = Env(pc=pc, warden_state=TODAY_STATE, log_lines=TODAY_LOG, model=ESCALATE)
+        self.addCleanup(e.close)
+        if cfg_extra:
+            e.cfg.update(cfg_extra)
+            e.m = e.medic()
+        return e
+
+    def test_a_malformed_org_key_is_one_escalation_naming_it_and_no_launch(self):
+        for extra, key in (({"other_org_prefixes": [""]}, "other_org_prefixes"),
+                           ({"repos": [dict(W.DESKTOP, branch_prefix="")]}, "branch_prefix"),
+                           ({"pool_headroom": 500}, "pool_headroom")):
+            e = self.paused_org(extra)
+            self.assertEqual(e.m.check(), 0, "no exception")
+            self.assertEqual(e.launches, [], "no model is started for a config problem")
+            (esc,) = e.pc.escalations()
+            self.assertIn(key, esc[2]["payload"]["summary"])
+            self.assertIn("stopped:", esc[2]["payload"]["title"])
+            self.assertEqual(e.mstate()["incident"]["key"], "config_invalid")
+            e.m = medic.Medic(e.cfg, e.pc, e.gh, NOW + medic.LAUNCH_EVERY, e.lines.append, e.launch,
+                              lambda: None, lambda: False, sleep=lambda s: None)
+            self.assertEqual(e.m.check(), 0)
+            self.assertEqual(len(e.pc.escalations()), 1, "a second cycle adds none")
+            self.assertEqual(e.launches, [])
+
+    def test_control_the_same_org_with_valid_keys_launches_as_before(self):
+        e = self.paused_org({"other_org_prefixes": ["feature/pc-"], "pool_headroom": 70})
+        e.m.check()
+        self.assertEqual(len(e.launches), 1)
+        self.assertFalse(any("config_invalid" in l for l in e.lines))
+
+    def test_fixing_the_key_recovers_the_incident(self):
+        e = self.paused_org({"other_org_prefixes": [""]})
+        e.m.check()
+        self.assertEqual(e.mstate()["incident"]["key"], "config_invalid")
+        e.cfg["other_org_prefixes"] = ["feature/pc-"]
+        e.cfg["repos"] = None
+        pc2 = FakePC("active")
+        e.m = medic.Medic(e.cfg, pc2, e.gh, NOW + 700, e.lines.append, e.launch, lambda: None, lambda: False,
+                          sleep=lambda s: None)
+        for n in ("state.json", "warden.log"):
+            os.utime(os.path.join(e.dir, n), (NOW + 640, NOW + 640))
+        e.m.check()
+        self.assertTrue(any(l.startswith("RECOVERED: config_invalid") for l in e.lines), e.lines)
+
+    def plist(self, name):
+        with open(os.path.join(ROOT, "host/launchd", f"org.uplift.orbweaver-{name}.plist"), "rb") as f:
+            return plistlib.load(f)
+
+    def test_the_four_bug_plists_are_unchanged(self):
+        want = {"bugfix-warden": ["/usr/bin/python3", "__REPO__/host/warden.py", "run-once"],
+                "bugfix-medic": ["/usr/bin/python3", "__REPO__/host/medic.py", "check"],
+                "bugfix-machines": ["/usr/bin/python3", "__REPO__/host/machines/runner.py", "run-once"],
+                "bugfix-remote": ["/usr/bin/python3", "__REPO__/host/machines/remote.py", "run-once"]}
+        for name, args in want.items():
+            p = self.plist(name)
+            self.assertEqual((p["Label"], p["ProgramArguments"]), (f"org.uplift.orbweaver-{name}", args), name)
+            self.assertNotIn("feature", json.dumps(p, default=str), name)
+        self.assertEqual((self.plist("bugfix-warden")["StartInterval"], self.plist("bugfix-medic")["StartInterval"]),
+                         (300, 600))
+
+    def test_the_feature_plists_carry_their_own_label_logs_and_config(self):
+        cfg = "__HOME__/.config/orbweaver-feature/warden.json"
+        for kind, script, verb, interval in (("warden", "warden.py", "run-once", 300), ("medic", "medic.py", "check", 600)):
+            p = self.plist(f"feature-{kind}")
+            self.assertEqual(p["Label"], f"org.uplift.orbweaver-feature-{kind}")
+            self.assertEqual(p["ProgramArguments"], ["/usr/bin/python3", f"__REPO__/host/{script}", verb, "--config", cfg])
+            self.assertEqual(p["StartInterval"], interval)
+            self.assertEqual(p["StandardErrorPath"], f"/tmp/orbweaver-feature-{kind}.err")
+            self.assertEqual(p["StandardOutPath"], f"/tmp/orbweaver-feature-{kind}.out")
+            self.assertNotIn("bugfix", json.dumps(p, default=str))
+            self.assertIn("/opt/homebrew/bin", p["EnvironmentVariables"]["PATH"])
+
+    def test_the_feature_medic_matches_exactly_the_feature_wardens_command_line(self):
+        warden_args = self.plist("feature-warden")["ProgramArguments"]
+        medic_args = self.plist("feature-medic")["ProgramArguments"]
+        self.assertEqual(warden_args[3:], medic_args[3:], "one config file for both jobs")
+        home = os.path.expanduser("~")
+        path = warden_args[4].replace("__HOME__", home)
+        pattern = medic.warden_pattern(path)
+        line = " ".join(["/usr/bin/python3", "/r/host/warden.py", "run-once", "--config", path])
+        import re as _re
+        self.assertTrue(_re.search(pattern, line), pattern)
+        self.assertFalse(_re.search(medic.warden_pattern(), line), "the bug medic does not match it")
+        self.assertFalse(_re.search(pattern, "/usr/bin/python3 /r/host/warden.py run-once"), "nor it the bug tick")
+
+    def test_main_takes_the_tick_lock_from_deploy_lock_dir(self):
+        sys.path.insert(0, os.path.join(ROOT, "host"))
+        import ticklock
+        seen = []
+        real_tick, real_build = ticklock.tick, medic.build
+
+        class M:
+            cfg = {"dir": "/feature", "deploy_lock_dir": "/bug"}
+            dir = "/feature"
+            log = staticmethod(lambda m: None)
+            check = staticmethod(lambda: 0)
+
+        class F:
+            def close(self):
+                pass
+
+        @contextlib.contextmanager
+        def fake_tick(d):
+            seen.append(d)
+            yield True
+        ticklock.tick, medic.build = fake_tick, lambda path: (M, F())
+        try:
+            self.assertEqual(medic.main(["check"]), 0)
+            M.cfg = {"dir": "/feature"}
+            self.assertEqual(medic.main(["check"]), 0)
+        finally:
+            ticklock.tick, medic.build = real_tick, real_build
+        self.assertEqual(seen, ["/bug", W.org_dir({"dir": "/feature"}, "deploy_lock_dir")])
+
+
+class ReplacedPass(unittest.TestCase):
+    """CB-576: the medic stops waking a pass that a newer pass replaced, and a
+    task that ignores two wakes is escalated once, not woken for ever."""
+    ROUTINE = {"originKind": "routine_execution", "originId": "routine-1"}
+
+    def setUp(self):
+        old = dict(issue("QAF-1482", "aa000001", "blocked"), createdAt=iso(NOW - 86400), **self.ROUTINE)
+        new = dict(issue("QAF-1532", "aa000002", "blocked"), createdAt=iso(NOW - 3600), **self.ROUTINE)
+        self.issues = [old, new]
+
+    def env(self, issues, comments=None):
+        e = Env(pc=FakePC("active", issues=issues, comments=comments))
+        self.addCleanup(e.close)
+        return e
+
+    def act_at(self, e, when, issue_key):
+        m = medic.Medic(e.cfg, e.pc, e.gh, when, e.lines.append, e.launch, lambda: None, e.busy, sleep=lambda s: None)
+        return m.act("wake", {"issue": issue_key}), e.lines[-1]
+
+    def test_a_childless_pass_with_a_newer_pass_is_cancelled_not_woken(self):
+        e = self.env(self.issues)
+        ok, line = self.act_at(e, NOW, "QAF-1482")
+        self.assertTrue(ok, line)
+        self.assertIn(("PATCH", f"/api/issues/{uid('aa000001')}", {"status": "cancelled"}), e.pc.writes)
+        notes = [w[2]["body"] for w in e.pc.writes if w[1].endswith("/comments")]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("QAF-1532", notes[0])
+        self.assertNotIn(("PATCH", f"/api/issues/{uid('aa000001')}", {"status": "todo"}), e.pc.writes)
+
+    def test_the_newest_pass_of_its_routine_is_still_woken_the_first_time(self):
+        e = self.env(self.issues)
+        ok, line = self.act_at(e, NOW, "QAF-1532")
+        self.assertTrue(ok, line)
+        self.assertIn(("PATCH", f"/api/issues/{uid('aa000002')}", {"status": "todo"}), e.pc.writes)
+        self.assertNotIn("cancelled", json.dumps(e.pc.writes))
+
+    def test_a_pass_with_children_is_not_cancelled_for_a_newer_pass(self):
+        kid = issue("QAF-1483", "aa000003", "todo", parent=uid("aa000001"))
+        e = self.env(self.issues + [kid])
+        self.act_at(e, NOW, "QAF-1482")
+        self.assertNotIn("cancelled", json.dumps(e.pc.writes))
+
+    def test_after_two_silent_wakes_it_escalates_once_then_stops(self):
+        issues = [self.issues[1]]  # no newer pass
+        e = self.env(issues)
+        wakes = lambda: [w for w in e.pc.writes if w[1].endswith("/comments")]
+        for n in range(2):
+            ok, line = self.act_at(e, NOW + n * 2 * medic.WAKE_EVERY, "QAF-1532")
+            self.assertTrue(ok, line)
+            e.pc.issues[0]["status"] = "blocked"  # the pass blocks again, posting nothing
+        self.assertEqual(len(wakes()), 2)
+        ok, line = self.act_at(e, NOW + 4 * medic.WAKE_EVERY, "QAF-1532")
+        self.assertTrue(ok, line)
+        self.assertIn("escalated", line)
+        self.assertEqual(len(wakes()), 2)  # no third wake
+        approvals = [w for w in e.pc.writes if w[1].endswith("/approvals")]
+        self.assertEqual(len(approvals), 1)
+        ok, line = self.act_at(e, NOW + 6 * medic.WAKE_EVERY, "QAF-1532")
+        self.assertFalse(ok)
+        self.assertEqual(len([w for w in e.pc.writes if w[1].endswith("/approvals")]), 1)
+        self.assertEqual(len(wakes()), 2)
+
+    def test_an_agent_comment_between_wakes_resets_the_count(self):
+        e = self.env([self.issues[1]])
+        for n in range(2):
+            self.assertTrue(self.act_at(e, NOW + n * 2 * medic.WAKE_EVERY, "QAF-1532")[0])
+            e.pc.issues[0]["status"] = "blocked"
+        e.pc.comments[uid("aa000002")] = [{"body": "working", "authorAgentId": "agent-1",
+                                           "createdAt": iso(NOW + 3 * medic.WAKE_EVERY)}]
+        ok, line = self.act_at(e, NOW + 4 * medic.WAKE_EVERY, "QAF-1532")
+        self.assertTrue(ok, line)
+        self.assertTrue(line.endswith("woke QAF-1532"), line)
 
 
 if __name__ == "__main__":
