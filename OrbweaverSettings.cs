@@ -844,6 +844,11 @@ namespace Orbweaver
             public string? GeneratingColor { get; set; }
             public string? WaitingColor { get; set; }
 
+            // CB-577 (frames-v30): Unix seconds of the last real change to the three colours above, stamped by
+            // OrbColors.Set and sent to phones as orb_colors.changed_at so they can tell which desktop changed last.
+            // 0 means never stamped, which is also what a file without the key (or an older build that rewrote it) reads as.
+            public long OrbColorsChangedAt { get; set; }
+
             public Dictionary<string, ProfileSettings> Profiles { get; init; } =
                 new(StringComparer.Ordinal);
 
@@ -2266,6 +2271,14 @@ namespace Orbweaver
             set { Load(); lock (Gate) _model.WaitingColor = value; SaveSoon(); }
         }
 
+        // CB-577: when the three colours above last changed, in Unix seconds; 0 when never stamped. Written only by
+        // OrbColors.Set, in the same breath as the colour, so one picker drag is one stamp per write.
+        public static long OrbColorsChangedAt
+        {
+            get { Load(); lock (Gate) return _model.OrbColorsChangedAt; }
+            set { Load(); lock (Gate) _model.OrbColorsChangedAt = value; SaveSoon(); }
+        }
+
         // ---- orb groups (CB-268) ---------------------------------------------
 
         // Every group in slot order: main, heartbeats, crons, then user groups
@@ -3129,6 +3142,10 @@ namespace Orbweaver
                         model.IdleColor = Text(orbColors["idle"]);
                         model.GeneratingColor = Text(orbColors["generating"]);
                         model.WaitingColor = Text(orbColors["waiting"]);
+                        // CB-577: absent, not a number or negative all read as 0 (never stamped).
+                        model.OrbColorsChangedAt = Number(orbColors["changedAt"]) is { } stamp && stamp >= 0 && stamp <= long.MaxValue / 2
+                            ? (long)stamp
+                            : 0;
                     }
 
                     if (root["claudeCodeProfileDirs"] is JsonArray profileDirs)
@@ -3859,7 +3876,9 @@ namespace Orbweaver
                         {
                             ["idle"] = _model.IdleColor,
                             ["generating"] = _model.GeneratingColor,
-                            ["waiting"] = _model.WaitingColor
+                            ["waiting"] = _model.WaitingColor,
+                            // CB-577: only once stamped, so a file never touched keeps the bytes it had.
+                            ["changedAt"] = _model.OrbColorsChangedAt > 0 ? _model.OrbColorsChangedAt : null
                         },
                         ["claudeCodeProfileDirs"] = profileDirs,
                         ["collapsedSettingsSections"] = collapsedSections,

@@ -64,7 +64,10 @@ namespace Orbweaver
         // CB-556 (frames-v29): a code naming a problem the phone words itself, written after host, only on a local
         // CLI row; today only "tmux_unreachable" (TmuxReach). Part of the shape, so a change re-sends the roster; never
         // a delta.
-        string? Warn = null)
+        string? Warn = null,
+        // CB-577 (frames-v30): the colour name the desktop orb draws for this session (SessionColor), written after warn on
+        // any row. Part of the shape, so a change re-sends the roster; never a delta.
+        string? Color = null)
     {
         // When this session entered State, as this desktop saw it. Not part of
         // what Project produces — the book stamps it — and not compared when
@@ -78,7 +81,7 @@ namespace Orbweaver
             && MuseKind == other.MuseKind && MuseDim == other.MuseDim && MuseClip == other.MuseClip
             && MuseNextRun == other.MuseNextRun && MuseLastRun == other.MuseLastRun
             && MuseLastStatus == other.MuseLastStatus && MuseLastSummary == other.MuseLastSummary && Host == other.Host
-            && Warn == other.Warn;
+            && Warn == other.Warn && Color == other.Color;
         // `detail` is deliberately not in the shape (contract 2.13): it changes with every message, and is sent in a
         // roster when there is one and afterwards as a throttled delta.
     }
@@ -174,7 +177,8 @@ namespace Orbweaver
                     MuseNextRun: s.Status.Kind == SessionKind.Cron ? MuseScan.Seconds(s.Status.MuseNextRun) : null,
                     MuseLastRun: s.Status.Kind == SessionKind.Cron ? MuseScan.Seconds(s.Status.MuseLastRun) : null,
                     MuseLastStatus: s.Status.Kind == SessionKind.Cron ? MuseScan.LastStatusOf(s.Status) : null,
-                    MuseLastSummary: s.Status.Kind == SessionKind.Cron ? MuseScan.LastSummaryOf(s.Status) : null)
+                    MuseLastSummary: s.Status.Kind == SessionKind.Cron ? MuseScan.LastSummaryOf(s.Status) : null,
+                    Color: SessionColor(s.Status))
                 : s.Status.Source == SessionSource.Paperclip
                 ? new RelaySession(
                     s.SessionId,
@@ -188,7 +192,8 @@ namespace Orbweaver
                     // PaperclipScan parks every row while the link is down and blanks its status: the mark is then
                     // unknown, not "none", and must not read as a recovery (CB-428 review).
                     s.Status.PaperclipAgentStatus == "",
-                    Host: string.IsNullOrWhiteSpace(s.Status.PaperclipHost) ? null : s.Status.PaperclipHost)
+                    Host: string.IsNullOrWhiteSpace(s.Status.PaperclipHost) ? null : s.Status.PaperclipHost,
+                    Color: SessionColor(s.Status))
                 : new RelaySession(
                     s.SessionId,
                     MirrorProtocol.CliFor(s.Status.Source),
@@ -197,8 +202,16 @@ namespace Orbweaver
                     MapState(s.Status.State),
                     s.Status.Source == SessionSource.ClaudeCode && !string.IsNullOrEmpty(s.Status.Lead) ? s.Status.Lead : null,
                     persona(s.SessionId, s.Status),
-                    Warn: TmuxReach.Code(s.Status))).ToList();
+                    Warn: TmuxReach.Code(s.Status),
+                    Color: SessionColor(s.Status))).ToList();
         }
+
+        // CB-577 (frames-v30): the colour name a phone rings the orb with, which is what the desktop orb draws: /color
+        // first, then the team colour (SessionManager fills Color from the team only when /color is empty, and
+        // OrbWindow.ApplyAccent reads Color). A hex (a Paperclip agent's derived colour) or an unknown name is not sent and does
+        // not fall through to the other colour; PersonaFrom's own order (team first) is untouched.
+        internal static string? SessionColor(SessionStatus status) =>
+            PersonaColor(!string.IsNullOrEmpty(status.Color) ? status.Color : status.AgentColor);
 
         // frames-v21 `clip`: written only when the clip the desktop plays is not the one the row's state implies
         // (generating implies working, anything else idle). waking is the main chat while the VM wakes;
@@ -313,6 +326,7 @@ namespace Orbweaver
                     if (s.MuseLastSummary is { } lastSummary) w.WriteString("last_summary", lastSummary);
                     if (s.Host is { } host) w.WriteString("host", host);
                     if (s.Warn is { } warn) w.WriteString("warn", warn);
+                    if (s.Color is { } color) w.WriteString("color", color);
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();

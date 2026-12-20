@@ -48,4 +48,21 @@ public sealed class PhoneStateFrameTests
         Assert.Equal("?=? since ?", PhoneStateFrame.Row(J("""{"title":3,"state":null,"since":"soon"}""")));
         Assert.Equal("?=? since ?", PhoneStateFrame.Row(J("[]")));
     }
+
+    // CB-577 (frames-v30): the probe prints a row's session colour and the orb_colors frame, so QA can read them on a machine.
+    [Fact]
+    public void A_rows_colour_and_the_orb_colors_frame_are_printed_and_a_row_without_one_prints_as_before()
+    {
+        Assert.Equal("Orbweaver=idle since 12 color blue", PhoneStateFrame.Row(J("""{"title":"Orbweaver","state":"idle","since":12,"color":"blue"}""")));
+        Assert.Equal("Orbweaver=idle since 12", PhoneStateFrame.Row(J("""{"title":"Orbweaver","state":"idle","since":12}""")));   // the control
+        Assert.Equal("blue", PhoneStateFrame.Color(J("""{"color":"blue"}""")));
+        Assert.Null(PhoneStateFrame.Color(J("""{"color":7}""")));
+        Assert.Null(PhoneStateFrame.Color(J("[]")));
+
+        Assert.Equal("orb_colors changed_at=1794100000 idle=#5F87D7 generating=built-in waiting=#D7875F",
+            PhoneStateFrame.OrbColorsLine(J("""{"t":"orb_colors","changed_at":1794100000,"idle":"#5F87D7","waiting":"#D7875F"}""")));
+        Assert.Equal("orb_colors changed_at=? idle=built-in generating=built-in waiting=built-in",
+            PhoneStateFrame.OrbColorsLine(J("""{"t":"orb_colors","changed_at":"x"}""")));
+        Assert.Null(PhoneStateFrame.OrbColorsLine(J("""{"t":"caps"}""")));
+    }
 }

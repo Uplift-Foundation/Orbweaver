@@ -443,7 +443,7 @@ internal static class AnswerPhone
         string S(string n) => row.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
         var persona = row.TryGetProperty("persona", out var p) && p.ValueKind == JsonValueKind.Object
             ? $" persona={(p.TryGetProperty("name", out var pn) ? pn.GetString() : "?")} image_hash={(p.TryGetProperty("image_hash", out var ih) ? ih.GetString()![..Math.Min(8, ih.GetString()!.Length)] + "…" : "none")}" : "";
-        Console.WriteLine($"{Now()}   {(IsMuse(row) ? "*" : " ")} {S("session_id")} cli={S("cli")} state={S("state")} title=\"{S("title")}\"{persona}");
+        Console.WriteLine($"{Now()}   {(IsMuse(row) ? "*" : " ")} {S("session_id")} cli={S("cli")} state={S("state")} title=\"{S("title")}\"{persona}{(PhoneStateFrame.Color(row) is { } color ? $" color={color}" : "")}");
     }
 
     // A roster/delta/personas/chat-window frame in a line each; a picture's bytes and a chat line's text are

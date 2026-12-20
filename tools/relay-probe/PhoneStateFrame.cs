@@ -31,6 +31,21 @@ internal static class PhoneStateFrame
         string S(string n) => row.ValueKind == JsonValueKind.Object && row.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "?";
         var since = row.ValueKind == JsonValueKind.Object && row.TryGetProperty("since", out var sv) && sv.ValueKind == JsonValueKind.Number && sv.TryGetInt64(out var n)
             ? n.ToString() : "?";
-        return $"{S("title")}={S("state")} since {since}";
+        // CB-577: a row's session colour (frames-v30), shown only when it carries one so an older desk's line is unchanged.
+        return $"{S("title")}={S("state")} since {since}" + (Color(row) is { } color ? $" color {color}" : "");
+    }
+
+    // CB-577: a row's `color` name, or null when it has none (or not a string).
+    internal static string? Color(JsonElement row) =>
+        row.ValueKind == JsonValueKind.Object && row.TryGetProperty("color", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    // CB-577: an `orb_colors` frame in a line: when it changed and each state's colour ("built-in" when absent), or
+    // null for any other frame.
+    internal static string? OrbColorsLine(JsonElement msg)
+    {
+        if (Kind(msg) != "orb_colors") return null;
+        string State(string n) => msg.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "built-in";
+        var at = msg.TryGetProperty("changed_at", out var a) && a.ValueKind == JsonValueKind.Number && a.TryGetInt64(out var n) ? n.ToString() : "?";
+        return $"orb_colors changed_at={at} idle={State("idle")} generating={State("generating")} waiting={State("waiting")}";
     }
 }
