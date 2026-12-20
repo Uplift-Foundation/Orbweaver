@@ -343,6 +343,78 @@ public class RosterFixtureTests
         }
     }
 
+    // CB-577 (frames-v30): the colour name a phone rings an orb with is what the orb draws.
+    [Theory]
+    [InlineData("blue", "", "blue")]                 // /color alone
+    [InlineData("", "green", "green")]               // team colour alone
+    [InlineData("blue", "green", "blue")]            // both: /color wins, as OrbWindow draws
+    [InlineData("#5F87D7", "green", null)]           // a hex is not sent and does not fall through to the team colour
+    [InlineData("Blue ", "", "blue")]                // PersonaColor's own normalisation
+    [InlineData("chartreuse", "", null)]
+    [InlineData("", "", null)]
+    public void SessionColor_follows_the_orb_slash_color_first_then_the_team_colour(string color, string agentColor, string? expected) =>
+        Assert.Equal(expected, RelayRoster.SessionColor(new SessionStatus { Color = color, AgentColor = agentColor }));
+
+    [Fact]
+    public void Project_sets_color_on_claude_codex_grok_paperclip_and_muse_rows_and_a_paperclip_hex_sets_none()
+    {
+        var rows = RelayRoster.Project([
+            ("a", new SessionStatus { Source = SessionSource.ClaudeCode, Color = "blue", Cwd = "/c" }),
+            ("b", new SessionStatus { Source = SessionSource.Codex, AgentColor = "teal", Cwd = "/c" }),
+            ("c", new SessionStatus { Source = SessionSource.Grok, Color = "red", AgentColor = "green", Cwd = "/c" }),
+            ("d", new SessionStatus { Source = SessionSource.Paperclip, Color = "pink" }),
+            ("e", new SessionStatus { Source = SessionSource.Paperclip, Color = "#5F87D7" }),
+            ("f", new SessionStatus { Source = SessionSource.Muse, Color = "cyan" }),
+            ("g", new SessionStatus { Source = SessionSource.ClaudeCode, Cwd = "/c" }),
+        ]).ToDictionary(r => r.SessionId);
+
+        Assert.Equal("blue", rows["a"].Color);
+        Assert.Equal("teal", rows["b"].Color);
+        Assert.Equal("red", rows["c"].Color);
+        Assert.Equal("pink", rows["d"].Color);
+        Assert.Null(rows["e"].Color);   // a Paperclip agent's derived hex: named values only, so neutral
+        Assert.Equal("cyan", rows["f"].Color);
+        Assert.Null(rows["g"].Color);
+    }
+
+    private static RelaySession Plain() => new("x", "claude", "proj", "/c", "idle", null, null);
+
+    [Fact]
+    public void Color_is_written_after_warn_and_a_row_without_one_is_byte_for_byte_the_v29_row()
+    {
+        var withColor = Plain() with { Host = "Mini", Warn = "tmux_unreachable", Color = "blue" };
+        var json = Encoding.UTF8.GetString(RelayRoster.RosterJson(1, [withColor]));
+        Assert.EndsWith("\"warn\":\"tmux_unreachable\",\"color\":\"blue\"}]}", json);
+
+        // The control: with no colour the key is not written at all, so every older row's bytes stand.
+        var bare = Encoding.UTF8.GetString(RelayRoster.RosterJson(1, [Plain()]));
+        Assert.DoesNotContain("color", bare);
+        Assert.Equal(bare, Encoding.UTF8.GetString(RelayRoster.RosterJson(1, [Plain() with { Color = null }])));
+    }
+
+    [Fact]
+    public void A_changed_colour_is_a_changed_shape_so_the_roster_is_resent_and_persona_colour_is_untouched()
+    {
+        var plain = Plain();
+        var blue = plain with { Color = "blue" };
+        Assert.False(plain.SameShape(blue));
+        Assert.False(blue.SameShape(blue with { Color = "red" }));
+        Assert.True(blue.SameShape(blue with { State = "generating" }));
+
+        // persona.color keeps its own order (team colour first), byte for byte as before.
+        Assert.Equal("purple", RelayRoster.PersonaFrom("P", new SessionStatus { AgentColor = "purple", Color = "blue" })!.Color);
+    }
+
+    // ForPhone's paperclip_personas rule strips the persona only; the session colour is independent of it.
+    [Fact]
+    public void ForPhone_keeps_a_paperclip_rows_color_when_it_strips_the_persona()
+    {
+        var row = new RelaySession("p", "paperclip", "A", "", "idle", null, new RelayPersona("A", "A", null), Color: "teal");
+        var kept = Assert.Single(RelayRoster.ForPhone([row], paperclipPersonas: false));
+        Assert.Null(kept.Persona);
+        Assert.Equal("teal", kept.Color);
+    }
+
     private static string Compact(JsonElement e) =>
         JsonSerializer.Serialize(e, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default });
 }

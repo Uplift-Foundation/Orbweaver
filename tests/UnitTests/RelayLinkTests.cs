@@ -1602,6 +1602,30 @@ public partial class RelayLinkTests : IDisposable
         Assert.Empty(link.SendCaps(BrowseFrames.Caps));
     }
 
+    // CB-577 frames-v30: orb_colors follows caps on connect, on its own ck, and an unchanged one is not resent.
+    [Fact]
+    public void Orb_colors_go_to_online_phones_only_when_their_bytes_change_and_follow_caps_on_connect()
+    {
+        var (link, _, phone, _, _) = Paired();
+        var first = RelayOrbColors.Frame(1794100000, "#5F87D7", null, null);
+
+        var sent = link.SendOrbColors(first).Single();
+        Assert.Equal(("state", RelayCrypto.Ck(RelayCrypto.CoalesceKey(phone.Base()), "orb_colors")), (J(sent).GetProperty("class").GetString(), CkOf(sent)));
+        Assert.Equal(first, phone.OpenFromDesktop(sent).GetRawText());
+        Assert.Empty(link.SendOrbColors(first));                                  // unchanged: nothing
+
+        link.SendCaps(BrowseFrames.Caps);
+        link.OnFrame(Presence(phone.Id, false));
+        var changed = RelayOrbColors.Frame(1794100009, "#5F87D7", "#AF5FD7", null);
+        Assert.Empty(link.SendOrbColors(changed));                                // offline: kept, not sent
+        var back = link.OnFrame(Presence(phone.Id, true));
+        Assert.Equal(["roster", "caps", "orb_colors"], back.Select(f => phone.OpenFromDesktop(f).GetProperty("t").GetString()).ToArray());
+        Assert.Equal(changed, phone.OpenFromDesktop(back.Last()).GetRawText());   // the kept one, on connect
+
+        link.Disconnected();                                                      // before welcome nothing goes
+        Assert.Empty(link.SendOrbColors(first));
+    }
+
     // CB-339 (lead): v4 transcript windows and v5 picture windows are 48,000 bytes and fit the relay's
     // 65,536-byte frame only because the desk writes the base64 `ct` literally. Nothing pinned that.
     // The default System.Text.Json encoder writes every `+` as \u002B and `/` as \/, about 1 in 32
