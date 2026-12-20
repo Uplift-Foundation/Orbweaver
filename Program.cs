@@ -45,6 +45,14 @@ namespace Orbweaver
         [STAThread]
         public static void Main(string[] args)
         {
+            StartupTimeline.Default.Mark("Main entered");
+
+            // CB-413: first thing, before anything can launch a child. An app
+            // started from an agent's shell carries that session's identity
+            // (job dir, session id, messaging socket, TMUX…) and would hand it
+            // to every session it launches.
+            AgentEnvironment.ScrubCurrentProcess();
+
             // The order these run in is Startup.Run's, and the first two
             // are the fixes for CB-44 and CB-178 respectively — see
             // Startup.Run's own comment for why claimSingleInstance sits where
@@ -80,7 +88,12 @@ namespace Orbweaver
                 // Move the user's data and logs from the legacy folder name to
                 // the new one (CB-255). Only the instance that holds both
                 // claims gets here, and nothing has read settings yet.
-                migrateUserData: DataDirMigration.Run,
+                migrateUserData: () =>
+                {
+                    DataDirMigration.Run();
+                    // CB-423: files written before they were owner-only.
+                    SecretFiles.TightenExisting(OrbweaverSettings.Directory);
+                },
 
                 // Claim Avalonia's UI thread for this thread while it is
                 // certain to be free, which is the only moment it is:
@@ -112,8 +125,11 @@ namespace Orbweaver
                 // App is behind the screen-lock wait below and the mini's
                 // screen never unlocks — so the fix in 5343d162 sat in the
                 // bundle on that machine while every session kept running
-                // the 26 Oct script (CB-306). Files only, on a pool thread;
-                // never creates a copy, never touches settings.json.
+                // the 26 Oct script (CB-306). On a pool thread; never creates
+                // a hook copy. One exception to "never touches settings.json"
+                // (CB-560): the macOS installer's bounded --upgrade adds the
+                // answer helper's three entries to a settings file that already
+                // invokes the hook, once per file, with a backup (UpgradeAsk).
                 refreshHooks: HookFreshness.StartInBackground,
 
                 // The serve path before the screen-lock wait below, because it
@@ -164,6 +180,35 @@ namespace Orbweaver
                     // screen-lock wait. Does nothing unless claudeCloudEnabled
                     // is on.
                     ClaudeCloudSessions.Restart();
+
+                    // Paperclip (CB-421): the same kind of poll loop, and gated by
+                    // paperclipEnabled the same way. The config source is wired here so
+                    // the loop reads the real settings and key, and nothing earlier does.
+                    PaperclipSessions.ConfigSource = PaperclipConfigSource.Read;
+                    PaperclipSessions.RosterStore = new FileRosterStore(OrbweaverSettings.Directory);
+                    // The orb menu's Reconnect runs the same approval Settings does.
+                    OrbWindow.PaperclipReconnect = () => _ = PaperclipConnector.Current.ConnectAsync(
+                        OrbweaverSettings.PaperclipUrl, System.Threading.CancellationToken.None);
+                    PaperclipSessions.Restart();
+                    PaperclipHint.StartAtLaunch();
+
+                    // Muse (CB-521): a poll loop and a WebSocket, the same shape as
+                    // Paperclip above and parked here for the same reason. Does
+                    // nothing, not even create the loop, unless museEnabled is on.
+                    SessionManager.MuseGatewayProvider = () => MuseSessions.CurrentGateway;
+                    _ = MuseSessions.Restart();
+
+                    // The phone relay too, for the same reason again: a
+                    // WebSocket on pool threads. Behind the wait, a Mac that
+                    // restarted locked (1.0.7's auto-update on the mini) was
+                    // invisible to the phone until it was unlocked. Does
+                    // nothing unless relayEnabled is on. See ServeEarly.
+                    // CB-560: the store of hook-reported questions and approvals, before the
+                    // relay so its prompt pipeline finds it. A directory, a timer and no window.
+                    AskRequests.StartShared();
+                    // CB-562: what the hook recorded of an agent-team teammate's question.
+                    TeammateQuestions.StartShared(StatusDirectory.Path());
+                    RelayService.ServeEarly();
                 },
 
                 // Avalonia's macOS render timer is a CVDisplayLink, and

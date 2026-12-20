@@ -29,7 +29,7 @@ namespace Orbweaver.Tests;
 // ChatPanelPinTests.IsOpenForFindsAPinnedPanelToo failure that only showed up
 // in the full suite, in Release, never standalone (CB-168).
 [Collection("Settings")]
-public class RemoteMirrorChatSessionTests : IDisposable
+public partial class RemoteMirrorChatSessionTests : IDisposable
 {
     private const string Account = ".claude-board";
     private const string Name = "job-hunter";
@@ -66,6 +66,9 @@ public class RemoteMirrorChatSessionTests : IDisposable
     // CB-307 addendum: the far pane's screen for the typing gate. Null leaves
     // the gate unwired, which is every test written before it.
     private string? _farScreen;
+
+    // CB-554: the far pane's size and zoom, for a prompt box too short to draw. Null leaves it unwired.
+    private PaneProbe? _farProbe;
 
     // CB-307 item 3: the keys the far side pressed to answer a form, and the
     // state its session reports (the roster's `waiting` is what makes a panel
@@ -115,6 +118,10 @@ public class RemoteMirrorChatSessionTests : IDisposable
 
     public void Dispose()
     {
+        // CB-414: a slash line starts a short read of the far screen that outlives
+        // the test, and would reach the next test's client. Closing the panel ends it.
+        foreach (var session in _opened) session.PanelClosed();
+
         OrbweaverSettings.RemoteControlEnabled = _remoteWasEnabled;
         RemoteControlSessions.ResetForTests();
 
@@ -199,9 +206,11 @@ public class RemoteMirrorChatSessionTests : IDisposable
 
         var session = await OpenAsync();
 
-        Assert.Contains("Message", session.ComposerHint);
-        Assert.DoesNotContain("terminal", session.ComposerHint);
+        // CB-372: no pane and no socket is not "Message…" any more. It says so,
+        // matching the banner above it that says the send cannot be delivered.
+        Assert.StartsWith("Can't message", session.ComposerHint);
         Assert.Contains(Name, session.ComposerHint);
+        Assert.DoesNotContain("Type into", session.ComposerHint);
     }
 
     // CB-105's third arm: no pane, but this machine can hand the text to the
@@ -221,6 +230,266 @@ public class RemoteMirrorChatSessionTests : IDisposable
         Assert.Contains(Name, session.ComposerHint);
         Assert.Contains("background job", session.ComposerHint);
         Assert.DoesNotContain("terminal", session.ComposerHint);
+    }
+
+    // CB-372: the banner at the top of the live view said "typed into its
+    // terminal" for every live view, including the background job whose composer
+    // directly below it said it would message the job. It follows the same two
+    // facts the composer does.
+    [AvaloniaFact]
+    public async Task TheBannerSaysTypedIntoItsTerminalWhenThereIsAPane()
+    {
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+
+        Assert.Contains("typed into its terminal", session.History[0].Text);
+    }
+
+    [AvaloniaFact]
+    public async Task TheBannerSaysDeliveredToTheBackgroundJobWhenThereIsNoPaneButASocket()
+    {
+        _canType = false;
+        _canDeliver = true;
+
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+
+        Assert.Contains("background job", session.History[0].Text);
+        Assert.DoesNotContain("typed into its terminal", session.History[0].Text);
+    }
+
+    [AvaloniaFact]
+    public async Task TheBannerSaysThereIsNothingToSendWhenThereIsNeitherPaneNorSocket()
+    {
+        _canType = false;
+
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+
+        Assert.Contains("can't be delivered", session.History[0].Text);
+        Assert.DoesNotContain("typed into its terminal", session.History[0].Text);
+    }
+
+    // CB-379: what the far session can do changes after the panel has upgraded - a
+    // pane appears, a messaging socket comes or goes - and the roster says so on
+    // its next landing. The banner and composer were decided once, at the upgrade,
+    // so they kept saying what had been true. Driven the way production does it:
+    // the far side's answer changes and the client asks again (PeerSessions polls
+    // AskWhatTheyHaveAsync).
+    [AvaloniaTheory]
+    [InlineData(false, false, true, false)]  // none   -> pane
+    [InlineData(false, false, false, true)]  // none   -> socket
+    [InlineData(true, false, false, false)]  // pane   -> none
+    [InlineData(false, true, false, false)]  // socket -> none
+    [InlineData(false, true, true, false)]   // socket -> pane
+    [InlineData(true, false, false, true)]   // pane   -> socket
+    public async Task TheBannerAndComposerFollowTheFarSessionWhenItsReachChanges(
+        bool typeBefore, bool deliverBefore, bool typeAfter, bool deliverAfter)
+    {
+        _canType = typeBefore;
+        _canDeliver = deliverBefore;
+
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+
+        Assert.Equal(
+            RemoteControlChatSession.ComposerHintFor(true, typeBefore, deliverBefore, session.FarTitleForTests),
+            session.ComposerHint);
+        Assert.Equal(
+            RemoteControlChatSession.LiveViewBannerFor(typeBefore, deliverBefore, session.FarTitleForTests),
+            session.History[0].Text);
+
+        _canType = typeAfter;
+        _canDeliver = deliverAfter;
+        await _client.AskWhatTheyHaveAsync(Peers);
+
+        Assert.Equal(
+            RemoteControlChatSession.ComposerHintFor(true, typeAfter, deliverAfter, session.FarTitleForTests),
+            session.ComposerHint);
+        Assert.Equal(
+            RemoteControlChatSession.LiveViewBannerFor(typeAfter, deliverAfter, session.FarTitleForTests),
+            session.History[0].Text);
+
+        // One banner, still at the top, not a second one stacked under the first.
+        Assert.Single(session.History, t => t.Text.StartsWith("Live view:", StringComparison.Ordinal));
+    }
+
+    // The same change, seen where a person sees it: the open panel's placeholder
+    // and its banner bubble, not just the session's properties (CB-379).
+    [AvaloniaFact]
+    public async Task AnOpenPanelRedrawsItsPlaceholderWhenTheFarSessionGainsAPane()
+    {
+        _canType = false;
+        _canDeliver = false;
+
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+
+        ChatPanel.OpenFor(new OrbWindow(session.SessionId), session);
+        var panel = ChatPanelTestAccess.Instance!;
+        var input = panel.FindControl<TextBox>("Input")!;
+
+        Assert.StartsWith("Can't message", input.Watermark);
+
+        _canType = true;
+        await _client.AskWhatTheyHaveAsync(Peers);
+
+        Assert.StartsWith("Type into", input.Watermark);
+
+        ChatPanel.HideFor(session.SessionId);
+    }
+
+    // --- CB-379: the refresh's own rules -------------------------------------
+
+    // Silence is not a no. A landing that does not mention this session (the far
+    // machine busy, a partial roster, the session briefly absent) keeps what the
+    // panel has: a healthy panel must not flip to "Can't message" on one bad poll.
+    [AvaloniaFact]
+    public async Task ARosterLandingWithoutTheSessionChangesNothingAndRaisesNothing()
+    {
+        _canType = true;
+
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        var raised = 0;
+        session.ComposerHintChanged += () => raised++;
+        var hint = session.ComposerHint;
+        var banner = session.History[0].Text;
+
+        _agents.Clear();
+        _sessions.Clear();
+        await _client.AskWhatTheyHaveAsync(Peers);
+
+        Assert.Equal(0, raised);
+        Assert.Equal(hint, session.ComposerHint);
+        Assert.Equal(banner, session.History[0].Text);
+    }
+
+    // Rosters land every poll. The same two values must not rewrite the banner or
+    // raise the event; a real change does, once.
+    [AvaloniaFact]
+    public async Task OnlyARealChangeRewritesTheBannerAndRaisesTheEvent()
+    {
+        _canType = false;
+        _canDeliver = false;
+
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        var raised = 0;
+        var rewrites = 0;
+        session.ComposerHintChanged += () => raised++;
+        session.History[0].PropertyChanged += (_, _) => rewrites++;
+
+        await _client.AskWhatTheyHaveAsync(Peers);
+        await _client.AskWhatTheyHaveAsync(Peers);
+        Assert.Equal((0, 0), (raised, rewrites));
+
+        _canType = true;
+        await _client.AskWhatTheyHaveAsync(Peers);
+        Assert.Equal((1, 1), (raised, rewrites));
+
+        await _client.AskWhatTheyHaveAsync(Peers);
+        Assert.Equal((1, 1), (raised, rewrites));
+    }
+
+    // The banner is painted again whenever the far transcript's window is replaced
+    // (a reopen, a /clear). The reference kept for rewriting has to be the turn that
+    // is in History now, not the first one ever inserted.
+    [AvaloniaFact]
+    public async Task TheBannerStillFollowsTheFarSessionAfterTheLiveViewIsRepainted()
+    {
+        _canType = false;
+        _canDeliver = false;
+
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        var first = session.History[0];
+
+        _canType = true;
+        await _client.AskWhatTheyHaveAsync(Peers);
+        Assert.Equal(RemoteControlChatSession.LiveViewBannerFor(true, false, Name), first.Text);
+
+        // Repaint: closing and reopening re-reads the window and replaces History.
+        session.PanelClosed();
+        session.PanelOpened();
+        await PumpUntilAsync(() => !ReferenceEquals(session.History.FirstOrDefault(), first));
+        var second = session.History[0];
+        Assert.NotSame(first, second);
+
+        _canType = false;
+        _canDeliver = true;
+        await _client.AskWhatTheyHaveAsync(Peers);
+
+        Assert.Equal(RemoteControlChatSession.LiveViewBannerFor(false, true, Name), second.Text);
+        Assert.Single(session.History, t => t.Text.StartsWith("Live view:", StringComparison.Ordinal));
+    }
+
+    // The panel is reused across sessions and sessions are never removed. A session
+    // the panel has moved away from must not redraw the composer of the one shown.
+    [AvaloniaFact]
+    public async Task ASessionThePanelHasMovedAwayFromDoesNotRedrawTheComposerNowShown()
+    {
+        _canType = false;
+        _canDeliver = false;
+
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        ChatPanel.OpenFor(new OrbWindow(session.SessionId), session);
+
+        var otherId = "other-" + Guid.NewGuid();
+        var other = new FakeChatSession { SessionId = otherId, ComposerHint = "the other session's hint" };
+        ChatPanel.OpenFor(new OrbWindow(otherId), other);
+
+        var input = ChatPanelTestAccess.Instance!.FindControl<TextBox>("Input")!;
+        Assert.Equal("the other session's hint", input.Watermark);
+
+        // Nothing observable changes if it leaks - the handler redraws whichever
+        // session is bound, with its own hint - so the subscription itself is what
+        // is checked: the panel has taken its handler off the session it left.
+        Assert.Equal(0, SubscribersOfComposerHintChanged(session));
+
+        _canType = true;
+        await _client.AskWhatTheyHaveAsync(Peers);
+
+        Assert.StartsWith("Type into", session.ComposerHint);
+        Assert.Equal("the other session's hint", input.Watermark);
+
+        ChatPanel.HideFor(otherId);
+        ChatPanel.HideFor(session.SessionId);
+    }
+
+    private static int SubscribersOfComposerHintChanged(RemoteControlChatSession session) =>
+        ((Delegate?)typeof(RemoteControlChatSession)
+            .GetField("ComposerHintChanged", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(session))?.GetInvocationList().Length ?? 0;
+
+    // The slash path reads the same live flags: an older far Buddy refuses a known
+    // command while there is no pane and types it once a pane appears.
+    [AvaloniaFact]
+    public async Task AnOlderFarBuddysSlashLineFollowsAPaneAppearing()
+    {
+        _oldFarRoster = true;
+        _canType = false;
+        Wire("a", "b");
+        var session = await OpenAsync();
+
+        Assert.Equal(ChatSendOutcome.Failed, await session.RunSlashAsync("/color green"));
+        Assert.Empty(_typed);
+
+        _canType = true;
+        await _client.AskWhatTheyHaveAsync(Peers);
+
+        Assert.Equal(ChatSendOutcome.Sent, await session.RunSlashAsync("/color green"));
+        Assert.Equal("/color green", Assert.Single(_typed).Text);
     }
 
     // A live view is a real transcript, so it can be paged back into — which is
@@ -260,6 +529,75 @@ public class RemoteMirrorChatSessionTests : IDisposable
         // the conversation, so older turns go in under it.
         Assert.Contains("Live view", session.History[0].Text);
     }
+
+    // CB-356: a page seam that falls between a compaction's boundary and its
+    // summary. The opening window starts with the summary, shown as an orphan;
+    // paging back delivers the boundary as the older page's last turn. The shown
+    // row takes the boundary's numbers and the page's copy is not inserted, so
+    // there is one row for the pair, and it is the same row the panel drew.
+    //
+    // Built on the uniform fixture of ALiveViewCanBePagedBackInto: one open
+    // finds the first row the window shows, and a second transcript puts the
+    // boundary just before it and the summary on it, each padded to the byte
+    // length of the row it replaces, so the far side windows it the same way.
+    // The precondition is asserted rather than assumed.
+    [AvaloniaFact]
+    public async Task APageSeamBetweenACompactionsHalvesStillShowsOneRow()
+    {
+        string PadTo(string row, int length)
+        {
+            var node = System.Text.Json.Nodes.JsonNode.Parse(row)!.AsObject();
+            node["pad"] = "";
+            var bare = node.ToJsonString().Length;
+            Assert.True(bare <= length, $"a row of {bare} bytes cannot be padded to {length}");
+            node["pad"] = new string('p', length - bare);
+            return node.ToJsonString();
+        }
+
+        // Every row the same length, longer than either captured row, so the
+        // two can stand in for any pair of rows without moving the window.
+        const int RowBytes = 8000;
+        var rows = new List<string>();
+        for (var i = 0; rows.Count * (RowBytes + 1) < MirrorProtocol.InitialBytes * 8; i++)
+            rows.Add(PadTo(UserRow($"r{i}", $"message {i} " + new string('y', 300)), RowBytes));
+
+        WireRows(rows);
+        var probe = await OpenAsync();
+        var first = probe.History.Skip(1).First().Text;
+        var k = rows.FindIndex(r => r.Contains($"\"message {first.Split(' ')[1]} ", StringComparison.Ordinal));
+        Assert.True(k > 1, $"the opening window should not start at the top: {first}");
+
+        var capture = File.ReadAllLines(Path.GetFullPath(Path.Combine(
+            Path.GetDirectoryName(Here())!, "..", "TranscriptTests", "Captures", "cb356", "auto-adjacent.jsonl")));
+        var seamed = new List<string>(rows)
+        {
+            [k - 1] = PadTo(capture[1], RowBytes),
+            [k] = PadTo(capture[2], RowBytes),
+        };
+
+        _agents.Clear();
+        _sessions.Clear();
+        WireRows(seamed);
+        var session = await OpenAsync();
+        var backlog = (IRemoteChatBacklog)session;
+
+        var shown = session.History[1];
+        Assert.True(shown.Compaction is { HasBoundary: false, HasSummary: true },
+            $"the opening window should start on the summary (row {k}), not on: {shown.Text[..Math.Min(20, shown.Text.Length)]}");
+
+        var updated = new List<ChatTurn>();
+        session.TurnUpdated += updated.Add;
+
+        Assert.True(await backlog.LoadOlderAsync(CancellationToken.None));
+
+        Assert.Same(shown, Assert.Single(session.History, t => t.Compaction is not null));
+        Assert.True(shown.Compaction is { HasBoundary: true, HasSummary: true, Trigger: "auto" });
+        Assert.Equal("Conversation compacted automatically · 246k → 21k tokens", shown.Text);
+        Assert.Same(shown, Assert.Single(updated));
+        Assert.Contains("Live view", session.History[0].Text);
+    }
+
+    private static string Here([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
 
     // --- typing -----------------------------------------------------------------
 
@@ -429,6 +767,28 @@ public class RemoteMirrorChatSessionTests : IDisposable
 
         Assert.Equal(ChatSendOutcome.Sent, outcome);
         Assert.Equal("/color pink", Assert.Single(_slashRan));
+    }
+
+    // CB-403: the whole refusal over the wire, with the real session on the
+    // near side. The far pane is on a dialog, so the typed line is refused
+    // (nothing typed there), the reply comes back as not-at-prompt, the panel
+    // says so in the words TypingRefusal gives it, and the send is Failed —
+    // which is what makes ChatPanel keep the draft (ChatPanelTests pins that).
+    [AvaloniaFact]
+    public async Task ATypedSendIntoADialogComesBackAsNotAtPromptAndFails()
+    {
+        _farScreen = PaneFixtures.PermissionsAllow;
+        Wire("a", "b");
+        Capture();
+        var session = await OpenAsync();
+
+        var outcome = await session.SendAsync("please carry on");
+
+        Assert.Equal(ChatSendOutcome.Failed, outcome);
+        Assert.Empty(_typed);
+        Assert.Contains("isn't at its prompt", NotesOf(session));
+        Assert.Contains("Nothing was typed", NotesOf(session));
+        Assert.Contains(_serverLog, l => l.StartsWith($"input n={Name} -> err code={MirrorProtocol.ErrNotAtPrompt} why=", StringComparison.Ordinal));
     }
 
     [AvaloniaFact]
@@ -661,13 +1021,16 @@ public class RemoteMirrorChatSessionTests : IDisposable
         Assert.Equal(ChatSendOutcome.Failed, outcome);
     }
 
-    // CB-307 addendum: the far pane is on /permissions. Nothing is typed, the
+    // CB-307 addendum: the far pane is on a numbered dialog. Nothing is typed, the
     // send fails, and the note under it names the far screen and says what to
-    // do — the sentence a person actually reads.
+    // do — the sentence a person actually reads. (This used /permissions, which is
+    // an Esc-to-cancel pane the reader now labels as an overlay (CB-400), so it is
+    // no longer a screen that is not a prompt and has no title to name; the overlay
+    // has its own test below.)
     [AvaloniaFact]
     public async Task ASendToAFarPaneOnADialogIsRefusedWithANoteThatSaysWhy()
     {
-        _farScreen = PaneFixtures.PermissionsAllow;
+        _farScreen = PaneFixtures.MiniExitDialog;
         Wire("a", "b");
 
         var session = await OpenAsync();
@@ -680,6 +1043,113 @@ public class RemoteMirrorChatSessionTests : IDisposable
         Assert.Equal(ChatRole.System, last.Role);
         Assert.StartsWith($"{Name}'s terminal isn't at its prompt — ", last.Text);
         Assert.EndsWith("answer that screen in the terminal and send again.", last.Text);
+    }
+
+    // CB-554 reopened: the far pane is 3 rows tall and someone is attached. Nothing is zoomed,
+    // nobody is asked to resize anything, and the message goes through: the case Warren hit.
+    [AvaloniaFact]
+    public async Task ASendToAnAttachedShortFarPaneGoesThroughWithoutTouchingThePane()
+    {
+        _farScreen = ShortPaneFixtures.Rows3;
+        _farProbe = new PaneProbe(
+            _ => Task.FromResult<PaneGeometry?>(new PaneGeometry(55, 3, 1, false, 1)),
+            _ => throw new InvalidOperationException("a short pane is never zoomed outside JudgeBlind's one corner"));
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        var outcome = await session.SendAsync("please carry on");
+
+        Assert.Equal(ChatSendOutcome.Sent, outcome);
+        Assert.Equal("please carry on", Assert.Single(_typed).Text);
+    }
+
+    // CB-554 reopened: the far pane was typed into blind and the message never reached its
+    // transcript (history search, the transcript view). The panel says so, in words that ask
+    // nobody to resize anything, and the far side logs the reason.
+    [AvaloniaFact]
+    public async Task AFarBlindSendThatNeverArrivesIsReportedAsNotTaken()
+    {
+        _farScreen = ShortPaneFixtures.Rows3;
+        _farProbe = new PaneProbe(
+            _ => Task.FromResult<PaneGeometry?>(new PaneGeometry(55, 3, 1, false, 1)),
+            _ => Task.FromResult(false))
+        {
+            Receipt = new BlindSendReceipt.Seams(_ => 0, (_, _) => [], _ => Task.CompletedTask, () => DateTimeOffset.UnixEpoch),
+        };
+        Wire("a", "b");
+        Capture();
+
+        var session = await OpenAsync();
+        var outcome = await session.SendAsync("please carry on");
+
+        Assert.Equal(ChatSendOutcome.Failed, outcome);
+        Assert.Single(_typed);
+        Assert.Equal(
+            $"Sent, but {Name}'s terminal did not take it as a message. It may be showing something other than its prompt, "
+            + "such as history search or the transcript view. Nothing more is typed there until it changes.",
+            session.History[^1].Text);
+        Assert.Contains(_serverLog, l => l.Contains("why=" + TypingGate.UnconfirmedWhy, StringComparison.Ordinal));
+    }
+
+    // CB-554: the one corner the zoom still owns (no record, 2 rows, other panes in the window)
+    // is zoomed, read as the prompt it is, typed into and put back, attached or not. The panel
+    // just sees a send that worked.
+    [AvaloniaFact]
+    public async Task ASendToATwoRowFarPaneInATiledWindowIsReadZoomedAndThePaneIsPutBack()
+    {
+        _farScreen = ShortPaneFixtures.Rows3;
+        var toggles = 0;
+        _farProbe = new PaneProbe(
+            _ => Task.FromResult<PaneGeometry?>(new PaneGeometry(55, toggles % 2 == 1 ? 12 : 2, 1, toggles % 2 == 1, 8)),
+            _ =>
+            {
+                toggles++;
+                _farScreen = toggles % 2 == 1 ? PaneFixtures.MacPromptAfterEsc : ShortPaneFixtures.Rows3;
+                return Task.FromResult(true);
+            });
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        var outcome = await session.SendAsync("please carry on");
+
+        Assert.Equal(ChatSendOutcome.Sent, outcome);
+        Assert.Equal("please carry on", Assert.Single(_typed).Text);
+        Assert.Equal(2, toggles);
+    }
+
+    // The far pane is simply a session at its input box after an Esc, which the overlay reader
+    // reads as null: nothing for the overlay path to name, and typing goes ahead.
+    [AvaloniaFact]
+    public async Task ASendToAFarPaneThatIsNeitherAPromptNorAnOverlayIsTypedNormally()
+    {
+        Assert.Null(OverlayScreen.Read(PaneFixtures.McpAfterEsc2));
+        _farScreen = PaneFixtures.McpAfterEsc2;
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        var outcome = await session.SendAsync("please carry on");
+
+        Assert.Equal(ChatSendOutcome.Sent, outcome);
+        Assert.Single(_typed);
+    }
+
+    // CB-400: the far pane is on a screen only Esc leaves. The refusal names it, in the far
+    // side's own words, so the person at this panel is told which screen to deal with.
+    [AvaloniaFact]
+    public async Task ASendToAFarPaneOnAnOverlayIsRefusedAndTheNoteNamesIt()
+    {
+        _farScreen = PaneFixtures.MobileOverlay80x50;
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        var outcome = await session.SendAsync("please carry on");
+
+        Assert.Equal(ChatSendOutcome.Failed, outcome);
+        Assert.Empty(_typed);
+        var last = session.History[^1];
+        Assert.Equal(ChatRole.System, last.Role);
+        Assert.Contains("Get the Claude app on your phone", last.Text);
+        Assert.StartsWith($"{Name}'s terminal isn't at its prompt — ", last.Text);
     }
 
     // ...and the control: the same wiring on a real prompt types.
@@ -721,6 +1191,65 @@ public class RemoteMirrorChatSessionTests : IDisposable
 
         Assert.Equal(new[] { "2" }, _pressed);
         Assert.Empty(_typed);
+    }
+
+    // CB-400: the far terminal is on the /mobile overlay. Over the real link the near
+    // panel gets its rows and one Close button, and a click presses Escape on the far
+    // side exactly once, having re-read that screen and found the same overlay there.
+    [AvaloniaFact]
+    public async Task AnOverlayOnTheFarScreenIsShownWithItsBodyAndCloseSendsEscapeOnce()
+    {
+        _farScreen = PaneFixtures.MobileOverlay80x50;
+        _farState = "waiting";
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        await PumpUntilAsync(() => session.Prompt is not null);
+
+        Assert.Equal("Get the Claude app on your phone", session.Prompt!.Title);
+        Assert.NotNull(session.Prompt.Body);
+        Assert.Contains(session.Prompt.Body!, r => r.Contains("Scan the QR code"));
+        var close = Assert.Single(session.Prompt.Options);
+        Assert.Equal(("Escape", "Close"), (close.Key, close.Label));
+
+        await session.AnswerAsync(close);
+
+        Assert.Equal(new[] { "Escape" }, _pressed);
+        Assert.Empty(_typed);
+    }
+
+    // The far screen moved on before the click (Esc by hand, or the session's own
+    // next screen): the answer carries the fingerprint of what was shown, the far
+    // side re-reads, and nothing is pressed. Esc at a working session would
+    // interrupt the turn.
+    [AvaloniaFact]
+    public async Task CloseAfterTheFarOverlayWentAwayPressesNothing()
+    {
+        _farScreen = PaneFixtures.MobileOverlay80x50;
+        _farState = "waiting";
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        await PumpUntilAsync(() => session.Prompt is not null);
+
+        _farScreen = PaneFixtures.MacPromptAfterEsc;
+        await session.AnswerAsync(session.Prompt!.Options[0]);
+
+        Assert.Empty(_pressed);
+    }
+
+    // The control: an ordinary far dialog carries no body, so the panel draws none.
+    [AvaloniaFact]
+    public async Task AnOrdinaryFarDialogCarriesNoBody()
+    {
+        _farScreen = PaneFixtures.MiniAskForm;
+        _farState = "waiting";
+        Wire("a", "b");
+
+        var session = await OpenAsync();
+        await PumpUntilAsync(() => session.Prompt is not null);
+
+        Assert.Null(session.Prompt!.Body);
     }
 
     // A multiSelect over the real link: ticking is a digit, and the explicit
@@ -1205,6 +1734,58 @@ public class RemoteMirrorChatSessionTests : IDisposable
         Assert.DoesNotContain(session.History, t => t.Text.Contains("what did the build say?"));
     }
 
+    // --- a pane with no transcript yet (CB-357) ----------------------------------
+
+    [AvaloniaFact]
+    public async Task AnEmptyPeerPanelOpensWithTheNoMessagesNoteAndATypeableComposer()
+    {
+        WireNoTranscript();
+
+        var session = await OpenAsync();
+
+        Assert.True(session.IsMirroring);
+        Assert.Null(session.WaitingSince);
+        Assert.Contains("terminal", session.ComposerHint);
+        Assert.Contains(Name, session.ComposerHint);
+
+        var only = Assert.Single(session.History);
+        Assert.Equal(ChatRole.System, only.Role);
+        Assert.Equal(RemoteControlChatSession.LiveViewBannerFor(true, false, Name, empty: true), only.Text);
+        Assert.DoesNotContain(session.History, t => t.Text.Contains("Couldn't verify"));
+
+        // The state the empty-panel screenshot waits for before it captures.
+        Assert.DoesNotContain(session.History, t => t.Text.Contains("Checking whether"));
+    }
+
+    [AvaloniaFact]
+    public async Task TheTurnsAppearUnderTheNoteOnceTheTranscriptIsWritten()
+    {
+        WireNoTranscript();
+        var session = await OpenAsync();
+
+        File.WriteAllText(_path, UserRow("u1", "first words") + "\n" + AssistantRow("a1", "first reply") + "\n");
+        await _server.TickAsync();
+        await PumpUntilAsync(() => Turns(session).Count == 2);
+
+        var said = Turns(session);
+        Assert.Equal(2, said.Count);
+        Assert.Equal("first words", said[0].Text);
+        Assert.Equal("first reply", said[1].Text);
+        Assert.DoesNotContain(session.History, t => t.Text.Contains("Couldn't verify"));
+    }
+
+    [AvaloniaFact]
+    public async Task ANoPaneNoTranscriptEntryStillShowsTheNoLiveViewLine()
+    {
+        _canType = false;
+        WireNoTranscript();
+
+        var session = await OpenAsync(expectMirror: false);
+
+        Assert.False(session.IsMirroring);
+        Assert.Equal(RemoteControlChatSession.NoLiveViewNote(Name), session.History[^1].Text);
+    }
+
     // --- no live view --------------------------------------------------------------
 
     // A peer the far Buddy cannot show says so once, in so many words. It used
@@ -1226,7 +1807,79 @@ public class RemoteMirrorChatSessionTests : IDisposable
         var last = session.History[^1];
 
         Assert.Equal(RemoteControlChatSession.NoLiveViewNote(Name), last.Text);
-        Assert.Contains("Message", session.ComposerHint);
+        Assert.StartsWith("Can't message", session.ComposerHint);
+    }
+
+    // CB-380: the far Buddy has answered that it cannot show this session and the
+    // panel has said so. The placeholder used to go on inviting a message that the
+    // send then refused; it says so too once the answer is in, and the panel is
+    // told to redraw it because the answer usually lands after the panel is open.
+    [AvaloniaFact]
+    public async Task ASettledNoLiveViewNoLongerInvitesASendThatFails()
+    {
+        WireClientOnly();
+
+        var session = NewSession();
+        session.PanelOpened();
+
+        // Still being asked: the answer may be yes, so the neutral wording stands.
+        Assert.StartsWith("Message", session.ComposerHint);
+
+        var raised = 0;
+        session.ComposerHintChanged += () => raised++;
+
+        await _client.DiscoverAsync(Array.Empty<string>(), new[] { Name });
+        Assert.Equal(RemoteControlChatSession.NoLiveViewNote(Name), session.History[^1].Text);
+
+        Assert.Equal(1, raised);
+        Assert.StartsWith("Can't message", session.ComposerHint);
+        Assert.Equal($"Can't message {Name} from this machine", session.ComposerHint);
+
+        // ...and what it says is true: the send is refused.
+        OrbweaverSettings.PeerLinkEnabled = true;
+        Assert.Equal(ChatSendOutcome.Failed, await session.SendAsync("are you there?"));
+        Assert.Contains(session.History, t => t.Text == RemoteControlChatSession.NoWayToSendNote(Name));
+    }
+
+    // Seen where a person sees it: a panel opened before the answer lands redraws
+    // its placeholder when the answer is no.
+    [AvaloniaFact]
+    public async Task AnOpenPanelRedrawsItsPlaceholderWhenTheFarBuddyAnswersNoLiveView()
+    {
+        WireClientOnly();
+
+        var session = NewSession();
+        session.PanelOpened();
+        ChatPanel.OpenFor(new OrbWindow(session.SessionId), session);
+        var input = ChatPanelTestAccess.Instance!.FindControl<TextBox>("Input")!;
+        Assert.StartsWith("Message", input.Watermark);
+
+        await _client.DiscoverAsync(Array.Empty<string>(), new[] { Name });
+
+        Assert.StartsWith("Can't message", input.Watermark);
+
+        ChatPanel.HideFor(session.SessionId);
+    }
+
+    // The answer can change: a roster arriving after the panel gave up upgrades it,
+    // and the placeholder follows to the live-view wording.
+    [AvaloniaFact]
+    public async Task ARosterArrivingAfterNoLiveViewReplacesTheCantMessagePlaceholder()
+    {
+        _canType = true;
+        WireClientOnly();
+
+        var session = NewSession();
+        session.PanelOpened();
+        await _client.DiscoverAsync(Array.Empty<string>(), new[] { Name });
+        Assert.StartsWith("Can't message", session.ComposerHint);
+
+        // The far Buddy now has the session.
+        Wire("a", "b");
+        await _client.DiscoverAsync(Peers, new[] { Name });
+
+        Assert.True(session.IsMirroring);
+        Assert.StartsWith("Type into", session.ComposerHint);
     }
 
     // The sequence a user actually hit, and the one that must be asserted rather
@@ -1566,9 +2219,46 @@ public class RemoteMirrorChatSessionTests : IDisposable
 
         var outcome = await _client.SendInputDetailedAsync(Name, Secret);
 
-        Assert.Equal(MirrorProtocol.ErrUnsupported, outcome.Error);
-        Assert.Contains($"input n={Name} -> err code={MirrorProtocol.ErrUnsupported}", _clientLog);
+        // CB-406: a stalled far side may have typed it, so no-reply; a frame
+        // that never left cannot have been, so still a failure.
+        var code = stall ? MirrorProtocol.ErrNoReply : MirrorProtocol.ErrUnsupported;
+        Assert.Equal(code, outcome.Error);
+        Assert.Contains($"input n={Name} -> err code={code}", _clientLog);
         AssertNoSecretLogged();
+    }
+
+    // CB-406, measured in CB-403's proof C: an INPUT the far side typed came
+    // back as a failure after the timeout. Now the panel says it may have been
+    // delivered, keeps the send (the box clears, the bubble stays), and does
+    // not call it a refusal.
+    [AvaloniaFact]
+    public async Task ASendThatTimesOutSaysItMayHaveBeenDeliveredRatherThanFailed()
+    {
+        Wire("a", "b");
+        var session = await OpenAsync();
+        _stallInput = true;
+        _client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(50);
+
+        var outcome = await session.SendAsync("hello there");
+
+        Assert.Equal(ChatSendOutcome.Sent, outcome);
+        Assert.Contains(RemoteControlChatSession.NoReplyNote(Name), NotesOf(session));
+        Assert.DoesNotContain("Couldn't type", NotesOf(session));
+    }
+
+    // And a slash line that got no answer: the same note, not a refusal.
+    [AvaloniaFact]
+    public async Task ASlashLineThatTimesOutSaysItMayHaveBeenDelivered()
+    {
+        Wire("a", "b");
+        var session = await OpenAsync();
+        var turn = new ChatTurn { Role = ChatRole.User, Text = "/color green", IsComplete = true };
+
+        var outcome = session.ApplySlashOutcome(turn, "/color green",
+            new RemoteMirrorClient.InputOutcome(MirrorProtocol.ErrNoReply, null, null));
+
+        Assert.Equal(ChatSendOutcome.Sent, outcome);
+        Assert.Contains(RemoteControlChatSession.NoReplyNote(Name), NotesOf(session));
     }
 
     // An OK where a window should be: no payload and no reason either.
@@ -2018,8 +2708,14 @@ public class RemoteMirrorChatSessionTests : IDisposable
         Assert.True(more, "a page of snapshots must not read as the top of the conversation");
     }
 
-    private static RemoteControlChatSession NewSession() =>
-        new($"rc:{Account}:{Name}", Account, Name);
+    private readonly List<RemoteControlChatSession> _opened = new();
+
+    private RemoteControlChatSession NewSession()
+    {
+        var session = new RemoteControlChatSession($"rc:{Account}:{Name}", Account, Name);
+        _opened.Add(session);
+        return session;
+    }
 
     // Everything the far session said, with the panel's own banner left out.
     private static IReadOnlyList<ChatTurn> Turns(RemoteControlChatSession session) =>
@@ -2083,6 +2779,28 @@ public class RemoteMirrorChatSessionTests : IDisposable
         BuildClient();
     }
 
+    // CB-357: a running session whose Claude Code has written no transcript
+    // yet. The path names a file that does not exist; a test writes it later.
+    private void WireNoTranscript()
+    {
+        _path = Path.Combine(_dir, "not-yet.jsonl");
+
+        var sessionId = Guid.NewGuid().ToString();
+        _agents.Add(new AgentRoster.Entry(Name, sessionId, 4242));
+        _sessions.Add((sessionId, new SessionStatus
+        {
+            Title = Name,
+            Cwd = _dir,
+            Source = SessionSource.ClaudeCode,
+            TranscriptPath = _path,
+            TmuxPane = "%1",
+            SessionPid = 4242
+        }));
+
+        BuildServer();
+        BuildClient();
+    }
+
     // No far Buddy at all: a client with nothing on the other end of it.
     private void WireClientOnly()
     {
@@ -2129,9 +2847,13 @@ public class RemoteMirrorChatSessionTests : IDisposable
             PeerAllowed: _ => true,
             // CB-252: never the developer's real persona files.
             UserConfigDirs: () => Array.Empty<string>(),
+            GateDelay: _ => Task.CompletedTask,
             CapturePane: _farScreen is null ? null : _ => Task.FromResult<string?>(_farScreen),
             CanReadPane: _farScreen is null ? null : _ => true,
-            PressKey: _farScreen is null ? null : (_, key) => { _pressed.Add(key); return Task.FromResult(true); }));
+            Probe: _farProbe,
+            PressKey: _farScreen is null ? null : (_, key) => { _pressed.Add(key); return Task.FromResult(true); },
+            // CB-404: null unless a test drives the far side's run controls.
+            RunControls: _farRun));
 
     private void BuildClient()
     {

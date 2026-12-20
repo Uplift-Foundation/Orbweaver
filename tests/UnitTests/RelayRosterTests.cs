@@ -73,6 +73,68 @@ public class RelayRosterTests
         Assert.Null(RelayRoster.Project([S("p")])[0].Persona);   // no seam at all
     }
 
+    // ---- CB-422 (frames-v15): a Paperclip agent is a row ------------------------------
+
+    private static (string, SessionStatus) Agent(string id, string name, string state = "idle", string lead = "") =>
+        (id, new SessionStatus { Source = SessionSource.Paperclip, Title = name, State = state, Lead = lead, Cwd = "" });
+
+    [Fact]
+    public void A_paperclip_agent_is_projected_with_an_empty_cwd_the_persona_seam_and_a_parent_that_is_a_row()
+    {
+        var personaAsked = new List<string>();
+        var rows = RelayRoster.Project(
+            [S("8-claude", "idle", "proj"), Agent("paperclip:b", "Beacon", "waiting", lead: "paperclip:a"), Agent("paperclip:a", "Atlas", "generating")],
+            (id, _) => { personaAsked.Add(id); return new RelayPersona("P", "P", null); });
+
+        Assert.Equal(["8-claude", "paperclip:a", "paperclip:b"], rows.Select(r => r.SessionId));   // ordinal by id
+        var atlas = rows[1];
+        Assert.Equal(("paperclip", "Atlas", "", "generating", (string?)null),
+            (atlas.Cli, atlas.Title, atlas.Cwd, atlas.State, atlas.ParentSessionId));
+        Assert.Equal(("paperclip:a", "waiting"), (rows[2].ParentSessionId, rows[2].State));
+        // CB-447: a paperclip row's persona is the seam's too (ForPhone strips it for a phone that has not
+        // asked), and a seam that answers null leaves the row without one, as frames-v15 had it.
+        Assert.Equal(new RelayPersona("P", "P", null), atlas.Persona);
+        Assert.Equal(["8-claude", "paperclip:a", "paperclip:b"], personaAsked);
+        Assert.Null(RelayRoster.Project([Agent("paperclip:a", "Atlas")])[0].Persona);   // no seam at all
+    }
+
+    [Fact]
+    public void A_paperclip_parent_that_is_not_a_row_leaves_the_report_a_root()
+    {
+        // The lead folded away, or never drawn: naming it would leave the phone a dangling parent.
+        var rows = RelayRoster.Project([Agent("paperclip:b", "Beacon", lead: "paperclip:folded")], (Func<SessionStatus, RelayPersona?>)(_ => null));
+        Assert.Null(rows.Single().ParentSessionId);
+        // A claude row's lead is not looked up, as before, and a non-local, non-paperclip source is still not a row.
+        var mixed = RelayRoster.Project([S("c", lead: "lead-id"), S("oc", source: SessionSource.OpenClaw), S("cloud", source: SessionSource.ClaudeCloud)],
+            (Func<SessionStatus, RelayPersona?>)(_ => null));
+        Assert.Equal(["c"], mixed.Select(r => r.SessionId));
+        Assert.Equal("lead-id", mixed.Single().ParentSessionId);
+    }
+
+    [Fact]
+    public void A_paperclip_row_going_generating_to_idle_is_never_finished_but_a_claude_row_is()
+    {
+        var book = new RelaySessionBook();
+        var pc = RelayRoster.Project([Agent("paperclip:a", "Atlas", "generating"), S("c", "generating")], (Func<SessionStatus, RelayPersona?>)(_ => null));
+        book.Update(pc, T0);
+        var update = book.Update(RelayRoster.Project([Agent("paperclip:a", "Atlas"), S("c")], (Func<SessionStatus, RelayPersona?>)(_ => null)), T0.AddSeconds(30));
+
+        var byId = update.Deltas.ToDictionary(d => d.SessionId);
+        Assert.Equal("idle", byId["paperclip:a"].State);      // the delta still goes: the dot goes quiet
+        Assert.False(byId["paperclip:a"].Finished);           // but no `done` push, no summary
+        Assert.True(byId["c"].Finished);
+    }
+
+    // The peer roster (RemoteMirrorServer) offers a session only if IsLocalCli, and
+    // IsLocalCli is false for Paperclip, so CliFor's new arm cannot reach a peer.
+    [Fact]
+    public void The_paperclip_cli_name_is_stable_and_is_not_a_local_cli()
+    {
+        Assert.Equal("paperclip", MirrorProtocol.CliFor(SessionSource.Paperclip));
+        Assert.False(new SessionStatus { Source = SessionSource.Paperclip }.IsLocalCli);
+        Assert.True(new SessionStatus { Source = SessionSource.Codex }.IsLocalCli);
+    }
+
     [Fact]
     public void Roster_json_has_exactly_the_plan_fields()
     {
@@ -250,6 +312,8 @@ public class RosterFixtureTests
     [InlineData("macbook_roster")]
     [InlineData("windows_roster")]
     [InlineData("empty_roster")]
+    [InlineData("paperclip_roster")]
+    [InlineData("paperclip_roster_personas")]
     public void Each_roster_is_exactly_what_RelayRoster_writes(string name)
     {
         var r = F.GetProperty(name);
@@ -267,7 +331,9 @@ public class RosterFixtureTests
     [Fact]
     public void Each_delta_is_exactly_what_RelayRoster_writes()
     {
-        var all = F.GetProperty("macbook_deltas_after_roster").EnumerateArray().Append(F.GetProperty("gap_example").GetProperty("delta"));
+        var all = F.GetProperty("macbook_deltas_after_roster").EnumerateArray()
+            .Concat(F.GetProperty("paperclip_deltas_after_roster").EnumerateArray())
+            .Append(F.GetProperty("gap_example").GetProperty("delta"));
         foreach (var d in all)
         {
             var delta = new RelayDelta(d.GetProperty("session_id").GetString()!, Opt(d, "state"), Opt(d, "title"),
@@ -277,6 +343,128 @@ public class RosterFixtureTests
         }
     }
 
+    // CB-577 (frames-v30): the colour name a phone rings an orb with is what the orb draws.
+    [Theory]
+    [InlineData("blue", "", "blue")]                 // /color alone
+    [InlineData("", "green", "green")]               // team colour alone
+    [InlineData("blue", "green", "blue")]            // both: /color wins, as OrbWindow draws
+    [InlineData("#5F87D7", "green", null)]           // a hex is not sent and does not fall through to the team colour
+    [InlineData("Blue ", "", "blue")]                // PersonaColor's own normalisation
+    [InlineData("chartreuse", "", null)]
+    [InlineData("", "", null)]
+    public void SessionColor_follows_the_orb_slash_color_first_then_the_team_colour(string color, string agentColor, string? expected) =>
+        Assert.Equal(expected, RelayRoster.SessionColor(new SessionStatus { Color = color, AgentColor = agentColor }));
+
+    [Fact]
+    public void Project_sets_color_on_claude_codex_grok_paperclip_and_muse_rows_and_a_paperclip_hex_sets_none()
+    {
+        var rows = RelayRoster.Project([
+            ("a", new SessionStatus { Source = SessionSource.ClaudeCode, Color = "blue", Cwd = "/c" }),
+            ("b", new SessionStatus { Source = SessionSource.Codex, AgentColor = "teal", Cwd = "/c" }),
+            ("c", new SessionStatus { Source = SessionSource.Grok, Color = "red", AgentColor = "green", Cwd = "/c" }),
+            ("d", new SessionStatus { Source = SessionSource.Paperclip, Color = "pink" }),
+            ("e", new SessionStatus { Source = SessionSource.Paperclip, Color = "#5F87D7" }),
+            ("f", new SessionStatus { Source = SessionSource.Muse, Color = "cyan" }),
+            ("g", new SessionStatus { Source = SessionSource.ClaudeCode, Cwd = "/c" }),
+        ]).ToDictionary(r => r.SessionId);
+
+        Assert.Equal("blue", rows["a"].Color);
+        Assert.Equal("teal", rows["b"].Color);
+        Assert.Equal("red", rows["c"].Color);
+        Assert.Equal("pink", rows["d"].Color);
+        Assert.Null(rows["e"].Color);   // a Paperclip agent's derived hex: named values only, so neutral
+        Assert.Equal("cyan", rows["f"].Color);
+        Assert.Null(rows["g"].Color);
+    }
+
+    private static RelaySession Plain() => new("x", "claude", "proj", "/c", "idle", null, null);
+
+    [Fact]
+    public void Color_is_written_after_warn_and_a_row_without_one_is_byte_for_byte_the_v29_row()
+    {
+        var withColor = Plain() with { Host = "Mini", Warn = "tmux_unreachable", Color = "blue" };
+        var json = Encoding.UTF8.GetString(RelayRoster.RosterJson(1, [withColor]));
+        Assert.EndsWith("\"warn\":\"tmux_unreachable\",\"color\":\"blue\"}]}", json);
+
+        // The control: with no colour the key is not written at all, so every older row's bytes stand.
+        var bare = Encoding.UTF8.GetString(RelayRoster.RosterJson(1, [Plain()]));
+        Assert.DoesNotContain("color", bare);
+        Assert.Equal(bare, Encoding.UTF8.GetString(RelayRoster.RosterJson(1, [Plain() with { Color = null }])));
+    }
+
+    [Fact]
+    public void A_changed_colour_is_a_changed_shape_so_the_roster_is_resent_and_persona_colour_is_untouched()
+    {
+        var plain = Plain();
+        var blue = plain with { Color = "blue" };
+        Assert.False(plain.SameShape(blue));
+        Assert.False(blue.SameShape(blue with { Color = "red" }));
+        Assert.True(blue.SameShape(blue with { State = "generating" }));
+
+        // persona.color keeps its own order (team colour first), byte for byte as before.
+        Assert.Equal("purple", RelayRoster.PersonaFrom("P", new SessionStatus { AgentColor = "purple", Color = "blue" })!.Color);
+    }
+
+    // ForPhone's paperclip_personas rule strips the persona only; the session colour is independent of it.
+    [Fact]
+    public void ForPhone_keeps_a_paperclip_rows_color_when_it_strips_the_persona()
+    {
+        var row = new RelaySession("p", "paperclip", "A", "", "idle", null, new RelayPersona("A", "A", null), Color: "teal");
+        var kept = Assert.Single(RelayRoster.ForPhone([row], paperclipPersonas: false));
+        Assert.Null(kept.Persona);
+        Assert.Equal("teal", kept.Color);
+    }
+
     private static string Compact(JsonElement e) =>
         JsonSerializer.Serialize(e, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default });
+}
+
+/// <summary>CB-578: a desktop relays Paperclip rows to the phone only when Paperclip runs on it.</summary>
+public class RelayPaperclipHostFilterTests
+{
+    private static readonly (string, SessionStatus)[] Snapshot =
+    [
+        ("c1", new SessionStatus { State = "idle", Cwd = "/w", Source = SessionSource.ClaudeCode }),
+        ("muse:main", new SessionStatus { State = "idle", Source = SessionSource.Muse, Title = "Muse" }),
+        ("paperclip:lead", new SessionStatus { State = "idle", Source = SessionSource.Paperclip, Title = "Lead" }),
+        ("paperclip:kid", new SessionStatus { State = "idle", Source = SessionSource.Paperclip, Title = "Kid", Lead = "paperclip:lead" }),
+    ];
+
+    private static IReadOnlyList<string> Ids(bool paperclipHere)
+    {
+        var saved = RelayService.PaperclipRunsHere;
+        var dirs = RelayService.UserConfigDirs; var name = RelayService.PersonaName; var local = RelayService.LocalPersonaFor;
+        var offer = RelayService.OfferImage; var def = RelayService.DefaultPersona;
+        try
+        {
+            RelayService.PaperclipRunsHere = () => paperclipHere;
+            RelayService.UserConfigDirs = () => [];
+            RelayService.PersonaName = (_, _) => "";
+            RelayService.LocalPersonaFor = _ => null;
+            RelayService.OfferImage = _ => null;
+            RelayService.DefaultPersona = _ => null;
+            return RelayService.Project(Snapshot).Rows.Select(r => r.SessionId).ToList();
+        }
+        finally
+        {
+            RelayService.PaperclipRunsHere = saved;
+            RelayService.UserConfigDirs = dirs; RelayService.PersonaName = name; RelayService.LocalPersonaFor = local;
+            RelayService.OfferImage = offer; RelayService.DefaultPersona = def;
+        }
+    }
+
+    [Fact]
+    public void Paperclip_remote_sends_no_paperclip_rows_but_keeps_cli_and_muse() =>
+        Assert.Equal(["c1", "muse:main"], Ids(false));
+
+    [Fact]
+    public void Paperclip_local_sends_every_row_as_before() =>
+        Assert.Equal(["c1", "muse:main", "paperclip:kid", "paperclip:lead"], Ids(true));
+
+    [Fact]
+    public void The_real_default_asks_the_host_rule()
+    {
+        // No URL configured in the test environment is true (today's behaviour); only that the wrapper runs.
+        Assert.NotNull(RelayService.PaperclipRunsHere);
+    }
 }

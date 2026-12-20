@@ -1,0 +1,23 @@
+ │ #!/bin/sh
+ │     echo "four
+ │  spaces in front and
+ │  a line that is long
+ │  enough to wrap in a
+ │  pane of forty-five
+ │  columns"
+ │
+ │ echo done
+ │ EOF
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to
+ proceed?
+ ❯ 1. Yes
+   2. Yes, and switch
+      to auto mode ·
+      auto mode handles
+      these prompts
+      for you
+   3. No
+ ↑ 10 more lines
+ tab to amend · esc to
+ cancel

@@ -22,6 +22,10 @@
          that spoke to the gateway its own way could answer a question the app
          would answer differently, which is the one thing it must not do. -->
     <Compile Include="../../OrbweaverSettings.cs" />
+    <Compile Include="../../RelayedMessageDisplay.cs" />
+    <!-- CB-276: the record OrbweaverSettings stores a hide as. Its own file,
+         apart from HiddenOrbs.cs, which needs SessionManager. -->
+    <Compile Include="../../HiddenOrb.cs" />
     <!-- What OrbweaverSettings and StatusDirectory now lean on that is pure
          and window-free: the brand names, the env-var reader (CB-256) and the
          orb-size clamp. The file list is by hand, so a dependency added to one
@@ -42,6 +46,12 @@
     <Compile Include="../../ChatZoom.cs" />
     <Compile Include="../../StatusDirectory.cs" />
     <Compile Include="../../OpenClawIdentity.cs" />
+    <!-- OpenClawIdentity writes its files through this (CB-423). -->
+    <Compile Include="../../OwnerOnlyFile.cs" />
+    <!-- OpenClawIdentity names its file through SecretFiles (CB-423), whose
+         launch step logs a failed tighten through MirrorLog. -->
+    <Compile Include="../../SecretFiles.cs" />
+    <Compile Include="../../MirrorLog.cs" />
     <Compile Include="../../OpenClawSocket.cs" />
     <Compile Include="../../OpenClawGateway.cs" />
     <Compile Include="../../OpenClawJson.cs" />
@@ -54,6 +64,10 @@
     <Compile Include="../../OpenClawNativeText.cs" />
     <Compile Include="../../OrbGroupTable.cs" />
     <Compile Include="../../OrbGroups.cs" />
+    <!-- CB-409: OrbweaverSettings.RandomColourFor calls GroupColour.For. Pure. -->
+    <Compile Include="../../GroupColour.cs" />
+    <!-- CB-281: OrbGroupTable and OrbweaverSettings name the auto-group enum, ids and wire format. -->
+    <Compile Include="../../OrbAutoGroupIds.cs" />
     <Compile Include="../../AccountOrbOverride.cs" />
     <Compile Include="../../AccountUsage.cs" />
     <Compile Include="../../OrbGlyph.cs" />

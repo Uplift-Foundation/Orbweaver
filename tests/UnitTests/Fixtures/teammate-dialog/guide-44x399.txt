@@ -1,0 +1,187 @@
+
+
+
+────────────────────────────────────────────
+ Create file · from the tina agent
+ guide.md
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   1 # A Practical Guide to Watering House
+     Plants
+   2
+   3 Watering is the most common task in ho
+     useplant care, and it is also the one
+     most often done wrong. Most plants are
+      lost to too much water rather than to
+     o little, because saturated soil starv
+     es roots of oxygen and invites rot. Th
+     is guide covers how to tell when a pla
+     nt needs water, how much to give, and
+     how to adjust for light, season, and p
+     ot type.
+   4
+   5 ## Checking Whether a Plant Needs Wate
+     r
+   6
+   7 Before reaching for the watering can,
+     check the plant itself rather than fol
+     lowing a fixed calendar. A schedule ig
+     nores the many variables that change h
+     ow quickly soil dries out.
+   8
+   9 - Push a finger about two centimetres
+     into the soil and feel for moisture.
+  10 - Lift the pot; a dry pot feels notice
+     ably lighter than a freshly watered on
+     e.
+  11 - Look at the leaves for limp or curli
+     ng foliage, which can signal thirst.
+  12 - Note whether the soil has pulled awa
+     y from the pot edges, a sign of severe
+      dryness.
+  13
+  14 ### Signs of Overwatering
+  15
+  16 Overwatering often looks like underwat
+     ering at first, so it helps to know th
+     e difference. Yellowing lower leaves,
+     a soft or mushy stem base, a sour smel
+     l from the soil, and fungus gnats are
+     all warning signs that the roots are s
+     itting in too much water.
+  17
+  18 ## How Much Water to Give
+  19
+  20 When you do water, the goal is to satu
+     rate the root ball evenly and then let
+      the excess drain away completely. A l
+     ight sprinkle wets only the top layer
+     and encourages shallow roots that dry
+     out quickly.
+  21
+  22 Pour water slowly over the soil surfac
+     e until it begins to run out of the dr
+     ainage holes at the bottom. Allow the
+     pot to drain for ten to fifteen minute
+     s, then empty any water collected in a
+      saucer or decorative cover so the roo
+     ts do not sit in it.
+  23
+  24 ```text
+  25 Basic watering routine:
+  26 1. Check soil moisture two centimetres
+      down.
+  27 2. If dry, water thoroughly until runo
+     ff appears.
+  28 3. Drain for 10 to 15 minutes.
+  29 4. Empty the saucer.
+  30 5. Wait until the soil is dry again be
+     fore the next check.
+  31 ```
+  32
+  33 ## Adjusting for Light and Season
+  34
+  35 A plant in bright, warm light uses wat
+     er faster than one in a dim corner, so
+      the same plant may need watering ever
+     y few days in summer and only every fe
+     w weeks in winter. Growth slows in coo
+     ler months, and most houseplants need
+     noticeably less water during that peri
+     od.
+  36
+  37 | Season | Typical Light | Suggested C
+     heck Frequency | Notes |
+  38 |--------|---------------|------------
+     ---------------|-------|
+  39 | Spring | Increasing | Every 3 to 5 d
+     ays | Plants begin active growth |
+  40 | Summer | Bright and warm | Every 2 t
+     o 4 days | Highest water demand |
+  41 | Autumn | Decreasing | Every 5 to 7 d
+     ays | Reduce as light fades |
+  42 | Winter | Low | Every 10 to 14 days |
+      Water sparingly |
+  43
+  44 ## Choosing the Right Pot and Soil
+  45
+  46 Pot material affects how fast water le
+     aves the soil. Terracotta is porous an
+     d dries quickly, which suits plants th
+     at dislike wet feet. Glazed ceramic an
+     d plastic retain moisture longer, so t
+     hey need less frequent watering and ex
+     tra care to avoid soggy roots.
+  47
+  48 Always choose a pot with drainage hole
+     s. A decorative container without hole
+     s can be used as a cover, but the plan
+     t should live in a smaller nursery pot
+      that can be lifted out for watering a
+     nd draining.
+  49
+  50 - Terracotta: dries fast, good for suc
+     culents and cacti.
+  51 - Plastic: retains moisture, good for
+     thirsty tropical species.
+  52 - Glazed ceramic: moderate drying, att
+     ractive but needs drainage.
+  53
+  54 ## Water Quality and Temperature
+  55
+  56 Most houseplants tolerate ordinary tap
+      water, but water that is very cold or
+      very hot can shock roots. Letting tap
+      water sit overnight allows some chlor
+     ine to dissipate, and room-temperature
+      water is gentler on sensitive species
+      such as calatheas and ferns.
+  57
+  58 Rainwater is often ideal when availabl
+     e. Plants native to acidic environment
+     s, including some ferns and carnivorou
+     s species, prefer soft or distilled wa
+     ter, because heavy mineral build-up in
+      the soil can eventually harm their ro
+     ots.
+  59
+  60 ## Common Mistakes to Avoid
+  61
+  62 Watering on a fixed weekly schedule is
+      the most frequent error. Plants do no
+     t follow calendars, and the same routi
+     ne that suits one pot in one window ma
+     y drown another.
+  63
+  64 Leaving the pot standing in water is a
+     nother common problem. Even a plant th
+     at needs regular watering should never
+      sit in a saucer full of runoff for ho
+     urs, because the roots will rot.
+  65
+  66 Finally, avoid watering the leaves of
+     plants that do not need it, particular
+     ly fuzzy-leaved species, since moistur
+     e trapped on the foliage can encourage
+      fungal disease.
+  67
+  68 ## Quick Summary
+  69
+  70 Check the soil before you water, water
+      thoroughly when it is dry, drain comp
+     letely, and adjust your routine with t
+     he seasons. Paying attention to these
+     few habits will prevent most of the pr
+     oblems that houseplant owners encounte
+     r.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to create guide.md?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits
+      (auto-approve file edits and common
+      file commands) for this session
+      (shift+tab)
+   3. No
+
+ tab to amend · esc to cancel

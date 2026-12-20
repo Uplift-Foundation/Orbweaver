@@ -1,9 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
-using System.Net.Security;
 using System.Net.Sockets;
-using System.Security.Authentication;
-using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
 
 namespace Orbweaver
@@ -36,7 +33,18 @@ namespace Orbweaver
         internal sealed record Seams(
             Func<string, PeerProtocol.PeerMessage, Task> Deliver,
             Func<string, PeerIdentity.Peer?> KnownPeer,
-            Func<X509Certificate2> OwnCertificate);
+            // This machine's identity, parsed in managed code (CB-551). Called
+            // once per handshake and cached by PeerIdentity, so it costs a
+            // field read after the first; no OS key store is involved, which
+            // is why it needs neither a token nor a timeout any more.
+            Func<PeerIdentity.Own> Own,
+            // The accept call (CB-343). A test makes one accept throw the way a
+            // transient EMFILE or ECONNABORTED does; null means the listener's own.
+            Func<TcpListener, CancellationToken, ValueTask<TcpClient>>? Accept = null)
+        {
+            internal Func<TcpListener, CancellationToken, ValueTask<TcpClient>> AcceptOne =>
+                Accept ?? ((listener, token) => listener.AcceptTcpClientAsync(token));
+        }
 
         // Chosen from the unassigned range and fixed rather than negotiated: a
         // port that moved would have to be discovered before it could be
@@ -87,6 +95,10 @@ namespace Orbweaver
             // When this side last sent a keepalive on this connection. Starts
             // at adoption, so a fresh link is not pinged the instant it opens.
             public DateTime LastPing { get; set; } = stream.LastRead;
+
+            // When this connection was adopted, on the same clock as LastRead
+            // (WatchedStream starts it at Now()). The hello bound counts from here.
+            public DateTime Since { get; } = stream.LastRead;
 
             // Where we dialled, as "host:port", when we dialled. Null on a
             // connection that came to us — the source port of an inbound socket
@@ -218,6 +230,38 @@ namespace Orbweaver
                     // what moved this connection's last-read time on.
                     if (message.Type == PeerProtocol.Ping) continue;
 
+                    // CB-344: an inbound connection is unauthenticated until its
+                    // hello has been judged. TLS accepted whatever certificate it
+                    // offered, and the pin is checked only in GreetedAsync — so
+                    // until then nothing it sends may reach the mirror, whose own
+                    // gate asks only whether a connection exists.
+                    //
+                    // Discarded rather than dropped. A dial Adopts before it
+                    // writes its hello, so a legitimate peer can race a request
+                    // ahead of the greeting; that costs it a retry, where
+                    // dropping would cost a reconnect. A stranger gains nothing
+                    // either way. `machine` is reassigned only by an accepted
+                    // hello and a refused one breaks the loop, so "still
+                    // unnamed" is exactly "not yet accepted".
+                    if (IsUnnamed(machine) && message.Type != PeerProtocol.Hello
+                        && !(message.Type == PeerProtocol.PairConfirm && AwaitingConfirm(machine)))
+                    {
+                        MirrorLog.SayOnce("peer-before-hello", $"t={message.Type} dropped");
+                        continue;
+                    }
+
+                    // CB-346: the same for a dial that is pairing. It Adopts
+                    // before the far side has answered, and the certificate it
+                    // accepted was never checked against anything, so whoever
+                    // answered is unconfirmed until its `ok` proves it knows the
+                    // code for the certificates in this handshake. Only the
+                    // answer itself is looked at before then.
+                    if (PairingWith(machine) && message.Type is not (PeerProtocol.Ok or PeerProtocol.Err))
+                    {
+                        MirrorLog.SayOnce("peer-before-confirm", $"t={message.Type} dropped");
+                        continue;
+                    }
+
                     MirrorLog.Say("peer-in", $"from={machine} t={message.Type} id={message.Id}");
 
                     // The greeting is the link's own business and never reaches
@@ -225,6 +269,15 @@ namespace Orbweaver
                     // what this connection is called, which is why the loop
                     // carries `machine` in a local it is allowed to reassign
                     // rather than reading it back out of the dictionary.
+                    if (message.Type == PeerProtocol.PairConfirm)
+                    {
+                        var confirmed = await ConfirmedAsync(machine, message).ConfigureAwait(false);
+                        if (confirmed is null) break;
+
+                        machine = confirmed;
+                        continue;
+                    }
+
                     if (message.Type == PeerProtocol.Hello)
                     {
                         var named = await GreetedAsync(machine, message).ConfigureAwait(false);
@@ -246,6 +299,22 @@ namespace Orbweaver
                     // "198.51.100.10".
                     if (message.Type == PeerProtocol.Ok && IsGreetingAnswer(machine, message))
                     {
+                        if (PairingWith(machine))
+                        {
+                            // The accepting side has proved first; only if that
+                            // holds does this side prove in turn (CB-346).
+                            var ours = AnswerPairing(machine, message);
+                            if (ours is null)
+                            {
+                                MirrorLog.Say("peer-pair-unconfirmed", $"by={machine}");
+                                Drop(machine);
+                                break;
+                            }
+
+                            await SendAsync(machine, PeerProtocol.Message(
+                                PeerProtocol.PairConfirm, message.Id, proof: ours)).ConfigureAwait(false);
+                        }
+
                         machine = Settle(machine, message.Name);
                         continue;
                     }
@@ -337,6 +406,20 @@ namespace Orbweaver
 
             foreach (var (name, peer) in peers)
             {
+                // Before the stalled check: a client that keeps sending anything
+                // but hello is never quiet, so the 60 s rule never reaches it
+                // (CB-342). Dropped by identity. Known tiny race: a hello that
+                // renames the connection between the snapshot above and Forget
+                // loses a just-named link at exactly the deadline; the cost is
+                // one redial, so it is documented rather than locked.
+                if (Unannounced(name, peer.Since, now, InboundSetupTimeout))
+                {
+                    MirrorLog.SayOnce("peer-inbound-unannounced",
+                        $"no hello within {InboundSetupTimeout.TotalSeconds:0.#}s");
+                    Forget(peer);
+                    continue;
+                }
+
                 var quiet = now - peer.Stream.LastRead;
 
                 if (quiet > StalledAfter)
@@ -395,59 +478,127 @@ namespace Orbweaver
             _ = AcceptLoopAsync(_stopping!.Token);
         }
 
-        [ExcludeFromCodeCoverage]
+        // CB-343: one accept that threw something other than a cancellation (a
+        // transient EMFILE, ECONNABORTED) used to end the loop, and with it every
+        // inbound connection for the rest of the process while outbound dials
+        // carried on. Now it logs, backs off and accepts again; only cancellation
+        // or disposal ends it, and any other end is said in the mirror log.
+        internal static readonly TimeSpan AcceptRetryFirst = TimeSpan.FromMilliseconds(100);
+        internal static readonly TimeSpan AcceptRetryLongest = TimeSpan.FromSeconds(1);
+
+        // Doubling from 100 ms to a one-second ceiling, so a descriptor storm
+        // cannot spin the loop.
+        internal static TimeSpan AcceptRetryDelay(int consecutiveFailures)
+        {
+            if (consecutiveFailures < 1) consecutiveFailures = 1;
+            var ms = AcceptRetryFirst.TotalMilliseconds * Math.Pow(2, Math.Min(consecutiveFailures - 1, 4));
+            return TimeSpan.FromMilliseconds(Math.Min(ms, AcceptRetryLongest.TotalMilliseconds));
+        }
+
+        // Only the first failure of a run is logged, and the one that ends a run
+        // by succeeding says how many were swallowed.
+        internal static bool ShouldLogAcceptFailure(int consecutiveFailures) => consecutiveFailures == 1;
+
         private async Task AcceptLoopAsync(CancellationToken ct)
         {
-            while (!ct.IsCancellationRequested)
+            var listener = _listener;
+            var failures = 0;
+
+            while (listener is not null && !ct.IsCancellationRequested)
             {
                 TcpClient client;
 
                 try
                 {
-                    client = await _listener!.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                    client = await _seams.AcceptOne(listener, ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { break; }
-                catch (Exception ex)
+                catch (ObjectDisposedException ex)
                 {
-                    MirrorLog.Say("peer-accept-failed", $"{ex.GetType().Name}: {ex.Message}");
+                    // Disposal cancels the token first, so that is the quiet end.
+                    // Anything else means the listener went away under the loop.
+                    if (!ct.IsCancellationRequested)
+                        MirrorLog.Say("peer-listener-ended", $"{ex.GetType().Name}: {ex.Message}");
                     break;
                 }
+                catch (Exception ex)
+                {
+                    failures++;
+                    if (ShouldLogAcceptFailure(failures))
+                        MirrorLog.Say("peer-accept-failed", $"{ex.GetType().Name}: {ex.Message}; retrying");
 
-                _ = HandshakeInboundAsync(client, ct);
+                    try { await Task.Delay(AcceptRetryDelay(failures), ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { break; }
+                    continue;
+                }
+
+                if (failures > 0)
+                {
+                    MirrorLog.Say("peer-accept-recovered", $"after {failures} failed accepts");
+                    failures = 0;
+                }
+
+                // Task.Run so no synchronous stretch of a handshake can hold
+                // this loop (CB-411): a native call that blocks before its first
+                // await would otherwise stop every later connection being accepted.
+                _ = Task.Run(() => HandshakeInboundAsync(client, ct));
             }
         }
 
         [ExcludeFromCodeCoverage]
         private async Task HandshakeInboundAsync(TcpClient client, CancellationToken ct)
         {
+            // Bounded, and only the setup (CB-342). This used to run on the
+            // listener's own token, which fires only at Dispose, so a client
+            // that connected and never sent a ClientHello held a task, a socket
+            // and a descriptor for the life of the process. Adopt below keeps
+            // `ct`: the link lives on the listener's token, never this one.
+            using var setup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            setup.CancelAfter(InboundSetupTimeout);
+
+            Stream? tls = null;
+            var adopted = false;
+
             try
             {
-                // No callback on the constructor: setting one here *and* in the
-                // authentication options below is refused by .NET outright, and
-                // the options are where the client certificate is judged.
-                var tls = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
+                // Managed TLS (CB-551): every await below is socket I/O on
+                // `setup.Token`, so the bound above is the whole of the
+                // protection a silent or stalled client needs.
+                var server = new PeerTlsServer(_seams.Own());
+                tls = await ManagedTlsStream.AcceptAsync(client.GetStream(), server, setup.Token).ConfigureAwait(false);
 
-                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
-                {
-                    ServerCertificate = _seams.OwnCertificate(),
-                    ClientCertificateRequired = true,
-                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                    RemoteCertificateValidationCallback = (_, cert, _, _) => cert is not null
-                }, ct).ConfigureAwait(false);
+                var offered = server.ClientDer is null ? null : PeerIdentity.PinOfDer(server.ClientDer);
 
-                var offered = tls.RemoteCertificate is null
-                    ? null
-                    : PeerIdentity.PinOf(X509CertificateLoader.LoadCertificate(tls.RemoteCertificate.GetRawCertData()));
+                MirrorLog.SayOnce("peer-inbound-tls", server.Negotiated ?? "");
 
                 // Which machine this is comes from `hello`, so the connection is
                 // held unnamed until then; the pin is what will be checked
                 // against the name it claims.
                 Adopt(Unnamed(), tls, offered ?? "", ct);
+                adopted = true;
+
+                // Ended explicitly: a using-disposed source never cancels, so
+                // without this "the link is not on the setup token" cannot be
+                // tested (CB-348 found the same on the dial side).
+                setup.Cancel();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // Shutdown, not a failure.
+                if (!adopted) Discard(tls, client);
             }
             catch (Exception ex)
             {
-                MirrorLog.Say("peer-inbound-failed", $"{ex.GetType().Name}: {ex.Message}");
-                client.Dispose();
+                // SayOnce with a fixed key and no endpoint: a scanner or a flood
+                // of silent sockets collapses to one line and a restatement
+                // every so often, instead of evicting the log's history.
+                if (!adopted) Discard(tls, client);
+
+                var why = !adopted && setup.IsCancellationRequested && !ct.IsCancellationRequested
+                    ? $"no handshake within {InboundSetupTimeout.TotalSeconds:0.#}s"
+                    : $"{ex.GetType().Name}: {ex.Message}";
+
+                MirrorLog.SayOnce("peer-inbound-failed", why);
             }
         }
 
@@ -456,32 +607,52 @@ namespace Orbweaver
             string machine, string host, int port = DefaultPort, CancellationToken ct = default,
             string? pairingCode = null, bool nameIsProvisional = false)
         {
-            if (IsConnected(machine)) return true;
+            switch (BeginDial(machine))
+            {
+                case DialStart.AlreadyConnected:
+                    return true;
+
+                case DialStart.InFlight:
+                    MirrorLog.SayOnce($"peer-dial-in-flight:{machine}", $"to={machine} already dialling");
+                    return false;
+            }
+
+            // Bounded, and only the setup (CB-301). A far side that accepts
+            // the TCP connection and then never speaks — a frozen app, which
+            // is exactly the 2026-10-30 shape — used to hang this dial with no
+            // end, and with one dial per machine and one tick at a time that
+            // would hold the machine, and the whole dial loop, forever. The
+            // link itself is not bound by this: Adopt below keeps the caller's
+            // token, which is what the connection lives on.
+            using var setup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            setup.CancelAfter(DialTimeout);
+
+            TcpClient? client = null;
+            Stream? tls = null;
+            var adopted = false;
+
+            // CB-551: how far this dial got, so the settings row can say
+            // whether nothing answered or something answered and the
+            // handshake failed. Two different problems with different fixes.
+            var socketTried = false;
+            var socketUp = false;
 
             try
             {
-                var client = new TcpClient();
-                await client.ConnectAsync(host, port, ct).ConfigureAwait(false);
+                var own = _seams.Own();
 
-                var tls = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
+                client = new TcpClient();
+                socketTried = true;
+                await client.ConnectAsync(host, port, setup.Token).ConfigureAwait(false);
+                socketUp = true;
 
-                await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-                {
-                    TargetHost = machine,
-                    ClientCertificates = new X509Certificate2Collection(_seams.OwnCertificate()),
-                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                // Managed TLS (CB-551). No SNI and no name check: the
+                // certificate is self-signed and the fingerprint is the
+                // identity, checked below against what we paired with.
+                var dialling = new PeerTlsClient(own);
+                tls = await ManagedTlsStream.ConnectAsync(client.GetStream(), dialling, setup.Token).ConfigureAwait(false);
 
-                    // The certificate is self-signed and has no meaningful name
-                    // to validate, exactly as the OpenClaw gateway's does. The
-                    // fingerprint is the identity, and it is checked below
-                    // against what we paired with rather than here against a
-                    // chain that was never going to verify.
-                    RemoteCertificateValidationCallback = (_, cert, _, _) => cert is not null
-                }, ct).ConfigureAwait(false);
-
-                var offered = tls.RemoteCertificate is null
-                    ? ""
-                    : PeerIdentity.PinOf(X509CertificateLoader.LoadCertificate(tls.RemoteCertificate.GetRawCertData()));
+                var offered = dialling.ServerDer is null ? "" : PeerIdentity.PinOfDer(dialling.ServerDer);
 
                 var pairing = !string.IsNullOrEmpty(pairingCode);
 
@@ -495,6 +666,7 @@ namespace Orbweaver
                 if (!pairing && !Accepts(_seams.KnownPeer(machine), offered))
                 {
                     MirrorLog.Say("peer-refused", $"to={machine} pin-not-trusted");
+                    RecordDial(machine, DialOutcome.PinChanged);
                     tls.Dispose();
                     client.Dispose();
                     return false;
@@ -502,11 +674,28 @@ namespace Orbweaver
 
                 lock (_gate)
                 {
-                    if (pairing) _pairingWith.Add(machine);
                     if (nameIsProvisional) _provisional.Add(machine);
                 }
 
+                var pairingNonce = pairing ? PeerIdentity.NewNonce() : null;
+                if (pairing) BeginPairing(machine, PeerIdentity.NormalizeCode(pairingCode)!, own.Pin, pairingNonce!);
+
                 Adopt(machine, tls, offered, ct, endpoint: host + ":" + port);
+                adopted = true;
+
+                // Which version and suite this pair settled on (CB-551), so a
+                // mixed rollout (new build against an old SslStream one) reads
+                // straight off the log.
+                MirrorLog.SayOnce($"peer-dial-tls:{machine}", $"to={machine} {dialling.Negotiated}");
+
+                // The setup bound ends here, explicitly (CB-348). Everything it
+                // covered (certificate, TCP, TLS) is done, so it is spent.
+                // Cancelled rather than left to `using`, because disposing a
+                // CancellationTokenSource stops its timer: a link that had been
+                // handed setup.Token by mistake would then never be cancelled at
+                // all, and no test could tell. Cancelling here makes that mistake
+                // kill the link at once, in every test that makes one.
+                setup.Cancel();
 
                 // Said immediately rather than lazily, because until this
                 // arrives the far side has a connection it cannot name — and an
@@ -514,7 +703,7 @@ namespace Orbweaver
                 // session on to a machine called "(inbound)".
                 await SendAsync(machine, PeerProtocol.Message(
                     PeerProtocol.Hello, PeerProtocol.NewId(),
-                    name: MachineNames.Mine(), code: pairingCode))
+                    name: MachineNames.Mine(), nonce: pairingNonce))
                     .ConfigureAwait(false);
 
                 // Fired here, not left to Rename: Rename only runs for the
@@ -528,8 +717,13 @@ namespace Orbweaver
                 // before this connect does, and there was nothing left to
                 // retry it (CB-132). A provisional dial still gets exactly one
                 // firing, later, once Settle knows the real name to report.
-                if (!nameIsProvisional) PeerConnected?.Invoke(machine);
+                //
+                // Not for a pairing (CB-346): that connection is unconfirmed
+                // until the far side's `ok` has been checked, and Settle
+                // announces it then.
+                if (!nameIsProvisional && !pairing) PeerConnected?.Invoke(machine);
 
+                RecordDial(machine, DialOutcome.None);
                 return true;
             }
             catch (Exception ex)
@@ -537,9 +731,158 @@ namespace Orbweaver
                 // SayOnce, not Say: a machine that cannot be dialled cannot be
                 // dialled every ten seconds either, and the identical line
                 // repeated forever is what evicts the history worth reading.
-                MirrorLog.SayOnce($"peer-connect-failed:{machine}",
-                    $"to={machine} {OpenClawGateway.ExplainConnectFailure(ex, OperatingSystem.IsMacOS())}");
+                // A socket that never became a link is closed here rather than
+                // left to a finalizer — a silent far side would otherwise cost
+                // one open connection per tick.
+                if (!adopted) Discard(tls, client);
+
+                var why = !adopted && setup.IsCancellationRequested && !ct.IsCancellationRequested
+                    ? $"no answer within {DialTimeout.TotalSeconds:0.#}s"
+                    : OpenClawGateway.ExplainConnectFailure(ex, OperatingSystem.IsMacOS());
+
+                MirrorLog.SayOnce($"peer-connect-failed:{machine}", $"to={machine} {why}");
+                if (!adopted) RecordDial(machine, FailedAt(socketTried, socketUp));
                 return false;
+            }
+            finally
+            {
+                EndDial(machine);
+            }
+        }
+
+        // --- closing a connection that never became a link -------------------------
+
+        // CB-411 to 526 lived here: a bound around a handshake that ignored its
+        // token, a count of the threads it stranded, a cap, and a recycle of
+        // the TLS context once the cap was hit. All of it existed because
+        // SslStream's Apple handshake called into securityd, and a locked
+        // keychain held that call forever. The handshake is managed code now
+        // (PeerTls, CB-551) and every await in it honours its token, so there
+        // is nothing left to strand and the machinery went with the cause.
+        internal static void Discard(Stream? tls, TcpClient? client)
+        {
+            try { tls?.Dispose(); } catch { }
+            try { client?.Dispose(); } catch { }
+        }
+
+        // --- one dial per machine at a time (CB-301) ------------------------------
+
+        // **The connected check alone let a backlog of dials all complete.**
+        // ConnectAsync used to ask IsConnected only on entry, before any await.
+        // When the identity import froze the dial loop on 2026-10-30, about
+        // twenty-five ticks queued up, every one of them having already passed
+        // that check; when the freeze released, each made its own TCP and TLS
+        // connection. This side kept the last one Adopt was handed, but the
+        // far side had accepted all of them — 44 ESTABLISHED to the mini, and
+        // over two hundred FIN_WAIT_1 behind them. Any slow handshake opens the
+        // same window, the awaited certificate load included.
+        //
+        // So a machine being dialled is remembered until the dial ends, and a
+        // second dial to it returns at once. Outbound only, and only in this
+        // process: an inbound connection is never refused here, and Adopt and
+        // Rename keep their replace-the-old-link semantics, which is what
+        // tools/peer-probe --evict relies on (CB-306).
+        private readonly HashSet<string> _dialling = new(StringComparer.OrdinalIgnoreCase);
+
+        internal enum DialStart { Dial, AlreadyConnected, InFlight }
+
+        // How long a dial may take to become a link: TCP and TLS together.
+        // Short enough that a silent machine costs one tick or two, not the
+        // loop. Since CB-551 the handshake honours this token all the way
+        // down, so this bound is the whole of a dial's protection.
+        // Per link so a test can shorten it without touching any other.
+        internal TimeSpan DialTimeout { get; init; } = TimeSpan.FromSeconds(15);
+
+        // How long an inbound connection may spend on each of its two pre-link
+        // steps (CB-342): certificate and TLS, then the hello that names it.
+        // Sibling of DialTimeout and the same 15 s. The two bounds are counted
+        // separately — the setup token bounds TLS, and CheckLiveness counts the
+        // hello from Adopt — so the worst case from accept to eviction is twice
+        // this plus up to one WatchEvery (about 35 s), not once. Counting from
+        // accept would need a timestamp plumbed through Adopt, which is not
+        // worth it for a bound whose job is to be finite.
+        //
+        // Settable rather than init so a test can shorten it on one live server
+        // to time out a silent client, then restore it before dialling a real
+        // peer whose cold TLS must not race the shortened bound. A TimeSpan
+        // write is atomic on 64-bit, and nothing here needs more.
+        internal TimeSpan InboundSetupTimeout { get; set; } = TimeSpan.FromSeconds(15);
+
+        // Pure: connected wins over in-flight, because a connected machine is
+        // the answer the caller wanted either way.
+        internal static DialStart Admit(bool connected, bool inFlight) =>
+            connected ? DialStart.AlreadyConnected
+            : inFlight ? DialStart.InFlight
+            : DialStart.Dial;
+
+        // Decides and, on Dial, claims the machine — one step under the lock,
+        // so two callers cannot both see it free.
+        internal DialStart BeginDial(string machine)
+        {
+            lock (_gate)
+            {
+                var start = Admit(_peers.ContainsKey(machine), _dialling.Contains(machine));
+                if (start == DialStart.Dial) _dialling.Add(machine);
+                return start;
+            }
+        }
+
+        internal void EndDial(string machine)
+        {
+            lock (_gate) _dialling.Remove(machine);
+        }
+
+        // --- how the last dial ended (CB-551) -------------------------------------
+
+        // The settings row used to say "not on this network" for every paired
+        // machine that was not announcing, without ever asking the network.
+        // That is wrong twice over: a machine on a VPN or another subnet never
+        // announces, and a machine whose TCP port answered but whose TLS
+        // handshake failed (the locked-keychain mini) is very much on the
+        // network. So each dial leaves behind how far it got.
+        //
+        // None means no failed dial is on record: never dialled, or the last
+        // dial succeeded. PinChanged is a handshake that completed with a
+        // certificate other than the one we paired with: the far machine has a
+        // new identity (reinstalled, or its identity file was lost), or it is
+        // not the machine it claims to be. Either way the answer is to pair
+        // again, which no amount of redialling fixes.
+        internal enum DialOutcome { None, HandshakeFailed, NoAnswer, PinChanged }
+
+        private readonly Dictionary<string, DialOutcome> _lastDial = new(StringComparer.OrdinalIgnoreCase);
+
+        // Pure: a dial that failed while the TCP connect itself was under way
+        // got no answer. Anything else, including a failure *before* the
+        // socket (our own certificate not loading), means the link could not
+        // be completed, which is what the row has to say about it.
+        internal static DialOutcome FailedAt(bool socketTried, bool socketUp) =>
+            socketTried && !socketUp ? DialOutcome.NoAnswer : DialOutcome.HandshakeFailed;
+
+        internal void RecordDial(string machine, DialOutcome outcome)
+        {
+            lock (_gate)
+            {
+                if (outcome == DialOutcome.None) _lastDial.Remove(machine);
+                else _lastDial[machine] = outcome;
+            }
+        }
+
+        internal DialOutcome LastDial(string machine)
+        {
+            lock (_gate) return _lastDial.TryGetValue(machine, out var outcome) ? outcome : DialOutcome.None;
+        }
+
+        // Drops the outcome of every machine not being dialled any more, so a
+        // row whose machine has stopped being dialled (connected inbound,
+        // unpaired, lost its stored address) does not keep an old reason.
+        internal void ForgetDialsExcept(IEnumerable<string> dialling)
+        {
+            var keep = new HashSet<string>(dialling, StringComparer.OrdinalIgnoreCase);
+
+            lock (_gate)
+            {
+                foreach (var machine in _lastDial.Keys.Where(m => !keep.Contains(m)).ToList())
+                    _lastDial.Remove(machine);
             }
         }
 
@@ -603,7 +946,12 @@ namespace Orbweaver
                     break;
                 }
 
-                if (name is not null) _peers.Remove(name);
+                if (name is not null)
+                {
+                    _peers.Remove(name);
+                    _pairingWith.Remove(name);
+                    _awaiting.Remove(name);
+                }
             }
 
             MirrorLog.Say("peer-dropped", $"machine={name ?? "(already gone)"}");
@@ -618,7 +966,22 @@ namespace Orbweaver
         // at once, or one machine reconnecting before its old connection had
         // been reaped, silently disposed each other's stream. Rare, and
         // indistinguishable from a network drop when it happened.
-        internal static string Unnamed() => "(inbound " + PeerProtocol.NewId() + ")";
+        internal static string Unnamed() => UnnamedPrefix + PeerProtocol.NewId() + ")";
+
+        internal const string UnnamedPrefix = "(inbound ";
+
+        // Whether a connection is still under the name Unnamed() gave it, i.e.
+        // its hello has not been accepted. On an inbound connection that is the
+        // difference between a paired machine and anybody who completed TLS
+        // (CB-344).
+        internal static bool IsUnnamed(string machine) =>
+            machine.StartsWith(UnnamedPrefix, StringComparison.Ordinal);
+
+        // Whether a connection that has not yet said who it is has had long
+        // enough (CB-342). Pure so the boundary is pinned: exactly at the bound
+        // is still inside it.
+        internal static bool Unannounced(string name, DateTime since, DateTime now, TimeSpan bound) =>
+            IsUnnamed(name) && now - since > bound;
 
         // --- the decision ------------------------------------------------------------
 
@@ -670,15 +1033,15 @@ namespace Orbweaver
         //   when no window is open — CodeMatches already says no to a null
         //   expectation, and this states it rather than relying on it.
         internal static Greeting Judge(
-            PeerIdentity.Peer? known, string? offeredPin, string? openCode, string? offeredCode)
+            PeerIdentity.Peer? known, string? offeredPin, string? openCode, string? offeredNonce)
         {
             if (string.IsNullOrWhiteSpace(offeredPin)) return Greeting.Refused;
             if (PeerIdentity.Trusts(known, offeredPin)) return Greeting.Trusted;
             if (string.IsNullOrEmpty(openCode)) return Greeting.Refused;
 
-            return PeerIdentity.CodeMatches(openCode, offeredCode)
-                ? Greeting.Paired
-                : Greeting.Refused;
+            // The code is not in the greeting (CB-346); a pairing is proposed
+            // by a nonce, and decided only when the proofs have been checked.
+            return string.IsNullOrEmpty(offeredNonce) ? Greeting.Refused : Greeting.Paired;
         }
 
         // --- greeting ---------------------------------------------------------------
@@ -695,6 +1058,15 @@ namespace Orbweaver
         {
             var claimed = hello.Name;
 
+            // A second greeting on a connection that is waiting to be confirmed
+            // is not part of any exchange this side knows.
+            if (AwaitingConfirm(machine))
+            {
+                MirrorLog.Say("peer-greeting-repeated", $"from={machine}");
+                Drop(machine);
+                return null;
+            }
+
             if (string.IsNullOrWhiteSpace(claimed))
             {
                 MirrorLog.Say("peer-greeting-nameless", $"from={machine}");
@@ -710,7 +1082,7 @@ namespace Orbweaver
             // as no window at all, which is the whole point of having one.
             var open = OpenCode();
 
-            var verdict = Judge(_seams.KnownPeer(claimed), pin, open, hello.Code);
+            var verdict = Judge(_seams.KnownPeer(claimed), pin, open, hello.Nonce);
 
             if (verdict == Greeting.Refused)
             {
@@ -726,14 +1098,22 @@ namespace Orbweaver
 
             if (verdict == Greeting.Paired)
             {
-                // One window, one pairing. Leaving it open would turn a code
-                // read out once into a standing invitation — which the expiry
-                // above now also guards, but this is the stronger statement and
-                // does not wait five minutes to be true.
-                ClosePairing();
+                // Nothing is remembered, renamed or closed yet (CB-346). This
+                // side proves it holds the code first, and the connection stays
+                // unnamed until the dialler's proof has been checked.
+                var ownPin = _seams.Own().Pin;
+                var serverNonce = PeerIdentity.NewNonce();
 
-                PeerIdentity.Remember(new PeerIdentity.Peer(pin, claimed));
-                MirrorLog.Say("peer-paired", $"with={claimed}");
+                lock (_gate)
+                    _awaiting[machine] = new Awaiting(open!, hello.Nonce!, serverNonce, ownPin, pin, claimed);
+
+                await SendAsync(machine, PeerProtocol.Message(
+                    PeerProtocol.Ok, hello.Id, name: MachineNames.Mine(), nonce: serverNonce,
+                    proof: PeerIdentity.PairingProof(
+                        open!, PeerIdentity.ServerRole, hello.Nonce!, serverNonce, ownPin, pin)))
+                    .ConfigureAwait(false);
+
+                return machine;
             }
 
             Rename(machine, claimed);
@@ -799,19 +1179,113 @@ namespace Orbweaver
                     // which for an add-by-address was an IP. Move it, or the
                     // pairing is remembered under something the far machine will
                     // never call itself and the next reconnect is refused.
-                    if (_pairingWith.Remove(machine)) _pairingWith.Add(named);
+                    if (_pairingWith.Remove(machine, out var secret)) _pairingWith[named] = secret;
                 }
 
                 MirrorLog.Say("peer-named", $"{machine} -> {named}");
             }
 
-            if (PairingWith(named)) RememberFromGreeting(named);
+            var paired = PairingWith(named);
+            if (paired) RememberFromGreeting(named);
+
+            // Rename announces a connection, so only a pairing that was not
+            // renamed still has to (CB-346).
+            if (paired && string.Equals(named, machine, StringComparison.OrdinalIgnoreCase))
+                PeerConnected?.Invoke(named);
 
             return named;
         }
 
-        // Machines we have greeted with a code and not yet heard back from.
-        private readonly HashSet<string> _pairingWith = new(StringComparer.OrdinalIgnoreCase);
+        // Machines we have greeted with a nonce and not yet heard back from,
+        // with what each is waiting to check the answer against (CB-346).
+        private readonly Dictionary<string, (string Code, string OwnPin, string Nonce)> _pairingWith =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        internal void BeginPairing(string machine, string code, string ownPin, string nonce)
+        {
+            lock (_gate) _pairingWith[machine] = (code, ownPin, nonce);
+        }
+
+        // The accepting side's view of a pairing that has proved itself and is
+        // waiting for the dialler to do the same.
+        private sealed record Awaiting(
+            string Code, string ClientNonce, string ServerNonce, string ServerPin, string ClientPin, string Claimed);
+
+        private readonly Dictionary<string, Awaiting> _awaiting = new(StringComparer.Ordinal);
+
+        private bool AwaitingConfirm(string machine)
+        {
+            lock (_gate) return _awaiting.ContainsKey(machine);
+        }
+
+        // The dialler's proof arrived. Only now is the pairing window closed,
+        // the pin remembered and the connection named; a wrong or late proof
+        // drops the connection and leaves everything as it was.
+        [ExcludeFromCodeCoverage]
+        private Task<string?> ConfirmedAsync(string machine, PeerProtocol.PeerMessage confirm)
+        {
+            Awaiting? pending;
+            lock (_gate)
+            {
+                if (!_awaiting.Remove(machine, out pending)) return Task.FromResult<string?>(null);
+            }
+
+            if (!PairConfirmed(pending, confirm.Proof, OpenCode()))
+            {
+                MirrorLog.Say("peer-pair-unconfirmed", $"from={pending.Claimed}");
+                Drop(machine);
+                return Task.FromResult<string?>(null);
+            }
+
+            // One window, one pairing.
+            ClosePairing();
+            PeerIdentity.Remember(new PeerIdentity.Peer(pending.ClientPin, pending.Claimed));
+            MirrorLog.Say("peer-paired", $"with={pending.Claimed}");
+
+            Rename(machine, pending.Claimed);
+            return Task.FromResult<string?>(pending.Claimed);
+        }
+
+        // Whether the dialler's proof is the one for this handshake, under the
+        // code of a window that is still open.
+        internal static bool PairConfirmed(
+            (string Code, string ClientNonce, string ServerNonce, string ServerPin, string ClientPin) pending,
+            string? proof, string? openCode) =>
+            openCode == pending.Code
+            && PeerIdentity.CodeMatches(
+                PeerIdentity.PairingProof(pending.Code, PeerIdentity.ClientRole,
+                    pending.ClientNonce, pending.ServerNonce, pending.ServerPin, pending.ClientPin),
+                proof);
+
+        private static bool PairConfirmed(Awaiting a, string? proof, string? openCode) =>
+            PairConfirmed((a.Code, a.ClientNonce, a.ServerNonce, a.ServerPin, a.ClientPin), proof, openCode);
+
+        // Checks the accepting side's proof against the certificate this
+        // connection was adopted with, which is the one TLS actually presented,
+        // and returns this side's own proof to send back, or null when it does
+        // not hold. The code is never sent: both proofs are keyed hashes over
+        // both nonces and both pins (CB-346).
+        internal string? AnswerPairing(string machine, PeerProtocol.PeerMessage ok)
+        {
+            (string Code, string OwnPin, string Nonce) expect;
+            string presented;
+
+            lock (_gate)
+            {
+                if (!_pairingWith.TryGetValue(machine, out expect)) return null;
+                presented = _peers.TryGetValue(machine, out var peer) ? peer.Pin : "";
+            }
+
+            if (string.IsNullOrWhiteSpace(presented) || string.IsNullOrEmpty(ok.Nonce)) return null;
+
+            var theirs = PeerIdentity.PairingProof(
+                expect.Code, PeerIdentity.ServerRole, expect.Nonce, ok.Nonce, presented, expect.OwnPin);
+
+            return PeerIdentity.CodeMatches(theirs, ok.Proof)
+                ? PeerIdentity.PairingProof(
+                    expect.Code, PeerIdentity.ClientRole, expect.Nonce, ok.Nonce, presented, expect.OwnPin)
+                : null;
+        }
 
         // Connections filed under a name we invented, waiting to be told a real
         // one. Only an add-by-address dial puts anything in here.
@@ -819,7 +1293,7 @@ namespace Orbweaver
 
         private bool PairingWith(string machine)
         {
-            lock (_gate) return _pairingWith.Contains(machine);
+            lock (_gate) return _pairingWith.ContainsKey(machine);
         }
 
         // Excluded from coverage: one write to the identity file, on a path that
@@ -895,7 +1369,7 @@ namespace Orbweaver
 
             lock (_gate)
             {
-                _openCode = code;
+                _openCode = PeerIdentity.NormalizeCode(code);
                 _openUntil = until;
             }
 
@@ -932,7 +1406,12 @@ namespace Orbweaver
         internal void Drop(string machine)
         {
             Connected? peer;
-            lock (_gate) _peers.Remove(machine, out peer);
+            lock (_gate)
+            {
+                _peers.Remove(machine, out peer);
+                _pairingWith.Remove(machine);
+                _awaiting.Remove(machine);
+            }
 
             if (peer is null) return;
 

@@ -28,7 +28,37 @@ public class TurnSoundsTests : IDisposable
     // gap.
     private static readonly DateTime Past = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    public TurnSoundsTests() => TurnSounds.ResetForTests();
+    // Fires whatever is still pending at a logical moment past every gap these
+    // tests open, then waits for the chime chain itself, instead of sleeping
+    // three real seconds and hoping both the pending timer and the chain's
+    // thread-pool continuation got scheduled in that time. On a loaded CI
+    // runner they did not, once: Windows saw an empty list where A's live
+    // Glass had been enqueued. Same shape the CB-240 tests below already use.
+    // If the real timer got there first it took the pending events and this
+    // fire finds nothing; either way every chime is enqueued before the await.
+    private static async Task FireDueAndDrainAsync(DateTime t0)
+    {
+        TurnSounds.FirePending(t0 + TurnSoundPolicy.MinimumGap + TimeSpan.FromSeconds(1));
+        await TurnSounds.ChimesEnqueuedSoFar();
+    }
+
+    public TurnSoundsTests()
+    {
+        TurnSounds.ResetForTests();
+        QuietWorld();
+    }
+
+    // CB-567: Deliver reads process-wide state this class never sets, and a
+    // live sound is dropped when the app is muted (and speech left playing
+    // changes which sound is chosen). A previous class sharing the process can
+    // leave either behind, and then the first live Glass is never recorded:
+    // "The collection was empty" on Windows. Every case starts from a world
+    // where neither holds, stated here rather than assumed.
+    private static void QuietWorld()
+    {
+        TextToSpeech.Enter(TextToSpeech.SpeakState.Idle);
+        if (OrbweaverSettings.Muted) OrbweaverSettings.Muted = false;
+    }
 
     public void Dispose()
     {
@@ -41,6 +71,7 @@ public class TurnSoundsTests : IDisposable
         // in this class, or in another class sharing the process, never
         // finds speechBusy true for a reason that has nothing to do with it.
         TextToSpeech.Enter(TextToSpeech.SpeakState.Idle);
+        if (OrbweaverSettings.Muted) OrbweaverSettings.Muted = false;
     }
 
     private static TurnSoundEvent Finished(string key, string sessionId) =>
@@ -257,11 +288,9 @@ public class TurnSoundsTests : IDisposable
     public async Task CancelPendingForADifferentSessionLeavesTheRealPendingSignalAlone()
     {
         var played = new System.Collections.Generic.List<string>();
-        var signal = new TaskCompletionSource<bool>();
         ChimePlayer.PlayForTests = path =>
         {
             lock (played) played.Add(path);
-            signal.TrySetResult(true);
         };
 
         OrbweaverSettings.TurnSoundsEnabled = true;
@@ -269,17 +298,20 @@ public class TurnSoundsTests : IDisposable
 
         var start = DateTime.UtcNow;
         TurnSounds.Deliver(new[] { Finished("key-a", "session-a") }, NoSummary, start);
-        await Task.WhenAny(signal.Task, Task.Delay(TimeSpan.FromSeconds(2)));
-        Assert.Single(played);
+        await TurnSounds.ChimesEnqueuedSoFar();
+        lock (played) Assert.Single(played);
 
-        signal = new TaskCompletionSource<bool>();
         TurnSounds.Deliver(new[] { Finished("key-b", "session-b") }, NoSummary, start.AddMilliseconds(100));
 
         TurnSounds.CancelPendingFor("some-other-session-entirely");
 
-        var second = await Task.WhenAny(signal.Task, Task.Delay(TimeSpan.FromSeconds(3)));
-        Assert.Equal(signal.Task, second);
-        Assert.Equal(2, played.Count);
+        // Fired by hand at a logical moment past the gap, as the tests above
+        // do (8d5fbf26e), instead of waiting up to three real seconds for the
+        // pending timer: on a loaded runner the timer was the thing that did
+        // not arrive in time (CI, run 45114606958, one failure in 16346).
+        await FireDueAndDrainAsync(start);
+
+        lock (played) Assert.Equal(2, played.Count);
     }
 
     // A chime still queued on the chain when ResetForTests runs must not
@@ -418,7 +450,7 @@ public class TurnSoundsTests : IDisposable
         TurnSounds.Deliver(new[] { NeedsAttention("key-b", "session-b") }, NoSummary, t0.AddSeconds(0.5));
         TurnSounds.Deliver(new[] { Finished("key-c", "session-c") }, NoSummary, t0.AddSeconds(1));
 
-        await Task.Delay(TimeSpan.FromSeconds(3.5));
+        await FireDueAndDrainAsync(t0);
 
         lock (played)
         {
@@ -491,7 +523,7 @@ public class TurnSoundsTests : IDisposable
 
         TurnSounds.CancelPendingFor("session-x");
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(t0);
 
         lock (played)
         {
@@ -523,7 +555,7 @@ public class TurnSoundsTests : IDisposable
         TurnSounds.CancelPendingFor("session-x");
         TurnSounds.CancelPendingFor("session-y");
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(t0);
 
         lock (played)
         {
@@ -544,6 +576,8 @@ public class TurnSoundsTests : IDisposable
     [Fact]
     public async Task ADeferredAttentionIsDroppedWhenItsSessionHasMovedOffWaitingWithoutAManualReset()
     {
+        QuietWorld();
+        TurnSounds.ManualPendingForTests = true; // CB-463: only FireDueAndDrainAsync fires it
         var played = new List<string>();
         ChimePlayer.PlayForTests = path => { lock (played) played.Add(path); };
 
@@ -558,12 +592,41 @@ public class TurnSoundsTests : IDisposable
             new[] { NeedsAttention("key-b", "session-b") }, NoSummary, start.AddMilliseconds(100),
             currentStateFor: id => id == "session-b" ? "generating" : "idle");
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(start);
 
         lock (played)
         {
             Assert.Single(played); // just A's live Glass — B's Ping never played
         }
+    }
+
+    // CB-567, forced on purpose: the bad order the test above used to be at the
+    // mercy of. Mute left on by another class means A's live sound is never
+    // recorded, so the same scenario ends with nothing played; this is the
+    // failure CI saw, made deterministic. The test above passes only because
+    // it starts from QuietWorld.
+    [Fact]
+    public async Task ALiveSoundIsNotRecordedWhileMuteLeftByAnotherClassIsStillOn()
+    {
+        var played = new List<string>();
+        ChimePlayer.PlayForTests = path => { lock (played) played.Add(path); };
+
+        OrbweaverSettings.TurnSoundsEnabled = true;
+        OrbweaverSettings.TurnFinishedSound = null;
+        OrbweaverSettings.Muted = true;
+
+        var start = DateTime.UtcNow;
+        TurnSounds.Deliver(new[] { Finished("key-a", "session-a") }, NoSummary, start);
+        await FireDueAndDrainAsync(start);
+
+        lock (played) Assert.Empty(played);
+
+        QuietWorld();
+        TurnSounds.ResetForTests();
+        TurnSounds.Deliver(new[] { Finished("key-a", "session-a") }, NoSummary, start);
+        await FireDueAndDrainAsync(start);
+
+        lock (played) Assert.Single(played);
     }
 
     // The negative control the test above needs: currentStateFor reporting
@@ -581,6 +644,7 @@ public class TurnSoundsTests : IDisposable
         OrbweaverSettings.TurnFinishedSound = null;
         OrbweaverSettings.NeedsAttentionSound = null;
 
+        TurnSounds.ManualPendingForTests = true; // CB-463: only FireDueAndDrainAsync fires it
         var start = DateTime.UtcNow;
         TurnSounds.Deliver(new[] { Finished("key-a", "session-a") }, NoSummary, start); // opens the gap
 
@@ -588,7 +652,7 @@ public class TurnSoundsTests : IDisposable
             new[] { NeedsAttention("key-b", "session-b") }, NoSummary, start.AddMilliseconds(100),
             currentStateFor: _ => "waiting"); // still exactly where it was deferred from
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(start);
 
         lock (played)
         {
@@ -617,7 +681,7 @@ public class TurnSoundsTests : IDisposable
             new[] { Finished("key-b", "session-b") }, NoSummary, start.AddMilliseconds(100),
             currentStateFor: _ => "idle"); // known, but nowhere near "waiting" — irrelevant for Finished
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(start);
 
         lock (played)
         {
@@ -646,7 +710,7 @@ public class TurnSoundsTests : IDisposable
         TurnSounds.Deliver(new[] { Finished("key-x", "session-x") }, NoSummary, start.AddSeconds(0.3));
         TurnSounds.Deliver(new[] { NeedsAttention("key-y", "session-y") }, NoSummary, start.AddSeconds(0.6));
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(start);
 
         lock (played)
         {
@@ -683,7 +747,7 @@ public class TurnSoundsTests : IDisposable
         // Muted after B was already deferred, before its timer fires.
         OrbweaverSettings.NeedsAttentionSound = "off";
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(start);
 
         lock (played)
         {
@@ -835,7 +899,7 @@ public class TurnSoundsTests : IDisposable
             NoSummary, t0.AddSeconds(0.5),
             currentStateFor: id => id == "session-b" ? "generating" : "waiting"); // b answered, d still waiting
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(t0);
 
         lock (played)
         {
@@ -874,7 +938,7 @@ public class TurnSoundsTests : IDisposable
             NoSummary, t0.AddSeconds(0.5),
             currentStateFor: id => id == "session-b" ? "generating" : "idle"); // b answered, c just known
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(t0);
 
         var finishedSound = SystemSoundCatalog.Resolve(SystemSoundCatalog.DefaultFinishedSoundName,
             SystemSoundCatalog.DefaultDirectory, SystemSoundCatalog.DefaultExtensions);
@@ -911,7 +975,7 @@ public class TurnSoundsTests : IDisposable
             new[] { NeedsAttention("key-b", "session-b"), NeedsAttention("key-d", "session-d") },
             NoSummary, t0.AddSeconds(0.5), currentStateFor: _ => "waiting");
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(t0);
 
         // A's live Glass, plus exactly one Ping — never two.
         lock (played) Assert.Equal(2, played.Count);
@@ -945,7 +1009,7 @@ public class TurnSoundsTests : IDisposable
             NoSummary, t0.AddSeconds(0.5),
             currentStateFor: _ => "generating"); // neither is "waiting" any more
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(t0);
 
         // Just A's own live Glass — nothing from a scan with nothing left
         // valid in it.
@@ -980,7 +1044,7 @@ public class TurnSoundsTests : IDisposable
             NoSummary, t0.AddSeconds(0.5),
             currentStateFor: id => id is "session-b" or "session-d" ? "waiting" : "idle");
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(t0);
 
         var attentionSound = SystemSoundCatalog.Resolve(SystemSoundCatalog.DefaultAttentionSoundName,
             SystemSoundCatalog.DefaultDirectory, SystemSoundCatalog.DefaultExtensions);
@@ -1012,7 +1076,7 @@ public class TurnSoundsTests : IDisposable
             new[] { NeedsAttention("key-b", "session-b"), NeedsAttention("key-d", "session-d") },
             NoSummary, t0.AddSeconds(0.5), currentStateFor: _ => "generating");
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await FireDueAndDrainAsync(t0);
 
         lock (played) Assert.Single(played);
     }
@@ -1028,30 +1092,37 @@ public class TurnSoundsTests : IDisposable
     [Fact]
     public async Task APendingSoundAndALiveOneAreNotPlayedInsideOneGap()
     {
-        var played = new List<(DateTime At, string Path)>();
-        ChimePlayer.PlayForTests = path => { lock (played) played.Add((DateTime.UtcNow, path)); };
+        var played = new List<string>();
+        ChimePlayer.PlayForTests = path => { lock (played) played.Add(path); };
 
         OrbweaverSettings.TurnSoundsEnabled = true;
         OrbweaverSettings.TurnFinishedSound = null;
         OrbweaverSettings.NeedsAttentionSound = null;
 
+        // CB-463: the logical clock and the timer are both driven by hand. The
+        // old version slept in real time and compared wall-clock play times, so
+        // a loaded runner could stretch either gap.
+        TurnSounds.ManualPendingForTests = true;
         var t0 = DateTime.UtcNow;
         TurnSounds.Deliver(new[] { Finished("key-a", "session-a") }, NoSummary, t0);
         TurnSounds.Deliver(
             new[] { NeedsAttention("key-b", "session-b") }, NoSummary, t0.AddSeconds(0.5),
-            currentStateFor: _ => "waiting"); // pending, fires at roughly t0+2 (real time)
+            currentStateFor: _ => "waiting"); // pending, due at t0+2
 
-        await Task.Delay(TimeSpan.FromSeconds(2.05));
-        TurnSounds.Deliver(new[] { Finished("key-c", "session-c") }, NoSummary, DateTime.UtcNow); // the next regular scan
-        await Task.Delay(TimeSpan.FromSeconds(1));
+        var pendingFiresAt = t0 + TurnSoundPolicy.MinimumGap + TimeSpan.FromSeconds(0.05);
+        TurnSounds.FirePending(pendingFiresAt);
+        await TurnSounds.ChimesEnqueuedSoFar();
+        lock (played) Assert.Equal(2, played.Count); // A, then the pending B
 
-        List<DateTime> starts;
-        lock (played) starts = played.Select(p => p.At).OrderBy(t => t).ToList();
-        for (var i = 1; i < starts.Count; i++)
-        {
-            Assert.True(starts[i] - starts[i - 1] >= TimeSpan.FromSeconds(1.9),
-                $"sounds {i} and {i + 1} started {(starts[i] - starts[i - 1]).TotalMilliseconds:F0} ms apart");
-        }
+        // The next regular scan lands right after the pending sound: it must
+        // wait for its own gap rather than double up.
+        TurnSounds.Deliver(new[] { Finished("key-c", "session-c") }, NoSummary, pendingFiresAt);
+        await TurnSounds.ChimesEnqueuedSoFar();
+        lock (played) Assert.Equal(2, played.Count);
+
+        TurnSounds.FirePending(pendingFiresAt + TurnSoundPolicy.MinimumGap);
+        await TurnSounds.ChimesEnqueuedSoFar();
+        lock (played) Assert.Equal(3, played.Count);
     }
 
     // CB-240. The gap is enforced for a live scan (Decide) but a deferred sound

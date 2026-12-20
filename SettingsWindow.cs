@@ -26,7 +26,7 @@ namespace Orbweaver
     // Changes apply immediately. There is no OK/Cancel: this is a preferences
     // window for a menu-bar app, and a settings file that only commits on a
     // button is one more state to get wrong.
-    internal sealed class SettingsWindow : Window
+    internal sealed partial class SettingsWindow : Window
     {
         private static SettingsWindow? _open;
 
@@ -81,6 +81,7 @@ namespace Orbweaver
             _open.Show();
             _open.Activate();
             _open.StartStatusTicker();
+            _ = _open.DiscoverPaperclipAsync();
         }
 
         private SettingsWindow()
@@ -690,6 +691,9 @@ namespace Orbweaver
 
             root.Children.Add(Group("orbs", "Orbs", Card(OrbsRows())));
 
+            // CB-276: sessions the user hid from an orb's menu, with the way back.
+            root.Children.Add(Group("hidden-orbs", "Hidden orbs", Card(HiddenOrbsRows())));
+
             root.Children.Add(Group("orb-click", "Clicking an orb", Card(ClickRows())));
 
             root.Children.Add(Group("auto-organize", "Auto-organize", Card(AutoOrganizeRows())));
@@ -740,6 +744,13 @@ namespace Orbweaver
             // them living beside the gateway.
             root.Children.Add(Group("claude-cloud", "Claude Code in the cloud", Card(ClaudeCloudRows())));
 
+            // After the gateway and the cloud: a company of agents in a Paperclip
+            // you run, drawn as orbs (CB-421). Release 1 is view-only.
+            root.Children.Add(Group("paperclip", "Paperclip agents", Card(PaperclipRows())));
+
+            // Then a Muse agent (CB-521): a chat on muse.ai, drawn as orbs.
+            root.Children.Add(Group("muse", "Muse agent", Card(MuseRows())));
+
             // Beside the cloud section and not inside it (CB-306's
             // product-readiness round): it is on by default and governs
             // sessions on this machine, so it must not hide behind "Show cloud
@@ -756,7 +767,7 @@ namespace Orbweaver
 
             // CB-314: beside the LAN link because it answers the same question —
             // where else can these sessions be seen — for a phone instead.
-            root.Children.Add(Group("paired-phones", "Paired phones", Card(PairedPhonesRows())));
+            root.Children.Add(Group("paired-phones", "Paired phones", Card(PairedPhonesRows()), Card(PhoneFolderRows())));
 
             // Last, before the Desktop app: it is about this app rather than any of
             // the agent CLIs above it, and it is a short group that should not
@@ -932,6 +943,7 @@ namespace Orbweaver
 
         internal static readonly (string Label, string Value)[] ShapeChoices =
         {
+            ("Web", "web"),
             ("Heart", "heart"),
             ("Circle", "circle"),
             ("Diamond", "diamond"),
@@ -1022,15 +1034,90 @@ namespace Orbweaver
             return combo;
         }
 
+        // CB-281's one row. A plain combo over the AutoGroupBy choices; it does
+        // not Rebuild() like ClusterModePicker, because nothing else in the
+        // card appears or disappears with the answer.
+        internal Control AutoGroupPicker()
+        {
+            var choices = SettingsFilter.AutoGroupChoices;
+            var current = OrbweaverSettings.AutoGroupBy;
+
+            var combo = new ComboBox
+            {
+                ItemsSource = choices.Select(c => c.Label).ToList(),
+                SelectedIndex = Array.FindIndex(choices, c => c.Value == current),
+                MinWidth = 132
+            };
+            combo.SelectionChanged += (_, _) =>
+            {
+                var index = combo.SelectedIndex;
+                if (index < 0) return;
+                OnAutoGroupByChanged(choices[index].Value);
+            };
+            return combo;
+        }
+
+        // Writes the setting, then asks the manager to regroup what is on
+        // screen now rather than at the next restart. A no-op when the value
+        // is already the saved one, so building the picker never regroups.
+        internal void OnAutoGroupByChanged(AutoGroupBy by)
+        {
+            if (by == OrbweaverSettings.AutoGroupBy) return;
+            OrbweaverSettings.AutoGroupBy = by;
+            ReapplyAutoGroups();
+        }
+
+        // The seam a test replaces to see that a change reaches the manager
+        // exactly once: SessionManager.Instance is null headless, so the real
+        // call proves nothing there.
+        internal static Action ReapplyAutoGroups { get; set; } =
+            () => SessionManager.Instance?.ReapplyAutoGroups();
+
         private Control[] AutoOrganizeRows()
         {
             return new Control[]
             {
                 Row("Shape", ShapePicker(),
                     "The pattern orbs arrange into when you click the sparkle button on any orb's flyout."),
+                Row("Threads", ThreadStylePicker(),
+                    "How a team member is tied to its lead. Silk is a fine thread, and on the Web shape "
+                    + "the whole web is drawn between them; Arrows are the original arrowed links. "
+                    + "The web itself only appears when the shape above is Web."),
                 Row("Spacing", SpacingSlider(),
                     "How far apart the orbs sit inside the shape. Drag to see them move in real time.")
             };
+        }
+
+        internal static readonly (string Label, string Value)[] ThreadStyleChoices =
+        {
+            ("Silk", OrbweaverSettings.ThreadStyleSilk),
+            ("Arrows", OrbweaverSettings.ThreadStyleArrows)
+        };
+
+        // A saved value is always one of the two (the setting normalises it), so
+        // unlike the shape picker there is no unknown-name entry to add.
+        internal Control ThreadStylePicker() => ThreadStylePicker(
+            () => OrbweaverSettings.ThreadStyle,
+            v => OrbweaverSettings.ThreadStyle = v);
+
+        internal Control ThreadStylePicker(Func<string> get, Action<string> set)
+        {
+            var current = get();
+            var combo = new ComboBox
+            {
+                ItemsSource = ThreadStyleChoices.Select(c => c.Label).ToList(),
+                SelectedIndex = Math.Max(0, Array.FindIndex(ThreadStyleChoices, c => c.Value == current)),
+                MinWidth = 132
+            };
+            combo.SelectionChanged += (_, _) =>
+            {
+                var index = combo.SelectedIndex;
+                if (index < 0) return;
+
+                set(ThreadStyleChoices[index].Value);
+                SessionManager.Instance?.RefreshThreads();
+            };
+            return combo;
         }
 
         // CB-268's global outline style. The same four values a group's own
@@ -1038,39 +1125,93 @@ namespace Orbweaver
         // goes through the S1 properties, which defer their write with SaveSoon
         // for the colour and opacity ones, and then tells the manager so a
         // backdrop already on screen repaints.
-        internal Control[] GroupOutlineRows() => new[]
+        internal Control[] GroupOutlineRows()
         {
-            Row("Outline groups", Switch(OrbweaverSettings.GroupOutlinesEnabled, on =>
-                {
-                    OrbweaverSettings.GroupOutlinesEnabled = on;
-                    SessionManager.Instance?.ReapplyGroupStyles();
-                }),
-                "Draw each group's shape behind its orbs. Groups can still be grabbed by the "
-                + "empty space inside them when this is off."),
-            ColorRow("Stroke colour",
+            var strokeRow = ColorRow("Stroke colour",
                 () => GroupStyleControls.ColorOf(OrbweaverSettings.GroupOutlineStroke),
                 color => { OrbweaverSettings.GroupOutlineStroke = OrbColors.ToHex(color); SessionManager.Instance?.ReapplyGroupStyles(); },
-                "The line around a group. A group can override this from its own right-click menu."),
-            Row("Stroke opacity", GroupStyleControls.OpacityControl(
-                    OrbweaverSettings.GroupOutlineStrokeOpacity,
-                    v => { OrbweaverSettings.GroupOutlineStrokeOpacity = v; SessionManager.Instance?.ReapplyGroupStyles(); }),
-                "0% hides the line, 100% draws it solid."),
-            ColorRow("Fill colour",
+                "The line around a group. A group can override this from its own right-click menu.");
+            var fillRow = ColorRow("Fill colour",
                 () => GroupStyleControls.ColorOf(OrbweaverSettings.GroupOutlineFill),
                 color => { OrbweaverSettings.GroupOutlineFill = OrbColors.ToHex(color); SessionManager.Instance?.ReapplyGroupStyles(); },
-                "The tint inside a group's shape."),
-            Row("Fill opacity", GroupStyleControls.OpacityControl(
-                    OrbweaverSettings.GroupOutlineFillOpacity,
-                    v => { OrbweaverSettings.GroupOutlineFillOpacity = v; SessionManager.Instance?.ReapplyGroupStyles(); }),
-                "Keep this low to read the orbs through it."),
-            Row("Show group names", Switch(OrbweaverSettings.GroupNamesVisible, on =>
-                {
-                    OrbweaverSettings.GroupNamesVisible = on;
-                    SessionManager.Instance?.ReapplyGroupStyles();
-                }),
-                "Write each group's name in a small caption above its outline, in the outline's "
-                + "colour. Rename a group from its Group menu.")
-        };
+                "The tint inside a group's shape.");
+
+            // CB-409: in random mode the two global colours apply to nothing, so
+            // they are greyed out rather than left to look live. The opacity
+            // rows keep their meaning and stay enabled.
+            var shuffle = new Button { Content = "Shuffle", Name = "ShuffleGroupColoursButton" };
+            shuffle.Click += (_, _) => OnShuffleGroupColours();
+            var colourRows = new Control[] { strokeRow, fillRow };
+            void Sync(bool random)
+            {
+                shuffle.IsEnabled = random;
+                foreach (var row in colourRows) row.IsEnabled = !random;
+            }
+            Sync(OrbweaverSettings.GroupColourRandom);
+
+            return new[]
+            {
+                Row("Auto-group orbs by", AutoGroupPicker(), SettingsFilter.AutoGroupHelp),
+                Row("Outline groups", Switch(OrbweaverSettings.GroupOutlinesEnabled, on =>
+                    {
+                        OrbweaverSettings.GroupOutlinesEnabled = on;
+                        SessionManager.Instance?.ReapplyGroupStyles();
+                    }),
+                    "Draw each group's shape behind its orbs. Groups can still be grabbed by the "
+                    + "empty space inside them when this is off."),
+                Row("Group colours", GroupColourModePicker(Sync),
+                    "Random gives each group its own colour, kept across restarts. "
+                    + "Groups with their own style keep it."),
+                Row("Shuffle colours", shuffle, "Deal every group a new random colour."),
+                strokeRow,
+                Row("Stroke opacity", GroupStyleControls.OpacityControl(
+                        OrbweaverSettings.GroupOutlineStrokeOpacity,
+                        v => { OrbweaverSettings.GroupOutlineStrokeOpacity = v; SessionManager.Instance?.ReapplyGroupStyles(); }),
+                    "0% hides the line, 100% draws it solid."),
+                fillRow,
+                Row("Fill opacity", GroupStyleControls.OpacityControl(
+                        OrbweaverSettings.GroupOutlineFillOpacity,
+                        v => { OrbweaverSettings.GroupOutlineFillOpacity = v; SessionManager.Instance?.ReapplyGroupStyles(); }),
+                    "Keep this low to read the orbs through it."),
+                Row("Show group names", Switch(OrbweaverSettings.GroupNamesVisible, on =>
+                    {
+                        OrbweaverSettings.GroupNamesVisible = on;
+                        SessionManager.Instance?.ReapplyGroupStyles();
+                    }),
+                    "Write each group's name in a small caption above its outline, in the outline's "
+                    + "colour. Rename a group from its Group menu.")
+            };
+        }
+
+        // CB-409's mode row: a two-choice combo like AutoGroupPicker. `sync` tells
+        // the card what to enable once the mode has changed.
+        internal Control GroupColourModePicker(Action<bool> sync)
+        {
+            var choices = new[] { "Same for all", "Random per group" };
+            var combo = new ComboBox
+            {
+                ItemsSource = choices,
+                SelectedIndex = OrbweaverSettings.GroupColourRandom ? 1 : 0,
+                MinWidth = 132,
+                Name = "GroupColourModePicker"
+            };
+            combo.SelectionChanged += (_, _) =>
+            {
+                if (combo.SelectedIndex < 0) return;
+                var random = combo.SelectedIndex == 1;
+                if (random == OrbweaverSettings.GroupColourRandom) return;
+                OrbweaverSettings.GroupColourRandom = random;
+                sync(random);
+                SessionManager.Instance?.ReapplyGroupStyles();
+            };
+            return combo;
+        }
+
+        internal static void OnShuffleGroupColours()
+        {
+            OrbweaverSettings.ShuffleGroupColours();
+            SessionManager.Instance?.ReapplyGroupStyles();
+        }
 
         // internal for the same reason the rows above are: a test drives the
         // slider directly rather than hunting for it through whichever theme
@@ -1081,8 +1222,43 @@ namespace Orbweaver
                 "How big the chat panel draws a conversation. "
                 + (OperatingSystem.IsMacOS()
                     ? "Cmd+ and Cmd- do the same thing from the panel itself, and Cmd+0 puts it back."
-                    : "Ctrl+ and Ctrl- do the same thing from the panel itself, and Ctrl+0 puts it back."))
+                    : "Ctrl+ and Ctrl- do the same thing from the panel itself, and Ctrl+0 puts it back.")),
+            Row("Teammate and peer messages", RelayedMessagesPicker(),
+                "How the chat panel shows a message a teammate or another session relayed into it. "
+                + "Collapsed is one dimmed line you can click open; Expanded opens each in full; "
+                + "Hidden leaves them out of the conversation altogether.")
         };
+
+        // CB-330's three-way choice. Written to the setting and pushed into every
+        // open panel, which re-evaluates its relayed rows in place — the same
+        // shape as TextSizeSlider, for the same reason: the panels are already
+        // on screen and have to hear about it.
+        private static readonly (string Label, RelayedMessageDisplay Value)[] RelayedMessageChoices =
+        {
+            ("Collapsed", RelayedMessageDisplay.Collapsed),
+            ("Expanded", RelayedMessageDisplay.Expanded),
+            ("Hidden", RelayedMessageDisplay.Hidden)
+        };
+
+        internal Control RelayedMessagesPicker()
+        {
+            var current = OrbweaverSettings.RelayedMessages;
+            var combo = new ComboBox
+            {
+                ItemsSource = RelayedMessageChoices.Select(c => c.Label).ToList(),
+                SelectedIndex = Array.FindIndex(RelayedMessageChoices, c => c.Value == current),
+                MinWidth = 132
+            };
+            combo.SelectionChanged += (_, _) =>
+            {
+                var index = combo.SelectedIndex;
+                if (index < 0) return;
+
+                OrbweaverSettings.RelayedMessages = RelayedMessageChoices[index].Value;
+                ChatPanel.ApplyRelayDisplay();
+            };
+            return combo;
+        }
 
         internal Control TextSizeSlider()
         {
@@ -1207,6 +1383,12 @@ namespace Orbweaver
 
             cards.Add(Card(ClaudeCodeChatRows()));
 
+            // CB-556: not behind the Claude Code switch above. It is about how
+            // a session is reached over ssh, which is true whether or not this
+            // app is drawing orbs for it.
+            if (HeadlessShellRows(OperatingSystem.IsMacOS()) is { Length: > 0 } headless)
+                cards.Add(Card(headless));
+
             if (!OrbweaverSettings.ClaudeCodeEnabled) return cards.ToArray();
 
             cards.Add(Card(ProfileDirsCard(
@@ -1225,6 +1407,70 @@ namespace Orbweaver
             if (OperatingSystem.IsWindows()) AddWslCard(cards);
 
             return cards.ToArray();
+        }
+
+        // ---- CB-556: ssh commands finding tmux ----
+        //
+        // The switch applies at once: it saves the setting, then off the UI
+        // thread asks tools/headless-path.sh to add or remove the ~/.zshenv
+        // block, and says what happened on the line under it. macOS only; the
+        // parameter is the seam that lets the Windows answer (no rows) be
+        // asserted from a Mac.
+        //
+        // A new TextBlock for each build of the rows, as UpdateRows does for its status:
+        // a control can have one parent, and the window rebuilds its sections.
+        private TextBlock _headlessStatus = new();
+
+        // The runner the switch calls; a test swaps in a fake. Never null.
+        internal Func<bool, HookInstallResult> HeadlessShellRunner { get; set; } = on => HeadlessShellPath.Run(on);
+
+        // The newest apply, so a test can await it rather than sleep.
+        internal Task HeadlessShellApplied { get; private set; } = Task.CompletedTask;
+
+        internal string? HeadlessShellStatusText => _headlessStatus.Text;
+
+        internal Control[] HeadlessShellRows(bool macOs)
+        {
+            if (!macOs) return Array.Empty<Control>();
+
+            _headlessStatus = new TextBlock
+            {
+                FontSize = 12,
+                Opacity = 0.75,
+                TextWrapping = TextWrapping.Wrap,
+                IsVisible = false
+            };
+
+            return new[]
+            {
+                Row(HeadlessShellPath.Label,
+                    Switch(OrbweaverSettings.HeadlessShellPath, OnHeadlessShellPathToggled),
+                    HeadlessShellPath.Help),
+                NoteRow(_headlessStatus)
+            };
+        }
+
+        internal void OnHeadlessShellPathToggled(bool on)
+        {
+            OrbweaverSettings.HeadlessShellPath = on;
+            _headlessStatus.Text = on ? "Adding the block…" : "Removing the block…";
+            _headlessStatus.IsVisible = true;
+
+            var runner = HeadlessShellRunner;
+            HeadlessShellApplied = Task.Run(() =>
+            {
+                HookInstallResult result;
+                try { result = runner(on); }
+                catch (Exception ex)
+                {
+                    result = new HookInstallResult(HookInstallOutcome.Threw, HeadlessShellPath.Script, Error: ex.Message);
+                    HookInstallerLog.Record(HeadlessShellPath.Script, result);
+                }
+                return HeadlessShellPath.StatusMessage(result, on);
+            }).ContinueWith(async done =>
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => _headlessStatus.Text = done.Result);
+            }).Unwrap();
         }
 
         private Control[] CodexSection()
@@ -2154,6 +2400,13 @@ namespace Orbweaver
         // timer serving at most two labels rather than a timer each.
         internal void OnStatusTick(object? sender, EventArgs e)
         {
+            // CB-276: independent of which sections are expanded, because a
+            // collapsed group still has to be right when it is opened.
+            if (HiddenOrbsKey() != _hiddenOrbsKey) Rebuild();
+
+            TickPaperclip();
+            TickMuse();
+
             if (_openClawStatus is not null)
             {
                 var gateway = OpenClawSessions.StatusText;
@@ -2190,7 +2443,79 @@ namespace Orbweaver
                 // and the whole point of the line is to say when that happened.
                 var link = PeerSessions.StatusText();
                 if (_peerLinkStatus.Text != link) _peerLinkStatus.Text = link;
+
+                TickPeerRows();
             }
+        }
+
+        // CB-564: the listing the peer rows are drawn from. A field rather than a
+        // direct call so a test can say what the link currently sees; production
+        // never reassigns it.
+        internal Func<IReadOnlyList<PeerSessions.Listed>> PeerListing = PeerSessions.Listing;
+
+        // One entry per machine row drawn, so a tick can reach the status text
+        // it owns. Cleared where the section is rebuilt, like _phoneStatus.
+        private readonly List<(string Machine, bool Paired, TextBlock Label)> _peerRowStatus = new();
+
+        // CB-564: the rows were built once, from whatever the listing said when
+        // the window opened, and never touched again — a machine that connected
+        // or appeared a minute later stayed "not reachable" until the window was
+        // closed and reopened, while the line above them kept ticking. A machine
+        // joining or leaving, or changing between paired and not, changes which
+        // controls a row has (Forget versus a code box), so that is a rebuild;
+        // anything else is only the text.
+        //
+        // A rebuild throws the pairing boxes away, so one is deferred while any
+        // of them has focus or text in it — a code half-typed from the other
+        // machine's screen must not vanish because a third machine woke up. The
+        // labels still tick meanwhile, and the first idle tick rebuilds.
+        private readonly List<TextBox> _peerInputs = new();
+
+        private void TickPeerRows()
+        {
+            var listing = PeerListing();
+
+            if (PeerRowsChanged(_peerRowStatus.Select(r => (r.Machine, r.Paired)), listing)
+                && !_peerInputs.Any(i => i.IsFocused || !string.IsNullOrEmpty(i.Text)))
+            {
+                Rebuild();
+                return;
+            }
+
+            foreach (var (machine, _, label) in _peerRowStatus)
+            {
+                var row = listing.FirstOrDefault(l => string.Equals(l.Machine, machine, StringComparison.OrdinalIgnoreCase));
+                if (row is null) continue;
+
+                var text = PeerSessions.RowStatus(row);
+                if (label.Text != text) label.Text = text;
+            }
+        }
+
+        // Pure: whether the machines drawn differ from the ones the link lists,
+        // by name (case-insensitively, as the listing sorts) and paired state.
+        internal static bool PeerRowsChanged(
+            IEnumerable<(string Machine, bool Paired)> drawn,
+            IReadOnlyList<PeerSessions.Listed> listing)
+        {
+            var have = drawn
+                .OrderBy(d => d.Machine, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (have.Count != listing.Count) return true;
+
+            var want = listing
+                .OrderBy(l => l.Machine, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            for (var i = 0; i < have.Count; i++)
+            {
+                if (!string.Equals(have[i].Machine, want[i].Machine, StringComparison.OrdinalIgnoreCase)
+                    || have[i].Paired != want[i].Paired)
+                    return true;
+            }
+
+            return false;
         }
 
         internal Control GatewayHostBox()
@@ -2454,6 +2779,9 @@ namespace Orbweaver
                 Row("Include prerelease versions",
                     Switch(OrbweaverSettings.IncludePrereleaseUpdates, OnPrereleaseToggled),
                     "Offers beta builds as well as full releases."),
+                Row("Share an anonymous install count",
+                    Switch(OrbweaverSettings.InstallPingEnabled, OnInstallPingToggled),
+                    InstallPingRowText),
                 Row("Check now", checkNow),
                 NoteRow(_updateStatus)
             };
@@ -2503,6 +2831,16 @@ namespace Orbweaver
 
         internal void OnPrereleaseToggled(bool on) => OrbweaverSettings.IncludePrereleaseUpdates = on;
 
+        // CB-466. Off also forgets the install ID (the setting does that); nothing
+        // needs telling, because the sender reads the setting at send time.
+        internal void OnInstallPingToggled(bool on) => OrbweaverSettings.InstallPingEnabled = on;
+
+        internal static string InstallPingRowText =>
+            $"About once a day, with the update check, {Brand.DisplayName} sends a random install ID, "
+            + "its version and your system type (for example macOS arm64), so we can count how many "
+            + "installs are in use. Nothing about you, your files or your sessions is sent. With this "
+            + "off, nothing is sent.";
+
         internal void OnForgetSkippedUpdate()
         {
             UpdateServices.ClearSkipped();
@@ -2517,14 +2855,18 @@ namespace Orbweaver
         // show a pairing that is halfway done.
         //
         // No platform gate. The relay is macOS-only because it lives in tmux;
-        // this is a socket, and the whole reason for choosing SslStream over the
-        // gateway's hand-rolled TLS was that it is the same on both.
+        // this is a socket, and its TLS (BouncyCastle, PeerTls, since CB-551)
+        // is the same managed code on both.
+        internal const string PeerLaunchInboundLabel = "Allow other desktops to start sessions here";
+
         internal Control[] PeerLinkRows()
         {
             // Dropped before anything is built, for the reason the relay's is:
             // Rebuild() replaces the content tree, and a label left pointing at
             // the old one is written to once a second forever.
             _peerLinkStatus = null;
+            _peerRowStatus.Clear();
+            _peerInputs.Clear();
 
             var rows = new List<Control>
             {
@@ -2552,16 +2894,25 @@ namespace Orbweaver
 
             rows.Add(NoteRow(_peerLinkStatus));
 
+            // CB-357. Only under the link, because it is a thing the link
+            // carries; off by default, because it lets a paired machine run a
+            // process here rather than only look at what is running.
+            rows.Add(Row(PeerLaunchInboundLabel,
+                Switch(OrbweaverSettings.PeerLaunchInboundEnabled, value => OrbweaverSettings.PeerLaunchInboundEnabled = value),
+                "Lets a machine paired below start a Claude Code, Codex or Grok session on this one "
+                + "from its New Chat window. While this is off, other machines can't see this one's "
+                + "recent folders or accounts either."));
+
             rows.Add(Row("Let another machine pair with this one", PairingCodeButton(),
                 "Shows a code. Type it into the other machine's list below, next to this "
                 + "machine's name. The code works once."));
 
-            rows.Add(Row("Add a machine by address", AddByAddress(),
+            rows.Add(StackedRow("Add a machine by address", AddByAddress(),
                 "For a machine this one cannot see on its own — a different subnet, a VPN, or "
                 + "a network that does not carry the announcements. Type its address and the "
                 + "code it is showing. Its name fills itself in once it answers."));
 
-            var listing = PeerSessions.Listing();
+            var listing = PeerListing();
 
             foreach (var machine in listing) rows.Add(PeerRow(machine));
 
@@ -2595,6 +2946,97 @@ namespace Orbweaver
         private readonly List<(string PhoneId, TextBlock Label)> _phoneStatus = new();
 
         internal TextBlock? RelayStatusLabel => _relayStatus;
+
+        // CB-276: the ids this window last drew, joined. OnStatusTick compares
+        // it with what settings holds now, so a hide from an orb menu or a prune
+        // shows up in an open window without the user reopening it. A joined
+        // string rather than a count: restoring one and hiding another between
+        // two ticks leaves the count unchanged and the list wrong.
+        private string _hiddenOrbsKey = HiddenOrbsKey();
+
+        private static string HiddenOrbsKey() =>
+            string.Join("\n", OrbweaverSettings.HiddenOrbList().Select(o => o.SessionId));
+
+        internal Control[] HiddenOrbsRows()
+        {
+            _hiddenOrbsKey = HiddenOrbsKey();
+            var list = OrbweaverSettings.HiddenOrbList();
+            var rows = new List<Control>();
+
+            if (list.Count == 0)
+            {
+                rows.Add(NoteRow(new TextBlock
+                {
+                    Text = "No hidden orbs",
+                    FontSize = 11,
+                    Opacity = 0.55,
+                    TextWrapping = TextWrapping.Wrap
+                }));
+                return rows.ToArray();
+            }
+
+            var now = DateTime.UtcNow;
+            foreach (var orb in list) rows.Add(HiddenOrbRow(orb, now));
+
+            var all = new Button { Content = "Restore all", Name = "RestoreAllHiddenOrbs" };
+            all.Click += (_, _) => OnRestoreAllHiddenOrbsClicked();
+            rows.Add(Row("Restore every hidden orb", all));
+            return rows.ToArray();
+        }
+
+        internal Control HiddenOrbRow(HiddenOrb orb, DateTime nowUtc)
+        {
+            var right = new StackPanel
+            {
+                Orientation = Avalonia.Layout.Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            right.Children.Add(new TextBlock
+            {
+                Text = orb.Source,
+                Name = "HiddenOrbSource:" + orb.SessionId,
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var when = HiddenOrbs.WhenText(orb.HiddenAtUtc, nowUtc);
+            var detail = string.IsNullOrEmpty(when) ? orb.Detail
+                : string.IsNullOrEmpty(orb.Detail) ? when : $"{orb.Detail} · {when}";
+            right.Children.Add(new TextBlock
+            {
+                Text = detail,
+                Name = "HiddenOrbDetail:" + orb.SessionId,
+                FontSize = 11,
+                Opacity = 0.55,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var restore = new Button { Content = "Restore", Name = "RestoreHiddenOrb:" + orb.SessionId };
+            var id = orb.SessionId;
+            restore.Click += (_, _) => OnRestoreHiddenOrbClicked(id);
+            right.Children.Add(restore);
+
+            var row = Row(orb.Title, right);
+            ((SettingsRow)row).SearchText = SettingsFilter.TextOf(
+                $"hidden {orb.Title} {orb.Source} {orb.Detail}", null);
+            return row;
+        }
+
+        // Through the manager when there is one, so the rescan that brings the
+        // orb back is scheduled; settings alone when there is not.
+        internal void OnRestoreHiddenOrbClicked(string sessionId)
+        {
+            if (SessionManager.Instance is { } manager) manager.RestoreHiddenOrb(sessionId);
+            else OrbweaverSettings.RestoreHiddenOrb(sessionId);
+            Rebuild();
+        }
+
+        internal void OnRestoreAllHiddenOrbsClicked()
+        {
+            if (SessionManager.Instance is { } manager) manager.RestoreAllHiddenOrbs();
+            else OrbweaverSettings.RestoreAllHiddenOrbs();
+            Rebuild();
+        }
 
         internal Control[] PairedPhonesRows()
         {
@@ -2663,6 +3105,132 @@ namespace Orbweaver
             return Row(phone.Name, right);
         }
 
+        // ---- CB-339: the folders a paired phone's picker can browse ----------------------------
+
+        // The disk the rules read, and the folder dialog, are seams so a test supplies a model
+        // filesystem and an answer instead of the real disk and an OS dialog.
+        internal static Func<IBrowseFileSystem> BrowseFs { get; set; } = () => new BrowseFileSystem();
+        internal static Func<Control, Task<string?>> PickBrowseFolder { get; set; } = PickBrowseFolderAsync;
+
+        // What the last Add said when it refused, shown under the list until the next change.
+        private string? _browseRefusal;
+
+        // The current roots (the user's own list, else the automatic one), the home switch, and an
+        // Add that says why when it refuses. There is no switch that turns browsing off: a phone
+        // can always ask, within what these rows say it may see.
+        // CB-363 (frames-v24): these folders, plus the session's own, are also what a phone may open a chat's file
+        // link from. The sentence used to say "never file contents", which stopped being true.
+        internal const string PhoneFoldersHelp =
+            "A paired phone's New session screen can look inside these folders to pick a project, and a file a chat "
+            + "links to inside one of them, or inside that session's own folder, opens on the phone. Programs and "
+            + "scripts never do, and system folders are never shown.";
+
+        internal Control[] PhoneFolderRows()
+        {
+            var fs = BrowseFs();
+            var explicitRoots = OrbweaverSettings.PhoneBrowseRoots;
+            var roots = explicitRoots ?? BrowseSettingsSource.Current(fs).Roots;
+
+            var add = new Button { Content = "Add folder…", Name = "AddBrowseRootButton" };
+            add.Click += async (_, _) =>
+            {
+                if (await PickBrowseFolder(this) is { } picked) AddBrowseRoot(picked);
+            };
+            var rows = new List<Control>
+            {
+                Row("Folders the phone can browse", add,
+                    PhoneFoldersHelp)
+            };
+            rows.Add(NoteRow(new TextBlock
+            {
+                Name = "BrowseRootsMode",
+                Text = explicitRoots is null ? "Automatic, from recent sessions" : "Your list",
+                FontSize = 11,
+                Opacity = 0.55
+            }));
+            if (_browseRefusal is not null)
+                rows.Add(NoteRow(new TextBlock { Name = "BrowseRefusal", Text = _browseRefusal, FontSize = 12, TextWrapping = TextWrapping.Wrap }));
+
+            foreach (var folder in roots)
+            {
+                var remove = new Button { Content = "Remove", Name = "RemoveBrowseRoot:" + folder };
+                remove.Click += (_, _) => RemoveBrowseRoot(folder);
+                rows.Add(Row(folder, remove));
+            }
+            if (roots.Count == 0)
+                rows.Add(NoteRow(new TextBlock
+                {
+                    Name = "BrowseNoRoots",
+                    Text = "No folders. The phone sees nothing unless the switch below is on.",
+                    FontSize = 11,
+                    Opacity = 0.55,
+                    TextWrapping = TextWrapping.Wrap
+                }));
+
+            if (explicitRoots is not null)
+            {
+                var reset = new Button { Content = "Reset to automatic", Name = "ResetBrowseRootsButton" };
+                reset.Click += (_, _) => ResetBrowseRoots();
+                rows.Add(Row("Use the folders of recent sessions again", reset));
+            }
+
+            rows.Add(Row("Let the phone browse my whole home folder",
+                Switch(OrbweaverSettings.PhoneBrowseHome, value => OrbweaverSettings.PhoneBrowseHome = value),
+                "Off, the phone sees only the folders above. On, it can browse anywhere under your home folder, "
+                + "except system folders such as Library, .ssh and AppData."));
+            return rows.ToArray();
+        }
+
+        // The list as it stands, before an edit: what the rows show, so the first edit of an
+        // automatic list starts from what was on screen.
+        private List<string> CurrentBrowseRoots() =>
+            (OrbweaverSettings.PhoneBrowseRoots ?? BrowseSettingsSource.Current(BrowseFs()).Roots).ToList();
+
+        // Null when added; otherwise the sentence the card shows.
+        internal string? AddBrowseRoot(string path)
+        {
+            var fs = BrowseFs();
+            var current = CurrentBrowseRoots();
+            _browseRefusal = BrowseRules.Refusal(path, current, fs);
+            if (_browseRefusal is null)
+            {
+                current.Add(BrowseRules.StoredRoot(path, fs));
+                OrbweaverSettings.SetPhoneBrowseRoots(current);
+            }
+            var said = _browseRefusal;
+            Rebuild();
+            return said;
+        }
+
+        internal void RemoveBrowseRoot(string folder)
+        {
+            _browseRefusal = null;
+            OrbweaverSettings.SetPhoneBrowseRoots(CurrentBrowseRoots().Where(r => !string.Equals(r, folder, StringComparison.Ordinal)));
+            Rebuild();
+        }
+
+        internal void ResetBrowseRoots()
+        {
+            _browseRefusal = null;
+            OrbweaverSettings.SetPhoneBrowseRoots(null);
+            Rebuild();
+        }
+
+        // The OS folder dialog; there is no headless storage provider, so it is excluded and the
+        // flow around it is tested through PickBrowseFolder.
+        [ExcludeFromCodeCoverage]
+        private static async Task<string?> PickBrowseFolderAsync(Control owner)
+        {
+            var storageProvider = TopLevel.GetTopLevel(owner)?.StorageProvider;
+            if (storageProvider is null) return null;
+            var result = await storageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "Choose a folder the phone can browse",
+                AllowMultiple = false
+            });
+            return result.Count == 0 ? null : result[0].TryGetLocalPath();
+        }
+
         internal void OnRemovePhoneClicked(RelayClient client, string phoneId)
         {
             client.Remove(phoneId);
@@ -2688,13 +3256,16 @@ namespace Orbweaver
                 VerticalAlignment = VerticalAlignment.Center
             };
 
-            right.Children.Add(new TextBlock
+            var status = new TextBlock
             {
                 Text = PeerSessions.RowStatus(machine),
                 FontSize = 11,
                 Opacity = 0.55,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+
+            right.Children.Add(status);
+            _peerRowStatus.Add((machine.Machine, machine.Paired, status));
 
             if (machine.Paired)
             {
@@ -2706,8 +3277,8 @@ namespace Orbweaver
             {
                 var code = new TextBox
                 {
-                    Width = 88,
-                    MaxLength = 6,
+                    Width = 200,
+                    MaxLength = 24,
                     Watermark = "code",
                     VerticalAlignment = VerticalAlignment.Center
                 };
@@ -2715,6 +3286,7 @@ namespace Orbweaver
                 var pair = new Button { Content = "Pair" };
                 pair.Click += (_, _) => OnPairClicked(machine.Machine, code.Text);
 
+                _peerInputs.Add(code);
                 right.Children.Add(code);
                 right.Children.Add(pair);
             }
@@ -2738,11 +3310,14 @@ namespace Orbweaver
 
             var code = new TextBox
             {
-                Width = 88,
-                MaxLength = 6,
+                Width = 200,
+                MaxLength = 24,
                 Watermark = "code",
                 VerticalAlignment = VerticalAlignment.Center
             };
+
+            _peerInputs.Add(where);
+            _peerInputs.Add(code);
 
             var add = new Button { Content = "Add" };
             add.Click += (_, _) => OnAddByAddressClicked(where.Text, code.Text);
@@ -2778,7 +3353,7 @@ namespace Orbweaver
         // The button that opens this machine to one pairing.
         //
         // It becomes the code rather than opening a dialog for it: the code is
-        // six digits read aloud or copied once, and a dialog would be a second
+        // sixteen characters read aloud or copied once, and a dialog would be a second
         // thing to dismiss for something that fits on the button.
         internal Control PairingCodeButton()
         {
@@ -2833,14 +3408,13 @@ namespace Orbweaver
 
         // Whether a typed code is even worth a dial.
         //
-        // Six digits, because that is what NewPairingCode makes. Checked here so
+        // A full code, because that is what NewPairingCode makes (spaces and
+        // dashes are ignored, case is not significant). Checked here so
         // a half-typed code does not spend a connection and come back refused —
         // which reads as the pairing having failed rather than as not having
         // been attempted.
         internal static bool PairingWorthTrying(string? code) =>
-            code is not null
-            && code.Trim().Length == 6
-            && code.Trim().All(char.IsAsciiDigit);
+            PeerIdentity.IsPairingCode(code);
 
         // Every config directory a relay could sign into, each with a tick.
         //
@@ -4198,6 +4772,46 @@ namespace Orbweaver
             return grid;
         }
 
+        // A row whose control is too wide to sit beside its label (CB-551).
+        //
+        // Row puts the label in the star column and the control in an Auto one,
+        // so the control is measured first and the label gets what is left.
+        // "Add a machine by address" carries two text boxes and a button,
+        // about 420 px, which left its label a sliver one or two letters wide
+        // and wrapped it down the side of the card. Here the label gets the
+        // full width on its own line, the control sits under it left-aligned,
+        // and the help comes last, exactly as Row's does.
+        internal static Control StackedRow(string label, Control control, string? help = null)
+        {
+            var grid = new SettingsRow
+            {
+                RowDefinitions = new RowDefinitions(help is null ? "Auto,Auto" : "Auto,Auto,Auto"),
+                Margin = new Thickness(14, 10),
+                SearchText = SettingsFilter.TextOf(label, help)
+            };
+
+            grid.Children.Add(new TextBlock
+            {
+                Text = label,
+                FontSize = 13,
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            control.HorizontalAlignment = HorizontalAlignment.Left;
+            control.Margin = new Thickness(0, 8, 0, 0);
+            Grid.SetRow(control, 1);
+            grid.Children.Add(control);
+
+            if (help is not null)
+            {
+                var hint = HelpText(help);
+                Grid.SetRow(hint, 2);
+                grid.Children.Add(hint);
+            }
+
+            return grid;
+        }
+
         // A row's help, one wrapped TextBlock per paragraph rather than one
         // TextBlock holding a blank line.
         //
@@ -5110,6 +5724,24 @@ namespace Orbweaver
         }
 
         public static void SetAccessory() => Apply(Accessory);
+
+        [DllImport(Objc, EntryPoint = "objc_msgSend")]
+        private static extern long msgSend_long(IntPtr receiver, IntPtr selector);
+
+        // CB-536: whether the app is already a regular (Dock) app, so a caller that
+        // only borrows the policy can hand it back as it found it. False off macOS
+        // and on any failure, where demoting afterwards is what every caller did.
+        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
+        public static bool IsRegular()
+        {
+            if (!OperatingSystem.IsMacOS()) return false;
+            try
+            {
+                var app = SharedApplication();
+                return app != IntPtr.Zero && msgSend_long(app, sel_registerName("activationPolicy")) == Regular;
+            }
+            catch { return false; }
+        }
 
         private static void Apply(long policy)
         {

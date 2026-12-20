@@ -1,0 +1,331 @@
+{
+  "version": 28,
+  "_source": "RelayV28VectorTests.Cases (CB-545); recomputed independently by check_v28_vectors.py",
+  "_rule": "A SendUserFile call is one window line, role assistant, text = trim(caption) + a blank line + one '- ' bullet per file; a file that resolves is [name](dest) and one that does not is the string as given. No new frame, key or cap.",
+  "cases": [
+    {
+      "name": "real-icon",
+      "origin": "captured",
+      "input": {
+        "files": [
+          "/private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/orbweaver-icon.png"
+        ],
+        "caption": "Orbweaver icon for the Instagram profile photo (save to Photos, then Edit profile → Change photo)",
+        "status": "normal",
+        "display": "render"
+      },
+      "cwd": "/Users/dev/Source/Orbweaver",
+      "text": "Orbweaver icon for the Instagram profile photo (save to Photos, then Edit profile → Change photo)\n\n- [orbweaver-icon.png](file:///private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/orbweaver-icon.png)",
+      "line": "{\"role\":\"assistant\",\"text\":\"Orbweaver icon for the Instagram profile photo (save to Photos, then Edit profile → Change photo)\\u000a\\u000a- [orbweaver-icon.png](file:///private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/orbweaver-icon.png)\",\"at\":1795584768}",
+      "links": [
+        {
+          "label": "orbweaver-icon.png",
+          "path": "/private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/orbweaver-icon.png",
+          "windows": false
+        }
+      ]
+    },
+    {
+      "name": "real-hero-clip",
+      "origin": "captured",
+      "input": {
+        "files": [
+          "/private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/clips-real/hero-30s-rough.mp4"
+        ],
+        "caption": "First real recording (rough, no captions): Orbweaver 1.0.13 with 3 real Claude Code sessions on the Windows box. v2 coming with bigger orbs and zooms.",
+        "status": "normal"
+      },
+      "cwd": "/Users/dev/Source/Orbweaver",
+      "text": "First real recording (rough, no captions): Orbweaver 1.0.13 with 3 real Claude Code sessions on the Windows box. v2 coming with bigger orbs and zooms.\n\n- [hero-30s-rough.mp4](file:///private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/clips-real/hero-30s-rough.mp4)",
+      "line": "{\"role\":\"assistant\",\"text\":\"First real recording (rough, no captions): Orbweaver 1.0.13 with 3 real Claude Code sessions on the Windows box. v2 coming with bigger orbs and zooms.\\u000a\\u000a- [hero-30s-rough.mp4](file:///private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/clips-real/hero-30s-rough.mp4)\",\"at\":1795589341}",
+      "links": [
+        {
+          "label": "hero-30s-rough.mp4",
+          "path": "/private/tmp/claude-501/-Users-dev-Source-Orbweaver/22222222-2222-4222-8222-222222222222/scratchpad/clips-real/hero-30s-rough.mp4",
+          "windows": false
+        }
+      ]
+    },
+    {
+      "name": "real-relative-proof",
+      "origin": "captured",
+      "input": {
+        "files": [
+          "./proof.pdf"
+        ],
+        "caption": "CB-545 relative proof",
+        "status": "normal"
+      },
+      "cwd": "/Users/dev/Source/cb545-proof",
+      "text": "CB-545 relative proof\n\n- [proof.pdf](file:///Users/dev/Source/cb545-proof/proof.pdf)",
+      "line": "{\"role\":\"assistant\",\"text\":\"CB-545 relative proof\\u000a\\u000a- [proof.pdf](file:///Users/dev/Source/cb545-proof/proof.pdf)\",\"at\":1797139907}",
+      "links": [
+        {
+          "label": "proof.pdf",
+          "path": "/Users/dev/Source/cb545-proof/proof.pdf",
+          "windows": false
+        }
+      ]
+    },
+    {
+      "name": "real-outside-control",
+      "origin": "captured",
+      "input": {
+        "files": [
+          "/private/tmp/cb545-outside.pdf"
+        ],
+        "caption": "CB-545 outside-root control",
+        "status": "normal"
+      },
+      "cwd": "/Users/dev/Source/cb545-proof",
+      "text": "CB-545 outside-root control\n\n- [cb545-outside.pdf](file:///private/tmp/cb545-outside.pdf)",
+      "line": "{\"role\":\"assistant\",\"text\":\"CB-545 outside-root control\\u000a\\u000a- [cb545-outside.pdf](file:///private/tmp/cb545-outside.pdf)\",\"at\":1797139909}",
+      "links": [
+        {
+          "label": "cb545-outside.pdf",
+          "path": "/private/tmp/cb545-outside.pdf",
+          "windows": false
+        }
+      ]
+    },
+    {
+      "name": "caption-and-two-files",
+      "origin": "hand-built",
+      "input": {
+        "files": [
+          "/Users/dev/Docs/plan.pdf",
+          "/Users/dev/Docs/notes.md"
+        ],
+        "caption": "The plan and the notes",
+        "status": "proactive",
+        "display": "attach"
+      },
+      "cwd": "/Users/dev/Source/Orbweaver",
+      "text": "The plan and the notes\n\n- [plan.pdf](file:///Users/dev/Docs/plan.pdf)\n- [notes.md](file:///Users/dev/Docs/notes.md)",
+      "line": "{\"role\":\"assistant\",\"text\":\"The plan and the notes\\u000a\\u000a- [plan.pdf](file:///Users/dev/Docs/plan.pdf)\\u000a- [notes.md](file:///Users/dev/Docs/notes.md)\",\"at\":1795584768}",
+      "links": [
+        {
+          "label": "plan.pdf",
+          "path": "/Users/dev/Docs/plan.pdf",
+          "windows": false
+        },
+        {
+          "label": "notes.md",
+          "path": "/Users/dev/Docs/notes.md",
+          "windows": false
+        }
+      ]
+    },
+    {
+      "name": "no-caption",
+      "origin": "hand-built",
+      "input": {
+        "files": [
+          "/Users/dev/Docs/plan.pdf"
+        ],
+        "status": "normal"
+      },
+      "cwd": "/Users/dev/Source/Orbweaver",
+      "text": "- [plan.pdf](file:///Users/dev/Docs/plan.pdf)",
+      "line": "{\"role\":\"assistant\",\"text\":\"- [plan.pdf](file:///Users/dev/Docs/plan.pdf)\",\"at\":1795584768}",
+      "links": [
+        {
+          "label": "plan.pdf",
+          "path": "/Users/dev/Docs/plan.pdf",
+          "windows": false
+        }
+      ]
+    },
+    {
+      "name": "relative-dot-slash",
+      "origin": "hand-built",
+      "input": {
+        "files": [
+          "./out/report.pdf"
+        ],
+        "caption": "Built"
+      },
+      "cwd": "/Users/dev/Source/Orbweaver",
+      "text": "Built\n\n- [report.pdf](file:///Users/dev/Source/Orbweaver/out/report.pdf)",
+      "line": "{\"role\":\"assistant\",\"text\":\"Built\\u000a\\u000a- [report.pdf](file:///Users/dev/Source/Orbweaver/out/report.pdf)\",\"at\":1795584768}",
+      "links": [
+        {
+          "label": "report.pdf",
+          "path": "/Users/dev/Source/Orbweaver/out/report.pdf",
+          "windows": false
+        }
+      ]
+    },
+    {
+      "name": "relative-out-of-cwd",
+      "origin": "hand-built",
+      "input": {
+        "files": [
+          "../Other/x.md",
+          "a/../b.txt"
+        ]
+      },
+      "cwd": "/Users/dev/Source/Orbweaver",
+      "text": "- [x.md](file:///Users/dev/Source/Other/x.md)\n- [b.txt](file:///Users/dev/Source/Orbweaver/b.txt)",
+      "line": "{\"role\":\"assistant\",\"text\":\"- [x.md](file:///Users/dev/Source/Other/x.md)\\u000a- [b.txt](file:///Users/dev/Source/Orbweaver/b.txt)\",\"at\":1795584768}",
+      "links": [
+        {
+          "label": "x.md",
+          "path": "/Users/dev/Source/Other/x.md",
+          "windows": false
+        },
+        {
+          "label": "b.txt",
+          "path": "/Users/dev/Source/Orbweaver/b.txt",
+          "windows": false
+        }
+      ]
+    },
+    {
+      "name": "awkward-names",
+      "origin": "hand-built",
+      "input": {
+        "files": [
+          "/Users/dev/a b.pdf",
+          "/Users/dev/100%.pdf",
+          "/Users/dev/a (1).pdf",
+          "/Users/dev/café.pdf"
+        ]
+      },
+      "cwd": "/Users/dev/Source/Orbweaver",
+      "text": "- [a b.pdf](file:///Users/dev/a%20b.pdf)\n- [100%.pdf](file:///Users/dev/100%25.pdf)\n- [a (1).pdf](file:///Users/dev/a%20%281%29.pdf)\n- [café.pdf](file:///Users/dev/caf%C3%A9.pdf)",
+      "line": "{\"role\":\"assistant\",\"text\":\"- [a b.pdf](file:///Users/dev/a%20b.pdf)\\u000a- [100%.pdf](file:///Users/dev/100%25.pdf)\\u000a- [a (1).pdf](file:///Users/dev/a%20%281%29.pdf)\\u000a- [café.pdf](file:///Users/dev/caf%C3%A9.pdf)\",\"at\":1795584768}",
+      "links": [
+        {
+          "label": "a b.pdf",
+          "path": "/Users/dev/a b.pdf",
+          "windows": false
+        },
+        {
+          "label": "100%.pdf",
+          "path": "/Users/dev/100%.pdf",
+          "windows": false
+        },
+        {
+          "label": "a (1).pdf",
+          "path": "/Users/dev/a (1).pdf",
+          "windows": false
+        },
+        {
+          "label": "café.pdf",
+          "path": "/Users/dev/café.pdf",
+          "windows": false
+        }
+      ]
+    },
+    {
+      "name": "windows-drive-and-cwd",
+      "origin": "hand-built",
+      "input": {
+        "files": [
+          "out\\r.pdf",
+          "C:\\Users\\dev\\a b.pdf",
+          "D:/data/c.txt"
+        ],
+        "caption": "On Windows"
+      },
+      "cwd": "C:\\Users\\dev\\proj",
+      "text": "On Windows\n\n- [r.pdf](file:///C:/Users/dev/proj/out/r.pdf)\n- [a b.pdf](file:///C:/Users/dev/a%20b.pdf)\n- [c.txt](file:///D:/data/c.txt)",
+      "line": "{\"role\":\"assistant\",\"text\":\"On Windows\\u000a\\u000a- [r.pdf](file:///C:/Users/dev/proj/out/r.pdf)\\u000a- [a b.pdf](file:///C:/Users/dev/a%20b.pdf)\\u000a- [c.txt](file:///D:/data/c.txt)\",\"at\":1795584768}",
+      "links": [
+        {
+          "label": "r.pdf",
+          "path": "C:\\Users\\dev\\proj\\out\\r.pdf",
+          "windows": true
+        },
+        {
+          "label": "a b.pdf",
+          "path": "C:\\Users\\dev\\a b.pdf",
+          "windows": true
+        },
+        {
+          "label": "c.txt",
+          "path": "D:\\data\\c.txt",
+          "windows": true
+        }
+      ]
+    },
+    {
+      "name": "plain-text-home-and-unc",
+      "origin": "hand-built",
+      "input": {
+        "files": [
+          "~/x.pdf",
+          "\\\\srv\\share\\y.pdf"
+        ],
+        "caption": "Not links"
+      },
+      "cwd": "/Users/dev/Source/Orbweaver",
+      "text": "Not links\n\n- ~/x.pdf\n- \\\\srv\\share\\y.pdf",
+      "line": "{\"role\":\"assistant\",\"text\":\"Not links\\u000a\\u000a- ~/x.pdf\\u000a- \\\\\\\\srv\\\\share\\\\y.pdf\",\"at\":1795584768}",
+      "links": []
+    },
+    {
+      "name": "plain-text-no-cwd",
+      "origin": "hand-built",
+      "input": {
+        "files": [
+          "rel.pdf"
+        ]
+      },
+      "cwd": null,
+      "text": "- rel.pdf",
+      "line": "{\"role\":\"assistant\",\"text\":\"- rel.pdf\",\"at\":1795584768}",
+      "links": []
+    },
+    {
+      "name": "plain-text-bracket-name",
+      "origin": "hand-built",
+      "input": {
+        "files": [
+          "/Users/dev/a]b.pdf"
+        ]
+      },
+      "cwd": "/Users/dev/Source/Orbweaver",
+      "text": "- /Users/dev/a]b.pdf",
+      "line": "{\"role\":\"assistant\",\"text\":\"- /Users/dev/a]b.pdf\",\"at\":1795584768}",
+      "links": []
+    },
+    {
+      "name": "mixed",
+      "origin": "hand-built",
+      "input": {
+        "files": [
+          "/Users/dev/a.pdf",
+          "~/b.pdf",
+          "rel/c.pdf"
+        ],
+        "caption": "Three"
+      },
+      "cwd": "/Users/dev/Source/Orbweaver",
+      "text": "Three\n\n- [a.pdf](file:///Users/dev/a.pdf)\n- ~/b.pdf\n- [c.pdf](file:///Users/dev/Source/Orbweaver/rel/c.pdf)",
+      "line": "{\"role\":\"assistant\",\"text\":\"Three\\u000a\\u000a- [a.pdf](file:///Users/dev/a.pdf)\\u000a- ~/b.pdf\\u000a- [c.pdf](file:///Users/dev/Source/Orbweaver/rel/c.pdf)\",\"at\":1795584768}",
+      "links": [
+        {
+          "label": "a.pdf",
+          "path": "/Users/dev/a.pdf",
+          "windows": false
+        },
+        {
+          "label": "c.pdf",
+          "path": "/Users/dev/Source/Orbweaver/rel/c.pdf",
+          "windows": false
+        }
+      ]
+    },
+    {
+      "name": "empty-input",
+      "origin": "hand-built",
+      "input": {},
+      "cwd": "/Users/dev/Source/Orbweaver",
+      "text": null,
+      "line": "{\"role\":\"system\",\"text\":\"· SendUserFile\",\"at\":1795584768}",
+      "links": []
+    }
+  ]
+}

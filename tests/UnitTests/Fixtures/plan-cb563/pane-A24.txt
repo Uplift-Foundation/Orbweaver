@@ -1,0 +1,18 @@
+ ▐▛███▛█   Opus 5.5
+▝▜██████▀  API Usage
+ ▝▝   ▝▝   Billing
+           /…/c-A24/proj
+❯ PLAN-A go
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Exit plan mode?
+   Claude wants to
+   exit plan mode
+   ❯ 1. Yes, and
+        switch to
+        default (ask
+        each time)
+        for this
+        session
+     2. No
+   enter to confirm ·
+   esc to cancel

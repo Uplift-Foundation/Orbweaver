@@ -115,6 +115,30 @@ namespace Orbweaver
 
         public bool IsComplete { get; set; }
 
+        // CB-330: set when this turn is a message relayed from a teammate or
+        // another session. Such a turn is Role System with Text = Relay.Line, so
+        // anything that does not know about Relay degrades to a one-line note
+        // rather than leaking the raw wrapper as the user's own bubble.
+        public RelayedMessage? Relay { get; init; }
+
+        private CompactionNote? _compaction;
+
+        // CB-356: set when this turn is a Claude Code compaction. Role System,
+        // Text = Compaction.Line, IsComplete, for the same reason as Relay.
+        // Settable and notifying, unlike Relay: the boundary and the summary
+        // can arrive in different reads, and CompactionNote.TryAbsorb folds the
+        // second into the turn already on screen rather than adding a row.
+        public CompactionNote? Compaction
+        {
+            get => _compaction;
+            set
+            {
+                if (Equals(_compaction, value)) return;
+                _compaction = value;
+                Raise();
+            }
+        }
+
         // CB-270: drawn from a gateway rollup message; see HistoryTurn.FromRollup.
         public bool FromRollup { get; init; }
 
@@ -180,6 +204,19 @@ namespace Orbweaver
         }
 
         public string ImageAlt { get; set; } = "";
+
+        // CB-552: a picture a CLI agent named by path in its reply (or viewed with a tool that records a path), as
+        // the path was written. A reference, not bytes: the parsers are pure and run on every machine that reads the
+        // transcript, so the owning machine turns it into bytes (ChatPictureSource) and sets ImageBytes. Its own
+        // property rather than ImageSourcePath, whose contract is "set immediately before ImageUrl" and which IsVideo
+        // and the OpenClaw note logic read.
+        public string? PicturePath { get; init; }
+
+        // CB-552: this turn is a picture row a CLI parser produced (a path named in a reply, a Read result, a viewed
+        // or attached picture). The one way to ask "is this a picture turn": since every picture turn carries its file
+        // name as text, empty text no longer says so. Set only by the parsers; every consumer (the local window, the
+        // mirror, the relay) reads this rather than inferring it.
+        public bool IsPicture { get; init; }
 
         // The file behind ImageUrl, for the OpenClaw case (CB-109).
         //
@@ -282,6 +319,24 @@ namespace Orbweaver
         // to look again, the same pairing ImageAlt already has with
         // ImageBytes/ImageUrl above.
         public string? ImageNoteDetail { get; set; }
+
+        private string? _fileNote;
+
+        // CB-363: what a file link in this turn's text is doing or came to —
+        // "Fetching x.pdf from <machine>… 42%", then cleared on success or
+        // replaced by the refusal. Its own property rather than ImageNote
+        // because a picture's note and a file link's can be on screen at once,
+        // and the one that arrived last would silently erase the other.
+        public string? FileNote
+        {
+            get => _fileNote;
+            set
+            {
+                if (_fileNote == value) return;
+                _fileNote = value;
+                Raise();
+            }
+        }
 
         private byte[]? _imageBytes;
 
@@ -414,6 +469,19 @@ namespace Orbweaver
         string ComposerHint { get; }
     }
 
+    // The empty box's wording changed after the panel read it.
+    //
+    // A remote session's hint follows what the far session can do (type into a
+    // pane, message a background job, neither), and that is learned from a roster
+    // that keeps landing - so it can change while the panel is up (CB-379). The
+    // panel re-reads ComposerHint when this is raised, on the UI thread like every
+    // other event on these interfaces. Separate from IRemoteChatComposer because
+    // most sessions' hints never change.
+    public interface IRemoteChatComposerChanges
+    {
+        event Action? ComposerHintChanged;
+    }
+
     // A session that can be read and, right now, not written to *at all*.
     //
     // **The panel hides the composer entirely while IsReadOnly is true**,
@@ -438,6 +506,15 @@ namespace Orbweaver
     // Hiding the box and explaining nothing leaves a panel that looks truncated;
     // the hint says why, and ReplyUrl where the session can still be opened,
     // which together are the useful half of the refusal.
+    // CB-552: a session whose picture turns name a file (ChatTurn.PicturePath) and are turned into bytes only while a
+    // panel is showing them. The panel says when it binds and unbinds; the session resolves on bind and lets the
+    // bytes go on unbind, and they come back from ChatPictureSource's cache or the disk on the next bind.
+    public interface IRemoteChatPictures
+    {
+        void PicturesShown();
+        void PicturesHidden();
+    }
+
     public interface IRemoteChatReadOnly
     {
         // A property rather than a bare marker interface, for the same reason
@@ -477,6 +554,24 @@ namespace Orbweaver
         // event carrying one of them would invite reading the other two stale.
         // Raised on the UI thread, like every other event on these interfaces.
         event Action? ReadOnlyChanged;
+    }
+
+    // The panel was opened on this session, or closed. CB-443: lifted out of two
+    // type tests for ClaudeCloudChatSession so a second session whose reads should
+    // run only while somebody is looking (a Paperclip agent's feed) needs no third.
+    // Both are idempotent and are called on the UI thread.
+    public interface IRemoteChatPanelLifetime
+    {
+        void PanelOpened();
+        void PanelClosed();
+    }
+
+    // What the link above the box (or in the read-only box) is called, for a
+    // session whose destination is not "your browser" in general but a named
+    // place. Optional; a session without it keeps "Open in your browser".
+    public interface IRemoteChatReplyLabel
+    {
+        string ReplyLabel { get; }
     }
 
     // A session whose reply in flight this app can actually stop.
@@ -633,7 +728,7 @@ namespace Orbweaver
     // and FastIsSet likewise says whether fast mode was chosen or is the default.
     // CanResetToDefault is whether a "Default" choice may be offered at all.
     public sealed record RemoteRunOptions(
-        string ModelId,
+        string? ModelId,
         IReadOnlyList<RemoteRunChoice> Models,
         string? ThinkingId,
         string? ThinkingDefaultLabel,
@@ -642,7 +737,44 @@ namespace Orbweaver
         bool FastIsSet,
         bool Locked,
         bool CanResetToDefault,
-        string ChipText);
+        string ChipText)
+    {
+        // CB-404. A control that cannot be used is drawn, greyed, with this as
+        // the reason under it and in its tooltip; null is enabled. Locked is one
+        // source of the model's reason.
+        public string? ModelDisabledReason { get; init; }
+        public string? EffortDisabledReason { get; init; }
+
+        // A set this app made that no reading has confirmed: ModelId/ThinkingId
+        // then hold the chosen value, and the Confirmed ids what was last read.
+        public bool ModelPending { get; init; }
+        public bool EffortPending { get; init; }
+        public string? ConfirmedModelId { get; init; }
+        public string? ConfirmedEffortId { get; init; }
+
+        // Where the reading came from.
+        public RunReadingSource Source { get; init; } = RunReadingSource.Gateway;
+
+        // The line under the controls when the route also changes the default
+        // for new sessions (Claude Code's typed route, a Codex before 0.164).
+        public string? DefaultWarning { get; init; }
+
+        // Something to say about the last change that is not a failure: it was
+        // sent, but by a route the person should know about (a bridge that did
+        // not answer, so it was typed, which also saved the default). Drawn as
+        // information, never in the failure colour.
+        public string? Note { get; init; }
+        public bool SavesDefault { get; init; }
+
+        // The last change to that field a reading contradicted or that timed
+        // out; null once a newer change is made.
+        public string? ModelFailure { get; init; }
+        public string? EffortFailure { get; init; }
+
+        // OpenClaw's extras. Every other CLI has neither.
+        public bool HasFast { get; init; } = true;
+        public bool HasTimeLimit { get; init; } = true;
+    }
 
     // A session whose model, thinking level and fast mode a person may change from
     // the panel (CB-270 Stage 4).
@@ -761,7 +893,30 @@ namespace Orbweaver
         string? ElsewhereLabel = null,
         // CB-307 item 3: "Question 2 of 4" for a multi-question form, or null
         // when the form's current question cannot be told from the screen.
-        string? Progress = null);
+        string? Progress = null,
+        // CB-400: the rows of a screen that is not a dialog at all (`/mobile`'s QR
+        // screen) as drawn, so a panel can show them. Non-null means the prompt is
+        // such an overlay: one `Close` option that presses Escape. Null for every
+        // dialog.
+        IReadOnlyList<string>? Body = null,
+        // CB-412: the https sign-in URL of `/login`'s URL step, drawn as a link.
+        // Null on every other prompt. Goes nowhere else: not Body, not a log.
+        string? Link = null,
+        // CB-412: draw a one-line code field and Send (the URL step on a route
+        // that can be pressed silently). Answered through IRemoteChatLoginCode.
+        bool CodeEntry = false,
+        // CB-429: a plan-approval prompt, the plan it asks about (null when the far side
+        // had none to give), and the sentence the card shows in that case.
+        bool PlanApproval = false, string? Plan = null, string? PlanNote = null);
+
+    // CB-412: the code the browser shows after sign-in, typed into `/login`'s
+    // "Paste code here" field. Its own interface, like IRemoteChatFreeText, so a
+    // session that cannot do it does not offer the field. The code is passed
+    // straight through and never stored.
+    public interface IRemoteChatLoginCode
+    {
+        Task SubmitLoginCodeAsync(string code);
+    }
 
     // One slash command a CLI understands, offered the same way typing "/" in
     // its own terminal would. Name includes the leading "/" so the panel can
@@ -861,5 +1016,59 @@ namespace Orbweaver
         Task<ChatSendOutcome> ResendHeldAsync();
         // Raised on the UI thread.
         event Action? InboundChanged;
+    }
+
+    // CB-363: where a session's files live, and how to get one onto this
+    // machine so the OS can open it.
+    //
+    // Optional like every interface above: a cloud, OpenClaw or room session has
+    // no filesystem the panel can reach, so a file link in one of them is drawn
+    // as its label, exactly as before. Only a local CLI session (the file is
+    // already here) and a Remote Control session (the file is on the peer) say
+    // yes.
+    public enum ChatFileHost { ThisMachine, Peer }
+
+    // What a fetch came to. Exactly one of the three shapes: a path to hand the
+    // OS, a refusal code, or (ok with nothing to open) never. Kept as a record
+    // with a static constructor per shape so a caller cannot build the
+    // half-and-half the old tuple-returning code allowed.
+    public sealed record ChatFileResult
+    {
+        // The local path to open — the file itself for a local session, the
+        // cache entry for a peer's.
+        public string? LocalPath { get; init; }
+
+        // The serving side's executable bit, which the policy treats as
+        // "reveal, never open". Meaningless for a local path, where the
+        // policy reads the real file.
+        public bool Executable { get; init; }
+
+        // A refusal code from the peer (forbidden_path, not_found, too_large,
+        // rate_limited, busy, unreadable) or the client's own: "update" for a
+        // peer that does not speak FILE, "failed" for a transport error.
+        public string? Refusal { get; init; }
+
+        public bool Ok => Refusal is null && LocalPath is not null;
+
+        public static ChatFileResult Local(string path) => new() { LocalPath = path };
+        public static ChatFileResult Cached(string path, bool executable) =>
+            new() { LocalPath = path, Executable = executable };
+        public static ChatFileResult Refused(string code) => new() { Refusal = code };
+    }
+
+    public interface IRemoteChatFiles
+    {
+        ChatFileHost FileHost { get; }
+
+        // The machine's display name when FileHost is Peer; null otherwise, or
+        // before the roster has named it (the panel then says "on that
+        // machine" rather than guess).
+        string? FileHostName { get; }
+
+        // Brings the file at a path on the session's machine to this one.
+        // progress is bytes received and total bytes (0 when unknown); it is
+        // called on the caller's thread of choice and the panel marshals.
+        Task<ChatFileResult> FetchFileAsync(
+            string path, IProgress<(long Done, long Total)>? progress, CancellationToken ct);
     }
 }

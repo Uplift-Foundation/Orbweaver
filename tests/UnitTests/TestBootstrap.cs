@@ -40,6 +40,19 @@ internal static class TestBootstrap
         // before any static constructor can run.
         Environment.SetEnvironmentVariable("ORBWEAVER_NO_CREDENTIAL_STORE", "1");
 
+        // CB-466: no suite ever sends the anonymous install ping.
+        Environment.SetEnvironmentVariable("ORBWEAVER_INSTALL_PING", "0");
+
+        // The floor under CrashLog.Directory (CB-285). Every ClaudeCloudChatSession
+        // writes its decisions to cloud-chat.log there unless a test hands it its
+        // own Log, and this assembly builds sessions that do not — so, left unset,
+        // a run wrote into the developer's real ~/Library/Logs/Orbweaver. Only
+        // IntegrationTests pointed it at scratch before; see its TestBootstrap for
+        // why one assembly-wide directory rather than one per class.
+        Environment.SetEnvironmentVariable(
+            "ORBWEAVER_LOG_DIR",
+            Path.Combine(Path.GetTempPath(), "cb-unittests-log-" + Guid.NewGuid()));
+
         // Where StatusDirectory.Path() puts settings-errors.log — left unset,
         // every suite run appends failure traces to the developer's real
         // $TMPDIR/orbweaver/settings-errors.log (CB-17).
@@ -53,12 +66,21 @@ internal static class TestBootstrap
         Directory.CreateDirectory(statusRoot);
         Environment.SetEnvironmentVariable("ORBWEAVER_STATUS_ROOT", statusRoot);
 
+        // CB-556: the ~/.zshenv block writer (tools/headless-path.sh) reads
+        // this before $HOME, so no suite can ever touch a real ~/.zshenv, not
+        // a test that runs install-hooks.sh and not the Settings switch's
+        // runner. A file that does not exist yet; the block's tests make it.
+        Environment.SetEnvironmentVariable(
+            "ORBWEAVER_ZSHENV", Path.Combine(statusRoot, "zshenv-guard"));
+
         // CB-168: no test in this assembly, including one nobody has
         // written yet, may reach a real speech engine or chime process — see
         // TextToSpeech.SilenceForTests and ChimePlayer.SilenceForTests for
         // why this has to be a process-wide guard rather than trusted to
         // every call site remembering its own seam.
         TextToSpeech.SilenceForTests = true;
+        // CB-404: no run-controls probe (claude -p, codex app-server) ever starts in a suite.
+        RunSourcesLive.ProbesOffForTests = true;
         ChimePlayer.SilenceForTests = true;
 
         OrbweaverSettings.ReloadForTests();

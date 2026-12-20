@@ -1,0 +1,11 @@
+ text: "sz"
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ About the echo — Shout Tool:
+ │ Upper-cases text
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ ↑ 4 more lines
+ tab to amend · esc to cancel
+

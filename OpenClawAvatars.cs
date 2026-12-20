@@ -36,6 +36,10 @@ namespace Orbweaver
         // A still image is one frame with no duration.
         public sealed record Avatar(IReadOnlyList<Bitmap> Frames, IReadOnlyList<int> DelaysMs)
         {
+            // CB-521 round 2: a video clip's frames as they were decoded (144 px), kept beside the 72 px bitmaps the orb draws,
+            // so the relay and the peer link can offer a phone the sharper ones. Null for anything that did not come from a clip.
+            internal VideoFrames? Source { get; init; }
+
             public bool IsAnimated => Frames.Count > 1;
 
             public int TotalMs => DelaysMs.Sum();
@@ -72,14 +76,37 @@ namespace Orbweaver
         // Read through PersonaFiles rather than File.ReadAllBytes, so the size
         // cap and the canonical-path guard that admitted this file in the first
         // place are the same ones that admit it now.
+        //
+        // CB-553: a picture that is on disk is never given up on for good. A read or decode that failed (a file
+        // caught mid-write, a momentary lock) used to be cached as no picture for as long as the session lived, so
+        // the orb wore its disc after the file had recovered. A failure is now remembered with the file's stamp and
+        // the time, and tried again when the file changes or after RetryAfterMs, never on every poll tick.
+        internal const long RetryAfterMs = 5000;
+        internal static Func<string, (long, DateTime)?> StatFor = PeerAvatarStore.StatFile;
+        internal static Func<long> NowMs = () => Environment.TickCount64;
+        private static readonly Dictionary<string, (long Length, DateTime Written, long AtMs)> Failures = new(StringComparer.OrdinalIgnoreCase);
+
         public static Avatar? ForFile(string cacheKey, string path)
         {
             lock (Gate)
             {
-                if (Cache.TryGetValue(cacheKey, out var cached)) return cached;
+                if (Cache.TryGetValue(cacheKey, out var cached))
+                {
+                    if (cached is not null || !Failures.TryGetValue(cacheKey, out var failed)) return cached;
+                    var stat = StatFor(path);
+                    if (stat is null || (stat.Value.Item1 == failed.Length && stat.Value.Item2 == failed.Written
+                        && NowMs() - failed.AtMs < RetryAfterMs)) return null;
+                }
             }
 
-            return Store(cacheKey, PersonaFiles.ReadAvatarFile(path));
+            var stamp = StatFor(path);
+            var avatar = Store(cacheKey, PersonaFiles.ReadAvatarFile(path));
+            lock (Gate)
+            {
+                if (avatar is null && stamp is { } st) Failures[cacheKey] = (st.Item1, st.Item2, NowMs());
+                else Failures.Remove(cacheKey);
+            }
+            return avatar;
         }
 
         private static Avatar? Store(string cacheKey, byte[]? bytes)
@@ -95,7 +122,7 @@ namespace Orbweaver
 
         public static void Forget(string agentId)
         {
-            lock (Gate) Cache.Remove(agentId);
+            lock (Gate) { Cache.Remove(agentId); Failures.Remove(agentId); }
         }
 
         // Re-attempts a decode for an agent that has never been cached, or
@@ -422,6 +449,22 @@ namespace Orbweaver
 
                 return frames.Count == 0 ? null : new Avatar(frames, delays);
             }
+        }
+
+        // A decoded video clip (CB-521) as the same frame list a GIF becomes, so the orb's
+        // timer and the panel header step through it with no code of their own.
+        internal static Avatar? FromVideo(VideoFrames clip)
+        {
+            if (clip.Bgra.Count == 0) return null;
+            var frames = new List<Bitmap>(clip.Bgra.Count);
+            var info = new SKImageInfo(clip.Width, clip.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+            foreach (var pixels in clip.Bgra)
+            {
+                using var bitmap = new SKBitmap(info);
+                System.Runtime.InteropServices.Marshal.Copy(pixels, 0, bitmap.GetPixels(), Math.Min(pixels.Length, info.BytesSize));
+                frames.Add(ToBitmap(bitmap));
+            }
+            return new Avatar(frames, Enumerable.Repeat(Math.Max(20, clip.DelayMs), frames.Count).ToList()) { Source = clip };
         }
 
         // Scaled down on the way in, so what is retained is 72x72 rather than

@@ -170,6 +170,85 @@ public class GroupBackdropsTests : IDisposable
         Assert.Equal(BackdropStyle.StrokeDip, sa.StrokeWidth);
     }
 
+    // ---- CB-409: random group colours ----------------------------------------
+
+    private static string RealGroup() => OrbweaverSettings.CreateOrbGroup().Id;
+
+    [AvaloniaFact]
+    public void RandomModeRecoloursABackdropAndAGroupWithAnOverrideIsUnchanged()
+    {
+        var wasRandom = OrbweaverSettings.GroupColourRandom;
+        var (a, b) = TwoGroups();
+        var ga = RealGroup();
+        var gb = RealGroup();
+        try
+        {
+            OrbweaverSettings.GroupColourRandom = false;
+            var over = new GroupStyle("#FF0000", null, null, null);
+            GroupBackdrops.Update(new[] { Spec(ga, "heart", a), Spec(gb, "circle", b, over) });
+            var plainBefore = GroupBackdrops.StateOf(ga)!.Value;
+            var overBefore = GroupBackdrops.StateOf(gb)!.Value;
+            Assert.Equal(Color.FromArgb(89, 255, 255, 255), plainBefore.Stroke);   // the control: today's global
+
+            OrbweaverSettings.GroupColourRandom = true;
+            GroupBackdrops.Update(new[] { Spec(ga, "heart", a), Spec(gb, "circle", b, over) });
+            var plainAfter = GroupBackdrops.StateOf(ga)!.Value;
+            var overAfter = GroupBackdrops.StateOf(gb)!.Value;
+
+            var hue = Color.Parse(OrbweaverSettings.RandomColourFor(OrbweaverSettings.OrbGroupFor(ga))!);
+            Assert.Equal(Color.FromArgb(89, hue.R, hue.G, hue.B), plainAfter.Stroke);
+            Assert.Equal(Color.FromArgb(15, hue.R, hue.G, hue.B), plainAfter.Fill);
+            Assert.Equal(overBefore.Stroke, overAfter.Stroke);                      // own colour wins
+            // The field the override leaves null follows its own random hue, not the global.
+            var overHue = Color.Parse(OrbweaverSettings.RandomColourFor(OrbweaverSettings.OrbGroupFor(gb))!);
+            Assert.Equal(Color.FromArgb(15, overHue.R, overHue.G, overHue.B), overAfter.Fill);
+        }
+        finally
+        {
+            OrbweaverSettings.GroupColourRandom = wasRandom;
+            OrbweaverSettings.DeleteOrbGroup(ga);
+            OrbweaverSettings.DeleteOrbGroup(gb);
+        }
+    }
+
+    [AvaloniaFact]
+    public void ShuffleAndARerollChangeABackdropsColour()
+    {
+        var wasRandom = OrbweaverSettings.GroupColourRandom;
+        var (a, _) = TwoGroups();
+        var ga = RealGroup();
+        try
+        {
+            OrbweaverSettings.GroupColourRandom = true;
+            GroupBackdrops.Update(new[] { Spec(ga, "heart", a) });
+            var start = GroupBackdrops.StateOf(ga)!.Value.Stroke;
+
+            var shuffled = false;
+            for (var i = 0; i < 8 && !shuffled; i++)
+            {
+                OrbweaverSettings.ShuffleGroupColours();
+                GroupBackdrops.Update(new[] { Spec(ga, "heart", a) });
+                shuffled = GroupBackdrops.StateOf(ga)!.Value.Stroke != start;
+            }
+            Assert.True(shuffled, "eight shuffles never moved the colour");
+
+            var before = GroupBackdrops.StateOf(ga)!.Value.Stroke;
+            var rerolled = false;
+            for (var i = 0; i < 8 && !rerolled; i++)
+            {
+                OrbweaverSettings.RerollOrbGroupColour(ga);
+                GroupBackdrops.Update(new[] { Spec(ga, "heart", a) });
+                rerolled = GroupBackdrops.StateOf(ga)!.Value.Stroke != before;
+            }
+            Assert.True(rerolled, "eight re-rolls never moved the colour");
+        }
+        finally
+        {
+            OrbweaverSettings.GroupColourRandom = wasRandom;
+            OrbweaverSettings.DeleteOrbGroup(ga);
+        }
+    }
+
     [AvaloniaFact]
     public void ChangingTheStyleOnTheNextUpdateRestylesTheSameWindow()
     {
@@ -377,6 +456,68 @@ public class GroupBackdropsTests : IDisposable
         var bigger = new GroupOutline.PlacedCurve(moved.Centre, moved.Scale * 1.5);
         GroupBackdrops.Update(new[] { new BackdropSpec("g-h", "heart", orbs, null, bigger) });
         Assert.NotEqual(after.Width, GroupBackdrops.StateOf("g-h")!.Value.Width);
+    }
+
+    // CB-332: a group of one orb is easy to grab; the drawn silhouette is unchanged.
+    [AvaloniaFact]
+    public void AGroupOfOneOrbHasAHitAreaAtLeast24DipWideAndTheSameDrawnOutline()
+    {
+        var one = new List<OrbWindow> { Orb("solo", 300, 300) };
+        GroupBackdrops.Update(new[] { Spec("g-solo", "circle", one) });
+
+        var centre = new Point(one[0].Position.X + one[0].CentreDip, one[0].Position.Y + one[0].CentreDip);
+        var drawn = GroupOutline.SignedDistanceInside(centre, GroupBackdrops.OutlineOf("g-solo"));
+        var hit = GroupOutline.SignedDistanceInside(centre, GroupBackdrops.HitAreaOf("g-solo"));
+
+        Assert.Equal(one[0].OrbRadius + GroupBackdrops.PaddingDip, drawn, 0);
+        Assert.True(hit - one[0].OrbRadius >= GroupBackdrops.SoleHitPaddingDip - 0.5,
+            $"hit margin {hit - one[0].OrbRadius}");
+
+        // A press 20 DIP past the orb's edge — outside the drawn ring — catches.
+        var probe = new Point(centre.X + one[0].OrbRadius + 20, centre.Y);
+        Assert.True(GroupOutline.SignedDistanceInside(probe, GroupBackdrops.OutlineOf("g-solo")) < 0);
+        var told = new List<bool>();
+        GroupBackdrops.HitTestTick(probe, false, (_, catches) => told.Add(catches));
+        Assert.Equal(new[] { true }, told);
+
+        // And one 26 DIP past it does not.
+        GroupBackdrops.HitTestTick(new Point(centre.X + one[0].OrbRadius + 26, centre.Y), false, (_, catches) => told.Add(catches));
+        Assert.Equal(new[] { true, false }, told);
+    }
+
+    // CB-332: two one-orb groups close enough that their widened hit areas
+    // overlap. Neither wins in this code: each backdrop classifies the cursor on
+    // its own and both catch it; which window then receives the press is the
+    // window server's order, which this change does not touch.
+    [AvaloniaFact]
+    public void OverlappingHitAreasOfTwoOneOrbGroupsBothCatchTheCursor()
+    {
+        var a = new List<OrbWindow> { Orb("a-solo", 300, 300) };
+        var b = new List<OrbWindow> { Orb("b-solo", 370, 300) };
+        GroupBackdrops.Update(new[] { Spec("g-a1", "circle", a), Spec("g-b1", "circle", b) });
+
+        var ca = new Point(a[0].Position.X + a[0].CentreDip, a[0].Position.Y + a[0].CentreDip);
+        var cb = new Point(b[0].Position.X + b[0].CentreDip, b[0].Position.Y + b[0].CentreDip);
+        var mid = new Point((ca.X + cb.X) / 2, (ca.Y + cb.Y) / 2);
+
+        // Outside both drawn rings (10 DIP past each orb), inside both hit areas.
+        Assert.True(GroupOutline.SignedDistanceInside(mid, GroupBackdrops.OutlineOf("g-a1")) < 0);
+        Assert.True(GroupOutline.SignedDistanceInside(mid, GroupBackdrops.OutlineOf("g-b1")) < 0);
+
+        var told = new List<bool>();
+        GroupBackdrops.HitTestTick(mid, false, (_, catches) => told.Add(catches));
+
+        Assert.Equal(new[] { true, true }, told);
+    }
+
+    [AvaloniaFact]
+    public void AGroupOfSeveralOrbsKeepsTheDrawnOutlineAsItsHitArea()
+    {
+        var (a, _) = TwoGroups();
+        GroupBackdrops.Update(new[] { Spec("g-a", "heart", a) });
+
+        Assert.Equal(GroupBackdrops.OutlineOf("g-a"), GroupBackdrops.HitAreaOf("g-a"));
+        Assert.Empty(GroupBackdrops.HitAreaOf("nope"));
     }
 
     [AvaloniaFact]

@@ -25,22 +25,27 @@ namespace Orbweaver.Tests;
 // The whole class rather than just those tests, since xUnit serialises by
 // collection and a class cannot be half in one.
 [Collection("ConfigDirEnv")]
-public class MirrorRoundTripTests : IDisposable
+public partial class MirrorRoundTripTests : IDisposable
 {
-    private readonly string _dir;
-    private readonly string? _previousConfigDir;
+    // Assigned inside MirrorGate.Hold, so not readonly.
+    private string _dir = "";
+    private string? _previousConfigDir;
 
     public MirrorRoundTripTests()
     {
-        _previousConfigDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-        _dir = Path.Combine(Path.GetTempPath(), "cb-mirror-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_dir);
+        MirrorGate.Shared.Hold(() =>
+        {
+            _previousConfigDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            _dir = Path.Combine(Path.GetTempPath(), "cb-mirror-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_dir);
+        });
     }
 
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", _previousConfigDir);
         try { Directory.Delete(_dir, recursive: true); } catch { }
+        MirrorGate.Shared.Leave();
     }
 
     // --- the claim ------------------------------------------------------------
@@ -69,6 +74,112 @@ public class MirrorRoundTripTests : IDisposable
             MirrorProtocol.TurnsFrom(rows, MirrorProtocol.CliClaudeCode),
             delivered.Turns);
     }
+
+    // CB-330: a teammate message is a relay turn on this side of the link, not a
+    // user bubble. The rows are the real captures, written to a real transcript
+    // on the far disk, sent through the real server and client; what arrives is
+    // what this machine's own parser produces, relay and all.
+    [Fact]
+    public async Task ARelayedTeammateMessageArrivesAsARelayTurnNotAUserBubble()
+    {
+        var rows = new[] { "lead-idle-result", "lead-multi-terminated-and-approved", "synthetic-control-user-quotes-wrapper" }
+            .Select(n => File.ReadAllText(Path.Combine(Cb330Dir(), n + ".jsonl")).TrimEnd('\n'))
+            .ToList();
+        var path = WriteTranscript("relay.jsonl", rows);
+
+        var harness = new Harness(_dir);
+        harness.AddSession("job-hunter", path);
+
+        Assert.True(await harness.HandshakeAsync("job-hunter"));
+        Assert.True(await harness.Client.OpenAsync("job-hunter"));
+
+        var delivered = Assert.Single(harness.Windows);
+
+        Assert.Equal(MirrorProtocol.TurnsFrom(rows, MirrorProtocol.CliClaudeCode), delivered.Turns);
+
+        // 1 idle + 4 in the multi row + the control.
+        Assert.Equal(6, delivered.Turns.Count);
+        Assert.All(delivered.Turns.Take(5), t =>
+        {
+            Assert.Equal("s", t.Role);
+            Assert.NotNull(t.Relay);
+            Assert.DoesNotContain("Another Claude session", t.Text);
+        });
+        Assert.Equal("hana-moriyama", delivered.Turns[0].Relay!.Name);
+
+        // The control is a person quoting the wrapper: still theirs, no relay.
+        Assert.Equal("u", delivered.Turns[5].Role);
+        Assert.Null(delivered.Turns[5].Relay);
+
+        // And the session adopts all five relay turns, not just the first of a
+        // row that shares one uuid.
+        var adopted = MirrorProtocol.AdoptTurns(delivered.Turns);
+        Assert.Equal(5, adopted.Count(a => a.Turn.Relay is not null));
+        Assert.Equal(adopted.Count, adopted.Select(a => a.Key).Distinct().Count());
+    }
+
+    private static string Cb330Dir([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
+        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", "TranscriptTests", "Captures", "cb330"));
+
+    // CB-356: a compaction on the far disk arrives as one compaction turn, not
+    // a user bubble holding the summary. The rows are the real capture.
+    [Fact]
+    public async Task ACompactionArrivesAsOneCompactionTurnNotAUserBubble()
+    {
+        var rows = File.ReadAllLines(Path.Combine(Cb356Dir(), "auto-attachments-between.jsonl")).ToList();
+        var path = WriteTranscript("compacted.jsonl", rows);
+
+        var harness = new Harness(_dir);
+        harness.AddSession("job-hunter", path);
+
+        Assert.True(await harness.HandshakeAsync("job-hunter"));
+        Assert.True(await harness.Client.OpenAsync("job-hunter"));
+
+        var delivered = Assert.Single(harness.Windows);
+        Assert.Equal(MirrorProtocol.TurnsFrom(rows, MirrorProtocol.CliClaudeCode), delivered.Turns);
+        Assert.Equal(new[] { "a", "s", "a" }, delivered.Turns.Select(t => t.Role));
+        Assert.DoesNotContain(delivered.Turns, t => t.Role == "u");
+
+        var adopted = MirrorProtocol.AdoptTurns(delivered.Turns);
+        var compaction = Assert.Single(adopted, a => a.Turn.Compaction is not null).Turn.Compaction!;
+        Assert.Equal(("auto", 168548L, 16159L, true), (compaction.Trigger, compaction.PreTokens, compaction.PostTokens, compaction.HasSummary));
+        Assert.DoesNotContain("This session is being continued", compaction.Summary);
+    }
+
+    // The boundary and the summary appended in two separate writes reach the
+    // far side as two updates, one half each. The receiving session folds them
+    // with TryAbsorb (pinned in the UI suite); what this pins is that each half
+    // crosses the wire as itself rather than as a user bubble or nothing.
+    [Fact]
+    public async Task ACompactionWrittenInTwoPiecesArrivesAsTheTwoHalves()
+    {
+        var capture = File.ReadAllLines(Path.Combine(Cb356Dir(), "auto-adjacent.jsonl"));
+        var path = WriteTranscript("live-compaction.jsonl", new[] { capture[0] });
+
+        var harness = new Harness(_dir);
+        harness.AddSession("job-hunter", path);
+        await harness.HandshakeAsync("job-hunter");
+        await harness.Client.OpenAsync("job-hunter");
+
+        File.AppendAllText(path, capture[1] + "\n");
+        await harness.Server.TickAsync();
+        File.AppendAllText(path, capture[2] + "\n");
+        await harness.Server.TickAsync();
+
+        Assert.Equal(2, harness.Deltas.Count);
+        var boundary = Assert.Single(MirrorProtocol.AdoptTurns(harness.Deltas[0].Turns)).Turn;
+        var summary = Assert.Single(MirrorProtocol.AdoptTurns(harness.Deltas[1].Turns)).Turn;
+        Assert.True(boundary.Compaction is { HasBoundary: true, HasSummary: false });
+        Assert.True(summary.Compaction is { HasBoundary: false, HasSummary: true });
+
+        Assert.True(CompactionNote.TryAbsorb(boundary, summary));
+        Assert.Equal(boundary.Compaction,
+            Assert.Single(MirrorProtocol.AdoptTurns(MirrorProtocol.TurnsFrom(capture.Take(3), MirrorProtocol.CliClaudeCode)),
+                a => a.Turn.Compaction is not null).Turn.Compaction);
+    }
+
+    private static string Cb356Dir([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
+        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", "TranscriptTests", "Captures", "cb356"));
 
     // A conversation big enough to need many frames, which is where chunking,
     // ordering and the whole-payload hash all have to hold at once.
@@ -567,6 +678,53 @@ public class MirrorRoundTripTests : IDisposable
         Assert.Equal(first.Length + 1, read.From);
     }
 
+    // CB-330: AdoptTurns keys the n-th turn of a row as uuid#n, so a row that maps
+    // to several turns must always reach the session whole, or the keys of a
+    // later frame would shift. A frame is cut by ReadRange, which skips a partial
+    // first line and drops a partial last one, so a row is sent whole or not at
+    // all. Windows that start and end mid-row, then the full file: no row is
+    // partly delivered, none is duplicated and none is dropped.
+    [Fact]
+    public void AMidRowCutNeverSendsPartOfARowAndALaterFullReadKeepsEveryTurn()
+    {
+        static string Multi(string uuid, params string[] texts) =>
+            "{\"type\":\"assistant\",\"uuid\":\"" + uuid + "\",\"timestamp\":\"2026-11-16T10:00:00Z\","
+            + "\"message\":{\"role\":\"assistant\",\"content\":["
+            + string.Join(",", texts.Select(t => "{\"type\":\"text\",\"text\":\"" + t + "\"}")) + "]}}";
+
+        var r1 = Multi("m1", "a1", "a2", "a3");
+        var r2 = Multi("m2", "b1", "b2", "b3");
+        var r3 = Multi("m3", "c1", "c2", "c3");
+        var path = Path.Combine(_dir, "multi.jsonl");
+        File.WriteAllText(path, r1 + "\n" + r2 + "\n" + r3 + "\n");
+
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+        // From the middle of row 1 to the middle of row 3: only row 2 is whole.
+        var partial = RemoteMirrorServer.ReadRange(fs, r1.Length / 2, r1.Length + 1 + r2.Length + 1 + r3.Length / 2, alignStart: true);
+        Assert.Equal(r2, Assert.Single(partial.Lines));
+
+        var seen = new HashSet<string>();
+        var texts = new List<string>();
+
+        void Deliver(IEnumerable<string> lines)
+        {
+            foreach (var row in MirrorProtocol.AdoptTurns(MirrorProtocol.TurnsFrom(lines, MirrorProtocol.CliClaudeCode)))
+                if (row.Key is null || seen.Add(row.Key))
+                    texts.Add(row.Turn.Text);
+        }
+
+        Deliver(partial.Lines);
+        Assert.Equal(new[] { "b1", "b2", "b3" }, texts);
+
+        var full = RemoteMirrorServer.ReadRange(fs, 0, fs.Length, alignStart: true);
+        Deliver(full.Lines);
+
+        // Every turn of every row exactly once; the overlap on row 2 was not
+        // duplicated and the other rows lost nothing.
+        Assert.Equal(new[] { "b1", "b2", "b3", "a1", "a2", "a3", "c1", "c2", "c3" }, texts);
+    }
+
     [Fact]
     public void AnEmptyWindowIsEmptyRatherThanAThrow()
     {
@@ -670,13 +828,15 @@ public class MirrorRoundTripTests : IDisposable
         Assert.Equal(MirrorProtocol.ErrNotAtPrompt, outcome.Error);
         Assert.False(string.IsNullOrEmpty(outcome.Why));
         Assert.Empty(harness.Typed);
-        Assert.Equal(1, harness.Captures);
+        Assert.Equal(9, harness.Captures); // CB-403: first look + 8 re-judges, then refused
 
         // Logged with the reason and never the text.
         var line = Assert.Single(log, l => l.Contains(MirrorProtocol.ErrNotAtPrompt));
         Assert.Contains("why=" + outcome.Why, line);
         Assert.Contains(" lines=", line);
-        Assert.EndsWith(" check=no-prompt-mark", line);
+        // CB-400: the Allow tab has the `▔` edge and an `Esc to cancel` footer, so it is now
+        // named as a pane to leave rather than "no prompt mark". Still refused, still not typed.
+        Assert.EndsWith(" check=overlay", line);
         Assert.DoesNotContain("please carry on", string.Join("\n", log));
 
         // And the near panel's sentence quotes it.
@@ -711,7 +871,9 @@ public class MirrorRoundTripTests : IDisposable
 
         Assert.Equal(MirrorProtocol.ErrNotAtPrompt, outcome.Error);
         Assert.Equal(TypingGate.WaitingWhy, outcome.Why);
-        Assert.Equal(0, harness.Captures);
+        // CB-400: the screen is now read once, only to name an overlay if that is
+        // what the record is waiting on. It is a prompt here, so the wording stays.
+        Assert.Equal(1, harness.Captures);
         Assert.Empty(harness.Typed);
     }
 
@@ -1551,8 +1713,25 @@ public class MirrorRoundTripTests : IDisposable
             harness.Client.StateFor("private-thing").Availability);
     }
 
+    // Cannot read and cannot type: no transcript and no pane is settled.
     [Fact]
-    public async Task ASessionTheFarBuddyCannotReadIsSettledAsNoLiveView()
+    public async Task ASessionTheFarBuddyCannotReadOrTypeIntoIsSettledAsNoLiveView()
+    {
+        var harness = new Harness(_dir);
+        harness.AddSession("job-hunter", Path.Combine(_dir, "does-not-exist.jsonl"));
+        harness.Paneless.Add("job-hunter");
+
+        await harness.Client.DiscoverAsync(harness.Peers, new[] { "job-hunter" });
+
+        Assert.Equal(
+            RemoteMirrorClient.MirrorAvailability.Unavailable,
+            harness.Client.StateFor("job-hunter").Availability);
+    }
+
+    // CB-357: the same missing file with a pane is a session that has not been
+    // spoken to yet, and is offered.
+    [Fact]
+    public async Task ASessionWithAPaneAndNoFileYetIsOfferedNotSettledAsNoLiveView()
     {
         var harness = new Harness(_dir);
         harness.AddSession("job-hunter", Path.Combine(_dir, "does-not-exist.jsonl"));
@@ -1560,7 +1739,7 @@ public class MirrorRoundTripTests : IDisposable
         await harness.Client.DiscoverAsync(harness.Peers, new[] { "job-hunter" });
 
         Assert.Equal(
-            RemoteMirrorClient.MirrorAvailability.Unavailable,
+            RemoteMirrorClient.MirrorAvailability.Available,
             harness.Client.StateFor("job-hunter").Availability);
     }
 
@@ -1864,6 +2043,185 @@ public class MirrorRoundTripTests : IDisposable
         Assert.DoesNotContain(log, l => prompt.Options.Any(o => l.Contains(o.Label)));
     }
 
+    // CB-407: a form squeezed to twelve columns with its top still on screen. Its free-text
+    // row wrapped ("Type somethi ng."), the form reader missed it and declined, and the far
+    // side served the screen as a plain dialog: title "prefer?", options "Apple Apple", "Type
+    // somethi ng.", "Chat". The question and labels are the transcript's, whole, at any width,
+    // and the fingerprint is the 80-column form's, so an answer made at either lands.
+    [Fact]
+    public async Task ATwelveColumnFormIsServedWithTheTranscriptsQuestionAndLabels()
+    {
+        var harness = new Harness(_dir) { Screen = Cb407Captures.Screen("mirror-form-12col-pane") };
+        harness.AddSession("evidence", Cb407Captures.PathOf("mirror-form-12col-transcript-row.jsonl"));
+        await harness.HandshakeAsync("evidence");
+
+        var (prompt, error) = await harness.Client.FetchPromptAsync("evidence");
+
+        Assert.Null(error);
+        Assert.Equal("Which fruit do you prefer?", prompt!.Title);
+        Assert.Equal(["Apple", "Banana", "Cherry", "Type something.", "Chat about this"], prompt.Options.Select(o => o.Label));
+        Assert.Equal(["1", "2", "3", "4", "5"], prompt.Options.Select(o => o.Key));
+        Assert.Equal("4", prompt.FreeTextKey);
+
+        // The same question at 80 columns, with its own transcript row, is the same prompt.
+        harness.Screen = Cb407Captures.Screen("mirror-form-80col-pane");
+        var wide = (await harness.Client.FetchPromptAsync("evidence")).Prompt!;
+        Assert.Equal(wide.Fingerprint, prompt.Fingerprint);
+
+        harness.Screen = Cb407Captures.Screen("mirror-form-12col-pane");
+        Assert.Null(await harness.Client.AnswerPromptAsync("evidence", "2", prompt.Fingerprint));
+        Assert.Equal(new[] { "2" }, harness.Pressed);
+    }
+
+    // CB-373: a peer asked for the prompt of a session showing a single-select AskUserQuestion
+    // and was answered no-prompt. The pane and the transcript row are the real capture from the
+    // Mac mini, byte for byte; the session's host-side status is `waiting`, as the hook wrote it.
+    // The exchange runs the real server and the real client over the protocol: what the peer
+    // gets back is the question with its three options, and the roster it holds says waiting.
+    [Fact]
+    public async Task APeerIsOfferedASingleSelectDialogFromTheRealCapture()
+    {
+        var harness = new Harness(_dir) { Screen = Cb373Captures.Screen("askform-single-100x40") };
+        var log = new List<string>();
+        harness.Server.AnswerLog = (_, detail) => log.Add(detail);
+        harness.AddSession("ask", Cb373Captures.PathOf("askform-single-pending.jsonl"), s => s.State = "waiting");
+        await harness.HandshakeAsync("ask");
+
+        Assert.True(harness.Client.SpeaksPrompts("ask"));
+        Assert.Equal("waiting", harness.Client.StateFor("ask").Entry!.Status);
+
+        var (prompt, error) = await harness.Client.FetchPromptAsync("ask");
+
+        Assert.Null(error);
+        Assert.Contains("Which database should the project use?", prompt!.Title);
+        Assert.False(prompt.MultiSelect);
+        foreach (var label in new[] { "Postgres", "SQLite", "MySQL" })
+            Assert.Contains(prompt.Options, o => o.Label.Contains(label));
+        Assert.Contains(log, l => l.Contains("-> ok") && l.EndsWith("call=yes"));
+    }
+
+    // CB-557: Claude Code 2.1.346 draws a multi-select tab's footer "space to toggle · esc to cancel", with
+    // no "Enter to select", and the relay answered no-prompt (`no-dialog no-footer`). The pane and the pending
+    // transcript are real captures of a two-question form (Q1 multi, Q2 single) at 64 columns; the exchange is
+    // the real server and client over the protocol, and a peer is given the first question with its four boxes.
+    [Theory]
+    [InlineData("c-two-tab1-w64")]
+    [InlineData("c-two-tab1-w100")]
+    [InlineData("c-two-tab1-w32")]
+    public async Task APeerIsOfferedTheTwoQuestionFormClaudeCode2_1_346Draws(string pane)
+    {
+        var harness = new Harness(_dir) { Screen = Cb557Captures.Screen(pane) };
+        var log = new List<string>();
+        harness.Server.AnswerLog = (_, detail) => log.Add(detail);
+        harness.AddSession("ask", Cb557Captures.PathOf("c-two-tab1.jsonl"), s => s.State = "waiting");
+        await harness.HandshakeAsync("ask");
+
+        var (prompt, error) = await harness.Client.FetchPromptAsync("ask");
+
+        Assert.Null(error);
+        Assert.Contains("Send what?", prompt!.Title);
+        Assert.True(prompt.MultiSelect);
+        Assert.Equal(["Report", "Photos", "Invoice", "Notes", "Type something else"], prompt.Options.Select(o => o.Label));
+        Assert.Contains(log, l => l.Contains("-> ok") && l.EndsWith("call=yes"));
+    }
+
+    // Negative control: the same session and transcript with the footer row cut off the pane never reads
+    // the transcript (`call=no:no-footer`, the wording of the 21:33:54 relay line on 1.0.20).
+    [Fact]
+    public async Task ThatForm_WithoutItsFooter_NeverReadsTheTranscript()
+    {
+        var withoutFooter = string.Join("\n", Cb557Captures.Screen("c-two-tab1-w64").Split('\n')
+            .Where(l => !l.Contains("space to toggle")));
+        var harness = new Harness(_dir) { Screen = withoutFooter };
+        var log = new List<string>();
+        harness.Server.AnswerLog = (_, detail) => log.Add(detail);
+        harness.AddSession("ask", Cb557Captures.PathOf("c-two-tab1.jsonl"), s => s.State = "waiting");
+        await harness.HandshakeAsync("ask");
+
+        await harness.Client.FetchPromptAsync("ask");
+
+        Assert.Contains(log, l => l.EndsWith("call=no:no-footer"));
+        Assert.DoesNotContain(log, l => l.EndsWith("call=yes"));
+    }
+
+    // Negative control for the test above: the same session, status and transcript row, but the
+    // pane is the capture with its dialog rows removed, so the peer is answered no-prompt.
+    [Fact]
+    public async Task ASingleSelectSessionWithNoDialogOnScreenIsAnsweredNoPrompt()
+    {
+        var lines = Cb373Captures.Screen("askform-single-100x40").Split('\n');
+        var at = Array.FindIndex(lines, l => l.Contains("\u2610 Database"));
+        Assert.True(at > 0);
+        var harness = new Harness(_dir) { Screen = string.Join('\n', lines.Take(at - 1)) };
+        harness.AddSession("ask", Cb373Captures.PathOf("askform-single-pending.jsonl"), s => s.State = "waiting");
+        await harness.HandshakeAsync("ask");
+
+        Assert.Equal(new RemoteMirrorClient.PromptOutcome(null, MirrorProtocol.ErrNoPrompt),
+            await harness.Client.FetchPromptAsync("ask"));
+    }
+
+    // CB-407: the prompt log line says whether a transcript call was found, and when not which
+    // condition failed, as a fixed word and never any content, on the ok line and the err line.
+    [Theory]
+    [InlineData("mirror-form-12col-pane", "mirror-form-12col-transcript-row.jsonl", true, "call=yes")]
+    [InlineData("mirror-form-12col-pane", null, true, "call=no:no-pending-call")]        // a transcript with no pending call: served as the plain dialog
+    public async Task The_prompt_log_line_names_whether_a_call_was_found(string screen, string? rows, bool ok, string expected)
+    {
+        var harness = new Harness(_dir) { Screen = Cb407Captures.Screen(screen) };
+        var log = new List<string>();
+        harness.Server.AnswerLog = (_, detail) => log.Add(detail);
+        harness.AddSession("evidence", rows is null ? WriteTranscript("plain.jsonl", Conversation(2)) : Cb407Captures.PathOf(rows));
+        await harness.HandshakeAsync("evidence");
+
+        await harness.Client.FetchPromptAsync("evidence");
+
+        var line = Assert.Single(log, l => l.Contains("-> ok") || l.Contains("-> err"));
+        Assert.Equal(ok, line.Contains("-> ok"));
+        Assert.EndsWith(" " + expected, line);
+        Assert.DoesNotContain("Apple", line);
+    }
+
+    [Fact]
+    public async Task The_err_line_for_no_prompt_names_why_no_call_was_found()
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MacPromptAfterEsc };
+        var log = new List<string>();
+        harness.Server.AnswerLog = (_, detail) => log.Add(detail);
+        harness.AddSession("evidence", WriteTranscript("plain2.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+
+        await harness.Client.FetchPromptAsync("evidence");
+
+        Assert.EndsWith($"-> err code={MirrorProtocol.ErrNoPrompt} call=no:no-footer", Assert.Single(log));
+    }
+
+    // CB-353: a far pane with the jira-board mod docked beside the chat serves the clean
+    // prompt, identical to the one its hand-cut twin serves, and pressing a key on it works.
+    [Theory]
+    [InlineData("FormTwoTabMulti")]
+    [InlineData("FormTwoTabSingle")]
+    [InlineData("PermissionBoard")]
+    public async Task AFarPaneWithASidePanelServesTheSamePromptAsItsHandCutTwin(string name)
+    {
+        var screen = SidePanelFixtures.All.First(f => f.Name == name).Screen;
+        var harness = new Harness(_dir) { Screen = screen };
+        harness.AddSession("evidence", WriteTranscript("side.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+        var withPanel = (await harness.Client.FetchPromptAsync("evidence")).Prompt!;
+
+        harness.Screen = SidePanelFixtures.HandCut(screen);
+        var twin = (await harness.Client.FetchPromptAsync("evidence")).Prompt!;
+
+        Assert.Equal(twin.Fingerprint, withPanel.Fingerprint);
+        Assert.Equal(twin.Title, withPanel.Title);
+        Assert.Equal(twin.Options.Select(o => (o.Key, o.Label)), withPanel.Options.Select(o => (o.Key, o.Label)));
+        Assert.DoesNotContain(withPanel.Options, o => o.Label.Contains('│'));
+
+        // The fingerprint is what the answer is checked against, so it works end to end.
+        harness.Screen = screen;
+        Assert.Null(await harness.Client.AnswerPromptAsync("evidence", withPanel.Options[0].Key, withPanel.Fingerprint));
+    }
+
     // An answer chosen from a screen that has since moved on presses nothing.
     [Fact]
     public async Task AnAnswerToAScreenThatChangedIsRefusedAndPressesNothing()
@@ -1885,6 +2243,323 @@ public class MirrorRoundTripTests : IDisposable
         Assert.Equal(MirrorProtocol.ErrNoPrompt,
             await harness.Client.AnswerPromptAsync("evidence", "1", prompt.Fingerprint));
         Assert.Empty(harness.Pressed);
+    }
+
+    // --- CB-407: a request nobody answers in time is not "unsupported" ---------------
+
+    // Two different failures, and the harness has one switch for each. DropRequests: the request
+    // never reaches the far side (nothing is read, nothing pressed). DropReplies: the far side
+    // gets it and does the work, and only its reply is lost or late, which is what both
+    // machines' logs showed in the ticket: the mini served every PROMPT and its reply left
+    // about ten seconds later, after the MacBook had given up.
+
+    // The request is lost: the PROMPT is not answered within the timeout. The client reports
+    // no-reply, not unsupported, and a later request on the same link, once requests arrive
+    // again, is answered normally. Nothing latches on the client.
+    [Fact]
+    public async Task ALostPromptRequestIsNoReplyAndTheNextRequestIsAnsweredNormally()
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MiniAskForm };
+        harness.AddSession("evidence", WriteTranscript("lost-prompt-request.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+        harness.Client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(200);
+
+        harness.DropRequests = true;
+        var (none, error) = await harness.Client.FetchPromptAsync("evidence");
+        Assert.Null(none);
+        Assert.Equal(MirrorProtocol.ErrNoReply, error);
+        Assert.NotEqual(MirrorProtocol.ErrUnsupported, error);
+
+        harness.DropRequests = false;
+        harness.Client.TimeoutOverrideForTests = null;
+        var (prompt, again) = await harness.Client.FetchPromptAsync("evidence");
+        Assert.Null(again);
+        Assert.NotNull(prompt);
+    }
+
+    // An ANSWER whose request never arrives: no-reply, and nothing was pressed.
+    [Fact]
+    public async Task ALostAnswerRequestIsNoReplyAndNothingIsPressed()
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MiniAskForm };
+        harness.AddSession("evidence", WriteTranscript("lost-answer-request.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+        var prompt = (await harness.Client.FetchPromptAsync("evidence")).Prompt!;
+        harness.Client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(200);
+
+        harness.DropRequests = true;
+        var code = await harness.Client.AnswerPromptAsync("evidence", "2", prompt.Fingerprint);
+
+        Assert.Equal(MirrorProtocol.ErrNoReply, code);
+        Assert.Empty(harness.Pressed);
+    }
+
+    // The real case from the ticket's logs: the far side gets the PROMPT, serves it, and the
+    // reply is late. The client reports no-reply and the next PROMPT is answered normally.
+    [Fact]
+    public async Task ALostPromptReplyIsNoReplyAndTheFarSideDidServeIt()
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MiniAskForm };
+        harness.AddSession("evidence", WriteTranscript("lost-prompt-reply.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+        harness.Client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(200);
+        var capturesBefore = harness.Captures;
+
+        harness.DropReplies = true;
+        var (none, error) = await harness.Client.FetchPromptAsync("evidence");
+
+        Assert.Null(none);
+        Assert.Equal(MirrorProtocol.ErrNoReply, error);
+        Assert.True(harness.Captures > capturesBefore, "the far side read its pane: the request arrived");
+
+        harness.DropReplies = false;
+        harness.Client.TimeoutOverrideForTests = null;
+        Assert.NotNull((await harness.Client.FetchPromptAsync("evidence")).Prompt);
+    }
+
+    // The case that matters for an ANSWER: the far side presses the key and only the reply is
+    // late. The client sees no-reply but the key landed exactly once.
+    [Fact]
+    public async Task ALostAnswerReplyIsNoReplyAndTheFarSideDidPressTheKey()
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MiniAskForm };
+        harness.AddSession("evidence", WriteTranscript("lost-answer-reply.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+        var prompt = (await harness.Client.FetchPromptAsync("evidence")).Prompt!;
+        harness.Client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(200);
+
+        harness.DropReplies = true;
+        var code = await harness.Client.AnswerPromptAsync("evidence", "2", prompt.Fingerprint);
+
+        Assert.Equal(MirrorProtocol.ErrNoReply, code);
+        Assert.Equal(new[] { "2" }, harness.Pressed);
+    }
+
+    // And why the panel re-reads before it offers the buttons again: the same answer retried
+    // with the same fingerprint, after the press landed and the far screen moved on, is refused
+    // and presses nothing a second time. The screen went to the prompt (no form any more) or to
+    // the next form (a different fingerprint); each is its own refusal.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARetriedAnswerAfterTheLostReplyIsRefusedAndPressesNothingTwice(bool nextFormShows)
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MiniAskForm };
+        harness.AfterPress = _ => nextFormShows
+            ? PaneFixtures.MiniAskForm.Replace("☐ xxx xxxx", "☒ xxx xxxx")
+            : PaneFixtures.MacPromptAfterEsc;
+        harness.AddSession("evidence", WriteTranscript("retry-" + nextFormShows + ".jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+        var prompt = (await harness.Client.FetchPromptAsync("evidence")).Prompt!;
+        harness.Client.TimeoutOverrideForTests = TimeSpan.FromMilliseconds(200);
+
+        harness.DropReplies = true;
+        Assert.Equal(MirrorProtocol.ErrNoReply, await harness.Client.AnswerPromptAsync("evidence", "2", prompt.Fingerprint));
+        Assert.Equal(new[] { "2" }, harness.Pressed);
+
+        harness.DropReplies = false;
+        harness.Client.TimeoutOverrideForTests = null;
+        var retried = await harness.Client.AnswerPromptAsync("evidence", "2", prompt.Fingerprint);
+
+        Assert.Equal(nextFormShows ? MirrorProtocol.ErrPromptChanged : MirrorProtocol.ErrNoPrompt, retried);
+        Assert.Equal(new[] { "2" }, harness.Pressed);
+    }
+
+    // --- CB-400: a screen only Esc closes (the /mobile overlay) -----------------
+
+    // The far terminal is on the QR overlay. Over the real link the prompt arrives with
+    // its rows and one Close, and the answer presses Escape on the far pane exactly once.
+    [Fact]
+    public async Task AFarOverlayArrivesWithItsBodyAndCloseSendsEscapeOnce()
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MobileOverlay80x50, Record = "waiting" };
+        harness.AddSession("evidence", WriteTranscript("overlay.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+
+        var (prompt, error) = await harness.Client.FetchPromptAsync("evidence");
+
+        Assert.Null(error);
+        Assert.Equal("Get the Claude app on your phone", prompt!.Title);
+        var close = Assert.Single(prompt.Options);
+        Assert.Equal(("Escape", "Close"), (close.Key, close.Label));
+        Assert.NotNull(prompt.Body);
+        Assert.Contains(prompt.Body!, r => r.Contains("Scan the QR code"));
+
+        Assert.Null(await harness.Client.AnswerPromptAsync("evidence", "Escape", prompt.Fingerprint));
+
+        Assert.Equal(new[] { "Escape" }, harness.Pressed);
+        Assert.Empty(harness.Typed);
+    }
+
+    // Once the far screen has changed, the same answer presses nothing: Esc at a working
+    // session interrupts the turn and a second one at an idle prompt opens the rewind picker.
+    [Fact]
+    public async Task AnEscapeAnswerAfterTheFarScreenChangedPressesNothing()
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MobileOverlay80x50, Record = "waiting" };
+        harness.AddSession("evidence", WriteTranscript("overlay-gone.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+        var prompt = (await harness.Client.FetchPromptAsync("evidence")).Prompt!;
+
+        harness.Screen = PaneFixtures.MacPromptAfterEsc;
+
+        Assert.Equal(MirrorProtocol.ErrNoPrompt,
+            await harness.Client.AnswerPromptAsync("evidence", "Escape", prompt.Fingerprint));
+        Assert.Empty(harness.Pressed);
+    }
+
+    // And Escape can never be pressed on anything but the overlay: a numbered dialog
+    // does not offer it, so it is refused as a key that is not on the screen.
+    [Fact]
+    public async Task EscapeAskedOfANumberedDialogIsRefusedAndPressesNothing()
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MiniExitDialog };
+        harness.AddSession("ll", WriteTranscript("not-overlay.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("ll");
+        var prompt = (await harness.Client.FetchPromptAsync("ll")).Prompt!;
+        Assert.Null(prompt.Body);
+
+        Assert.Equal(MirrorProtocol.ErrBadKey, await harness.Client.AnswerPromptAsync("ll", "Escape", prompt.Fingerprint));
+        Assert.Empty(harness.Pressed);
+    }
+
+    // Typed text is discarded by the overlay, never queued, so a send during it is
+    // refused with a reason that names the screen, whichever way the gate found out:
+    // the record says waiting (the screen is read to name it), or only the screen says.
+    [Theory]
+    [InlineData("waiting")]
+    [InlineData("idle")]
+    public async Task TypingDuringAnOverlayIsRefusedAndTheReasonNamesIt(string record)
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MobileOverlay80x50, Record = record };
+        harness.AddSession("openclaw", WriteTranscript("overlay-typing-" + record + ".jsonl", Conversation(2)));
+        await harness.HandshakeAsync("openclaw");
+
+        var outcome = await harness.Client.SendInputDetailedAsync("openclaw", "hello there");
+
+        Assert.Equal(MirrorProtocol.ErrNotAtPrompt, outcome.Error);
+        Assert.Equal(TypingGate.OverlayWhy("Get the Claude app on your phone"), outcome.Why);
+        Assert.Empty(harness.Typed);
+
+        // The near panel's sentence carries that reason, so the phone and the panel say the same thing.
+        Assert.Contains("Get the Claude app on your phone",
+            RemoteControlChatSession.TypingRefusal(outcome.Error, "openclaw", outcome.Why));
+    }
+
+    // The message route has no pane to read, so it cannot name the screen, but the far
+    // record's status rides back and the near note says the session is blocked on one.
+    [Fact]
+    public async Task AMessageToAWaitingSessionCarriesItsStatusBack()
+    {
+        var harness = new Harness(_dir, wireDelivery: true)
+        {
+            CanType = false,
+            CanDeliverAnswer = true,
+            DeliverAgentStatus = "waiting",
+        };
+        harness.AddSession("job-hunter", WriteTranscript("headless-waiting.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("job-hunter");
+
+        var outcome = await harness.Client.SendInputDetailedAsync("job-hunter", "hello");
+
+        Assert.Null(outcome.Error);
+        Assert.Equal(MirrorProtocol.ViaMessage, outcome.Via);
+        Assert.Equal("waiting", outcome.AgentStatus);
+        Assert.Equal("hello", Assert.Single(harness.Delivered).Text);
+
+        var note = RemoteControlChatSession.DeliveredRemotelyNote("job-hunter", outcome.AgentStatus);
+        Assert.Equal(
+            "Handed to job-hunter, but it is showing a screen that has to be closed or answered in its terminal first. "
+            + "It will read this once that is done.",
+            note);
+
+        // Controls: the other two arms keep their wording.
+        Assert.StartsWith("Handed to job-hunter. It's mid-turn", RemoteControlChatSession.DeliveredRemotelyNote("job-hunter", "working"));
+        Assert.StartsWith("Handed to job-hunter for its next turn.", RemoteControlChatSession.DeliveredRemotelyNote("job-hunter", "idle"));
+        Assert.StartsWith("Handed to job-hunter for its next turn.", RemoteControlChatSession.DeliveredRemotelyNote("job-hunter", null));
+    }
+
+    private static MirrorProtocol.WirePrompt WithBody(IReadOnlyList<string> body) =>
+        new("t", new[] { new MirrorProtocol.WireOption("Escape", "Close") }, "fp", Body: body);
+
+    private static IReadOnlyList<string> RoundTrip(IReadOnlyList<string> body) =>
+        MirrorProtocol.DecodePrompt(MirrorProtocol.EncodePrompt(WithBody(body)))!.Body!;
+
+    // Cut at rows: 61 rows come out as the first 60 verbatim and the marker, which rides one row
+    // beyond the bound, the same shape the reader makes.
+    [Fact]
+    public void ASixtyOneRowBodyIsCutAndTheLastRowSaysSo()
+    {
+        var rows = Enumerable.Range(1, 61).Select(i => "row " + i).ToList();
+
+        var got = RoundTrip(rows);
+
+        Assert.Equal(MirrorProtocol.MaxBodyLines + 1, got.Count);
+        Assert.Equal(rows.Take(MirrorProtocol.MaxBodyLines), got.Take(MirrorProtocol.MaxBodyLines));
+        Assert.Equal(MirrorProtocol.BodyCutMarker, got[^1]);
+    }
+
+    // Cut at columns: a 201-character row is clipped to 200 and the last row says so.
+    [Fact]
+    public void ATwoHundredAndOneColumnRowIsClippedAndTheLastRowSaysSo()
+    {
+        var rows = new List<string> { "short", new string('x', MirrorProtocol.MaxBodyChars + 1), "after" };
+
+        var got = RoundTrip(rows);
+
+        Assert.Equal(new string('x', MirrorProtocol.MaxBodyChars), got[1]);
+        Assert.Equal("short", got[0]);
+        Assert.Equal("after", got[2]);
+        Assert.Equal(MirrorProtocol.BodyCutMarker, got[^1]);
+        Assert.Equal(4, got.Count);
+    }
+
+    // The controls: exactly at both bounds nothing is cut and nothing is added.
+    [Fact]
+    public void ABodyAtBothBoundsIsNotCut()
+    {
+        var atBounds = Enumerable.Range(0, MirrorProtocol.MaxBodyLines).Select(_ => new string('y', MirrorProtocol.MaxBodyChars)).ToList();
+
+        Assert.Equal(atBounds, RoundTrip(atBounds));
+    }
+
+    // What the reader hands over when it cut (60 rows and its marker, 61 in all) crosses the wire
+    // and the decoder unchanged: neither adds a second marker nor drops a row.
+    [Fact]
+    public void ABodyTheReaderAlreadyMarkedIsNotMarkedAgain()
+    {
+        var marked = Enumerable.Range(1, MirrorProtocol.MaxBodyLines).Select(i => "row " + i)
+            .Append(OverlayScreen.CutMarker).ToList();
+
+        Assert.Equal(MirrorProtocol.MaxBodyLines + 1, marked.Count);
+        Assert.Equal(marked, RoundTrip(marked));
+        Assert.Equal(OverlayScreen.CutMarker, MirrorProtocol.BodyCutMarker);
+    }
+
+    // A marker alone on a short body (a reader that cut at columns) still stays one marker.
+    [Fact]
+    public void AShortBodyMarkedForAColumnCutKeepsOneMarker()
+    {
+        var marked = new List<string> { "a", "b", OverlayScreen.CutMarker };
+
+        Assert.Equal(marked, RoundTrip(marked));
+    }
+
+    // An empty body is not a cut and not a marked one: it stays empty, with no marker added.
+    [Fact]
+    public void AnEmptyBodyStaysEmpty() => Assert.Empty(RoundTrip(new List<string>()));
+
+    // Either direction of version skew: a frame with no body decodes with none, which is
+    // what an older far side sends and what every ordinary dialog sends.
+    [Fact]
+    public void AFrameWithNoBodyDecodesWithNone()
+    {
+        const string json = "{\"title\":\"t\",\"options\":[{\"key\":\"1\",\"label\":\"Yes\"}],\"fp\":\"abc\"}";
+
+        var decoded = MirrorProtocol.DecodePrompt(System.Text.Encoding.UTF8.GetBytes(json))!;
+
+        Assert.Null(decoded.Body);
+        Assert.Null(AskFormView.FromWire(decoded).Body);
     }
 
     [Fact]
@@ -2104,6 +2779,31 @@ public class MirrorRoundTripTests : IDisposable
         Assert.Contains(session.History, t => t.Text.Contains("Couldn't answer that", StringComparison.Ordinal));
     }
 
+    // CB-568: a refusal reaches a linked panel in words only when the far side had words for it. One carrying
+    // nothing but its code, one carrying the session's name (every refusal from a far build before CB-568, and
+    // this build's own screen path), and another code's msg, which is a detail, all say what they said before.
+    [Theory]
+    [InlineData("code-only")]
+    [InlineData("name")]
+    [InlineData("other-code")]
+    public async Task APanelRefusedWithNoSentenceSaysItCouldNotAnswerAsBefore(string shape)
+    {
+        var (session, harness) = await PanelOver("evidence", PaneFixtures.MiniAskForm, h =>
+        {
+            switch (shape)
+            {
+                case "code-only": h.AnswerRefusal = (MirrorProtocol.ErrTypeFailed, null); break;
+                case "name": h.PressFails = true; break;
+                default: h.AnswerRefusal = (MirrorProtocol.ErrNoSession, "no name"); break;
+            }
+        });
+
+        await session.AnswerAsync(session.Prompt!.Options[1]);
+
+        Assert.Contains(session.History, t => t.Text == "Couldn't answer that on evidence.");
+        Assert.DoesNotContain(session.History, t => t.Text is "evidence" or "no name" or MirrorProtocol.ErrTypeFailed);
+    }
+
     // Nothing is waiting any more: the form was already answered, which is said
     // quietly and is not an error.
     [Fact]
@@ -2173,6 +2873,60 @@ public class MirrorRoundTripTests : IDisposable
         session.PanelClosed();
     }
 
+    // CB-414: /exit with teammates running opens a menu on the far screen while the
+    // far roster says `generating`, never `waiting`. The panel sends /exit, then the
+    // far pane (the real capture) shows the menu; the panel must show it as a card.
+    private async Task<(RemoteControlChatSession Session, Harness Harness)> SlashPanel(string screenAfter)
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.MacPromptAfterEsc, Record = "generating" };
+        harness.AddSession("evidence", WriteTranscript("slash.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("evidence");
+
+        var session = new RemoteControlChatSession("rc:.claude:evidence", ".claude", "evidence")
+        {
+            ClientSeam = () => harness.Client,
+            WaitingNow = () => false,
+            PromptLog = (_, _) => { },
+            Delay = (_, _) => Task.Delay(5),
+            // Not the real setting: this class is not in the Settings collection, so flipping it races the classes that are.
+            PeerLinkOnSeam = () => true,
+        };
+        session.AssumeMirroringForTests();
+        session.PanelOpened();
+
+        Assert.Equal(ChatSendOutcome.Sent, await session.SendAsync("/exit"));
+
+        harness.Screen = screenAfter;
+        for (var i = 0; i < 200 && session.Prompt is null; i++) await Task.Delay(5);
+        return (session, harness);
+    }
+
+    [Fact]
+    public async Task ASlashCommandThatOpensAMenuOnAFarSessionNotWaitingShowsItAsACard()
+    {
+        var (session, harness) = await SlashPanel(PaneFixtures.MiniExitDialog);
+
+        Assert.Equal("Background work is running", session.Prompt!.Title);
+        Assert.Equal(3, session.Prompt.Options.Count);
+        Assert.Equal(new[] { "/exit" }, harness.Typed.Select(t => t.Text));
+
+        // The menu is closed on the far side: the ordinary poll drops the card.
+        harness.Screen = PaneFixtures.MacPromptAfterEsc;
+        for (var i = 0; i < 1000 && session.Prompt is not null; i++) await Task.Delay(10);
+        Assert.Null(session.Prompt);
+        session.PanelClosed();
+    }
+
+    [Fact]
+    public async Task ASlashCommandThatLeavesTheFarScreenAtItsPromptShowsNoCard()
+    {
+        var (session, _) = await SlashPanel(PaneFixtures.MacPromptAfterEsc);
+
+        await Task.Delay(400);
+        Assert.Null(session.Prompt);
+        session.PanelClosed();
+    }
+
     [Fact]
     public async Task APollingPanelWithNoLinkAsksNothingAndShowsNothing()
     {
@@ -2223,6 +2977,29 @@ public class MirrorRoundTripTests : IDisposable
     }
 
     // The cursor below the row moves up to it.
+    // CB-406: a free-text answer whose row never shows the text is refused
+    // type-failed, and the far side's log says why in numbers — the line the
+    // next real failure is diagnosed from — never the text.
+    [Fact]
+    public async Task AFreeTextAnswerRefusedAtTheReadBackIsLoggedWithoutTheText()
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.QaFormQ1 };
+        harness.AddSession("qa", WriteTranscript("readback.jsonl", Conversation(2)));
+        var downs = 0;
+        harness.AfterPress = key => key == "Down" && ++downs == 2 ? PaneFixtures.QaCursorOnFreeText : null;
+        var log = new List<string>();
+        harness.Server.AnswerLog = (_, detail) => log.Add(detail);
+        await harness.HandshakeAsync("qa");
+        var prompt = (await harness.Client.FetchPromptAsync("qa")).Prompt!;
+
+        Assert.Equal(MirrorProtocol.ErrTypeFailed,
+            await harness.Client.AnswerFreeTextAsync("qa", prompt.FreeTextKey!, prompt.Fingerprint, "my own answer"));
+
+        Assert.Contains(log, l => l.StartsWith("n=qa readback stage=typed ", StringComparison.Ordinal) && l.Contains("wanted=13"));
+        Assert.DoesNotContain(log, l => l.Contains("my own answer"));
+        Assert.DoesNotContain("Enter", harness.Pressed);
+    }
+
     [Fact]
     public async Task FreeTextFromBelowTheRowMovesUp()
     {
@@ -2454,11 +3231,42 @@ public class MirrorRoundTripTests : IDisposable
         Assert.Contains("shadow=1", line.Detail);
         Assert.Contains(shape switch
         {
-            "dialog" => "kind=unreadable",
+            "dialog" => "kind=other",
             "record-waiting" => "kind=record-waiting",
             _ => "kind=allowed",
         }, line.Detail);
         Assert.DoesNotContain(log, l => l.Detail.Contains("please carry on") || l.Detail.Contains("Add a new rule"));
+    }
+
+    // CB-403: a pane that is a dialog for a moment and then a prompt is typed
+    // into once it reads as one, and the sender sees an ordinary success.
+    [Fact]
+    public async Task ADialogThatClearsWhileTheGateWaitsIsTypedInto()
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.PermissionsAllow };
+        var waits = 0;
+        harness.OnGateWait = () => { if (++waits == 2) harness.Screen = PaneFixtures.MacPromptAfterEsc; };
+        harness.AddSession("openclaw", WriteTranscript("settle.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("openclaw");
+
+        Assert.Null(await harness.Client.SendInputAsync("openclaw", "please carry on"));
+        Assert.Equal(new[] { ("openclaw", "please carry on") }, harness.Typed);
+        Assert.Equal(3, harness.Captures);
+    }
+
+    // CB-403: the evidence from the mini — a refused screen must come back to
+    // the sender as not-at-prompt with nothing typed, with no shadow switch set.
+    [Fact]
+    public async Task WithNothingSetAnUnreadableScreenIsRefusedNotTypedBlind()
+    {
+        var harness = new Harness(_dir) { Screen = "" };
+        harness.AddSession("openclaw", WriteTranscript("blind.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("openclaw");
+
+        var outcome = await harness.Client.SendInputDetailedAsync("openclaw", "please carry on");
+
+        Assert.Equal(MirrorProtocol.ErrNotAtPrompt, outcome.Error);
+        Assert.Empty(harness.Typed);
     }
 
     [Fact]
@@ -2511,7 +3319,8 @@ public class MirrorRoundTripTests : IDisposable
             CapturePane: harness.CaptureScreen,
             CanReadPane: _ => true,
             Shadow: () => shadow,
-            Log: (what, detail) => log.Add((what, detail))));
+            Log: (what, detail) => log.Add((what, detail)),
+            Delay: _ => Task.CompletedTask));
         harness.AddSession("openclaw", WriteTranscript("shadow-host-" + shadow + ".jsonl", Conversation(2)));
         await harness.HandshakeAsync("openclaw");
 
@@ -2541,6 +3350,42 @@ public class MirrorRoundTripTests : IDisposable
         Assert.False(harness.Client.SpeaksPrompts("qa"));
         var prompt = (await harness.Client.FetchPromptAsync("qa")).Prompt!;
         Assert.Equal(MirrorProtocol.ErrUnsupported, await harness.Client.AnswerPromptAsync("qa", "1", prompt.Fingerprint));
+    }
+
+    // CB-412: a dialog is read through DialogCapture when one is wired, so a session
+    // the typing gate's tmux read cannot see (iTerm2, a Windows console) still gets
+    // its prompt, and the gate's own pair is left alone.
+    [Fact]
+    public async Task ADialogIsReadThroughTheDialogSeamWhenOneIsWired()
+    {
+        var harness = new Harness(_dir) { Screen = "nothing readable by the gate", PaneReadable = false, DialogScreen = PaneFixtures.QaFormQ1 };
+        harness.AddSession("qa", WriteTranscript("dialogseam.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("qa");
+
+        Assert.Equal(4, (await harness.Client.FetchPromptAsync("qa")).Prompt!.Options.Count);
+        Assert.True(harness.DialogReads > 0);
+    }
+
+    [Fact]
+    public async Task ADialogSeamThatCannotReadTheRouteIsNoPane()
+    {
+        var harness = new Harness(_dir) { Screen = PaneFixtures.QaFormQ1, DialogScreen = PaneFixtures.QaFormQ1, DialogReadable = false };
+        harness.AddSession("qa", WriteTranscript("dialogseam-off.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("qa");
+
+        Assert.Equal(MirrorProtocol.ErrNoPane, (await harness.Client.FetchPromptAsync("qa")).Error);
+    }
+
+    [Fact]
+    public async Task AnAnswerVerifiesAgainstTheDialogSeamsScreen()
+    {
+        var harness = new Harness(_dir) { Screen = "gate sees nothing", DialogScreen = PaneFixtures.QaFormQ1 };
+        harness.AddSession("qa", WriteTranscript("dialogseam-answer.jsonl", Conversation(2)));
+        await harness.HandshakeAsync("qa");
+
+        var prompt = (await harness.Client.FetchPromptAsync("qa")).Prompt!;
+        Assert.Null(await harness.Client.AnswerPromptAsync("qa", "1", prompt.Fingerprint));
+        Assert.Equal(new[] { "1" }, harness.Pressed);
     }
 
     // No route check wired is "readable": the capture itself decides.
@@ -2773,6 +3618,130 @@ public class MirrorRoundTripTests : IDisposable
         Assert.DoesNotContain(':', tag);
         Assert.True(tag.Length <= 20);
         Assert.Equal(tag, MachineNames.Tag());
+    }
+
+    // --- a session with a pane and no transcript yet (CB-357) -------------------
+
+    private string NoFile(string name) => Path.Combine(_dir, name + "-never-written.jsonl");
+
+    [Fact]
+    public async Task APaneWithNoTranscriptYetIsOfferedAndTheOthersAreUnchanged()
+    {
+        var harness = new Harness(_dir);
+        harness.AddSession("fresh", NoFile("fresh"));
+        harness.AddSession("spoken", WriteTranscript("spoken.jsonl", Conversation(2)));
+        harness.AddSession("no-pane-no-file", NoFile("nopane"));
+        harness.Paneless.Add("no-pane-no-file");
+
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+
+        var known = harness.Client.Known().Select(k => k.Entry.Name).ToList();
+        Assert.Contains("fresh", known);
+        Assert.Contains("spoken", known);
+
+        // The negative control: neither a transcript nor a pane is still not
+        // worth an orb.
+        Assert.DoesNotContain("no-pane-no-file", known);
+        Assert.Equal(RemoteMirrorClient.MirrorAvailability.Unknown,
+            harness.Client.StateFor("no-pane-no-file").Availability);
+
+        var fresh = harness.Client.StateFor("fresh").Entry!;
+        Assert.False(fresh.HasTranscript);
+        Assert.True(fresh.HasPane);
+    }
+
+    [Fact]
+    public async Task APaneThatGoesAwayRemovesTheEntryOnTheNextRoster()
+    {
+        var harness = new Harness(_dir);
+        harness.AddSession("fresh", NoFile("fresh"));
+        var updates = 0;
+        harness.Client.RosterUpdated += () => updates++;
+
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+        Assert.Single(harness.Client.Known());
+        var before = updates;
+
+        harness.Paneless.Add("fresh");
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+
+        Assert.Empty(harness.Client.Known());
+        Assert.True(updates > before);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASessionThatGainsItsTranscriptLaterOpensEmptyThenFills(bool emptyPathFilledLater)
+    {
+        var path = Path.Combine(_dir, "later.jsonl");
+        var harness = new Harness(_dir);
+        harness.AddSession("fresh", emptyPathFilledLater ? "" : path);
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+
+        Assert.True(await harness.Client.OpenAsync("fresh"));
+
+        var window = Assert.Single(harness.Windows);
+        Assert.Empty(window.Turns);
+        Assert.Empty(harness.Failures);
+        Assert.Empty(harness.Deltas);
+
+        File.WriteAllText(path, string.Join("\n", Conversation(3)) + "\n");
+        if (emptyPathFilledLater) harness.Reshape("fresh", st => st.TranscriptPath = path);
+
+        await harness.Server.TickAsync();
+
+        var delta = Assert.Single(harness.Deltas);
+        Assert.NotEmpty(delta.Turns);
+        Assert.Single(harness.Windows);
+        Assert.Empty(harness.Failures);
+    }
+
+    // The negative control for the rule above: when the roster said there was
+    // a transcript, a file that is gone by the fetch is still a failure.
+    [Fact]
+    public async Task ATranscriptTheRosterPromisedButIsGoneStillFails()
+    {
+        var path = WriteTranscript("promised.jsonl", Conversation(2));
+        var harness = new Harness(_dir);
+        harness.AddSession("promised", path);
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+        Assert.True(harness.Client.StateFor("promised").Entry!.HasTranscript);
+
+        File.Delete(path);
+
+        Assert.False(await harness.Client.OpenAsync("promised"));
+        Assert.Single(harness.Failures);
+        Assert.Empty(harness.Windows);
+    }
+
+    [Fact]
+    public async Task TheFirstMessageToASessionWithNoTranscriptYetIsTyped()
+    {
+        var harness = new Harness(_dir);
+        harness.AddSession("fresh", NoFile("fresh"));
+        await harness.Client.AskWhatTheyHaveAsync(harness.Peers);
+
+        Assert.Null(await harness.Client.SendInputAsync("fresh", "hello"));
+
+        var typed = Assert.Single(harness.Typed);
+        Assert.Equal(("fresh", "hello"), typed);
+    }
+
+    [Fact]
+    public async Task DiscoveryKeepsAPaneWithNoTranscriptAndDropsOneWithNeither()
+    {
+        var harness = new Harness(_dir);
+        harness.AddSession("fresh", NoFile("fresh"));
+        harness.AddSession("neither", NoFile("neither"));
+        harness.Paneless.Add("neither");
+
+        await harness.Client.DiscoverAsync(harness.Peers, new[] { "fresh", "neither" });
+
+        Assert.Equal(RemoteMirrorClient.MirrorAvailability.Available,
+            harness.Client.StateFor("fresh").Availability);
+        Assert.Equal(RemoteMirrorClient.MirrorAvailability.Unavailable,
+            harness.Client.StateFor("neither").Availability);
     }
 
     // --- fixtures --------------------------------------------------------------------
@@ -3828,8 +4797,10 @@ public class MirrorRoundTripTests : IDisposable
         harness.Server.Now = () => LiveAt.AddHours(23);
 
         // Read off what the server sent rather than what the client kept: the
-        // client keeps only rows with a transcript to show, and two of these
-        // deliberately have none.
+        // client keeps only rows with a transcript or a pane to show. The
+        // harness gives these team members a pane, so the client would now
+        // keep them; this test passes because it reads the server's output,
+        // not because the client drops them.
         await harness.Server.HandleAsync(Harness.NearRelay, OldHello("stale1"));
         var known = MirrorProtocol.DecodeRoster(ReassembledPayload(harness.ToClient, "stale1"))!.ToList();
         var staleEntry = known.Single(e => e.Route == RemoteMirrorServer.RouteFor(stale));
@@ -3966,6 +4937,9 @@ public class MirrorRoundTripTests : IDisposable
         // A far side that refuses every INPUT with this code and no msg.
         public string? CodeOnlyInputRefusal { get; set; }
 
+        // Every ANSWER refused with this code, and this msg when there is one (CB-568).
+        public (string Code, string? Msg)? AnswerRefusal { get; set; }
+
         // How many pictures the client has asked for.
         public int PictureAsks => ToServer.Count(line => line.Contains(";t=" + MirrorProtocol.Avatar + ";"));
 
@@ -3990,11 +4964,12 @@ public class MirrorRoundTripTests : IDisposable
         // it types the line as ordinary text, which is what such a Buddy did.
         public bool FarPredatesSlash { get; set; }
 
-        public int ChunkFrames { get; private set; }
+        private int _chunkFrames;
+        public int ChunkFrames => Volatile.Read(ref _chunkFrames);
 
         // The handshake pays for its own roster chunk, and a test about the
         // *window* should not have to subtract it.
-        public void ForgetFramesSoFar() => ChunkFrames = 0;
+        public void ForgetFramesSoFar() => Interlocked.Exchange(ref _chunkFrames, 0);
         public int Resends { get; private set; }
 
         // CB-307 addendum: the far pane's screen and Claude Code's own record,
@@ -4014,6 +4989,12 @@ public class MirrorRoundTripTests : IDisposable
         public bool PressThrows { get; set; }
         public bool PaneReadable { get; set; } = true;
 
+        // CB-412: the dialog reader, apart from the typing gate's. Null leaves the
+        // server on CapturePane/CanReadPane, as every harness before this was.
+        public string? DialogScreen { get; set; }
+        public bool DialogReadable { get; set; } = true;
+        public int DialogReads { get; private set; }
+
         // The far screen moving after a key or typed text, as a real one
         // does: return the next screen, or null to leave it as it is.
         public Func<string, string?>? AfterPress { get; set; }
@@ -4023,13 +5004,52 @@ public class MirrorRoundTripTests : IDisposable
 
         // CB-307: the typing gate's shadow mode on the far machine.
         public bool ShadowOn { get; set; }
+        public Action? OnGateWait { get; set; }
 
         // A capture that throws rather than answering.
         public bool CaptureThrows { get; set; }
+
+        // CB-407: two different lost messages. DropRequests loses what the client sends, so the
+        // far side never sees it; DropReplies loses what the far side sends back, so it did the
+        // work and only the answer never arrived.
+        public bool DropRequests { get; set; }
+        public bool DropReplies { get; set; }
         public int RecordReads { get; private set; }
 
         public bool ReplyEnabled { get; init; } = true;
+
+        // CB-521: the far desktop's Muse orbs, as its Muse scan draws them.
+        public List<(string, SessionStatus)> MuseRows { get; } = new();
+        public bool NearPredatesMuse { get; set; }
+        public FakeMuseHost? MuseHost { get; set; }
+
+        // CB-521: stands in for the live Muse host; only the send gate is read by the roster.
+        public sealed class FakeMuseHost : IMuseRemoteHost
+        {
+            public bool Available { get; set; } = true;
+            public bool SendEnabled { get; set; }
+            public MuseRemoteThread? Acquire(string key) => null;
+
+            // The harness builds its server before a test sets MuseHost, so the server holds this
+            // and asks for the current one each time.
+            public sealed class Forward(Func<FakeMuseHost?> current) : IMuseRemoteHost
+            {
+                public bool Available => current()?.Available ?? false;
+                public bool SendEnabled => current()?.SendEnabled ?? false;
+                public MuseRemoteThread? Acquire(string key) => current()?.Acquire(key);
+            }
+        }
         public bool CanType { get; init; } = true;
+
+        // Sessions that have no pane to type into, by title, while every
+        // other session on the harness keeps one. Mutable, so a pane can
+        // disappear between two rosters.
+        public HashSet<string> Paneless { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        // The far status file changing under a test, as Claude Code's does
+        // when it fills in the transcript path after the first message.
+        public void Reshape(string name, Action<SessionStatus> shape) =>
+            shape(_sessions.First(s => s.Status.Title == name).Status);
         public bool TypeFails { get; init; }
 
         // CB-105's messaging fallback. Only wired at all when the constructor
@@ -4082,7 +5102,9 @@ public class MirrorRoundTripTests : IDisposable
 
         public Harness(string dir, bool wireDelivery = false, bool machineUserConfigDirs = false, bool wireSlash = false,
             LastTurnCache? lastTurns = null, bool ungated = false, bool noTypeLiteral = false,
-            bool noPressKey = false, bool noCanReadPane = false)
+            bool noPressKey = false, bool noCanReadPane = false, Func<PeerFileEnv>? files = null,
+            Func<IReadOnlyList<AgentRoster.Entry>?>? peekAgents = null, IRunControls? run = null,
+            PeerChatPictures? chatPictures = null, bool endOffered = false)
         {
             _dir = dir;
 
@@ -4093,7 +5115,7 @@ public class MirrorRoundTripTests : IDisposable
                     ? throw new InvalidOperationException("the agent registry did not answer")
                     : _agents,
                 _ => ReplyEnabled,
-                _ => CanType,
+                status => CanType && !Paneless.Contains(status.Title),
                 (status, text) =>
                 {
                     Typed.Add((NameOf(status), text));
@@ -4118,6 +5140,8 @@ public class MirrorRoundTripTests : IDisposable
                 // because a peer has completed a TLS handshake with a certificate
                 // somebody pinned by typing a code. A harness says yes explicitly.
                 PeerAllowed: _ => true,
+                MuseSessions: () => MuseRows,
+                MuseHost: new FakeMuseHost.Forward(() => MuseHost),
                 UserConfigDirs: machineUserConfigDirs ? null : () => UserConfigDirs,
                 PersonaFor: (status, dirs, byId) => PersonaCache is { } personas
                     ? personas.Peek(status, dirs, byId)
@@ -4140,6 +5164,13 @@ public class MirrorRoundTripTests : IDisposable
                 RecordStatus: ungated ? null : ReadRecord,
                 CapturePane: ungated ? null : CaptureScreen,
                 CanReadPane: ungated || noCanReadPane ? null : _ => PaneReadable,
+                DialogCapture: ungated ? null : status =>
+                {
+                    if (DialogScreen is null) return CaptureScreen(status);
+                    DialogReads++;
+                    return Task.FromResult<string?>(DialogScreen);
+                },
+                DialogCanRead: _ => DialogScreen is null ? noCanReadPane || PaneReadable : DialogReadable,
                 PressKey: ungated || noPressKey ? null : (_, key) =>
                 {
                     if (PressThrows) throw new InvalidOperationException("tmux went away");
@@ -4149,13 +5180,24 @@ public class MirrorRoundTripTests : IDisposable
                     return Task.FromResult(true);
                 },
                 Shadow: () => ShadowOn,
+                GateDelay: _ => { OnGateWait?.Invoke(); return Task.CompletedTask; },
                 TypeLiteral: ungated || noTypeLiteral ? null : (_, text) =>
                 {
                     if (TypeLiteralFails) return Task.FromResult(false);
                     Literal.Add(text);
                     if (AfterType?.Invoke(text) is { } next) Screen = next;
                     return Task.FromResult(true);
-                }));
+                },
+                // CB-363: null unless a test serves files, so every harness
+                // above keeps a far side that never says rf=1.
+                Files: files,
+                PeekAgents: peekAgents,
+                // CB-404: null unless a test drives run controls.
+                RunControls: run,
+                // CB-552: null unless a test offers CLI chat pictures, so every
+                // harness above sends frames with no `i` on a CLI row.
+                ChatPictures: chatPictures,
+                EndOffered: endOffered ? () => true : null));
 
             // The far machine's clock, parked beside the fixture's own instant.
             //
@@ -4273,6 +5315,9 @@ public class MirrorRoundTripTests : IDisposable
 
         public void AddSession(string name, string transcriptPath) => AddSession(name, transcriptPath, null);
 
+        // CB-363: the registry as it stands, for a peek that has a roster.
+        public IReadOnlyList<AgentRoster.Entry> AgentsNow => _agents.ToList();
+
         // CB-306: the same, with the status shaped by the test (an OpenClaw
         // spawn's entrypoint and workspace cwd).
         public void AddSession(string name, string transcriptPath, Action<SessionStatus>? shape)
@@ -4336,11 +5381,23 @@ public class MirrorRoundTripTests : IDisposable
             ToServer.Add(line);
 
             if (CourierThrows) throw new IOException("the relay went away");
+            if (DropRequests) return true;
 
             var frame = MirrorProtocol.TryParseFrame(line);
             if (frame is null) return false;
 
             if (frame.Type == MirrorProtocol.Resend) Resends++;
+
+            // CB-521: a near Buddy that predates Muse never says mu=1.
+            if (NearPredatesMuse && frame.Fields.ContainsKey(MirrorProtocol.MuseField))
+            {
+                frame = frame with
+                {
+                    Fields = frame.Fields
+                        .Where(field => field.Key != MirrorProtocol.MuseField)
+                        .ToDictionary(field => field.Key, field => field.Value, StringComparer.Ordinal)
+                };
+            }
 
             if (FarPredatesSlash && frame.Fields.ContainsKey(MirrorProtocol.SlashField))
             {
@@ -4356,6 +5413,14 @@ public class MirrorRoundTripTests : IDisposable
             {
                 await Client.OnFrameAsync(FarRelay, MirrorProtocol.TryParseFrame(MirrorProtocol.BuildFrame(
                     MirrorProtocol.Err, frame.Id, new Dictionary<string, string> { ["code"] = code }))!);
+                return true;
+            }
+
+            if (AnswerRefusal is { } refusal && frame.Type == MirrorProtocol.Answer)
+            {
+                var fields = new Dictionary<string, string> { ["code"] = refusal.Code };
+                if (refusal.Msg is { } msg) fields["msg"] = MirrorProtocol.Encode(msg);
+                await Client.OnFrameAsync(FarRelay, MirrorProtocol.TryParseFrame(MirrorProtocol.BuildFrame(MirrorProtocol.Err, frame.Id, fields))!);
                 return true;
             }
 
@@ -4379,6 +5444,7 @@ public class MirrorRoundTripTests : IDisposable
             ToClient.Add(line);
 
             if (CourierThrows) throw new IOException("the relay went away");
+            if (DropReplies) return true;
 
             var frame = MirrorProtocol.TryParseFrame(line);
             if (frame is null) return false;
@@ -4395,7 +5461,7 @@ public class MirrorRoundTripTests : IDisposable
 
             if (frame.Type == MirrorProtocol.Chunk)
             {
-                ChunkFrames++;
+                Interlocked.Increment(ref _chunkFrames);
 
                 if (MangleChunks || (MangleOnce && !_mangledAlready))
                 {
@@ -4413,8 +5479,19 @@ public class MirrorRoundTripTests : IDisposable
             }
 
             await Client.OnFrameAsync(FarRelay, frame);
+
+            // CB-384: the client acting on a frame the moment it lands, while the
+            // far side is still inside the send that delivered it.
+            if (AfterDelivered is { } after) await after(frame);
+
             return true;
         }
+
+        // Called after every frame reaches the client, from inside the courier. A
+        // test uses it to make the client's next request the instant a reply
+        // arrives - what a fast client does - which is a race in production and a
+        // certainty here.
+        public Func<MirrorProtocol.MirrorFrame, Task>? AfterDelivered { get; set; }
 
         // Rebuilds the frame around different bytes, which recomputes that
         // piece's digest — BuildFrame appends it — while carrying the original

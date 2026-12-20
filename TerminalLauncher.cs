@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 
@@ -150,23 +151,79 @@ namespace Orbweaver
         {
             var tmux = ResolveTmux();
             if (tmux is null) return (null, TerminalScripts.NoTmuxWhy);
-            if (PlaceInOwnTmuxWindow(command, cwd) is { } pane) return (pane, null);
+            // CB-514: an attached client's server only when that server can reach the login
+            // keychain (AttachedPlacement); a server an ssh login started cannot, and a claude
+            // placed in it is "Not logged in". Anything else goes to the desk's own server.
+            var route = AttachedPlacement.Decide(
+                OperatingSystem.IsMacOS(), AttachedClients(tmux, "").Count > 0,
+                () => AttachedPlacement.Read(
+                    TerminalFocuser.TryRun(tmux, AttachedPlacement.ProbeTimeoutMs, out var probed, AttachedPlacement.ProbeArgs()), probed));
+            if (route == AttachedPlacement.Route.Attached && PlaceInOwnTmuxWindow(command, cwd) is { } pane) return (pane, null);
 
-            var exists = TryRun(tmux, out _, "has-session", "-t", "=" + TerminalScripts.DetachedSession);
+            return StartOnDeskServer(tmux, command, cwd);
+        }
+
+        // CB-514: the desk's own server, so what is decided here does not depend on
+        // whatever default server exists (see TerminalScripts.DetachedSession).
+        [ExcludeFromCodeCoverage]
+        private static (string? Pane, string? Why) StartOnDeskServer(string tmux, string command, string cwd)
+        {
+            var exists = TryRun(tmux, out _, TerminalScripts.TmuxDetachedHasSessionArgs());
             if (!TryRun(tmux, out var id, TerminalScripts.TmuxDetachedArgs(exists, cwd, command)))
                 return (null, "tmux could not start a session");
-            var trimmed = id.Trim();
-            return trimmed.StartsWith('%') ? (trimmed, null) : (null, "tmux did not name the new pane");
+            return DeskTmuxPane.FromTmuxOutput(id) is { } desk ? (desk, null) : (null, "tmux did not name the new pane");
+        }
+
+        // CB-521: a macOS New Chat or resume. An attached client gets a window of its own in
+        // its session (unchanged); otherwise the chat starts on the desk's own server and the
+        // user's terminal app opens attached to it, so claude runs inside tmux and uses its
+        // tmux teammate backend. No tmux at all, or a desk server that will not start, is the
+        // bare terminal window as before. Returns what NewChatLauncher.Decide takes.
+        [ExcludeFromCodeCoverage]
+        public static (string? Pane, bool? TerminalLaunched) PlaceNewChat(string command, string cwd)
+        {
+            var tmux = ResolveTmux();
+            var route = TerminalScripts.NewChatRouteFor(tmux is not null, tmux is not null && AttachedClients(tmux, "").Count > 0);
+
+            return TerminalScripts.ResolveNewChat(
+                route,
+                () => PlaceInOwnTmuxWindow(command, cwd),
+                () => StartOnDeskServer(tmux!, command, cwd).Pane,
+                desk => LaunchInTerminal(TerminalApp(), cwd, TerminalScripts.DeskAttachCommand(tmux!, desk)),
+                () => LaunchInTerminal(TerminalApp(), cwd, command));
         }
 
         // CB-316: a phone's launch on Windows — its own conhost through
         // cmd.exe /k, never wt.exe (whose single-instance handoff drops the
         // launching process's environment). The started process's id, or null.
+        //
+        // CB-525: the reason a start failed goes to note instead of being thrown away. The
+        // bare `catch { return null; }` that used to be here hid CB-413's throw on every
+        // default-account launch behind a launch_failed that said nothing about why.
         [ExcludeFromCodeCoverage]
-        public static int? StartConsole(ProcessStartInfo start)
+        public static int? StartConsole(ProcessStartInfo start, Action<string>? note = null)
         {
-            try { return Process.Start(start)?.Id; }
-            catch { return null; }
+            try { return Process.Start(AgentEnvironment.Scrubbed(start))?.Id; }
+            catch (Exception e)
+            {
+                note?.Invoke(StartFailure(e, start));
+                return null;
+            }
+        }
+
+        // One line a log can carry: the exception's type and message, folded to a single line
+        // and cut. .NET words a Win32Exception from Process.Start as "An error occurred trying
+        // to start process '<exe>' with working directory '<folder>'. <system text>" (measured on
+        // the Windows PC: the folder is in it), so that one is reduced to its error number and
+        // the system's own text, and any other message has the folder taken out of it.
+        internal static string StartFailure(Exception e, ProcessStartInfo? start)
+        {
+            var text = e is Win32Exception w
+                ? $"{nameof(Win32Exception)}: {w.NativeErrorCode} {new Win32Exception(w.NativeErrorCode).Message}"
+                : e.GetType().Name + ": " + e.Message;
+            if (start is { WorkingDirectory.Length: > 0 })
+                text = text.Replace(start.WorkingDirectory, "<folder>", StringComparison.OrdinalIgnoreCase);
+            return LogText.OneLine(text);
         }
 
         [ExcludeFromCodeCoverage]
@@ -225,24 +282,30 @@ namespace Orbweaver
         // that throws (no Windows Terminal installed). Both callers used to
         // inline this try/wt/catch/cmd shape; this is the one copy of it.
         [ExcludeFromCodeCoverage]
-        public static bool StartWindowsProcess(Func<bool, ProcessStartInfo?> startInfoFor)
+        public static bool StartWindowsProcess(Func<bool, ProcessStartInfo?> startInfoFor, Action<string>? note = null)
         {
+            ProcessStartInfo? wt = null;
             try
             {
-                if (startInfoFor(true) is not { } wt) return false;
-                Process.Start(wt);
+                wt = startInfoFor(true);
+                if (wt is null) return false;
+                Process.Start(AgentEnvironment.Scrubbed(wt));
                 return true;
             }
-            catch
+            catch (Exception e)
             {
+                note?.Invoke("wt.exe: " + StartFailure(e, wt));
+                ProcessStartInfo? cmd = null;
                 try
                 {
-                    if (startInfoFor(false) is not { } cmd) return false;
-                    Process.Start(cmd);
+                    cmd = startInfoFor(false);
+                    if (cmd is null) return false;
+                    Process.Start(AgentEnvironment.Scrubbed(cmd));
                     return true;
                 }
-                catch
+                catch (Exception e2)
                 {
+                    note?.Invoke("cmd.exe: " + StartFailure(e2, cmd));
                     return false;
                 }
             }
@@ -261,7 +324,11 @@ namespace Orbweaver
                     RedirectStandardOutput = true,
                     RedirectStandardError = true
                 };
-                foreach (var arg in args) psi.ArgumentList.Add(arg);
+                // CB-413: never target a tmux server by inheritance (TMUX) or
+                // hand a launched session this app's inherited agent identity.
+                AgentEnvironment.Scrubbed(psi);
+                TmuxChildEnv.Apply(psi);
+                foreach (var arg in TerminalScripts.TmuxProcessArgs(exe, args)) psi.ArgumentList.Add(arg);
 
                 using var process = Process.Start(psi);
                 if (process is null) return false;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -181,6 +182,17 @@ namespace Orbweaver
 
             try
             {
+                // CB-546: Windows Claude Code listens on a named pipe, written
+                // with the identical bytes.
+                if (SessionRegistry.PipeNameOf(socketPath) is { } pipeName)
+                {
+                    using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptions.Asynchronous);
+                    await pipe.ConnectAsync(linked.Token);
+                    await pipe.WriteAsync(bytes, linked.Token);
+                    await pipe.FlushAsync(linked.Token);
+                    return true;
+                }
+
                 using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
                 await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), linked.Token);
                 await socket.SendAsync(bytes, SocketFlags.None, linked.Token);

@@ -126,13 +126,17 @@ chmod +x "$CONTENTS/MacOS/$EXECUTABLE"
 # --keepalive-only" so the keep-alive plist names the NEW executable. Keep
 # install-hooks.sh in Resources, and keep that flag working.
 cp OrbweaverHook.sh \
+   OrbweaverAsk.sh \
    tools/install-hooks.sh \
+   tools/headless-path.sh \
    tools/install-macos-hooks.sh \
    tools/install-codex-hooks.sh \
    tools/install-grok-hooks.sh \
    tools/install-skill.sh "$CONTENTS/Resources/"
 chmod +x "$CONTENTS/Resources/OrbweaverHook.sh" \
+         "$CONTENTS/Resources/OrbweaverAsk.sh" \
          "$CONTENTS/Resources/install-hooks.sh" \
+         "$CONTENTS/Resources/headless-path.sh" \
          "$CONTENTS/Resources/install-macos-hooks.sh" \
          "$CONTENTS/Resources/install-codex-hooks.sh" \
          "$CONTENTS/Resources/install-grok-hooks.sh" \
@@ -285,10 +289,27 @@ fi
 # Resources/ is untouched by this loop on purpose. It is not an executable
 # directory, so the hook scripts there are sealed as ordinary resources.
 MAIN_EXE="$APP/Contents/MacOS/$EXECUTABLE"
+#
+# A refusal prints codesign's own reason, which this loop used to discard: on
+# 18 Dec every macOS job on runner image 20261207.648 failed here on
+# libclrgc.dylib while every job on 20261111.635 passed, and the log said
+# nothing but the file name (CB-573). The usual cause of a new macOS refusing
+# a file the old one signed is an extended attribute codesign will not seal
+# ("resource fork, Finder information, or similar detritus not allowed"), so a
+# refused file has its attributes cleared and is tried once more, and the log
+# says which happened.
 while IFS= read -r nested; do
   [[ "$nested" == "$MAIN_EXE" ]] && continue
-  codesign "${SIGN_ARGS[@]}" "$nested" >/dev/null 2>&1 ||
-    { echo "    failed to sign $nested" >&2; exit 1; }
+  if ! sign_err=$(codesign "${SIGN_ARGS[@]}" "$nested" 2>&1 >/dev/null); then
+    echo "    codesign refused $nested: $sign_err" >&2
+    xattr -c "$nested" 2>/dev/null
+    if retry_err=$(codesign "${SIGN_ARGS[@]}" "$nested" 2>&1 >/dev/null); then
+      echo "    signed $nested after clearing its extended attributes" >&2
+    else
+      echo "    failed to sign $nested: $retry_err" >&2
+      exit 1
+    fi
+  fi
 done < <(find "$APP/Contents/MacOS" -type f -print)
 
 # The bundle last, and only here do the entitlements apply — they describe what
@@ -450,7 +471,21 @@ if [[ $INSTALL -eq 1 ]]; then
       sleep 0.5
     done
     if [[ -z "$(running_installed)" && ( -n "$STOPPED" || -n "$WAS_RUNNING" ) ]]; then
-      env -u CLAUDE_CONFIG_DIR open -a "/Applications/$APP_NAME.app"
+      # CB-413: strip every per-session agent variable (same set as
+      # AgentEnvironment.cs — tools/test-build-macos-app.py fails if the two
+      # drift), not only CLAUDE_CONFIG_DIR. The app scrubs
+      # itself at startup too; this keeps the launch itself clean.
+      UNSET=(-u CLAUDE_CONFIG_DIR -u TMUX -u TMUX_PANE)
+      while IFS= read -r name; do
+        case "$name" in
+          CLAUDECODE|CLAUDE_PID|CLAUDE_JOB_DIR|CLAUDE_EFFORT|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_EXECPATH|\
+          CLAUDE_PROJECT_UUID|CLAUDE_CODE_SPEND_PROJECT|CLAUDE_CODE_ATTRIBUTION_PROJECT|\
+          CLAUDE_CODE_SESSION_*|CLAUDE_CODE_MESSAGING_*|CLAUDE_CODE_BRIDGE_*|CLAUDE_CODE_CHILD_*|\
+          CLAUDE_CODE_LAUNCHED_*|CLAUDE_CODE_PARENT_*|CLAUDE_CODE_USER_DELEGATED_SESSION*)
+            UNSET+=(-u "$name") ;;
+        esac
+      done < <(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p')
+      env "${UNSET[@]}" open -a "/Applications/$APP_NAME.app"
       sleep 2
     fi
   fi

@@ -45,6 +45,10 @@ internal static class Program
         {
             Console.Error.WriteLine(
                 "usage: peer-probe [--evict] <host[:port]> <machine-name> [session-name]\n" +
+                "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeFile.Usage.Replace("\n", "\n       ") + "\n" +
+                "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeLaunch.Usage.Replace("\n", "\n       ") + "\n" +
+                "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbePrompt.Usage.Replace("\n", "\n       ") + "\n" +
+                "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeEnd.Usage.Replace("\n", "\n       ") + "\n" +
                 "\n" +
                 "  host          where to dial, e.g. 198.51.100.10 or mini:7677\n" +
                 "  machine-name  what that machine calls itself, as paired\n" +
@@ -68,7 +72,82 @@ internal static class Program
         if (!verdict.Run) return 3;
 
         var machine = args[1];
-        var session = args.Length > 2 ? args[2] : null;
+
+        // `read_file` is a command rather than a session name: a session is
+        // never called that, and a flag would make the common call longer.
+        PeerProbeFile.Request? fileRequest = null;
+        if (args.Length > 2 && args[2] == "read_file")
+        {
+            var parsed = PeerProbeFile.Parse(args[3..]);
+            if (parsed.Request is null)
+            {
+                Console.Error.WriteLine($"{parsed.Error}\n\n{PeerProbeFile.Usage}");
+                return 2;
+            }
+
+            fileRequest = parsed.Request;
+        }
+
+        // `muse-chat` likewise: a session is never called that. Parsed (and a send refused) before anything is
+        // dialled, so a refused send never touches the network.
+        PeerProbeMuse.Request? museRequest = null;
+        if (args.Length > 2 && args[2] == "muse-chat")
+        {
+            var parsed = PeerProbeMuse.Parse(args[3..], Environment.GetEnvironmentVariable);
+            if (parsed.Request is null)
+            {
+                Console.Error.WriteLine($"{parsed.Error}\n\n{PeerProbeMuse.Usage}");
+                return 2;
+            }
+
+            museRequest = parsed.Request;
+        }
+
+        // `launch` likewise (CB-551), and refused before anything is dialled
+        // unless PEER_PROBE_ALLOW_LAUNCH=1.
+        PeerProbeLaunch.Request? launchRequest = null;
+        if (args.Length > 2 && args[2] == "launch")
+        {
+            var parsed = PeerProbeLaunch.Parse(args[3..], Environment.GetEnvironmentVariable);
+            if (parsed.Request is null)
+            {
+                Console.Error.WriteLine($"{parsed.Error}\n\n{PeerProbeLaunch.Usage}");
+                return 2;
+            }
+
+            launchRequest = parsed.Request;
+        }
+
+        // `prompt` likewise (CB-373): what PROMPT answers for one session.
+        PeerProbePrompt.Request? promptRequest = null;
+        if (args.Length > 2 && args[2] == "prompt")
+        {
+            var parsed = PeerProbePrompt.Parse(args[3..]);
+            if (parsed.Request is null)
+            {
+                Console.Error.WriteLine($"{parsed.Error}\n\n{PeerProbePrompt.Usage}");
+                return 2;
+            }
+
+            promptRequest = parsed.Request;
+        }
+
+        // `end` likewise (CB-437), and refused before anything is dialled
+        // unless PEER_PROBE_ALLOW_END=1.
+        PeerProbeEnd.Request? endRequest = null;
+        if (args.Length > 2 && args[2] == "end")
+        {
+            var parsed = PeerProbeEnd.Parse(args[3..], Environment.GetEnvironmentVariable);
+            if (parsed.Request is null)
+            {
+                Console.Error.WriteLine($"{parsed.Error}\n\n{PeerProbeEnd.Usage}");
+                return 2;
+            }
+
+            endRequest = parsed.Request;
+        }
+
+        var session = fileRequest is null && museRequest is null && launchRequest is null && promptRequest is null && endRequest is null && args.Length > 2 ? args[2] : null;
 
         if (PeerIdentity.PeerFor(machine) is null)
         {
@@ -82,6 +161,11 @@ internal static class Program
         host.Serve(() => PeerRosterDirs.Configured(), RemoteControlSessions.LocalSessions);
 
         var client = host.Client!;
+
+        // The launch half, signed by this machine's identity exactly as New
+        // Chat's is (CB-551: no keychain on that path any more).
+        var launcher = PeerSessions.LaunchClientFor(host);
+        host.ServeLaunch(null, null, launcher);
 
         Console.WriteLine($"dialling {address.Value.Host}:{address.Value.Port} as {machine}…");
 
@@ -103,6 +187,50 @@ internal static class Program
         await client.AskWhatTheyHaveAsync(new[] { machine });
 
         var known = client.Known();
+
+        if (fileRequest is { } file) return await ReadFileAsync(client, machine, file);
+        if (museRequest is { } muse) return await PeerProbeMuse.RunAsync(client, muse, Console.WriteLine, Console.Error.WriteLine);
+
+        if (promptRequest is { } prompt)
+        {
+            // Re-asked on every poll, so status= is what the far roster says now.
+            return await PeerProbePrompt.RunAsync(new PeerProbePrompt.Seams(
+                Roster: async () =>
+                {
+                    await client.AskWhatTheyHaveAsync(new[] { machine });
+                    var hit = client.Known().Where(k => k.Entry.Name == prompt.Session).Select(k => k.Entry).FirstOrDefault();
+                    return hit is null
+                        ? $"roster: {prompt.Session} not offered"
+                        : $"roster: {hit.Name}  cli={hit.Cli}  transcript={hit.HasTranscript}  pane={hit.HasPane}  status={hit.Status ?? "(none)"}";
+                },
+                Fetch: () => client.FetchPromptAsync(prompt.Session),
+                Pause: delay => Task.Delay(delay),
+                Offered: () => client.Known().Select(k => k.Entry.Name).ToList()), prompt, Console.WriteLine);
+        }
+
+        if (endRequest is { } end)
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+            return await PeerProbeEnd.RunAsync(new PeerProbeEnd.Seams(
+                Roster: () => Task.FromResult<IReadOnlyList<MirrorProtocol.MirrorRosterEntry>>(
+                    client.Known().Select(k => k.Entry).ToList()),
+                End: route => launcher.EndAsync(machine, route, stop.Token)), end, Console.WriteLine, Console.Error.WriteLine);
+        }
+
+        if (launchRequest is { } launch)
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            return await PeerProbeLaunch.RunAsync(new PeerProbeLaunch.Seams(
+                Info: () => launcher.InfoAsync(machine, stop.Token),
+                Launch: spec => launcher.LaunchAsync(machine, spec, stop.Token),
+                Listed: async route =>
+                {
+                    await client.AskWhatTheyHaveAsync(new[] { machine });
+                    return client.Known().Any(k => k.Entry.Route == route);
+                },
+                End: async route => (await client.SendInputDetailedAsync(route, "/exit", slash: true)).Error,
+                Pause: delay => Task.Delay(delay)), launch, Console.WriteLine, Console.Error.WriteLine);
+        }
 
         if (known.Count == 0)
         {
@@ -167,5 +295,40 @@ internal static class Program
         }
 
         return 0;
+    }
+
+    // One FILE round trip, printed. Excluded from the unit suites by being a
+    // tool: its decisions (arguments, wording, exit code) are PeerProbeFile's.
+    private static async Task<int> ReadFileAsync(RemoteMirrorClient client, string machine, PeerProbeFile.Request file)
+    {
+        if (!client.SpeaksFiles(file.Session))
+        {
+            Console.Error.WriteLine(
+                $"'{file.Session}' is not offered by {machine}, or {machine} does not serve files " +
+                "(it needs a build with CB-363).");
+            return 1;
+        }
+
+        Console.WriteLine($"fetching a file from {file.Session}…");
+
+        var started = DateTime.UtcNow;
+        var result = await client.FetchFileAsync(file.Session, file.Path, file.Have);
+        Console.WriteLine($"took={(DateTime.UtcNow - started).TotalMilliseconds:0}ms");
+
+        foreach (var line in PeerProbeFile.Describe(result)) Console.WriteLine(line);
+
+        if (result is PeerFileResult.Bytes bytes)
+        {
+            var path = file.OutPath ?? PeerProbeFile.DefaultOutPath(Path.GetTempPath(), bytes.Data);
+            await File.WriteAllBytesAsync(path, bytes.Data);
+
+            // Never the far side's execute bit: what arrives is data.
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+            Console.WriteLine($"wrote={path}");
+        }
+
+        return PeerProbeFile.ExitCodeOf(result);
     }
 }

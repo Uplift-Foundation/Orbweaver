@@ -988,6 +988,39 @@ public class SessionPresenceTests
         Assert.Equal(expected, SessionPresence.CanEndSession(Status(source: source, pid: pid)));
     }
 
+    // --- CanEndRemote (CB-437) --------------------------------------------------
+
+    private static SessionStatus RemoteOrb(string cli = "claude", SessionSource source = SessionSource.RemoteControl) =>
+        new() { Source = source, RemoteCli = cli };
+
+    // Each clause on its own, with the all-true control first so a failure
+    // names the clause that flipped it.
+    [Theory]
+    [InlineData("claude", 1, true, true)]
+    [InlineData("codex", 1, true, true)]
+    [InlineData("GROK", 1, true, true)]
+    [InlineData("claude", 2, true, false)]
+    [InlineData("claude", 0, true, false)]
+    [InlineData("claude", -1, true, false)]
+    [InlineData("claude", 1, false, false)]
+    [InlineData("muse", 1, true, false)]
+    [InlineData("", 1, true, false)]
+    public void ARemoteEndIsOfferedOnlyForACliTheFarDeskSaidItCanEndOverALiveLink(
+        string cli, int farEnd, bool online, bool expected) =>
+        Assert.Equal(expected, SessionPresence.CanEndRemote(RemoteOrb(cli), farEnd, online));
+
+    [Theory]
+    [InlineData(SessionSource.ClaudeCode)]
+    [InlineData(SessionSource.Codex)]
+    [InlineData(SessionSource.OpenClaw)]
+    [InlineData(SessionSource.ClaudeCloud)]
+    public void ARemoteEndIsNeverOfferedOnAnOrbThatIsNotARemoteControlOne(SessionSource source) =>
+        Assert.False(SessionPresence.CanEndRemote(RemoteOrb(source: source), 1, true));
+
+    [Fact]
+    public void ARemoteOrbIsNotLocallyEndable() =>
+        Assert.False(SessionPresence.CanEndSession(RemoteOrb()));
+
     // A hook older than the session_pid field writes 0, which is why these are
     // two rules rather than one with an extra clause: such a session can still
     // be dismissed from the screen, it just cannot be ended.
@@ -1247,12 +1280,19 @@ public class SessionPresenceTests
     public void WithoutAWaitingRecordTheFilesStateStands(string state) =>
         Assert.Equal(state, SessionPresence.EffectiveState(state, recordWaiting: false));
 
-    // A working session stays working however the record reads: only idle is
-    // ever promoted, because the file already says more than the record would.
+    // CB-353: a generating file under a waiting record is waiting too. A mod's
+    // own tool call writes `generating` while the form is still on screen.
+    [Fact]
+    public void AGeneratingFileWithAWaitingRecordIsWaiting() =>
+        Assert.Equal("waiting", SessionPresence.EffectiveState("generating", recordWaiting: true));
+
+    // Waiting already says it, and a state this table has never heard of is
+    // left alone rather than promoted.
     [Theory]
-    [InlineData("generating")]
     [InlineData("waiting")]
-    public void AWaitingRecordDoesNotOverrideAStateThatSaysMore(string state) =>
+    [InlineData("")]
+    [InlineData("starting")]
+    public void AWaitingRecordDoesNotChangeAStateThatIsNotIdleOrGenerating(string state) =>
         Assert.Equal(state, SessionPresence.EffectiveState(state, recordWaiting: true));
 
     // The point of the whole promotion: a session on a dialog is waiting, and a
@@ -1265,5 +1305,33 @@ public class SessionPresenceTests
         Assert.Equal(
             OrbPresence.Present,
             SessionPresence.WithQuiet(OrbPresence.Present, LocalSessionShape.Terminal, state, Yesterday, Now));
+    }
+
+    // CB-560: an open hook request draws the orb waiting.
+    [Theory]
+    [InlineData("generating", true, "waiting")]
+    [InlineData("idle", true, "waiting")]
+    [InlineData("generating", false, "generating")]
+    [InlineData("idle", false, "idle")]
+    [InlineData("waiting", true, "waiting")]
+    // A finished session stays finished however the store is feeling.
+    [InlineData("ended", true, "ended")]
+    public void DisplayedState_PromotesOnlyBusyOrIdleSessionsWithAnOpenRequest(string state, bool askOpen, string expected) =>
+        Assert.Equal(expected, SessionPresence.DisplayedState(state, askOpen));
+
+    [Fact]
+    public void ForDisplay_HandsBackACopyWithoutTouchingTheOriginal_OrTheSameObjectWhenNothingChanges()
+    {
+        var real = new SessionStatus { State = "generating", Title = "t" };
+
+        var shown = SessionManager.ForDisplay(real, askOpen: true);
+
+        Assert.Equal("waiting", shown.State);
+        Assert.Equal("t", shown.Title);
+        Assert.Equal("generating", real.State);
+        Assert.NotSame(real, shown);
+        Assert.Same(real, SessionManager.ForDisplay(real, askOpen: false));
+        var ended = new SessionStatus { State = "ended" };
+        Assert.Same(ended, SessionManager.ForDisplay(ended, askOpen: true));
     }
 }

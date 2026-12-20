@@ -46,6 +46,9 @@ internal static class TestBootstrap
         // before any static constructor can run.
         Environment.SetEnvironmentVariable("ORBWEAVER_NO_CREDENTIAL_STORE", "1");
 
+        // CB-466: no suite ever sends the anonymous install ping.
+        Environment.SetEnvironmentVariable("ORBWEAVER_INSTALL_PING", "0");
+
         // The floor under CrashLog.Directory, and the reason forgetting to
         // isolate it is now harmless rather than a race.
         //
@@ -105,10 +108,19 @@ internal static class TestBootstrap
         Directory.CreateDirectory(statusRoot);
         Environment.SetEnvironmentVariable("ORBWEAVER_STATUS_ROOT", statusRoot);
 
+        // CB-556: the ~/.zshenv block writer (tools/headless-path.sh) reads
+        // this before $HOME, so no suite can ever touch a real ~/.zshenv, not
+        // a test that runs install-hooks.sh and not the Settings switch's
+        // runner. A file that does not exist yet; the block's tests make it.
+        Environment.SetEnvironmentVariable(
+            "ORBWEAVER_ZSHENV", Path.Combine(statusRoot, "zshenv-guard"));
+
         // CB-168: no test in this assembly, including one nobody has
         // written yet, may reach a real speech engine or chime process — see
         // TextToSpeech.SilenceForTests and ChimePlayer.SilenceForTests.
         TextToSpeech.SilenceForTests = true;
+        // CB-404: no run-controls probe (claude -p, codex app-server) ever starts in a suite.
+        RunSourcesLive.ProbesOffForTests = true;
         ChimePlayer.SilenceForTests = true;
     }
 }

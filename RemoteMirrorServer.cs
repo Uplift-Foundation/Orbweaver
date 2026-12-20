@@ -30,8 +30,10 @@ namespace Orbweaver
     //  * **Requests are only served to a peer the link allows** — see
     //    Seams.PeerAllowed below. Over the relay this was a name-prefix match, a
     //    weak check since the account is shared; the relay is gone (937de9ec)
-    //    and the link's answer is a pinned TLS certificate.
-    internal sealed class RemoteMirrorServer
+    //    and the link's answer is a certificate somebody pinned with a pairing
+    //    code — checked at TLS for a connection we dialled, and at its hello
+    //    for one that dialled us, which sends nothing here before then (CB-344).
+    internal sealed partial class RemoteMirrorServer
     {
         // Everything this needs from the world outside itself.
         internal sealed record Seams(
@@ -68,12 +70,13 @@ namespace Orbweaver
             // it meant "the name starts with the relay prefix" (MachineNames)
             // — a guard rather than a boundary, since the account is
             // shared and anything on it could wear that name. Over a direct link
-            // it means something much stronger: this peer completed a TLS
-            // handshake presenting a certificate we pinned when a person typed a
-            // pairing code.
+            // it means something much stronger: this peer presented a
+            // certificate we pinned when a person typed a pairing code. That is
+            // judged at TLS when we dialled, and at the hello when they did; an
+            // inbound connection is never asked about before its hello is
+            // accepted (CB-344).
             //
-            // Null keeps the old prefix test, so nothing that has not been moved
-            // across yet changes behaviour.
+            // Null means nobody may ask; see MayAsk below.
             Func<string, bool>? PeerAllowed = null,
 
             // CB-252: the user-level config dirs (the ones holding a persona's
@@ -150,7 +153,70 @@ namespace Orbweaver
             // logged, typing let through (TypingGate.GuardedTypeAsync). Null is
             // off; LiveSeams reads the same marker file and environment
             // variable as the local panel's gate.
-            Func<bool>? Shadow = null);
+            Func<bool>? Shadow = null,
+
+            // CB-403: the clock the gate waits on while a screen settles into
+            // a prompt. Null is real time.
+            Func<TimeSpan, Task>? GateDelay = null,
+
+            // CB-554: the pane's size and zoom, so a prompt box too short to draw is
+            // named (and read zoomed when nobody is attached). Null: as before.
+            PaneProbe? Probe = null,
+
+            // CB-363: what a FILE request is answered against — the browse
+            // settings, the disk BrowseRules reads, and the file reader. Read
+            // once per request, off the frame loop. Null means this server does
+            // not serve files: HELLO does not say rf=1 and FILE is refused as
+            // unsupported, which is every harness built before this.
+            Func<PeerFileEnv>? Files = null,
+
+            // CB-363: the last roster already read, without reading it again.
+            // A FILE uses it only to find the session's working folder, and
+            // must never wait on `claude agents` to do that: RosterMemo holds
+            // its lock across one launch per config dir, measured at 1.6 to
+            // 6.1 s on the mini, inside the near side's 20 s of silence.
+            // Null on a harness that predates it, which reads Agents as before;
+            // a peek that has nothing yet answers null, and the request is then
+            // judged against the browse roots alone.
+            Func<IReadOnlyList<AgentRoster.Entry>?>? PeekAgents = null,
+
+            // CB-404: the model and effort each session runs, for the roster's
+            // `run` field, and the act of changing one for a `run` INPUT. Null is
+            // a server that offers neither: no `run` in the roster, so a near
+            // Buddy shows the controls disabled and never sends the flag.
+            // RunControlsHost reads cached readings only, so asking it on the
+            // peer pump costs no disk walk (the CB-306 freeze).
+            IRunControls? RunControls = null,
+
+            // CB-412: what a dialog or `/login` screen is read through, kept apart
+            // from CapturePane/CanReadPane because those also feed the typing gate,
+            // which stays on the tmux pane. Null falls back to that pair, so every
+            // harness built before this reads exactly as it did; LiveSeams wires the
+            // route-aware reader (tmux, iTerm2, kitty, WezTerm, a Windows console).
+            Func<SessionStatus, Task<string?>>? DialogCapture = null,
+            Func<SessionStatus, bool>? DialogCanRead = null,
+
+            // CB-521: this desktop's Muse orbs (main chat, side chats, task crons) as MuseScan
+            // draws them, which are not in LocalSessions: Muse writes no status file. Null means
+            // this server offers none, as every build before this did. The cookie behind them never
+            // leaves this machine; what a peer gets is what this desktop already renders.
+            Func<IReadOnlyList<(string SessionId, SessionStatus Status)>>? MuseSessions = null,
+
+            // CB-521: the one place a Muse chat is served from and its send gate is read.
+            // `muse.send` on a roster entry is this host's SendEnabled and nothing else. Null
+            // (no live host yet, or an older harness) reads as send off.
+            IMuseRemoteHost? MuseHost = null,
+
+            // CB-552: the pictures a Claude Code, Codex or Grok turn carries, offered under the MEDIA id a Muse
+            // turn already uses. Null offers none, so every frame is byte for byte what it was; LiveSeams wires
+            // the store, the FILE request's own scope rule and the display rendition.
+            PeerChatPictures? ChatPictures = null,
+
+            // CB-437: whether this desk answers a peer's `end`. Null or false
+            // writes no `end` on any entry, which is every server built
+            // before this and any host with no end handler wired: the roster
+            // then never advertises a capability nobody would answer.
+            Func<bool>? EndOffered = null);
 
         // What running a slash line on the far machine came to: one of
         // MirrorProtocol.ViaTyped/ViaControl/ViaRefused, and for a refusal the
@@ -159,6 +225,9 @@ namespace Orbweaver
 
         private readonly string _account;
         private readonly Seams _seams;
+
+        private Func<SessionStatus, Task<string?>>? DialogCapture => _seams.DialogCapture ?? _seams.CapturePane;
+        private Func<SessionStatus, bool>? DialogCanRead => _seams.DialogCanRead ?? _seams.CanReadPane;
         private readonly object _gate = new();
 
         // One subscription: someone is watching a session and wants what's new.
@@ -246,7 +315,15 @@ namespace Orbweaver
                 profileDirs, readAgents ?? AgentRosterReader, now ?? (() => DateTime.UtcNow), RosterMemoTtl,
                 readLog ?? new RosterReadLog(MirrorLog.Say));
 
-            return one with { Agents = memo.Read, RosterSnapshot = memo.Snapshot };
+            return one with { Agents = memo.Read, RosterSnapshot = memo.Snapshot, PeekAgents = memo.Peek };
+        }
+
+        // CB-363: this machine's browse settings and disk, read per request.
+        [ExcludeFromCodeCoverage]
+        private static PeerFileEnv LiveFiles()
+        {
+            var fs = new BrowseFileSystem();
+            return new PeerFileEnv(BrowseSettingsSource.Current(fs), fs, PeerFileSource.Instance);
         }
 
         // The one line that launches `claude agents`, held apart so RosterMemo
@@ -317,6 +394,13 @@ namespace Orbweaver
             }
 
             internal IReadOnlyList<AgentRoster.Entry> Read() => Snapshot().Agents;
+
+            // The last roster read, however old, or null before the first. Never
+            // reads, and never takes _lock: that lock is held across the
+            // `claude agents` launches, and waiting on it is the very wait this
+            // exists to avoid. A reference read is atomic, and _merged is only
+            // ever replaced whole.
+            internal IReadOnlyList<AgentRoster.Entry>? Peek() => Volatile.Read(ref _merged);
 
             // The roster and the dirs it was read from, taken together under
             // one lock so they cannot come from two different reads.
@@ -410,7 +494,7 @@ namespace Orbweaver
             // inside CanDeliver/Deliver keeps this the same shape as every
             // other seam above: LiveSeams runs once, at startup, and what it
             // wires up is what runs on every tick after.
-            var messenger = new SessionMessenger(SessionMessenger.Live(ClaudeConfigRoots.AllWithDiscovered()));
+            var messenger = new SessionMessenger(SessionMessenger.Live(ClaudeConfigRoots.All()));
 
             // MachineNames.Tag(), not .Mine(): the other CB-105 slice
             // (LocalCliChatSession.DeliverViaMessengerAsync) already settled
@@ -448,6 +532,7 @@ namespace Orbweaver
                 RecordStatus: status => RecordStatusFor(status, localSessions),
                 CapturePane: TerminalFocuser.CapturePane,
                 CanReadPane: TerminalFocuser.CanReadPane,
+                Probe: PaneProbe.Real,
                 Shadow: RealShadowOn));
 
             return new(
@@ -472,10 +557,28 @@ namespace Orbweaver
                 RecordStatus: status => RecordStatusFor(status, localSessions),
                 CapturePane: TerminalFocuser.CapturePane,
                 CanReadPane: TerminalFocuser.CanReadPane,
-                PressKey: TerminalFocuser.SendPaneKey,
-                TypeLiteral: TerminalFocuser.SendPaneText,
-                Shadow: RealShadowOn);
+                Probe: PaneProbe.Real,
+                PressKey: (status, key) => LocalCliChatSession.PickPress(TerminalFocuser.RouteFor(status))(status, key),
+                TypeLiteral: (status, text) => LocalCliChatSession.PickType(TerminalFocuser.RouteFor(status))(status, text),
+                Shadow: RealShadowOn,
+                Files: LiveFiles,
+                RunControls: RunControlsLive.Shared,
+                DialogCapture: status => LocalCliChatSession.PickCapture(TerminalFocuser.RouteFor(status))(status),
+                DialogCanRead: status => TerminalFocuser.CanReadPane(status) || ScreenReaders.For(status) is not null,
+                MuseSessions: LiveMuseSessions,
+                MuseHost: MuseHostProvider(),
+                ChatPictures: LiveChatPictures);
         }
+
+        // CB-552: one for the process, so its inline cache and ChatPictureSource's path cache are shared by every
+        // peer and every read. The canonical path PeerFileRules resolved is what gets read, never the path as the
+        // agent wrote it.
+        [ExcludeFromCodeCoverage]
+        private static PeerChatPictures LiveChatPictures { get; } = new(
+            PeerMuseMedia.Pictures,
+            LiveFiles,
+            path => ChatPictureSource.Shared.Resolve(path)?.Bytes,
+            bytes => ChatPictureSource.FromBytes(bytes)?.Bytes);
 
         // CB-307: shadow mode, read the way the local panel's gate reads it —
         // the marker file in this machine's settings folder, or the env var.
@@ -503,6 +606,9 @@ namespace Orbweaver
             return null;
         }
 
+        // Seam so a test can say a pid has exited without a real process.
+        internal static Func<int, bool> PidIsRunning { get; set; } = ProcessLiveness.IsRunning;
+
         // The one link back from a SessionStatus to a SessionRegistry.Entry.
         //
         // **SessionStatus carries the pid the hook wrote, never Claude
@@ -521,13 +627,13 @@ namespace Orbweaver
         // Excluded from coverage along with the rest of LiveSeams: it scans
         // a real registry directory and checks a real process table.
         [ExcludeFromCodeCoverage]
-        private static SessionRegistry.Entry? RegistryEntryFor(SessionStatus status)
+        internal static SessionRegistry.Entry? RegistryEntryFor(SessionStatus status)
         {
             if (status.SessionPid <= 0) return null;
 
-            foreach (var entry in SessionRegistry.Scan(ClaudeConfigRoots.AllWithDiscovered()))
+            foreach (var entry in SessionRegistry.ScanCached(ClaudeConfigRoots.All()))
             {
-                if (entry.Pid == status.SessionPid && ProcessLiveness.IsRunning(entry.Pid)) return entry;
+                if (entry.Pid == status.SessionPid && PidIsRunning(entry.Pid)) return entry;
             }
 
             return null;
@@ -556,19 +662,23 @@ namespace Orbweaver
                     break;
 
                 case MirrorProtocol.Fetch:
-                    await FetchAsync(fromPeer, frame).ConfigureAwait(false);
+                    if (IsMuseRoute(frame.Text("n"))) await MuseFetchAsync(fromPeer, frame).ConfigureAwait(false);
+                    else await FetchAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
 
                 case MirrorProtocol.Watch:
-                    await WatchAsync(fromPeer, frame).ConfigureAwait(false);
+                    if (IsMuseRoute(frame.Text("n"))) await MuseWatchAsync(fromPeer, frame).ConfigureAwait(false);
+                    else await WatchAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
 
                 case MirrorProtocol.Unwatch:
                     lock (_gate) _watches.Remove(frame.Id);
+                    MuseUnwatch(frame.Id);
                     break;
 
                 case MirrorProtocol.Input:
-                    await InputAsync(fromPeer, frame).ConfigureAwait(false);
+                    if (IsMuseRoute(frame.Text("n"))) await MuseInputAsync(fromPeer, frame).ConfigureAwait(false);
+                    else await InputAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
 
                 case MirrorProtocol.Resend:
@@ -576,6 +686,7 @@ namespace Orbweaver
                     break;
 
                 case MirrorProtocol.Avatar:
+                case MirrorProtocol.Media:
                     await AvatarAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
 
@@ -586,6 +697,10 @@ namespace Orbweaver
                 case MirrorProtocol.Answer:
                     await AnswerAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
+
+                case MirrorProtocol.ReadFile:
+                    await FileAsync(fromPeer, frame).ConfigureAwait(false);
+                    break;
             }
         }
 
@@ -595,8 +710,12 @@ namespace Orbweaver
         // used to fall back to a name test — anything called `claude-buddy-rc-…`
         // was another Buddy's relay — which was a guess dressed as a check: a
         // name is not a credential, and anyone on the account could pick one.
-        // The transport answers this properly now, because a peer has completed
-        // a TLS handshake with a certificate somebody pinned by typing a code.
+        // The transport answers this properly now: a peer is one whose
+        // certificate somebody pinned by typing a code. For a connection we
+        // dialled that is checked at TLS; for one that dialled us it is checked
+        // only at its hello, so PeerLink holds back everything sent before an
+        // accepted hello and PeerMirrorHost.MayAsk refuses the unnamed entry
+        // (CB-344).
         //
         // A server built with no PeerAllowed serves nothing, which is what a
         // half-wired server should do.
@@ -639,8 +758,9 @@ namespace Orbweaver
             // without this there is nothing to put an orb on and no way to
             // learn a name to ask about — the question would have no first
             // answer. And the peer is not any process that happens to share an
-            // account: it completed a TLS handshake presenting a certificate
-            // pinned when a person typed a pairing code. Telling a machine the
+            // account: it presented a certificate pinned when a person typed a
+            // pairing code, and was let in only once that was checked — at TLS
+            // or, for one that dialled us, at its hello (CB-344). Telling a machine the
             // user deliberately paired what sessions are here is the feature.
             //
             // Still only what this machine would show anyway: the same
@@ -721,7 +841,8 @@ namespace Orbweaver
                     RouteFor(resolved.Value.SessionId),
                     PersonaFor(status, userConfigDirs, picturesById),
                     CommandRoutes: offered.Routes,
-                    Parked: parked ? true : null));
+                    Parked: parked ? true : null,
+                    Run: RunFor(status)));
             }
 
             // AgentRoster is Claude Code's authority, not a universal session
@@ -754,7 +875,8 @@ namespace Orbweaver
                         hasTranscript, _seams.CanType(status), string.IsNullOrWhiteSpace(status.Color) ? null : status.Color,
                         offered.Names, status.State, _seams.CanDeliver?.Invoke(status), RouteFor(session.SessionId),
                         PersonaFor(status, userConfigDirs, picturesById),
-                    CommandRoutes: offered.Routes));
+                    CommandRoutes: offered.Routes,
+                    Run: RunFor(status)));
                 }
             }
 
@@ -796,7 +918,8 @@ namespace Orbweaver
                         offered.Names, status.State, _seams.CanDeliver?.Invoke(status), RouteFor(sessionId),
                         PersonaFor(status, userConfigDirs, picturesById),
                     CommandRoutes: offered.Routes,
-                    Parked: HasTranscript(status) && ParkedNow(status) ? true : null));
+                    Parked: HasTranscript(status) && ParkedNow(status) ? true : null,
+                    Run: RunFor(status)));
                 }
             }
 
@@ -807,6 +930,25 @@ namespace Orbweaver
             // cluster settings to judge.
             entries = WithOpenClawFields(entries, sessions,
                 OpenClawSessions.OwnerIndexSnapshot().AgentWorkspaces.Values.ToList());
+
+            // CB-556: and whether its own PATH could find tmux. A code, never text.
+            entries = WithWarnField(entries, sessions);
+
+            // CB-437: and whether a peer may end it.
+            if (_seams.EndOffered?.Invoke() == true) entries = WithEndField(entries, sessions);
+
+            // CB-521: this desktop's Muse orbs, on the complete roster only (as Codex and Grok
+            // are). They come from the Muse scan, not HeadlessSnapshot. Added after the passes
+            // above and below that were written for sessions with status files (quiet duplicates,
+            // team members, team fields), which match by name or route and must not meet a Muse orb.
+            // Only to an asker that said it can draw them (mu=1), so an older Buddy's roster is
+            // byte for byte what it was.
+            if (everything && frame.Get(MirrorProtocol.MuseField) == "1" && _seams.MuseSessions is { } muse)
+            {
+                var museRows = muse().Where(m => m.Status.Source == SessionSource.Muse).ToList();
+                foreach (var (museId, museStatus) in museRows)
+                    entries.Add(MuseEntry(museId, museStatus, museRows.Any(m => m.SessionId == MuseScan.MainKey)));
+            }
 
             // CB-300: a live session the roster never named leaves no trace in
             // the loops above — it is not in `wanted`, so it is never looked up,
@@ -824,6 +966,7 @@ namespace Orbweaver
             var hash = MirrorProtocol.Hash(raw);
             var reply = new Dictionary<string, string> { [MirrorProtocol.RosterHashField] = hash };
             if (_seams.CapturePane is not null && _seams.PressKey is not null) reply[MirrorProtocol.PromptsField] = "1";
+            if (_seams.Files is not null) reply[MirrorProtocol.FilesField] = "1";
 
             if (MirrorProtocol.RosterUnchanged(frame.Get(MirrorProtocol.RosterHashField), hash))
             {
@@ -908,7 +1051,7 @@ namespace Orbweaver
         private async Task AvatarAsync(string fromPeer, MirrorProtocol.MirrorFrame frame)
         {
             var id = frame.Get(MirrorProtocol.AvatarIdField);
-            var bytes = PeerAvatarStore.Shared.ById(id);
+            var bytes = PeerAvatarStore.Shared.ById(id) ?? PeerMuseMedia.Shared.ById(id) ?? PeerMuseMedia.Pictures.ById(id);
 
             if (bytes is null)
             {
@@ -927,6 +1070,179 @@ namespace Orbweaver
                 .ConfigureAwait(false);
         }
 
+        // --- a file a chat linked to (CB-363) ------------------------------------
+
+        private readonly PeerFileGate _files = new();
+
+        // The FILE refusals answered on the frame loop, cheapest first: the
+        // rate limit (so a flood costs nothing more), the frame's own shape,
+        // and one file in flight per peer. Everything that touches the disk
+        // runs detached (FileInFlight), the SlashInFlight pattern, because a
+        // 50 MB read and two hundred pieces must not hold up an INPUT or a
+        // HELLO behind them on PeerLink's in-order loop.
+        //
+        // The log line names the id and the outcome and never the path: the
+        // path is somebody's file name, and a log is the wrong place to keep
+        // a record of which ones were asked for.
+        private async Task FileAsync(string fromPeer, MirrorProtocol.MirrorFrame frame)
+        {
+            if (_seams.Files is null)
+            {
+                await FileRefuseAsync(fromPeer, frame.Id, MirrorProtocol.ErrUnsupported).ConfigureAwait(false);
+                return;
+            }
+
+            if (!_files.TryRate(fromPeer, new DateTimeOffset(Now()).ToUnixTimeMilliseconds()))
+            {
+                await FileRefuseAsync(fromPeer, frame.Id, MirrorProtocol.ErrRateLimited).ConfigureAwait(false);
+                return;
+            }
+
+            var path = frame.PayloadVerified ? PeerFileRules.PathOf(frame.Payload) : null;
+            var name = frame.Text("n");
+            if (path is null || name is null || !PeerFileRules.ShapeOk(path))
+            {
+                await FileRefuseAsync(fromPeer, frame.Id, MirrorProtocol.ErrBadFrame).ConfigureAwait(false);
+                return;
+            }
+
+            var lease = _files.TryBegin(fromPeer);
+            if (lease is null)
+            {
+                await FileRefuseAsync(fromPeer, frame.Id, MirrorProtocol.ErrBusy).ConfigureAwait(false);
+                return;
+            }
+
+            FileInFlight = Task.Run(async () =>
+            {
+                // The lease is let go BEFORE the answer's last frame is sent: the
+                // answer is the end of the request, and a peer that asks again the
+                // instant it lands must not find the slot still held (CB-384). The
+                // finally is only a backstop, for a path that never got that far; a
+                // lease releases once and only its own hold, so it cannot free a
+                // newer request's slot.
+                try { await ServeFileAsync(fromPeer, frame, name, path, lease).ConfigureAwait(false); }
+                finally { lease.Release(); }
+            });
+        }
+
+        // The last detached FILE, so a test can wait on it. Nothing in
+        // production reads it.
+        internal Task FileInFlight { get; private set; } = Task.CompletedTask;
+
+        internal Action<string, string> FileLog { get; set; } = (what, detail) => MirrorLog.Say(what, detail);
+
+        // How long the disk half of one FILE (stat, open, read) may take before
+        // it is given up on. A read can block for good on this fleet: a folder
+        // whose privacy grant was never given on a locked machine (CB-306's
+        // hang), an iCloud placeholder, a network share, or a FIFO swapped in
+        // after the stat, where open() itself never returns and no check after
+        // it can help. Without this the peer's one slot stays busy until the
+        // app restarts. Sixty seconds is far longer than any honest 50 MB read
+        // from a local disk, and short enough that the panel's note is still
+        // being looked at. Settable for tests.
+        internal TimeSpan FileDeadline { get; set; } = TimeSpan.FromSeconds(MirrorProtocol.FileReadDeadlineSeconds);
+
+        // The last disk half that ran, abandoned or not, so a test can watch a
+        // timed-out read finish later and see that it sends nothing.
+        internal Task FileWork { get; private set; } = Task.CompletedTask;
+
+        private readonly record struct FileOutcome(string? Err, PeerFileDecision? Decision, byte[]? Bytes);
+
+        private FileOutcome DecideAndRead(MirrorProtocol.MirrorFrame frame, string name, string path)
+        {
+            var env = _seams.Files!();
+
+            // The session's own folder counts as a root only for a session
+            // this machine offers; a name it does not know adds nothing. The
+            // roster is peeked, never re-read (see Seams.PeekAgents); with no
+            // roster yet the session adds no folder and the roots alone decide.
+            var agents = _seams.PeekAgents is { } peek ? peek() : _seams.Agents();
+            var cwd = agents is null ? null : Resolve(name, agents, _seams.LocalSessions())?.Status.Cwd;
+
+            var decision = PeerFileRules.Decide(path, frame.Get(MirrorProtocol.HaveField), cwd, env);
+            if (decision.Err is not null || decision.Same) return new FileOutcome(decision.Err, decision, null);
+            var (err, bytes) = PeerFileRules.Read(decision, env);
+            return new FileOutcome(err, decision, bytes);
+        }
+
+        // The lease is released just before the last frame of every answer goes out,
+        // never after (see FileAsync).
+        private async Task ServeFileAsync(
+            string fromPeer, MirrorProtocol.MirrorFrame frame, string name, string path, PeerFileGate.PeerFileLease lease)
+        {
+            // The disk half runs on its own task and is raced against the
+            // deadline. It only RETURNS an outcome — every frame is sent from
+            // here — so a read that wakes up long after it was abandoned has
+            // nobody to send to: its answer is simply never awaited. The thread
+            // it is blocked on cannot be taken back; the rate limit bounds how
+            // many a peer can strand that way.
+            var work = Task.Run(() => DecideAndRead(frame, name, path));
+            FileWork = work;
+
+            if (await Task.WhenAny(work, Task.Delay(FileDeadline)).ConfigureAwait(false) != work)
+            {
+                FileLog("file", $"id={frame.Id} -> timeout");
+                _ = work.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                lease.Release();
+                await ErrAsync(fromPeer, frame.Id, MirrorProtocol.ErrUnreadable, MirrorProtocol.ErrUnreadable).ConfigureAwait(false);
+                return;
+            }
+
+            FileOutcome outcome;
+            try
+            {
+                outcome = await work.ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                FileLog("file", $"id={frame.Id} -> err code={MirrorProtocol.ErrUnreadable} ({e.GetType().Name})");
+                lease.Release();
+                await ErrAsync(fromPeer, frame.Id, MirrorProtocol.ErrUnreadable, MirrorProtocol.ErrUnreadable).ConfigureAwait(false);
+                return;
+            }
+
+            var err = outcome.Err;
+            var decision = outcome.Decision!;
+            var bytes = outcome.Bytes;
+
+            if (err is not null)
+            {
+                lease.Release();
+                await FileRefuseAsync(fromPeer, frame.Id, err).ConfigureAwait(false);
+                return;
+            }
+
+            if (decision.Same)
+            {
+                FileLog("file", $"id={frame.Id} -> same");
+                lease.Release();
+                await SendAsync(fromPeer, MirrorProtocol.BuildFrame(MirrorProtocol.Ok, frame.Id,
+                    new Dictionary<string, string>
+                    {
+                        [MirrorProtocol.SameField] = "1",
+                        [MirrorProtocol.ExecField] = decision.Stat.Exec ? "1" : "0",
+                    })).ConfigureAwait(false);
+                return;
+            }
+
+            FileLog("file", $"id={frame.Id} -> ok bytes={bytes!.LongLength}");
+            await SendTransferAsync(fromPeer, frame.Id, bytes,
+                new Dictionary<string, string>
+                {
+                    [MirrorProtocol.SizeField] = bytes.LongLength.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    [MirrorProtocol.MtimeField] = decision.Stat.MtimeMs.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    [MirrorProtocol.ExecField] = decision.Stat.Exec ? "1" : "0",
+                },
+                sub: null, MirrorProtocol.PictureChunkBytes, retain: false, beforeLast: lease.Release).ConfigureAwait(false);
+        }
+
+        private Task FileRefuseAsync(string toPeer, string id, string code)
+        {
+            FileLog("file", $"id={id} -> err code={code}");
+            return ErrAsync(toPeer, id, code, code);
+        }
+
         // --- answering a dialog (CB-307 addendum item 3) -----------------------
 
         // What that session is waiting on, read off its own pane on this
@@ -938,20 +1254,51 @@ namespace Orbweaver
         // answered from anywhere but the terminal. This, with ANSWER below, is
         // the way through: the far side reads its own screen, and presses only
         // a key it has just read there.
+        // CB-560: the app's store of questions and approvals the hook reported. Set by the
+        // host that owns one; null (a harness, or a build without it) means every session
+        // is read off its screen exactly as before.
+        // The seams a key-answered card (always-ask, a teammate's, a background subagent's) presses through. Null
+        // refuses every such answer as key-unwired, so a harness that forgot it cannot press a real key; the app's
+        // server gets AskKeyAnswerSeams.Real() from PeerMirrorHost.Serve.
+        internal AskKeyAnswer.Seams? AskKeySeams { get; set; }
+
+        internal IAskRequests? Ask { get => _ask ?? AskRequests.Shared; set => _ask = value; }
+        private IAskRequests? _ask;
+
+        // The request this machine holds open for a session, if any. While one is open the
+        // peer is served from it: no screen is captured and no key is pressed, so the
+        // pane's size, its terminal and whether it can be read at all stop mattering.
+        // CB-568: what a teammate's dialog read off the screen is checked against. A test sets its own.
+        internal TeammateScreen.Seams? Teammates { get; set; }
+
+        private AskRequest? OpenAsk(SessionStatus status) => Ask?.OpenFor(status.SessionId);
+
         private async Task PromptAsync(string fromPeer, MirrorProtocol.MirrorFrame frame)
         {
             var (status, name, refused) = await DialogSessionAsync(fromPeer, frame).ConfigureAwait(false);
             if (status is null) { AnswerLog("prompt", $"n={name} -> err code={refused}"); return; }
 
-            var prompt = await ReadPromptAsync(status).ConfigureAwait(false);
+            if (OpenAsk(status) is { } open)
+            {
+                var served = MirrorProtocol.PromptFromRequest(open);
+                AnswerLog("prompt", $"n={name} -> ok options={served.Options.Count} fp={served.Fingerprint} source=hook");
+                await SendTransferAsync(fromPeer, frame.Id, MirrorProtocol.EncodePrompt(served),
+                    new Dictionary<string, string> { [MirrorProtocol.FingerprintField] = served.Fingerprint }, sub: null)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var (prompt, callWhy) = await ReadPromptAsync(status).ConfigureAwait(false);
+            // call=yes, or call=no:<fixed word> naming the condition that found none; never content.
+            var call = callWhy == AskFormTranscript.CallFound ? "call=yes" : "call=no:" + callWhy;
             if (prompt is null)
             {
-                AnswerLog("prompt", $"n={name} -> err code={MirrorProtocol.ErrNoPrompt}");
+                AnswerLog("prompt", $"n={name} -> err code={MirrorProtocol.ErrNoPrompt} {call}");
                 await ErrAsync(fromPeer, frame.Id, MirrorProtocol.ErrNoPrompt, name).ConfigureAwait(false);
                 return;
             }
 
-            AnswerLog("prompt", $"n={name} -> ok options={prompt.Options.Count} fp={prompt.Fingerprint}");
+            AnswerLog("prompt", $"n={name} -> ok options={prompt.Options.Count} fp={prompt.Fingerprint} {call}");
             await SendTransferAsync(fromPeer, frame.Id, MirrorProtocol.EncodePrompt(prompt),
                 new Dictionary<string, string> { [MirrorProtocol.FingerprintField] = prompt.Fingerprint }, sub: null)
                 .ConfigureAwait(false);
@@ -992,16 +1339,24 @@ namespace Orbweaver
             var wanted = frame.Get(MirrorProtocol.FingerprintField) ?? "";
             var text = frame.Payload is { Length: > 0 } bytes ? Encoding.UTF8.GetString(bytes) : null;
 
-            var code = _seams.PressKey is not { } press
-                ? MirrorProtocol.ErrUnsupported
-                : await FormAnswer.AnswerAsync(status, _seams.CapturePane!, press, _seams.TypeLiteral,
-                    wanted, key, action, text).ConfigureAwait(false);
+            string? code, askWhy = null, asker = null;
+            if (OpenAsk(status) is { } open)
+                code = await FormAnswer.AnswerAskAsync(Ask!, open, wanted, key, action, text, status, AskKeySeams,
+                    why => { (askWhy, asker) = (why, open.Teammate); AnswerLog("answer", $"n={name} always-ask {why}"); }).ConfigureAwait(false);
+            else
+                code = _seams.PressKey is not { } press
+                    ? MirrorProtocol.ErrUnsupported
+                    : await FormAnswer.AnswerAsync(status, DialogCapture!, press, _seams.TypeLiteral,
+                        wanted, key, action, text, why => AnswerLog("answer", $"n={name} {why}"),
+                        (why, teammate) => { (askWhy, asker) = (why, teammate); AnswerLog("answer", $"n={name} screen-teammate {why}"); },
+                        Teammates).ConfigureAwait(false);
 
             var what = action is null ? $"key={key}" : $"act={action}";
             if (code is not null)
             {
                 AnswerLog("answer", $"n={name} {what} -> err code={code}");
-                await ErrAsync(fromPeer, frame.Id, code, name).ConfigureAwait(false);
+                // A refused always-ask Yes says in words where to answer it.
+                await ErrAsync(fromPeer, frame.Id, code, askWhy is null ? name : AskKeyAnswer.Explain(askWhy, asker)).ConfigureAwait(false);
                 return;
             }
 
@@ -1021,26 +1376,30 @@ namespace Orbweaver
             string? code = null;
             SessionStatus? status = null;
 
+            var resolved = frame.Text("n") is null ? null : Resolve(name, _seams.Agents(), _seams.LocalSessions());
+
             if (frame.Payload is not null && !frame.PayloadVerified) code = MirrorProtocol.ErrBadHash;
-            else if (frame.Text("n") is null
-                     || Resolve(name, _seams.Agents(), _seams.LocalSessions()) is not { } resolved)
-                code = MirrorProtocol.ErrNoSession;
-            else if (!_seams.ReplyEnabled(resolved.Status.Source)) code = MirrorProtocol.ErrReplyOff;
-            else if (_seams.CapturePane is null || !(_seams.CanReadPane?.Invoke(resolved.Status) ?? true))
+            else if (resolved is null) code = MirrorProtocol.ErrNoSession;
+            else if (!_seams.ReplyEnabled(resolved.Value.Status.Source)) code = MirrorProtocol.ErrReplyOff;
+            // CB-560: a request the hook reported needs no pane, so one that cannot be read
+            // (no capture on this route, a terminal that cannot be captured) is not a refusal.
+            else if (OpenAsk(resolved.Value.Status) is null
+                     && (DialogCapture is null || !(DialogCanRead?.Invoke(resolved.Value.Status) ?? true)))
                 code = MirrorProtocol.ErrNoPane;
-            else status = resolved.Status;
+            else status = resolved.Value.Status;
 
             if (code is not null) await ErrAsync(fromPeer, frame.Id, code, name).ConfigureAwait(false);
             return (status, name, code);
         }
 
-        private async Task<MirrorProtocol.WirePrompt?> ReadPromptAsync(SessionStatus status)
+        private async Task<(MirrorProtocol.WirePrompt? Prompt, string CallWhy)> ReadPromptAsync(SessionStatus status)
         {
             string? screen;
-            try { screen = await _seams.CapturePane!(status).ConfigureAwait(false); }
+            try { screen = await DialogCapture!(status).ConfigureAwait(false); }
             catch { screen = null; }
 
-            return MirrorProtocol.PromptFromScreen(screen);
+            var (call, why) = AskFormTranscript.CallForSessionWhy(screen, status);
+            return (MirrorProtocol.WithPlan(MirrorProtocol.PromptFromScreen(screen, call), status.TranscriptPath), why);
         }
 
         // The sink for prompt and answer outcomes: the route, the key and the
@@ -1124,17 +1483,99 @@ namespace Orbweaver
         // Nothing is a perfectly good answer and the caller turns it into "no
         // live view". See AgentRoster.Resolve for why an ambiguous name refuses
         // rather than picks.
+        //
+        // CB-568: the status it hands back names its own session. One read off its file does not, and everything
+        // after this finds a hook's or a teammate's open request by that name: an answer, and the typing gate on
+        // input and a slash command. Left empty, each missed the request and went ahead as if none were open.
         private static (string SessionId, SessionStatus Status)? Resolve(
             string name,
             IReadOnlyList<AgentRoster.Entry> agents,
             IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
         {
-            if (!name.StartsWith(RoutePrefix, StringComparison.Ordinal))
-                return Pick(name, agents, sessions);
+            var found = name.StartsWith(RoutePrefix, StringComparison.Ordinal) ? ByRoute(name[RoutePrefix.Length..], sessions) : Pick(name, agents, sessions);
+            if (found is { } r && r.Status.SessionId.Length == 0) r.Status.SessionId = r.SessionId;
+            return found;
+        }
 
-            var id = name[RoutePrefix.Length..];
+        private static (string SessionId, SessionStatus Status)? ByRoute(string id, IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
+        {
             var matched = sessions.Where(s => string.Equals(s.SessionId, id, StringComparison.Ordinal)).ToList();
             return matched.Count == 1 ? matched[0] : null;
+        }
+
+        // This desktop's live Muse host. Read when the seams are built; a test swaps it.
+        internal static Func<IMuseRemoteHost?> MuseHostProvider { get; set; } = () => MuseRemoteThreads.Live;
+
+        // This desktop's Muse orbs for a peer: the scan's own rows, nothing when Muse is off.
+        internal static IReadOnlyList<(string SessionId, SessionStatus Status)> LiveMuseSessions() =>
+            OrbweaverSettings.MuseEnabled
+                ? MuseScan.Entries(
+                        MuseSessions.Snapshot(), OrbweaverSettings.MuseSideChats,
+                        OrbweaverSettings.MuseCronMode, DateTime.UtcNow, SessionManager.MuseSignedInProvider())
+                    .Select(e => (e.SessionId, e.Status)).ToList()
+                : Array.Empty<(string, SessionStatus)>();
+
+        // One roster entry for a Muse orb. Dimmed (expired or not signed in) rides the existing
+        // `parked` flag, which a peer already draws dimmed. A side chat names the main orb as its
+        // lead when that orb is in the same roster.
+        internal MirrorProtocol.MirrorRosterEntry MuseEntry(string sessionId, SessionStatus status, bool mainOffered)
+        {
+            var isTask = status.Kind == SessionKind.Cron;
+            // A scheduled task is never sent to, so it never says it can be.
+            var send = !isTask && (_seams.MuseHost?.SendEnabled ?? false);
+            var parked = status.Presence == OrbPresence.Parked;
+            var snapshot = MuseSessions.Snapshot();
+
+            // The agent's picture and animated clips. A chat wears them (a side chat is the same agent);
+            // a task carries none, as on the desktop.
+            var art = isTask ? (Persona: null, Clips: null)
+                : MusePeerArt.Offer(snapshot.Identity, snapshot.Identity?.Name ?? status.Title, PeerMuseMedia.Shared);
+
+            // The words and numbers the scan already holds on the status, cut by the same functions the
+            // relay uses, so a phone and a near Buddy are sent the same ones (2.13, 2.14). Nothing here moves
+            // with the clock: a minute passing changes no roster byte.
+            var muse = new MirrorProtocol.PeerMuse(
+                isTask ? (status.Heartbeat ? MirrorProtocol.MuseKindHeartbeat : MirrorProtocol.MuseKindCron)
+                       : MirrorProtocol.MuseKindChat,
+                MuseScan.DetailOf(status),
+                send ? true : null,
+                ClipOverride(status),
+                isTask ? null : MuseTint(),
+                MuseScan.Seconds(status.MuseNextRun),
+                MuseScan.Seconds(status.MuseLastRun),
+                MuseScan.LastStatusOf(status),
+                MuseScan.LastSummaryOf(status),
+                art.Clips);
+
+            return new(
+                string.IsNullOrWhiteSpace(status.Title) ? "Muse" : status.Title,
+                MirrorProtocol.CliMuse,
+                HasTranscript: false,
+                HasPane: false,
+                Color: string.IsNullOrWhiteSpace(status.Color) ? null : status.Color,
+                Status: status.State,
+                CanDeliver: send,
+                Route: sessionId,
+                Lead: !isTask && sessionId != MuseScan.MainKey && mainOffered ? MuseScan.MainKey : null,
+                Persona: art.Persona,
+                Parked: parked ? true : null,
+                Muse: muse);
+        }
+
+        // Written only when the clip being played is not the one the row's state implies
+        // (generating implies working, anything else implies idle): waking, or idle-with-helpers.
+        internal static string? ClipOverride(SessionStatus status)
+        {
+            var implied = status.State == "generating" ? "working" : "idle";
+            var playing = status.MuseClipState;
+            return string.IsNullOrEmpty(playing) || playing == implied ? null : playing;
+        }
+
+        // The agent's theme colour as #rrggbb, lowercase, or nothing when it is not one.
+        internal static string? MuseTint()
+        {
+            var colour = MuseSessions.Snapshot().Identity?.ThemeColor?.Trim().ToLowerInvariant();
+            return colour is { Length: 7 } && colour[0] == '#' && colour[1..].All(Uri.IsHexDigit) ? colour : null;
         }
 
         internal const string RoutePrefix = "sid:";
@@ -1413,6 +1854,42 @@ namespace Orbweaver
             }).ToList();
         }
 
+        // CB-556: stamps `warn` on every entry whose session the hook found
+        // unable to reach tmux (TmuxReach.Code), by route. Everything else is
+        // returned unchanged, so a roster with nothing to warn about keeps its
+        // bytes and its CB-216 hash.
+        internal static List<MirrorProtocol.MirrorRosterEntry> WithWarnField(
+            List<MirrorProtocol.MirrorRosterEntry> entries,
+            IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
+        {
+            var byRoute = new Dictionary<string, SessionStatus>(StringComparer.Ordinal);
+            foreach (var (sessionId, status) in sessions) byRoute[RouteFor(sessionId)] = status;
+
+            return entries.Select(entry =>
+                entry.Route is not null && byRoute.TryGetValue(entry.Route, out var status)
+                && TmuxReach.Code(status) is { } code
+                    ? entry with { Warn = code }
+                    : entry).ToList();
+        }
+
+        // CB-437: stamps End on every entry whose session this desk could end
+        // itself (SessionPresence.CanEndSession, the local menu's own rule), by
+        // route. Everything else is returned unchanged, so a roster with
+        // nothing endable in it keeps its bytes and its CB-216 hash.
+        internal static List<MirrorProtocol.MirrorRosterEntry> WithEndField(
+            List<MirrorProtocol.MirrorRosterEntry> entries,
+            IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
+        {
+            var byRoute = new Dictionary<string, SessionStatus>(StringComparer.Ordinal);
+            foreach (var (sessionId, status) in sessions) byRoute[RouteFor(sessionId)] = status;
+
+            return entries.Select(entry =>
+                entry.Route is not null && byRoute.TryGetValue(entry.Route, out var status)
+                && SessionPresence.CanEndSession(status)
+                    ? entry with { End = PeerEndContract.RosterCapability }
+                    : entry).ToList();
+        }
+
         internal static List<MirrorProtocol.MirrorRosterEntry> WithTeamFields(
             List<MirrorProtocol.MirrorRosterEntry> entries,
             IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
@@ -1629,7 +2106,11 @@ namespace Orbweaver
             Window window;
             try
             {
-                window = ReadFor(status.TranscriptPath, tail, frame.Num("from", 0), frame.Num("to", 0), cli);
+                var pictures = _seams.ChatPictures?.Begin(status.Cwd);
+                window = ReadFor(status.TranscriptPath, tail, frame.Num("from", 0), frame.Num("to", 0), cli, pictures is null ? null : pictures.IdFor);
+
+                // Before the turns go out, so the near side's MEDIA for an id finds it.
+                window = Offer(window, pictures);
             }
             catch
             {
@@ -1654,22 +2135,53 @@ namespace Orbweaver
                 .ConfigureAwait(false);
         }
 
-        private readonly record struct Window(
-            List<MirrorProtocol.MirrorTurn> Turns, long From, long To, long Length);
+        // Sent holds each turn with whether the parser made it as a picture turn (CB-552), which the window's
+        // sizing and the picture store's bound read and which never crosses the link; Turns is what does.
+        private readonly struct Window
+        {
+            public Window(List<MirrorProtocol.SentTurn> sent, long from, long to, long length)
+            {
+                Sent = sent;
+                Turns = sent.Select(t => t.Turn).ToList();
+                From = from;
+                To = to;
+                Length = length;
+            }
 
-        private static Window ReadFor(string path, bool tail, long from, long to, string cli)
+            public List<MirrorProtocol.SentTurn> Sent { get; }
+            public List<MirrorProtocol.MirrorTurn> Turns { get; }
+            public long From { get; }
+            public long To { get; }
+            public long Length { get; }
+
+            // Conversation, by the parsers' marker: a picture turn's text is its file name, so text cannot say.
+            public int Conversation => Sent.Count(t => !t.IsPicture);
+
+            public Window With(List<MirrorProtocol.SentTurn> sent) => new(sent, From, To, Length);
+        }
+
+        // The window as it goes out: no more pictures than the store holds, and those offered before it is sent.
+        private static Window Offer(Window window, PeerChatPictures.Batch? pictures)
+        {
+            if (pictures is null) return window;
+            var fitted = window.With(pictures.Fit(window.Sent));
+            pictures.OfferUsed(fitted.Turns);
+            return fitted;
+        }
+
+        private static Window ReadFor(string path, bool tail, long from, long to, string cli, Func<ChatTurn, string?>? pictureId = null)
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             var length = fs.Length;
 
-            if (tail) return ReadTailThatFits(fs, length, cli);
+            if (tail) return ReadTailThatFits(fs, length, cli, pictureId);
 
             from = Math.Max(0, from);
             to = Math.Min(to <= 0 ? length : to, length);
 
             var read = ReadRange(fs, from, to, alignStart: true);
             return new Window(
-                MirrorProtocol.TurnsFrom(read.Lines, cli), read.From, read.To, length);
+                MirrorProtocol.MirroredTurnsFrom(read.Lines, cli, pictureId), read.From, read.To, length);
         }
 
         // The newest slice of a transcript that still fits in one chunk.
@@ -1699,18 +2211,18 @@ namespace Orbweaver
         // over several chunks. That is slow but correct, and it is why the
         // client's timeout extends while chunks are still coming rather than
         // being a flat deadline — the two changes are halves of one fix.
-        private static Window ReadTailThatFits(FileStream fs, long length, string cli)
+        private static Window ReadTailThatFits(FileStream fs, long length, string cli, Func<ChatTurn, string?>? pictureId = null)
         {
             var span = (long)MirrorProtocol.InitialBytes;
-            var best = ReadTail(fs, length, span, cli);
+            var best = ReadTail(fs, length, span, cli, pictureId);
 
             // The binding constraint is the chunk, not the byte count, and the
             // two are only loosely related — so the window is searched for
             // rather than calculated, in whichever direction the first guess was
             // wrong.
             return FitsOneChunk(best.Turns)
-                ? Grow(fs, length, span, best, cli)
-                : Shrink(fs, length, span, best, cli);
+                ? Grow(fs, length, span, best, cli, pictureId)
+                : Shrink(fs, length, span, best, cli, pictureId);
         }
 
         // Bigger while it still fits, because a bigger window is more
@@ -1724,7 +2236,7 @@ namespace Orbweaver
         // transcript whose newest 200KB is a single snapshot row paints one
         // message where it could have painted the whole conversation. Growing
         // past such a row is free in the only currency that matters here.
-        private static Window Grow(FileStream fs, long length, long span, Window best, string cli)
+        private static Window Grow(FileStream fs, long length, long span, Window best, string cli, Func<ChatTurn, string?>? pictureId)
         {
             // **Stops when it has enough conversation, not when it stops
             // fitting — and the difference is 27 seconds per panel open.**
@@ -1745,34 +2257,28 @@ namespace Orbweaver
             // conversation*, which is what that fault actually looks like, and
             // stops as soon as it has some. On an ordinary transcript the first
             // read already has plenty and this does nothing at all.
-            while (span < MaxTailBytes
-                   && best.From > 0
-                   && best.Turns.Count < EnoughTurnsToOpenOn)
-            {
-                span *= 2;
-
-                var bigger = ReadTail(fs, length, span, cli);
-
-                // Still bounded by what the wire can carry. It can no longer
-                // bind in practice, and leaving it costs nothing and keeps the
-                // guarantee true if the ceiling ever moves.
-                if (!FitsOneChunk(bigger.Turns)) break;
-
-                best = bigger;
-            }
-
-            return best;
+            // CB-552: the rule is ChatTailWindow's, shared with the local panel's first load, and it counts
+            // conversation, not picture turns: a reply naming ten pictures is one turn, and counted whole a
+            // picture-heavy session opened remotely on about two replies (measured on the mini: 46 turns, 41 of
+            // them pictures). Still bounded by what the wire can carry, which can no longer bind in practice and
+            // keeps the guarantee true if the ceiling ever moves.
+            return ChatTailWindow.Grow(
+                span, best,
+                read: next => ReadTail(fs, length, next, cli, pictureId),
+                from: w => w.From,
+                conversation: w => w.Conversation,
+                fits: w => FitsOneChunk(w.Turns));
         }
 
         // Enough to fill a panel and give somebody something to scroll, without
         // reaching for a whole conversation nobody asked for. Paging back
         // supplies the rest on demand, which is what paging is for.
-        private const int EnoughTurnsToOpenOn = 40;
+        internal const int EnoughTurnsToOpenOn = ChatTailWindow.EnoughTurnsToOpenOn;
 
         // Smaller until it fits, halving from the newest end so what survives is
         // always the most recent conversation — the part somebody opening a
         // panel is looking for. Paging back supplies the rest on demand.
-        private static Window Shrink(FileStream fs, long length, long span, Window best, string cli)
+        private static Window Shrink(FileStream fs, long length, long span, Window best, string cli, Func<ChatTurn, string?>? pictureId)
         {
             while (!FitsOneChunk(best.Turns))
             {
@@ -1788,7 +2294,7 @@ namespace Orbweaver
                 // while chunks are still coming precisely so this case lands.
                 if (span < MinTailBytes) break;
 
-                var smaller = ReadTail(fs, length, span, cli);
+                var smaller = ReadTail(fs, length, span, cli, pictureId);
 
                 // A smaller byte window that yields no turns has cut into the
                 // middle of the newest row. Keep the larger one: too slow beats
@@ -1807,19 +2313,19 @@ namespace Orbweaver
         // Internal so a paging test can size its fixture against the real cap.
         // It used to be sized against the chunk instead, which worked only while
         // a chunk was small — see the note in MirrorRoundTripTests.
-        internal const int MaxTailBytes = 8 * 1024 * 1024;
+        internal const int MaxTailBytes = (int)ChatTailWindow.MaxTailBytes;
 
         // Below this a window stops being a conversation. Four kilobytes is a
         // handful of turns, and if that still does not fit one chunk then no
         // window will, so the loop stops rather than shrinking towards zero.
         private const int MinTailBytes = 4 * 1024;
 
-        private static Window ReadTail(FileStream fs, long length, long span, string cli)
+        private static Window ReadTail(FileStream fs, long length, long span, string cli, Func<ChatTurn, string?>? pictureId)
         {
             var read = ReadRange(fs, Math.Max(0, length - span), length, alignStart: true);
 
             return new Window(
-                MirrorProtocol.TurnsFrom(read.Lines, cli), read.From, read.To, length);
+                MirrorProtocol.MirroredTurnsFrom(read.Lines, cli, pictureId), read.From, read.To, length);
         }
 
         // Asked of the same encoder and splitter that will carry it, because a
@@ -1963,6 +2469,8 @@ namespace Orbweaver
         // run far more often than anything that spends a model turn.
         public async Task TickAsync()
         {
+            await MuseTickAsync().ConfigureAwait(false);
+
             List<Subscription> due;
             var now = Now();
 
@@ -2016,9 +2524,10 @@ namespace Orbweaver
                     // line here is a whole row. See ReadRange.
                     var read = ReadRange(fs, watch.Offset, length, alignStart: false);
 
-                    window = new Window(
-                        MirrorProtocol.TurnsFrom(read.Lines, watch.Cli),
-                        read.From, read.To, length);
+                    var pictures = _seams.ChatPictures?.Begin(resolved.Value.Status.Cwd);
+                    window = Offer(new Window(
+                        MirrorProtocol.MirroredTurnsFrom(read.Lines, watch.Cli, pictures is null ? null : pictures.IdFor),
+                        read.From, read.To, length), pictures);
 
                     // Only over the complete rows. A row the writer had not
                     // finished is left for the next tick rather than half-sent
@@ -2101,6 +2610,14 @@ namespace Orbweaver
             // runs on the frame loop, which must not stall a HELLO or a watch
             // for that long. The reply carries the frame's id, so it can go
             // whenever it is ready; SlashAsync catches its own failures.
+            // CB-404: a run change is resolved here too, and detached for the same
+            // reason: a control request waits on the far CLI's answer.
+            if (frame.Get(MirrorRun.Field) is { } runField)
+            {
+                RunInFlight = Task.Run(() => SetRunAsync(fromPeer, frame, status, runField, text));
+                return;
+            }
+
             if (frame.Num(MirrorProtocol.SlashField) == 1)
             {
                 SlashInFlight = Task.Run(() => SlashAsync(fromPeer, frame, status, text));
@@ -2247,6 +2764,56 @@ namespace Orbweaver
         // sleeping. Nothing in production reads it.
         internal Task SlashInFlight { get; private set; } = Task.CompletedTask;
 
+        // CB-404: what a session's `run` roster field says, or null for none. A
+        // host that throws costs that session its field, never the roster.
+        private PeerRun? RunFor(SessionStatus status)
+        {
+            if (_seams.RunControls is not { } run) return null;
+            try { return run.Read(status) is { } state ? MirrorRun.From(state) : null; }
+            catch (Exception e)
+            {
+                QuietLog($"run-read:{e.GetType().Name}", $"run read threw {e.GetType().Name}");
+                return null;
+            }
+        }
+
+        // CB-404: a `run` INPUT, held to the rules a phone's set_run is: the
+        // shape (field name, ID grammar), then the field's state as last read
+        // (off or another change running, then a value outside its choices), then the
+        // route.
+        // Answered OK with via=set, or via=refused with why and kind; never ERR,
+        // which is for a request that could not be served at all.
+        private async Task SetRunAsync(string fromPeer, MirrorProtocol.MirrorFrame frame, SessionStatus status,
+            string field, string value)
+        {
+            (string Code, string? Why)? answer;
+            string? note = null;
+            if (!RunFrames.FieldOk(field) || !RunFrames.IdOk(value))
+                answer = (RunFrames.BadValue, "that can't be passed to the CLI");
+            else if (_seams.RunControls is not { } run || run.Read(status) is not { } state)
+                answer = (RunFrames.Unavailable, RelayRemote.NoRunControlsWhy);
+            else if (RunFrames.Refusal(state, field, value, run.IsRunning(status)) is { } refused)
+                answer = refused;
+            else
+            {
+                RunSetResult result;
+                try { result = await run.SetAsync(status, field, value).ConfigureAwait(false); }
+                catch { result = new(RunSetKind.Failed, "that machine failed while changing it"); }
+                answer = result.Kind == RunSetKind.Sent ? null : RunFrames.Answer(result);
+                if (result.Kind == RunSetKind.Sent) note = result.Why;
+            }
+
+            var fields = MirrorRun.ReplyFields(answer?.Code, answer?.Why, note);
+            // The code a refusal carried, never its sentence or the value: what a
+            // hand check needs to tell busy from bad_value from a failed route.
+            InputLog("input", $"n={frame.Text("n")} -> ok via={fields["via"]} run={field}"
+                + (answer is { } a ? $" code={a.Code}" : ""));
+            await SendAsync(fromPeer, MirrorProtocol.BuildFrame(MirrorProtocol.Ok, frame.Id, fields)).ConfigureAwait(false);
+        }
+
+        // The last detached run change, for tests, as SlashInFlight is.
+        internal Task RunInFlight { get; private set; } = Task.CompletedTask;
+
         // No runner wired: type it where there is a pane, refuse where there is
         // not. The same split Offered makes for the roster, so what was offered
         // is what runs.
@@ -2269,7 +2836,7 @@ namespace Orbweaver
         private Task<(bool Typed, string? Refusal, string? Diagnostic)> GuardedTypeAsync(
             SessionStatus status, string text, string who) =>
             TypingGate.GuardedTypeAsync(status, text, _seams.TypeInto,
-                _seams.RecordStatus, _seams.CapturePane, _seams.CanReadPane, _seams.Shadow, InputLog, who);
+                _seams.RecordStatus, _seams.CapturePane, _seams.CanReadPane, _seams.Shadow, InputLog, who, _seams.GateDelay, _seams.Probe, Ask);
 
         // --- sending ------------------------------------------------------------
 
@@ -2294,7 +2861,7 @@ namespace Orbweaver
         private async Task SendTransferAsync(
             string toPeer, string id, byte[] payload,
             Dictionary<string, string> fields, string? sub,
-            int chunkBytes = MirrorProtocol.ChunkBytes)
+            int chunkBytes = MirrorProtocol.ChunkBytes, bool retain = true, Action? beforeLast = null)
         {
             var pieces = MirrorProtocol.Split(payload, chunkBytes);
 
@@ -2308,17 +2875,51 @@ namespace Orbweaver
 
             if (sub is not null) transfer.Fields["sub"] = sub;
 
-            lock (_gate)
+            // Not kept for RESEND when the caller says so (CB-363): eight
+            // retained 50 MB files would pin 400 MB for the sake of a hash
+            // failure TLS all but rules out. A RESEND for one is answered
+            // bad-hash, and the near side asks for the file again.
+            if (retain)
             {
-                _transfers[id] = transfer;
-                _transferOrder.Enqueue(id);
+                lock (_gate)
+                {
+                    _transfers[id] = transfer;
+                    _transferOrder.Enqueue(id);
 
-                while (_transferOrder.Count > KeepTransfers)
-                    _transfers.Remove(_transferOrder.Dequeue());
+                    while (_transferOrder.Count > KeepTransfers)
+                        _transfers.Remove(_transferOrder.Dequeue());
+                }
             }
 
             for (var seq = 0; seq < pieces.Count; seq++)
             {
+                // Just before the piece that ends the transfer, so the peer's slot
+                // is free by the time it can act on the answer.
+                //
+                // The memory bound this leaves is at most TWO multi-piece transfers'
+                // buffers per peer, not one, plus single-piece answers queued
+                // behind a stalled send.
+                //
+                // Until this last send returns, this transfer still holds its
+                // payload and the Split copies of it, and a new request may by then
+                // have taken the slot and be reading its own file. A connection's
+                // sends go through one writer (PeerLink's per-peer Writing
+                // semaphore), so a newer MULTI-piece transfer's first frame queues
+                // behind this last send, and it only reaches its own release -
+                // before ITS last piece - once this send has returned and these
+                // buffers can go.
+                //
+                // That does not hold for an answer that is a single frame: a
+                // refusal, same, or a file small enough to be one piece releases
+                // before its only frame, and that frame is the one queued. So while
+                // this send is stalled any number of single-piece answers, each no
+                // larger than one chunk, can queue behind it. They are bounded by the
+                // per-peer rate bucket checked in FileAsync before the slot is taken,
+                // and each request has to arrive over this same connection. Releasing
+                // a single-piece answer after its send would tighten that and reopen
+                // the race this release exists to close, so it is left as is.
+                if (seq == pieces.Count - 1) beforeLast?.Invoke();
+
                 if (!await SendAsync(toPeer, Piece(id, transfer, seq)).ConfigureAwait(false))
                 {
                     // The relay refused or timed out. Stopping is right: the
@@ -2375,7 +2976,7 @@ namespace Orbweaver
         // RemoteControlSessions to keep draining the relay quickly.
         public bool Busy
         {
-            get { lock (_gate) return _watches.Count > 0; }
+            get { lock (_gate) return _watches.Count > 0 || _museHolds.Count > 0; }
         }
     }
 }

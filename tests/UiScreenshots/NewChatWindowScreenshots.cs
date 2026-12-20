@@ -1,7 +1,10 @@
 using System.Linq;
 using System.Reflection;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Xunit;
 
 namespace Orbweaver.Tests;
@@ -295,7 +298,7 @@ public class NewChatWindowScreenshots : IDisposable
     // actually has. The row itself (greyed, unselectable) is what this
     // captures; the reason text is a tooltip, which only a real hover shows
     // and which NewChatWindowTests already asserts directly
-    // (TheOpenClawRowIsDisabledWithItsReasonWhenNotReady) — a static capture
+    // (TheOpenClawRowIsDisabledWithItsReasonWhenThereIsNoGateway) — a static capture
     // can't demonstrate a hover state any more usefully than describing it.
     [AvaloniaFact]
     public void OpenClawRowDisabledWithReason()
@@ -304,7 +307,10 @@ public class NewChatWindowScreenshots : IDisposable
         {
             Enabled(NewChatCli.ClaudeCode), Enabled(NewChatCli.Codex), Enabled(NewChatCli.Grok)
         };
-        NewChatWindow.OpenClawAvailabilityForTests = () => OpenClawNewChatAvailability.ReplyDisabled;
+        // NoGateway since CB-329: that is the one state that still disables the
+        // row. ReplyDisabled keeps it live for Open existing, and has its own
+        // capture below.
+        NewChatWindow.OpenClawAvailabilityForTests = () => OpenClawNewChatAvailability.NoGateway;
         NewChatWindow.CurrentStatusesForTests = () => new Dictionary<string, SessionStatus>();
 
         var window = NewWindow();
@@ -312,8 +318,455 @@ public class NewChatWindowScreenshots : IDisposable
         ScreenshotHelper.Capture(window, "new-chat-window-openclaw-disabled.png");
     }
 
+    // --- CB-329: Open existing ------------------------------------------
+
+    // A fixed clock so "2 h ago" reads the same in every capture, and rows
+    // anchored to it. Three shapes, one of each the picker has to tell apart:
+    // a DM, a channel room (two agents wearing one row) and an agent's Main.
+    private static readonly DateTime Now = new(2026, 11, 14, 12, 0, 0, DateTimeKind.Utc);
+
+    private static OpenClawReopenRow[] PickerRows() => new[]
+    {
+        new OpenClawReopenRow(OpenClawReopenTarget.Session, "openclaw:agent:aurora:discord:direct:1",
+            "wtvamp", "wtvamp", SessionKind.Direct, OpenClawNativeKind.None, false,
+            new[] { "aurora" }, new[] { "agent:aurora:discord:direct:1" }, Now.AddHours(-2)),
+        new OpenClawReopenRow(OpenClawReopenTarget.Room, "openclaw:room:discord:900",
+            "#general", "#general", SessionKind.Channel, OpenClawNativeKind.None, false,
+            new[] { "aurora", "nova" },
+            new[] { "agent:aurora:discord:channel:900", "agent:nova:discord:channel:900" }, Now.AddHours(-24)),
+        new OpenClawReopenRow(OpenClawReopenTarget.Session, "openclaw:agent:nova:main",
+            "Nova", "Nova", SessionKind.Main, OpenClawNativeKind.None, false,
+            new[] { "nova" }, new[] { "agent:nova:main" }, Now.AddDays(-3))
+    };
+
+    private static NewChatWindow OpenExistingWindow(
+        OpenClawNewChatAvailability availability, Func<IReadOnlyList<OpenClawReopenRow>?> rows)
+    {
+        NewChatAvailability.CurrentForTests = () => new[]
+        {
+            Enabled(NewChatCli.ClaudeCode), Enabled(NewChatCli.Codex), Enabled(NewChatCli.Grok)
+        };
+        NewChatWindow.OpenClawAvailabilityForTests = () => availability;
+        NewChatWindow.CurrentStatusesForTests = () => new Dictionary<string, SessionStatus>();
+        NewChatWindow.KnownAgentsForTests = () => new[] { ("aurora", "Aurora"), ("nova", "Nova") };
+        NewChatWindow.NowForTests = () => Now;
+        NewChatWindow.ReopenRowsForTests = rows;
+
+        var window = NewWindow();
+        window.CliList.Children.OfType<RadioButton>()
+            .Single(r => Equals(r.Tag, NewChatWindow.OpenClawTag)).IsChecked = true;
+        window.OpenExistingRadio.IsChecked = true;
+        return window;
+    }
+
+    // The picker with a DM, a channel room and a Main row, and the first row
+    // chosen so the selection colour is on the capture too.
+    [AvaloniaFact]
+    public void NewChatOpenExistingPicker()
+    {
+        var window = OpenExistingWindow(OpenClawNewChatAvailability.Ready, PickerRows);
+        window.ExistingList.SelectedIndex = 0;
+
+        ScreenshotHelper.Capture(window, "new-chat-window-open-existing.png");
+
+        Assert.True(window.ExistingList.IsVisible);
+        Assert.Equal(3, window.ExistingList.ItemCount);
+    }
+
+    // CB-361: Resume mode — a running session, a recent one, and one whose
+    // folder is gone (greyed), the first chosen so the selection colour is on
+    // the capture too.
+    [AvaloniaFact]
+    public void NewChatResumePicker()
+    {
+        var folder = Path.GetTempPath().TrimEnd('/', '\\');
+        PastSession Row(string id, string title, double hoursAgo, int messages, bool missing = false) =>
+            new(NewChatCli.ClaudeCode, id, missing ? "/no/such/project" : folder, title,
+                new DateTimeOffset(Now.AddHours(-hoursAgo), TimeSpan.Zero), messages, "/t/" + id + ".jsonl", missing);
+
+        NewChatAvailability.CurrentForTests = () => new[]
+        {
+            Enabled(NewChatCli.ClaudeCode), Enabled(NewChatCli.Codex), Enabled(NewChatCli.Grok)
+        };
+        NewChatWindow.OpenClawAvailabilityForTests = () => OpenClawNewChatAvailability.Ready;
+        NewChatWindow.KnownAgentsForTests = () => new[] { ("aurora", "Aurora") };
+        NewChatWindow.NowForTests = () => Now;
+        NewChatWindow.ResumeLoadInlineForTests = true;
+        NewChatWindow.CurrentStatusesForTests = () => new Dictionary<string, SessionStatus>
+        {
+            ["live-1"] = new SessionStatus { Source = SessionSource.ClaudeCode, Cwd = folder }
+        };
+        PastSessionIndex.LoadForTests = (_, _, _, _) => new[]
+        {
+            Row("live-1", "Wire up the hook installer", 0.2, 42),
+            Row("b", "Why does the arrangement overlap?", 5, 118),
+            Row("gone", "Old prototype", 72, 9, missing: true)
+        };
+
+        var window = NewWindow();
+        window.LocalResumeRadio.IsChecked = true;
+        window.ResumeList.SelectedIndex = 1;
+
+        ScreenshotHelper.Capture(window, "new-chat-window-resume.png");
+
+        Assert.True(window.ResumePane.IsVisible);
+        Assert.Equal(3, window.ResumeList.ItemCount);
+    }
+
+    // Before the first poll has completed: "Loading conversations…", not
+    // "No conversations".
+    [AvaloniaFact]
+    public void NewChatOpenExistingLoading()
+    {
+        var window = OpenExistingWindow(OpenClawNewChatAvailability.Ready, () => null);
+
+        ScreenshotHelper.Capture(window, "new-chat-window-open-existing-loading.png");
+
+        Assert.Equal("Loading conversations…", window.ExistingEmpty.Text);
+    }
+
+    // A completed poll that listed nothing.
+    [AvaloniaFact]
+    public void NewChatOpenExistingEmpty()
+    {
+        var window = OpenExistingWindow(
+            OpenClawNewChatAvailability.Ready, () => Array.Empty<OpenClawReopenRow>());
+
+        ScreenshotHelper.Capture(window, "new-chat-window-open-existing-empty.png");
+
+        Assert.Equal("No conversations", window.ExistingEmpty.Text);
+    }
+
+    // Fluent's ListBoxItem drew rows about 54 dip tall on Windows, so the
+    // fixed-height list showed two and a half and the third row was cut off.
+    // This suite is the one that shows windows (the headless UiTests never
+    // apply control templates to a window that is not shown), and CI runs it
+    // on both rids, so each theme checks itself: every realized row is exactly
+    // ExistingRowHeight, and three rows fit without scrolling.
+    [AvaloniaFact]
+    public void EveryRealizedRowIsTheFixedHeightAndThreeFitWithoutScrolling()
+    {
+        var window = OpenExistingWindow(OpenClawNewChatAvailability.Ready, PickerRows);
+        window.Show();
+        ScreenshotHelper.Flush();
+
+        var items = window.ExistingList.GetVisualDescendants().OfType<ListBoxItem>().ToList();
+        Assert.Equal(3, items.Count);
+        Assert.All(items, i => Assert.Equal(NewChatWindow.ExistingRowHeight, i.Bounds.Height));
+
+        var scroll = window.ExistingList.GetVisualDescendants().OfType<ScrollViewer>().First();
+        Assert.True(scroll.Extent.Height <= scroll.Viewport.Height,
+            $"extent {scroll.Extent.Height} > viewport {scroll.Viewport.Height}");
+    }
+
+    // Control: with a fourth row the same list does scroll, so the check above can fail.
+    [AvaloniaFact]
+    public void AFourthRowScrollsTheList()
+    {
+        var four = PickerRows().Append(PickerRows()[0] with { OrbSessionId = "openclaw:agent:x:4", Title = "fourth" }).ToArray();
+        var window = OpenExistingWindow(OpenClawNewChatAvailability.Ready, () => four);
+        window.Show();
+        ScreenshotHelper.Flush();
+
+        var scroll = window.ExistingList.GetVisualDescendants().OfType<ScrollViewer>().First();
+        Assert.True(scroll.Extent.Height > scroll.Viewport.Height);
+    }
+
+    // The gateway never answered inside the budget: the headline and the
+    // known failure, in the list's own cell.
+    [AvaloniaFact]
+    public void NewChatOpenExistingUnreachable()
+    {
+        var now = Now;
+        var window = OpenExistingWindow(OpenClawNewChatAvailability.Ready, () => null);
+        NewChatWindow.NowForTests = () => now.AddSeconds(30);
+        NewChatWindow.LastConnectFailureForTests = () => null;
+        window.OnReopenLoadTick(null, EventArgs.Empty);
+
+        ScreenshotHelper.Capture(window, "new-chat-window-open-existing-unreachable.png");
+
+        Assert.Equal("Can't reach the OpenClaw gateway", window.ExistingEmpty.Text);
+    }
+
+    // The reply switch off: Open existing is the one live mode, with the
+    // reason sitting under the disabled "New conversation".
+    [AvaloniaFact]
+    public void NewChatOpenExistingReplyDisabled()
+    {
+        var window = OpenExistingWindow(OpenClawNewChatAvailability.ReplyDisabled, PickerRows);
+
+        ScreenshotHelper.Capture(window, "new-chat-window-open-existing-reply-off.png");
+
+        Assert.False(window.NewConversationRadio.IsEnabled);
+        Assert.True(window.OpenExistingRadio.IsChecked);
+    }
+
+    // CB-357: the Machine row. A fake launcher answers at once, so each capture
+    // is the form after the far machine's launch-info has been applied.
+    private sealed class FakePeers : IPeerLauncher
+    {
+        public PeerLaunchResult Result = new(true, "launched", "s1", null);
+
+        public IReadOnlyList<PeerMachine> Machines() =>
+            new[] { new PeerMachine("mini", true), new PeerMachine("Warren's PC", true), new PeerMachine("studio-imac", false) };
+
+        public Task<PeerLaunchInfo?> InfoAsync(string machine, CancellationToken ct) =>
+            Task.FromResult<PeerLaunchInfo?>(new PeerLaunchInfo(true, "macos", "/Users/warren", true,
+                new[] { new PeerLaunchCli("claude", true), new PeerLaunchCli("codex", true), new PeerLaunchCli("grok", false) },
+                new[] { new PeerLaunchAccount("claude", "default", "Default"), new PeerLaunchAccount("claude", "/Users/warren/.claude-work", "~/.claude-work") },
+                new[] { "/Users/warren/Source/ledger", "/Users/warren/Source/ledger-web" }));
+
+        public Task<PeerLaunchResult> LaunchAsync(string machine, PeerLaunchSpec spec, CancellationToken ct) =>
+            Task.FromResult(Result);
+
+        // CB-397: the far machine's trust question and the window's answer to it.
+        public PeerLaunchResult TrustResult = new(true, "launched", "s1", null);
+        public TaskCompletionSource<PeerLaunchResult>? PendingTrust;
+
+        public Task<PeerLaunchResult> TrustAsync(string machine, PeerLaunchTrust trust, bool trusted, CancellationToken ct) =>
+            PendingTrust?.Task ?? Task.FromResult(TrustResult);
+
+        // CB-357 (reopened): a far machine's folders, one level under its root.
+        public Task<PeerDirResult> ListDirAsync(string machine, string path, CancellationToken ct) =>
+            Task.FromResult(path == "/Users/forbidden" ? PeerDirResult.Fail("forbidden_path")
+                : path.Length == 0
+                ? new PeerDirResult(true, "ok", new PeerDirListing("", "", false,
+                    [new PeerDirItem("warren", "/Users/warren", null, true), new PeerDirItem("Source", "/Users/warren/Source")]))
+                : new PeerDirResult(true, "ok", new PeerDirListing(path, "/Users/warren", false,
+                    [new PeerDirItem("ledger"), new PeerDirItem("ledger-web"), new PeerDirItem("orbweaver"), new PeerDirItem("scratch")])));
+    }
+
+    // CB-434: a launcher that can also list a far machine's past sessions.
+    private sealed class FakePeersWithSessions : IPeerLauncher, IRemotePastSessions
+    {
+        private readonly FakePeers _inner = new();
+        public IReadOnlyList<PastSessionRow> Rows = Array.Empty<PastSessionRow>();
+        public IReadOnlyList<PeerMachine> Machines() => _inner.Machines();
+        public async Task<PeerLaunchInfo?> InfoAsync(string machine, CancellationToken ct) =>
+            (await _inner.InfoAsync(machine, ct))! with { Resume = 1 };
+        public Task<PeerLaunchResult> LaunchAsync(string machine, PeerLaunchSpec spec, CancellationToken ct) => _inner.LaunchAsync(machine, spec, ct);
+        public Task<PeerDirResult> ListDirAsync(string machine, string path, CancellationToken ct) => _inner.ListDirAsync(machine, path, ct);
+        public Task<RemoteListResult> ListAsync(string machine, NewChatCli cli, string profile, bool showOlder, CancellationToken ct) =>
+            Task.FromResult(new RemoteListResult(RemoteListOutcome.Ok, Rows, null));
+        public Task<RemoteResumeResult> ResumeAsync(string machine, NewChatCli cli, string sessionId, string cwd, string profile, CancellationToken ct) =>
+            Task.FromResult(new RemoteResumeResult(RemoteResumeOutcome.Launched, null, false));
+    }
+
+    // CB-434: Resume with a remote machine selected — its own sessions, one
+    // running there, one whose folder is gone, the first chosen.
+    [AvaloniaFact]
+    public void NewChatResumePickerOnARemoteMachine()
+    {
+        PastSessionRow Row(string id, string title, double hoursAgo, int messages, bool live = false, bool missing = false) =>
+            new(new PastSession(NewChatCli.ClaudeCode, id, missing ? "/Users/warren/Source/old-proto" : "/Users/warren/Source/ledger",
+                title, new DateTimeOffset(Now.AddHours(-hoursAgo), TimeSpan.Zero), messages, "", missing), live);
+
+        var peers = new FakePeersWithSessions
+        {
+            Rows = new[]
+            {
+                Row("live-1", "Reconcile the March ledger", 0.3, 64, live: true),
+                Row("b", "Why is the export off by a cent?", 6, 31),
+                Row("gone", "Old prototype", 72, 9, missing: true)
+            }
+        };
+        NewChatWindow.NowForTests = () => Now;
+        NewChatWindow.ResumeLoadInlineForTests = true;
+        NewChatWindow.PeerLauncherForTests = peers;
+        NewChatWindow.RemotePastForTests = peers;
+        NewChatWindow.PeerLinkOnForTests = true;
+        NewChatAvailability.CurrentForTests = () => new[]
+        {
+            Enabled(NewChatCli.ClaudeCode), Enabled(NewChatCli.Codex), Enabled(NewChatCli.Grok)
+        };
+        NewChatWindow.OpenClawAvailabilityForTests = () => OpenClawNewChatAvailability.NoGateway;
+        NewChatWindow.CurrentStatusesForTests = () => new Dictionary<string, SessionStatus>();
+
+        var window = NewWindow();
+        window.MachineCombo.SelectedIndex = 1;
+        window.LocalResumeRadio.IsChecked = true;
+        window.ResumeList.SelectedIndex = 1;
+
+        ScreenshotHelper.Capture(window, "new-chat-window-resume-remote.png");
+
+        Assert.True(window.ResumePane.IsVisible);
+        Assert.Equal(3, window.ResumeList.ItemCount);
+    }
+
+    private static NewChatWindow PeerWindow(FakePeers peers)
+    {
+        NewChatAvailability.CurrentForTests = () => new[]
+        {
+            Enabled(NewChatCli.ClaudeCode), Enabled(NewChatCli.Codex), Enabled(NewChatCli.Grok)
+        };
+        NewChatWindow.OpenClawAvailabilityForTests = () => OpenClawNewChatAvailability.NoGateway;
+        NewChatWindow.CurrentStatusesForTests = () => new Dictionary<string, SessionStatus>();
+        NewChatWindow.PeerLauncherForTests = peers;
+        NewChatWindow.PeerLinkOnForTests = true;
+        return NewWindow();
+    }
+
+    // CB-357 (reopened): the remote folder browser, one level into the far
+    // machine's Source folder, with the Choose button live.
+    [AvaloniaFact]
+    public async Task RemoteFolderBrowserInsideAFolder()
+    {
+        var browser = new RemoteFolderBrowser(new FakePeers(), "mini");
+        browser.Show();
+        await browser.NavigateAsync("/Users/warren/Source");
+        Dispatcher.UIThread.RunJobs();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        ScreenshotHelper.Capture(browser, "new-chat-remote-folder-browser.png");
+
+        Assert.True(browser.ChooseButton.IsEnabled);
+        Assert.Equal("/Users/warren/Source", browser.Chosen);
+        browser.Close();
+    }
+
+    // The same browser after the far desk refused a folder.
+    [AvaloniaFact]
+    public async Task RemoteFolderBrowserRefused()
+    {
+        var browser = new RemoteFolderBrowser(new FakePeers(), "mini");
+        browser.Show();
+        await browser.NavigateAsync("");
+        await browser.NavigateAsync("/Users/forbidden");
+        Dispatcher.UIThread.RunJobs();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        ScreenshotHelper.Capture(browser, "new-chat-remote-folder-browser-refused.png");
+        browser.Close();
+    }
+
+    // A remote machine selected: its recents, its accounts, its CLIs (Grok
+    // not installed there), OpenClaw greyed with the reason in the note line.
+    [AvaloniaFact]
+    public void MachineRowWithARemoteMachineSelected()
+    {
+        var window = PeerWindow(new FakePeers());
+        window.Show();
+        ScreenshotHelper.Flush();
+        window.MachineCombo.SelectedIndex = 1;
+        ScreenshotHelper.Flush();
+
+        ScreenshotHelper.CaptureAlreadyShown(window, "new-chat-window-machine-remote.png");
+    }
+
+    // The offline peer listed: the dropdown open over the form, so the greyed
+    // "studio-imac — offline" entry is on screen.
+    [AvaloniaFact]
+    public void MachineRowWithAnOfflinePeerListed()
+    {
+        var window = PeerWindow(new FakePeers());
+        window.Show();
+        ScreenshotHelper.Flush();
+        window.MachineCombo.IsDropDownOpen = true;
+        ScreenshotHelper.Flush();
+
+        ScreenshotHelper.CaptureAlreadyShown(window, "new-chat-window-machine-offline-peer.png");
+    }
+
+    // The far machine's refusal, inline in the status line.
+    [AvaloniaFact]
+    public void MachineRowWithARefusalShown()
+    {
+        var peers = new FakePeers { Result = new PeerLaunchResult(false, PeerLaunchCodes.PeerLaunchOff, null, null) };
+        var window = PeerWindow(peers);
+        window.Show();
+        ScreenshotHelper.Flush();
+        window.MachineCombo.SelectedIndex = 1;
+        ScreenshotHelper.Flush();
+        window.StartButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        ScreenshotHelper.Flush();
+
+        ScreenshotHelper.CaptureAlreadyShown(window, "new-chat-window-machine-refused.png");
+    }
+
+    // CB-397: the far machine is asking whether to trust the folder; Start sends the
+    // question's own folder, so the panel's text is what a person would read.
+    private static NewChatWindow AskedWindow(FakePeers peers, bool hooks = false)
+    {
+        peers.Result = new PeerLaunchResult(false, PeerLaunchCodes.TrustNeeded, null, null,
+            new PeerLaunchTrust("TOKEN", "claude", "/Users/warren/Source/ledger", 1_800_000_000, hooks));
+        var window = PeerWindow(peers);
+        window.Show();
+        ScreenshotHelper.Flush();
+        window.MachineCombo.SelectedIndex = 1;
+        ScreenshotHelper.Flush();
+        window.StartButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        ScreenshotHelper.Flush();
+        return window;
+    }
+
+    private static void ClickTrust(Button b)
+    {
+        b.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        ScreenshotHelper.Flush();
+    }
+
+    [AvaloniaFact]
+    public void TrustQuestionAsking()
+    {
+        var window = AskedWindow(new FakePeers());
+
+        ScreenshotHelper.CaptureAlreadyShown(window, "new-chat-window-trust-asking.png");
+
+        Assert.True(window.TrustPanel.IsVisible);
+        Assert.Equal("Trust this folder on mini?", window.TrustTitle.Text);
+    }
+
+    // The far screen carried Claude Code's own hooks warning: the body gains one line.
+    [AvaloniaFact]
+    public void TrustQuestionAskingWithAHooksWarning()
+    {
+        var window = AskedWindow(new FakePeers(), hooks: true);
+
+        ScreenshotHelper.CaptureAlreadyShown(window, "new-chat-window-trust-asking-hooks.png");
+
+        Assert.True(window.TrustHooks.IsVisible);
+    }
+
+    [AvaloniaFact]
+    public void TrustQuestionTrusting()
+    {
+        var window = AskedWindow(new FakePeers { PendingTrust = new() });
+        ClickTrust(window.TrustYes);
+
+        ScreenshotHelper.CaptureAlreadyShown(window, "new-chat-window-trust-trusting.png");
+
+        Assert.Equal("Trusting it on mini…", window.StatusLine.Text);
+        Assert.False(window.TrustYes.IsEnabled);
+    }
+
+    [AvaloniaFact]
+    public void TrustQuestionCancelled()
+    {
+        var window = AskedWindow(new FakePeers { TrustResult = new PeerLaunchResult(false, PeerLaunchCodes.TrustCancelled, null, null) });
+        ClickTrust(window.TrustNo);
+
+        ScreenshotHelper.CaptureAlreadyShown(window, "new-chat-window-trust-cancelled.png");
+
+        Assert.Equal("Cancelled. Nothing was trusted, and mini closed the session.", window.StatusLine.Text);
+        Assert.False(window.TrustPanel.IsVisible);
+    }
+
+    [AvaloniaFact]
+    public void TrustQuestionExpired()
+    {
+        var wait = new TaskCompletionSource();
+        NewChatWindow.TrustWaitForTests = _ => wait.Task;
+        var window = AskedWindow(new FakePeers());
+        wait.SetResult();
+        ScreenshotHelper.Flush();
+
+        ScreenshotHelper.CaptureAlreadyShown(window, "new-chat-window-trust-expired.png");
+
+        Assert.Equal("Nobody answered in time, so mini closed the session. Nothing was trusted.", window.StatusLine.Text);
+        Assert.False(window.TrustPanel.IsVisible);
+    }
+
     private static void ClearSeams()
     {
+        NewChatWindow.TrustWaitForTests = null;
         NewChatAvailability.CurrentForTests = null;
         NewChatLauncher.LaunchForTests = null;
         NewChatWindow.CurrentStatusesForTests = null;
@@ -323,5 +776,14 @@ public class NewChatWindowScreenshots : IDisposable
         NewChatWindow.StartOpenClawConversationForTests = null;
         NewChatWindow.OrbForTests = null;
         NewChatWindow.AccountDirectoryExistsForTests = null;
+        NewChatWindow.ReopenRowsForTests = null;
+        NewChatWindow.ReopenOpenClawForTests = null;
+        NewChatWindow.NowForTests = null;
+        NewChatWindow.LastConnectFailureForTests = null;
+        NewChatWindow.PeerLauncherForTests = null;
+        NewChatWindow.RemotePastForTests = null;
+        NewChatWindow.PeerLinkOnForTests = null;
+        NewChatWindow.ResumeLoadInlineForTests = false;
+        PastSessionIndex.LoadForTests = null;
     }
 }

@@ -693,6 +693,35 @@ public class ScanVerdictTests
     }
 
     [Fact]
+    public void ACodexFileNamingNoProcessIsKeptWhileItIsFreshAndGoesWhenItIsNot()
+    {
+        // CB-571: two TUIs in one folder make the hook record no pid on purpose.
+        var codex = new SessionStatus { Source = SessionSource.Codex, State = "generating" };
+
+        Assert.Equal(SessionManager.ScanVerdict.Keep,
+            SessionManager.JudgeReachability("s", codex, Nothing, JobPhase.NotAJob, TranscriptIsThere,
+                freshWithoutPid: true));
+        Assert.Equal(SessionManager.ScanVerdict.NotALiveJob,
+            SessionManager.JudgeReachability("s", codex, Nothing, JobPhase.NotAJob, TranscriptIsThere,
+                freshWithoutPid: false));
+
+        var grok = new SessionStatus { Source = SessionSource.Grok };
+        Assert.Equal(SessionManager.ScanVerdict.NotALiveJob,
+            SessionManager.JudgeReachability("s", grok, Nothing, JobPhase.NotAJob, TranscriptIsThere,
+                freshWithoutPid: true));
+    }
+
+    [Fact]
+    public void FreshnessWithoutAPidFollowsTheOrbLifetimeAndForeverVouchesForNothing()
+    {
+        var written = Now.AddMinutes(-10);
+
+        Assert.True(SessionManager.FreshEnoughToKeepWithoutPid(written, Now, TimeSpan.FromMinutes(30)));
+        Assert.False(SessionManager.FreshEnoughToKeepWithoutPid(written, Now, TimeSpan.FromMinutes(5)));
+        Assert.False(SessionManager.FreshEnoughToKeepWithoutPid(written, Now, null));
+    }
+
+    [Fact]
     public void APidlessGatewaySessionIsKeptWhateverTheDaemonSaidAboutJobs()
     {
         // A gateway session records no pid and is not a local job, so both

@@ -40,6 +40,29 @@ namespace Orbweaver.Tests
                 failures.Add(detail.Length > 0 ? $"{name}\n      {detail}" : name);
             }
 
+            // CB-353: a mod pane docked beside the chat. Each real capture reads exactly as its
+            // hand-cut twin does, and none of the board lands in a form's labels.
+            foreach (var (name, screen) in SidePanelFixtures.All)
+            {
+                var twin = SidePanelFixtures.HandCut(screen);
+                Check($"side panel: {name} parses as its hand-cut twin",
+                    JsonSerializer.Serialize(ChatTranscript.ParseAskForm(screen)) == JsonSerializer.Serialize(ChatTranscript.ParseAskForm(twin))
+                    && JsonSerializer.Serialize(ChatTranscript.ParseDialog(screen)) == JsonSerializer.Serialize(ChatTranscript.ParseDialog(twin))
+                    && PaneScreen.Read(screen) == PaneScreen.Read(twin));
+            }
+            Check("side panel: a form beside the board has its tabs and its Submit row",
+                ChatTranscript.ParseAskForm(SidePanelFixtures.FormTwoTabMulti) is { HasSubmitRow: true, Tabs.Count: 3 });
+            Check("side panel: the idle board leaves the session at its prompt",
+                PaneScreen.Classify(SidePanelFixtures.IdleBoard) == PaneReading.Prompt);
+            Cb327Captures.Run(Check);
+            Cb330Captures.Run(Check);
+            Cb356Captures.Run(Check);
+            Cb403Captures.Run(Check);
+            Cb527Captures.Run(Check);
+            Cb552Captures.Run(Check);
+            Cb545Captures.Run(Check);
+            Cb412Checks.Run(Check);
+
             // --- the transcript ---
 
             // Real row shapes, trimmed of the fields none of this reads.
@@ -323,6 +346,16 @@ namespace Orbweaver.Tests
                  ❯ 1. Yes
                 """) is null);
 
+            // CB-400: `/mobile`'s screen is not a dialog but only Esc closes it, so it
+            // reads as one Close option with its rows; the idle prompt after Esc does not.
+            Check("an Esc-to-close overlay reads as one Close option carrying its body",
+                ChatTranscript.ParseDialog(PaneFixtures.MobileOverlay80x50) is { Body: not null } overlay
+                && overlay.Options.Count == 1 && overlay.Options[0].Key == "Escape" && overlay.Options[0].Label == "Close"
+                && overlay.Title == "Get the Claude app on your phone");
+            Check("the screen after Esc is not an overlay", ChatTranscript.ParseDialog(PaneFixtures.MobileAfterEsc) is null);
+            Check("a numbered dialog that also shows the footer is that dialog",
+                ChatTranscript.ParseDialog(PaneFixtures.MacModelSwitchDialog + "\n  Esc to close\n") is { Body: null, Options.Count: >= 2 });
+
             Check("options that don't start at 1 are refused", ChatTranscript.ParseDialog("""
                  Do you want to proceed?
                  ❯ 2. Yes
@@ -391,11 +424,66 @@ namespace Orbweaver.Tests
             Check("bold-italic is three stars",
                 Spans("***very***").Single().Style == ChatMarkdown.MdStyle.BoldItalic);
 
-            var link = Spans("see [the findings](docs/openclaw-findings.md) for more");
-            Check("a link keeps its label and drops its url",
-                link.Any(s => s.Style == ChatMarkdown.MdStyle.Link && s.Text == "the findings")
-                && link.All(s => !s.Text.Contains(".md")),
-                string.Join(" | ", link.Select(s => s.Style + ":" + s.Text)));
+            // Links (CB-284). A link keeps its destination when the launcher
+            // would open it; anything else keeps only its label, as plain text.
+            static string Show(ChatMarkdown.MdSpan[] s) =>
+                string.Join(" | ", s.Select(x => x.Style + ":" + x.Text + (x.Url is null ? "" : "->" + x.Url)));
+
+            var link = Spans("see [the findings](https://example.com/findings) for more");
+            Check("a link keeps its label and its url",
+                link.Any(s => s.Style == ChatMarkdown.MdStyle.Link && s.Text == "the findings"
+                              && s.Url == "https://example.com/findings"),
+                Show(link));
+
+            var relative = Spans("see [the findings](docs/openclaw-findings.md) for more");
+            Check("a relative link is its label as plain text",
+                relative.Length == 1 && relative[0].Style == ChatMarkdown.MdStyle.Normal
+                && relative[0].Text == "see the findings for more",
+                Show(relative));
+
+            var scheme = Spans("[open](ms-settings:privacy)");
+            Check("a non-http scheme is plain text",
+                scheme.Length == 1 && scheme[0].Style == ChatMarkdown.MdStyle.Normal && scheme[0].Url is null,
+                Show(scheme));
+
+            // File links (CB-363): the three an agent really emitted, home
+            // directory replaced. Each stays whole, spaces and parentheses
+            // included, and carries its raw destination.
+            const string D = "/Users/someone/Documents/GTD/Evidence/01_CASES/X/01_Filings/";
+            var f1 = Spans("[Response](vscode://file/" + D + "Opp/1_Response_Opposing_Extension_and_Alternative_Motion.pdf)");
+            Check("a vscode://file// link is a link",
+                f1.Length == 1 && f1[0].Style == ChatMarkdown.MdStyle.Link && f1[0].Text == "Response"
+                && FileLink.TryParse(f1[0].Url)?.Path == D + "Opp/1_Response_Opposing_Extension_and_Alternative_Motion.pdf",
+                Show(f1));
+            var f2 = Spans("[Stoel's motion](vscode://file" + D + "Stoel_Motion/2026.11.17%20Motion%20for%20Extension%20of%20Time%20(Adoreal-Thompson)%20env14901649.pdf)");
+            Check("an encoded link with parentheses is one link",
+                f2.Length == 1 && f2[0].Style == ChatMarkdown.MdStyle.Link
+                && FileLink.TryParse(f2[0].Url)?.Path == D + "Stoel_Motion/2026.11.17 Motion for Extension of Time (Adoreal-Thompson) env14901649.pdf",
+                Show(f2));
+            var f3 = Spans("[Checklist](vscode://file/" + D + "Opp/README.md)");
+            Check("a vscode://file/ link to a markdown file is a link",
+                f3.Length == 1 && f3[0].Style == ChatMarkdown.MdStyle.Link && f3[0].Url!.EndsWith("Opp/README.md"),
+                Show(f3));
+
+            var bareUrl = Spans("go to https://example.com/a now");
+            Check("a bare url is a link",
+                bareUrl.Length == 3 && bareUrl[1].Url == "https://example.com/a",
+                Show(bareUrl));
+
+            var trailing = Spans("see https://example.com/a.");
+            Check("trailing punctuation is outside the link",
+                trailing.Any(s => s.Url == "https://example.com/a") && trailing[^1].Text == ".",
+                Show(trailing));
+
+            var parens = Spans("(see https://en.wikipedia.org/wiki/A_(b))");
+            Check("balanced parens stay inside the link",
+                parens.Any(s => s.Url == "https://en.wikipedia.org/wiki/A_(b)") && parens[^1].Text == ")",
+                Show(parens));
+
+            var code = Spans("run `curl https://example.com/a` first");
+            Check("a url in code is not a link",
+                code.All(s => s.Style != ChatMarkdown.MdStyle.Link),
+                Show(code));
 
             // Blocks.
             var fenced = Blocks("""
@@ -452,8 +540,38 @@ namespace Orbweaver.Tests
 
             // Reflowing a table destroys it; monospace at least keeps the columns.
             var table = Blocks("| a | b |\n| - | - |\n| 1 | 2 |");
-            Check("a table is kept verbatim as code",
-                table.Single().Kind == ChatMarkdown.MdKind.Code && table.Single().Text.Split('\n').Length == 3);
+            Check("a table is kept verbatim as a table block",
+                table.Single().Kind == ChatMarkdown.MdKind.Table && table.Single().Text.Split('\n').Length == 3);
+
+            var box = Blocks("┌───┬───┐\n│ a │ b │\n└───┴───┘");
+            Check("a box-drawn table is one verbatim table block",
+                box.Single().Kind == ChatMarkdown.MdKind.Table && box.Single().Text.Split('\n').Length == 3);
+
+            var ascii = Blocks("+----+----+\n| id | n  |\n+----+----+\n|  1 | a  |\n+----+----+");
+            Check("an ASCII +---+ table is one verbatim table block, borders included",
+                ascii.Single().Kind == ChatMarkdown.MdKind.Table && ascii.Single().Text.Split('\n').Length == 5);
+
+            // The GFM spec's own example: no real pipe-less sample exists on the
+            // machine this was written on.
+            var pipeless = Blocks("foo | bar\n--- | ---\nbaz | bim");
+            Check("a pipe table without a leading pipe is a table when a delimiter row follows",
+                pipeless.Single().Kind == ChatMarkdown.MdKind.Table && pipeless.Single().Text.Split('\n').Length == 3);
+
+            Check("a lone pipe in prose is not a table",
+                Blocks("a | b\nand more prose").Single().Kind == ChatMarkdown.MdKind.Paragraph);
+
+            Check("a lone box glyph line in prose is a paragraph, not a table",
+                Blocks("prose\n│ lone\nprose").All(b => b.Kind == ChatMarkdown.MdKind.Paragraph));
+
+            Check("a heading with a pipe over a delimiter row stays a heading",
+                Blocks("# a | b\n--- | ---\n1 | 2")[0].Kind == ChatMarkdown.MdKind.Heading);
+
+            var fencedBox = Blocks("```text\n┌─┐\n│a│\n└─┘\n```");
+            Check("a fenced box table is a table block",
+                fencedBox.Single().Kind == ChatMarkdown.MdKind.Table && fencedBox.Single().Marker == "text");
+
+            Check("a fence with any other line stays code",
+                Blocks("```\n┌─┐\nplain\n└─┘\n```").Single().Kind == ChatMarkdown.MdKind.Code);
 
             Check("a rule draws nothing", Blocks("one\n\n---\n\ntwo").All(b => b.Text != "---"));
 
@@ -1188,10 +1306,15 @@ namespace Orbweaver.Tests
                          ("Recently blocked (populated, stripped)", PaneFixtures.MiniRecentlyBlockedPopulatedStripped),
                      })
             {
-                Check($"/permissions {name} is not a dialog", ChatTranscript.ParseDialog(screen) is null,
-                    $"{ChatTranscript.ParseDialog(screen)?.Options.Count} options");
-                Check($"/permissions {name} reads as unknown, not a prompt",
-                    PaneScreen.Classify(screen) == PaneReading.Unknown, PaneScreen.Classify(screen).ToString());
+                // CB-400: a tab with the `▔` edge and an `Esc to cancel` footer is a pane
+                // Esc leaves (one Cancel option with a body); the populated Recently-blocked
+                // tab ends `Esc to approve 1 blocked` and stays unknown. Never a numbered
+                // dialog and never a prompt either way.
+                var pane = ChatTranscript.ParseDialog(screen);
+                Check($"/permissions {name} is not a numbered dialog", pane is null || pane.Body is not null,
+                    $"{pane?.Options.Count} options");
+                Check($"/permissions {name} is never a prompt",
+                    PaneScreen.Classify(screen) == (pane is null ? PaneReading.Unknown : PaneReading.Dialog), PaneScreen.Classify(screen).ToString());
             }
 
             // The populated tab is the case that matters, and the tab bar is
@@ -1223,6 +1346,16 @@ namespace Orbweaver.Tests
             // The other two signals, each alone.
             Check("a ←/→ footer alone marks a navigated list",
                 ChatTranscript.IsNavigatedList(new[] { "1. a", "2. b", "←/→ to switch · Esc to cancel" }));
+            // CB-557: 2.1.346's two-question form names the switch hint and then "space to toggle" (real capture).
+            foreach (var w in new[] { 100, 64, 32 })
+            {
+                var cb557 = ChatTranscript.ParseAskForm(Cb557Captures.Screen($"c-two-tab1-w{w}"));
+                Check($"2.1.346 two-question form tab 1 reads as a form at {w} columns",
+                    cb557 is { MultiSelect: true, HasSubmitRow: true } && cb557.Prompt.Options.Count == 5
+                    && cb557.Prompt.Options[4].Label == ChatTranscript.FreeTextRowLabel.TrimEnd('.') + " else");
+            }
+            Check("2.1.346's switch hint before a form action is not a list",
+                !ChatTranscript.IsNavigatedList(new[] { "↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel" }));
             Check("a search box alone marks a navigated list",
                 ChatTranscript.IsNavigatedList(new[] { "⌕ Search…", "1. a", "2. b" }));
             Check("an ordinary dialog trips none of them",
@@ -1305,7 +1438,9 @@ namespace Orbweaver.Tests
                           a description
                        4. No
                     """) is null);
-            Check("a gap longer than a description is not crossed",
+            // CB-327: the gap is structural now. A narrow pane wraps a description over
+            // as many rows as it needs, so any run of indented lines is crossed, up to a cap.
+            Check("a description of any wrapped length is crossed to the right number",
                 ChatTranscript.ParseDialog("""
                      Pick one
                      ❯ 1. Yes
@@ -1314,7 +1449,28 @@ namespace Orbweaver.Tests
                           three
                           four
                        2. No
-                    """) is null);
+                    """) is { } wrapped && wrapped.Options.Count == 2);
+            Check("a gap past the cap is not crossed",
+                ChatTranscript.ParseDialog("Pick one\n❯ 1. Yes\n"
+                    + string.Concat(Enumerable.Range(0, 17).Select(i => "     line " + i + "\n"))
+                    + "  2. No\n") is null);
+            Check("a gap of exactly the cap is crossed",
+                ChatTranscript.ParseDialog("Pick one\n❯ 1. Yes\n"
+                    + string.Concat(Enumerable.Range(0, 16).Select(i => "     line " + i + "\n"))
+                    + "  2. No\n") is { } atCap && atCap.Options.Count == 2);
+            Check("a margin note between the right numbers is crossed, as on develop",
+                ChatTranscript.ParseDialog("Pick one\n❯ 1. Yes\nRemaining output is hidden\n  2. No\n") is { } noted
+                && noted.Options.Count == 2);
+            Check("a run of margin lines past the old gap ends the run",
+                ChatTranscript.ParseDialog("Pick one\n❯ 1. Yes\nprose\nprose\nprose\nprose\n  2. No\n") is null);
+            Check("indented lines then a margin line then the right number past the old gap end the run",
+                ChatTranscript.ParseDialog("Pick one\n❯ 1. Yes\n     one\n     two\nprose at the margin\n     three\n  2. No\n") is null);
+            Check("blank lines and rules between options are crossed",
+                ChatTranscript.ParseDialog("Pick one\n❯ 1. Yes\n\n  2. Maybe\n──────────────────────\n  3. No\n") is { } ruled
+                && ruled.Options.Count == 3);
+            Check("a cursor mark on a row between options is padding, not a margin",
+                ChatTranscript.ParseDialog("Pick one\n  1. Yes\n❯    Submit\n  2. No\n") is { } cursored
+                && cursored.Options.Count == 2);
             Check("a numbered list with descriptions above the input box is still prose",
                 ChatTranscript.ParseDialog("""
                     ⏺ Two options:
@@ -1393,6 +1549,29 @@ namespace Orbweaver.Tests
                 single?.Prompt.Title ?? "null");
             Check("…and its free-text and chat options by label",
                 single?.FreeTextKey == "3" && single.ChatAboutKey == "4");
+
+            // CB-323: the question a phone could not answer, captured live.
+            var colour = ChatTranscript.ParseAskForm(PaneFixtures.MacColourQuestion);
+            Check("the MacBook's live AskUserQuestion capture reads as a single-select form",
+                colour is { MultiSelect: false, IsReview: false } && colour.Tabs.Count == 1 && colour.CurrentTab == 0);
+            Check("…its question, and its three choices by their own labels",
+                colour?.Prompt.Title == "Which colour should the orb be?"
+                && colour.Prompt.Options.Take(3).Select(o => o.Label).SequenceEqual(new[] { "Red", "Green", "Blue" }),
+                string.Join("|", colour?.Prompt.Options.Select(o => o.Key + ":" + o.Label) ?? Array.Empty<string>()));
+            Check("…with Type something and Chat about this found by label",
+                colour?.FreeTextKey == "4" && colour.ChatAboutKey == "5", $"{colour?.FreeTextKey}/{colour?.ChatAboutKey}");
+            var two = ChatTranscript.ParseAskForm(PaneFixtures.MacTwoQuestionsFirst);
+            Check("a live two-question form reads its question and its bar",
+                two?.Prompt.Title == "Pick a size?" && two.Tabs.Select(t => t.Name).SequenceEqual(new[] { "Size", "Shape", "Submit" })
+                && two.FreeTextKey == "3" && two.ChatAboutKey == "4",
+                string.Join("|", two?.Tabs.Select(t => t.Name) ?? Array.Empty<string>()));
+
+            var next = ChatTranscript.ParseAskForm(PaneFixtures.MacMultiSelectNext);
+            Check("a live multi-select question that is not the last reads its Next row as its commit row",
+                next is { MultiSelect: true, HasSubmitRow: true, IsReview: false } && next.Prompt.Title == "Which suites should run?"
+                && next.Prompt.Options.Take(3).Select(o => o.Label).SequenceEqual(new[] { "Unit", "Integration", "UI" })
+                && next.FreeTextKey == "4" && next.ChatAboutKey == "5" && next.Checked is { Count: 0 },
+                $"{next?.MultiSelect}/{next?.HasSubmitRow}/{next?.FreeTextKey}/{next?.ChatAboutKey}");
 
             var bareForm = ChatTranscript.ParseAskForm(PaneFixtures.MiniOpenclawQuestionDialog);
             Check("a form with no bar or header in view is still a form by its Type something option",
@@ -1488,10 +1667,10 @@ namespace Orbweaver.Tests
 
             // Blank rows never make something a dialog or a prompt that is not.
             var blanks = string.Concat(Enumerable.Repeat("\n", 30));
-            Check("/permissions with blank rows below is still not a dialog",
-                ChatTranscript.ParseDialog(PaneFixtures.PermissionsAllow + blanks) is null
+            Check("/permissions with blank rows below is still not a numbered dialog",
+                ChatTranscript.ParseDialog(PaneFixtures.PermissionsAllow + blanks) is { Body: not null }
                 && ChatTranscript.ParseAskForm(PaneFixtures.PermissionsAllow + blanks) is null
-                && PaneScreen.Classify(PaneFixtures.PermissionsAllow + blanks) == PaneReading.Unknown);
+                && PaneScreen.Classify(PaneFixtures.PermissionsAllow + blanks) == PaneReading.Dialog);
             Check("a numbered list above a live box with blank rows below is still prose",
                 ChatTranscript.ParseDialog("""
                     ⏺ Three things worth doing:
@@ -1536,6 +1715,63 @@ namespace Orbweaver.Tests
                     named?.Prompt.Title ?? "null");
                 Check($"…and its screen as a dialog ({name})", PaneScreen.Classify(screen) == PaneReading.Dialog);
             }
+            // CB-406: an agent team's lead, its pane cut to 35 columns by the
+            // teammate's split. The form reads exactly as it does full width,
+            // and an answer typed into "Type something." reads back whole even
+            // where Claude Code wrapped a word that would have ended at the edge.
+            var teamForm = ChatTranscript.ParseAskForm(PaneFixtures.TeamLeadNarrowForm);
+            Check("a team lead's form in a 35-column pane reads as its five options",
+                teamForm is not null && teamForm.Prompt.Title == "Which colour?" && teamForm.Prompt.Options.Count == 5
+                && teamForm.FreeTextKey == "4",
+                teamForm?.Prompt.Title ?? "null");
+            var typedRow = ChatTranscript.ParseDialog(PaneFixtures.TeamLeadNarrowFreeTextTyped)?.Options.FirstOrDefault(o => o.Key == "4");
+            Check("…and a long typed answer wrapped over four rows reads back whole",
+                typedRow?.Label == "my own answer and this is a much longer reply that will not fit on one row of a narrow pane",
+                typedRow?.Label ?? "null");
+
+            // CB-406: the free-text row with text in it reads as being edited;
+            // the same form untouched, or with the cursor on an empty
+            // "Type something.", does not.
+            Check("a form with text typed in its free-text row is being edited",
+                ChatTranscript.ParseAskForm(PaneFixtures.TeamLeadNarrowFreeTextTyped) is { } editing
+                && ChatTranscript.IsEditingFreeText(editing));
+            Check("…and the untouched form is not",
+                ChatTranscript.ParseAskForm(PaneFixtures.TeamLeadNarrowForm) is { } untouched
+                && !ChatTranscript.IsEditingFreeText(untouched));
+
+            // QA round 2: no real form reads as being edited unless text is in
+            // its free-text row. Swept over every capture here, so a new
+            // fixture is held to it too: of the forms, only the two typed-text
+            // captures qualify (four multi-selects among the rest, cursor on
+            // various rows, all with "Type something" still drawn).
+            var editingForms = typeof(PaneFixtures)
+                .GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+                .Where(f => f.GetValue(null) is string text && ChatTranscript.ParseAskForm(text) is { } f2 && ChatTranscript.IsEditingFreeText(f2))
+                .Select(f => f.Name).OrderBy(n => n, StringComparer.Ordinal).ToList();
+            Check("only the typed-text captures read as a free-text row being edited",
+                editingForms.SequenceEqual(new[] { "QaFreeTextTyped", "QaTeamLeadShortPaneTyped", "TeamLeadNarrowFreeTextTyped" }),
+                string.Join(",", editingForms));
+
+            // QA's real 35x23 capture: the four-row answer reads back whole. The
+            // old wrap test (no slack) cut it after "answer that wraps over" —
+            // 27 + 1 + "several" ends at 35 — which is the type-failed QA saw.
+            var qaRow = ChatTranscript.ParseDialog(PaneFixtures.QaTeamLeadShortPaneTyped)?.Options.FirstOrDefault(o => o.Key == "3")?.Label;
+            Check("QA's 35x23 team-lead capture reads its typed row back whole",
+                qaRow == "QA test, ignore: a long peer answer that wraps over several rows of the narrow pane", qaRow ?? "null");
+
+            // QA round 1: the wrap test's boundary, on the real capture with only
+            // the continuation's first word resized. The line above is 28 wide
+            // on a 35-wide screen: a word of 5 would have fitted with room to
+            // spare (34), so it is not a wrap; 6 ends exactly at the edge (35),
+            // which Claude Code wraps; 7 runs past it (36).
+            foreach (var (word, joined) in new[] { ("narro", false), ("narrow", true), ("narrowe", true) })
+            {
+                var screen = PaneFixtures.TeamLeadNarrowFreeTextTyped.Replace("     narrow pane", "     " + word + " pane");
+                var row = ChatTranscript.ParseDialog(screen)?.Options.FirstOrDefault(o => o.Key == "4")?.Label ?? "";
+                Check($"a continuation whose first word ends at {28 + 1 + word.Length} of 35 is {(joined ? "" : "not ")}joined",
+                    row.EndsWith(word + " pane", StringComparison.Ordinal) == joined, row);
+            }
+
             Check("the cut-off border really is a pure rule on the last line",
                 ChatTranscript.IsHorizontalRule(PaneFixtures.MacNamedFormClippedName.TrimEnd().Split('\n')[^1].Trim()));
 
@@ -1562,9 +1798,11 @@ namespace Orbweaver.Tests
             // /permissions tab, a prose list above a live box, and a prompt keep
             // their readings with blank rows and a titled rule under them.
             var spacer = string.Concat(Enumerable.Repeat("\n", 25)) + "──────────────────────────────── qa ─";
-            Check("/permissions over blank rows and a bottom rule is still not a dialog",
-                ChatTranscript.ParseDialog(PaneFixtures.PermissionsAllow + spacer) is null
-                && PaneScreen.Classify(PaneFixtures.PermissionsAllow + spacer) == PaneReading.Unknown);
+            // The titled rule carries letters, so it is not an input box and the pane still
+            // reads as a pane to leave (CB-400), never as a numbered dialog or a prompt.
+            Check("/permissions over blank rows and a bottom rule is still not a numbered dialog",
+                ChatTranscript.ParseDialog(PaneFixtures.PermissionsAllow + spacer) is { Body: not null }
+                && PaneScreen.Classify(PaneFixtures.PermissionsAllow + spacer) == PaneReading.Dialog);
             Check("the window holds thirty drawn lines, not thirty rows",
                 ChatTranscript.WindowStart(Enumerable.Repeat("x", 40).Concat(Enumerable.Repeat("", 50)).ToArray()) == 10
                 && ChatTranscript.WindowStart(new[] { "a", "", "b" }) == 0);

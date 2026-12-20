@@ -4,37 +4,102 @@ name: CI
 # the packaging path before a tag is pushed, because a Release run that fails
 # halfway leaves a tag with no assets attached to it.
 #
-# Tests run before packaging, in the same job, on purpose: a failing test
-# blocks the artifact the same way a failed publish already does, rather than
-# racing a separate job that might finish (and upload) first. develop is in
-# the push trigger alongside main because that is where feature/ and bugfix/
-# branches land first and sit for a while — untested until a release branch
-# cuts, previously.
+# CB-367: this used to be one job per rid with every suite as a step, so wall
+# time was their sum (~23 min on macOS). It is now parallel jobs per rid plus a
+# `build` gate, so wall time is the slowest group plus its own build. Each job
+# checks out and builds for itself: Integration's whole step, build included, is
+# ~77 s, and sharing bin/obj between runners means `--no-build` against MTP's
+# rid-specific output paths, which is more fragile than a minute's build.
+#
+# CB-375: Windows runs five jobs (checks, unit, ui, screenshots, package), which
+# all start at once and finish in ~6 min. macOS runs THREE. GitHub's documented
+# concurrency cap for macOS jobs on the Team plan is 5 (from GitHub's docs, not
+# measured here), and five macOS jobs per run meant that with several PRs in
+# flight every run queued behind the others: run 44248428760's macOS jobs sat
+# ~20 min in the queue. One job definition (`suite`) serves both: the matrix
+# says which suites an instance runs, and each suite's steps carry
+# `if: !cancelled() && matrix.<suite>` so a red suite does not skip the next
+# one in the same job. The macOS grouping and why is in the matrix.
+#
+# What used to be true and no longer is: "a failing test blocks the artifact
+# the same way a failed publish does, in the same job". `package` now runs in
+# parallel with the suites, so `unsigned-<rid>` uploads even when a suite is
+# red. What blocks is the `build` gate below.
+#
+# The required status checks (ruleset "main and develop: PRs only") are
+# `build (macos-latest, osx-arm64)` and `build (windows-latest, win-x64)`.
+# `build` keeps exactly those names and means "every job passed". It runs
+# `if: always()` and checks each need's result itself, because a job skipped
+# on a failed need reports as passing to a required check. It aggregates
+# across both rids (`needs.<job>.result` covers the whole matrix), so a
+# Windows-only failure turns both checks red; both are required anyway, so
+# what blocks a merge is unchanged, and the failing rid is the one whose
+# `suite` job is red. The workflow name stays `CI` and `ui-screenshots-<rid>`
+# stays the only artifact with that prefix: publish-screenshots.yml listens
+# for this workflow by name and downloads by that pattern.
+#
+# develop is in the push trigger alongside main because that is where feature/
+# and bugfix/ branches land first and sit for a while -- untested until a
+# release branch cuts, previously.
 on:
   push:
     branches: [main, develop]
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# A push to a PR branch supersedes the run before it, which would otherwise sit
+# on macOS runners (three jobs per run, see above) while the run that matters
+# queues behind it. Only pull_request runs are cancelled: a push to main or
+# develop, and workflow_dispatch, group by their own run id and never cancel
+# one another.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# CB-466: nothing a workflow launches may count as a real install. The suites
+# never reach the ping (see InstallPingSingleSiteTests); this covers any step that
+# starts a built app, and marks it ours if it somehow does.
+env:
+  ORBWEAVER_INSTALL_PING: "0"
+  ORBWEAVER_INTERNAL: "1"
+
 jobs:
-  build:
+  # One job definition; which suites each instance runs is in the matrix below.
+  suite:
+    name: ${{ matrix.name }} (${{ matrix.rid }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            rid: osx-arm64
-          - os: windows-latest
-            rid: win-x64
+          # macOS: three jobs per run (CB-375), grouped from run 44248428760's
+          # measured macOS times: checks 4:50, unit 5:28, ui 6:06, screenshots
+          # 1:51, package 1:46. checks+screenshots 6:41, unit+package 7:14, ui
+          # 6:06 -- the lowest longest-job of any three-way grouping (the other
+          # candidates: checks+package / unit / ui+screenshots 6:36 / 5:28 /
+          # 7:57; checks+package / unit+screenshots / ui 6:36 / 7:19 / 6:06).
+          - { os: macos-latest, rid: osx-arm64, name: checks-screenshots, checks: true, screenshots: true }
+          - { os: macos-latest, rid: osx-arm64, name: unit-package, unit: true, package: true }
+          - { os: macos-latest, rid: osx-arm64, name: ui, ui: true }
+          # Windows keeps five: its jobs all start at once and finish in ~6 min.
+          - { os: windows-latest, rid: win-x64, name: checks, checks: true }
+          - { os: windows-latest, rid: win-x64, name: unit, unit: true }
+          - { os: windows-latest, rid: win-x64, name: ui, ui: true }
+          - { os: windows-latest, rid: win-x64, name: screenshots, screenshots: true }
+          - { os: windows-latest, rid: win-x64, name: package, package: true }
     runs-on: ${{ matrix.os }}
-
-    # CB-269: a backstop above every step's own limit, so a hang the step
-    # timeouts somehow miss still ends in about an hour rather than at GitHub's
-    # six. The step limits below are what normally fire; sized from run
-    # 39505745439's green attempt (step times, build included): Unit 132/134 s,
-    # Integration 62/54 s, UI 128/68 s per attempt with up to three attempts,
-    # Screenshots 518/495 s.
-    timeout-minutes: 75
+    # CB-269: a backstop above every step's own limit; the step limits below are
+    # what normally fire. CB-385: 30, down from 60. A macOS runner occasionally
+    # goes silent mid-Integration-step (CB-382) and only this job-level limit
+    # ends it, so each occurrence holds a scarce slot for the whole limit.
+    # Worst healthy job measured over 25 recent green runs (both rids): osx-arm64
+    # 11.7 min (ui, a run where UiTests retried once), win-x64 7.0 min; even
+    # three UiTests attempts at ~5.5 min each plus the build is ~19 min, so
+    # 30 clears every healthy case with margin. If a healthy job ever
+    # approaches it, raise it.
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v7
@@ -42,15 +107,6 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
-
-      # The three bespoke suites predate xUnit here and keep their own
-      # contract: exit non-zero on failure, `dotnet run` rather than
-      # `dotnet test`. Platform-neutral, so both legs run all three.
-      - name: Unit tests (arrangement, glyph, transcript)
-        run: |
-          dotnet run --project tests/ArrangementTests -c Release
-          dotnet run --project tests/GlyphTests -c Release
-          dotnet run --project tests/TranscriptTests -c Release
 
       # tools/merge-coverage.py is the only Python in the repository that
       # decides anything, and what it decides is the coverage number every
@@ -71,16 +127,95 @@ jobs:
         with:
           python-version: '3.x'
 
+      # The three bespoke suites predate xUnit here and keep their own
+      # contract: exit non-zero on failure, `dotnet run` rather than
+      # `dotnet test`. Platform-neutral, so both legs run all three.
+      - name: Unit tests (arrangement, glyph, transcript)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: |
+          dotnet run --project tests/ArrangementTests -c Release
+          dotnet run --project tests/GlyphTests -c Release
+          dotnet run --project tests/TranscriptTests -c Release
+
+
       - name: Unit tests (merge-coverage.py)
+        if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-merge-coverage.py
+
+      # CB-317..320: every workflow declares its token permissions and the job
+      # that reads the signing secrets sits behind the `release` environment.
+      - name: Unit tests (workflow hardening)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-workflow-hardening.py
+
+      # CB-455: the bug-fix org's host side (App manifest helper, warden rules,
+      # ruleset JSON and apply script, stress-run.py). Fakes only: no GitHub,
+      # no Paperclip. The bash-based apply-script cases skip themselves on
+      # Windows, where the host that runs them is not.
+      - name: Unit tests (bug-fix org host side)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-host.py
+
+      # CB-499: host/deploy.py and the warden's "deploy pending" alert. Fakes
+      # for the mini, a throwaway git repo for the git seams.
+      - name: Unit tests (bug-fix org deploy)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-deploy.py
+
+      # CB-485: the bug-fix org's medic (host/medic.py): its four checks, every
+      # verb and refusal, the lock and the rate limit, with Paperclip, GitHub
+      # and the model launcher faked. No model is started. macOS only: the
+      # medic runs on the mini alone and its lock is fcntl's, which Windows
+      # does not have.
+      - name: Unit tests (bug-fix org medic)
+        if: ${{ !cancelled() && matrix.checks && runner.os == 'macOS' }}
+        run: python tools/test-bugfix-medic.py
+
+      # CB-481: Orbweaver-Mobile's ruleset JSON, the apply script run against
+      # it, and the read-back and push-refusal checker. Fakes only.
+      - name: Unit tests (bug-fix org mobile rulesets)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-rulesets-mobile.py
+
+      # CB-470: the machine runner (spool rules, hold, cap, restore) and its
+      # Windows seam, against fake machines, a fake gh and a fake clock. No
+      # ssh and no machine; the run_once file-level cases skip on Windows,
+      # where the runner (which lives on the mini) never runs.
+      - name: Unit tests (bug-fix org machine runner)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-machines.py
+
+      # CB-470: the Mac half of the machine runner (signed e2e build, install,
+      # restore), same fakes-only rule.
+      - name: Unit tests (bug-fix org machine runner, Macs)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-machines-mac.py
+
+      # CB-494: the remote test runner (allow-list, pushed-sha gate, queue,
+      # unreachable target, cap) against a fake mirror and fake targets. The
+      # target's own shell scripts run for real in a scratch HOME on the
+      # macOS leg and skip on Windows, where there is no bash-git-perl trio
+      # to trust and the runner never runs.
+      - name: Unit tests (bug-fix org remote test runner)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-remote.py
+
+      # CB-455: the same host side against loopback stand-ins for Paperclip and the
+      # GitHub App API and stub gh/dotnet scripts, every pause trigger beside its
+      # control. POSIX only; the cases skip themselves on the Windows leg.
+      - name: End-to-end tests (bug-fix org host side)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-host-e2e.py
 
       # CB-256: no unrecorded "Claude Buddy" may reappear. The tests prove the
       # checker; the second step runs it on this tree against the exact-count
       # allow-list in tools/brand-allowlist.txt.
       - name: Unit tests (check-brand.py)
+        if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-check-brand.py
 
       - name: Brand check (check-brand.py)
+        if: ${{ !cancelled() && matrix.checks }}
         run: python tools/check-brand.py
 
       # CB-323: the phone and Watch icons make-icons.py writes into docs/brand/mobile/.
@@ -90,16 +225,50 @@ jobs:
       # fresh render, so a hand-exported PNG fails here. Pixels, not bytes: zlib's
       # output differs between the two runners and the pixels do not.
       - name: Unit tests (check-brand-icons.py)
+        if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-check-brand-icons.py
 
       - name: Mobile icon check (check-brand-icons.py)
+        if: ${{ !cancelled() && matrix.checks }}
         run: python tools/check-brand-icons.py
 
       # CB-273: the PreToolUse hook that keeps agent-team members as team
       # processes and PR bodies honest. Skips itself where bash or jq is
       # missing, which is where the hook fails open by design.
       - name: Unit tests (require-team-sdlc.sh)
+        if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-require-team-sdlc.py
+
+      # CB-455: the Paperclip bug-fix org package. Pins its YAML against the
+      # three things Paperclip's reader gets wrong, the brakes the plan relies
+      # on, the Bug-only and PR-body rules, and the sandbox profile's deny for
+      # the install lock, each with a negative control. Pure stdlib, no
+      # Paperclip needed.
+      - name: Unit tests (paperclip bugfix-org package)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-paperclip-bugfix-org.py
+
+      # CB-573: the Paperclip feature org package, on the bug org's pattern:
+      # YAML quirks, brakes, roles, the skill's rules and the PR-body shape
+      # against the real hook, plus that no persona is shared with the other
+      # two orgs. Pure stdlib, no Paperclip needed.
+      - name: Unit tests (paperclip feature-org package)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-paperclip-feature-org.py
+
+      # CB-494: the bug-fix org's one-heavy-dotnet-at-a-time stand-in, driven
+      # against a fake dotnet (never the SDK). Skips itself where lockf is
+      # absent, i.e. on the Windows leg; the shim only runs on the mini.
+      - name: Unit tests (bugfix-org dotnet shim)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-dotnet-wrapper.py
+
+      # CB-494: ow-remote, how the bug-fix org's agents ask the remote runner
+      # for a build or test. Real git against a local bare origin; the test
+      # plays the runner by writing the result folder.
+      - name: Unit tests (bugfix-org ow-remote)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-bugfix-ow-remote.py
 
       # CB-291: the team resolver the orbweaver-team skill ships. Real script,
       # real files in a scratch pool; on the Windows leg it runs under Git Bash
@@ -107,30 +276,52 @@ jobs:
       # the script's path conversion has to get right. macOS runs it under
       # bash 3.2, which is why it uses no associative arrays.
       - name: Unit tests (orbweaver-team.sh)
+        if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-orbweaver-team.py
 
       # CB-291: install-skill.sh, which copies the skill into each Claude Code
       # account. Plain bash, so unlike install-macos-hooks.sh (osascript) it runs
       # on both legs; on Windows it is Git Bash again.
       - name: Unit tests (install-skill.sh)
+        if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-install-skill.py
 
       # CB-237: runs publish-screenshots.yml's real publish step against a local
       # bare repository. Skips itself on Windows -- that workflow runs on ubuntu.
       - name: Unit tests (publish-screenshots.yml)
+        if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-publish-screenshots.py
 
       # coverage.sh's log-keeping and failing-name extraction (CB-239), run
       # as the shell that ships. On the Windows leg it uses Git Bash
       # explicitly, which is where the names had gone missing.
       - name: Unit tests (coverage.sh functions)
+        if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-coverage-sh.py
 
       # build-macos-app.sh's --install tail must report 0/1/many running
       # copies instead of exiting 1 when none is running (CB-245, CB-206).
       # Stubbed pgrep/ps, so it runs on both legs and launches nothing.
       - name: Unit tests (build-macos-app.sh install tail)
+        if: ${{ !cancelled() && matrix.checks }}
         run: python tools/test-build-macos-app.py
+
+      # CB-367: the budget checker's own suite -- passing control, over-budget
+      # failure, allow-listed pass, and the cases where it must refuse to pass.
+      - name: Unit tests (check-test-budget.py)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-check-test-budget.py
+
+      # CB-438: the xunit guard's failed-test naming and save-test-attempt.ps1.
+      - name: Unit tests (check-xunit-report.ps1, save-test-attempt.ps1)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-check-xunit-report.py
+
+      # CB-375: every suite runs exactly once per rid. A missing matrix key is null,
+      # not an error, so a typo would skip a suite and leave everything green.
+      - name: Unit tests (ci.yml matrix)
+        if: ${{ !cancelled() && matrix.checks }}
+        run: python tools/test-ci-matrix.py
 
       # Everything added after those three is xUnit, in tests/Tests.sln. Run
       # as separate `dotnet test` invocations rather than one pass over the
@@ -153,10 +344,28 @@ jobs:
       # not verified on the macOS arm64 runner. `timeout-minutes` is the backstop
       # for a hang before the first test starts, which blame cannot see.
       - name: Unit tests (xUnit)
+        if: ${{ !cancelled() && matrix.unit }}
         timeout-minutes: 15
         run: dotnet test tests/UnitTests -c Release --blame-hang-timeout 5m --blame-hang-dump-type none --logger "trx;LogFileName=unit-tests.trx" --results-directory TestResults
 
+      # CB-514: the real-tmux integration tests (DeskTmuxSocketTests and the placement
+      # tests before them) return early where tmux is missing, which reads as a pass. The
+      # macOS runner image does not carry tmux at any path the app looks in, so on CI they
+      # were not running at all; DeskTmuxSocketTests.Where_these_tests_must_run_tmux_is_installed
+      # fails a macOS CI run without it, and this puts it there.
+      - name: Install tmux (real-tmux integration tests)
+        if: ${{ !cancelled() && matrix.unit && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          command -v tmux >/dev/null 2>&1 || brew install tmux
+          tmux -V
+          ls -l /opt/homebrew/bin/tmux /usr/local/bin/tmux 2>/dev/null || true
+
       - name: Integration tests (xUnit)
+        if: ${{ !cancelled() && matrix.unit }}
         timeout-minutes: 10
         run: dotnet test tests/IntegrationTests -c Release --blame-hang-timeout 5m --blame-hang-dump-type none --logger "trx;LogFileName=integration-tests.trx" --results-directory TestResults
 
@@ -257,10 +466,50 @@ jobs:
       # form (confirmed locally — each works alone with `=`, combining two
       # does not), so `=` is avoided here entirely rather than relied on for
       # some flags and not others.
-      # `timeout-minutes` only: Microsoft.Testing.Platform's hang dump needs a
-      # separate extension package, and the mtp-v1 pin on these projects makes
-      # adding one its own change (CB-269's follow-up).
+      # CB-279: `--hangdump` is this suite's half of CB-269. The VSTest suites
+      # above got `--blame-hang-timeout`; Microsoft.Testing.Platform needs its
+      # own extension for the same thing, Microsoft.Testing.Extensions.HangDump,
+      # pinned in both UI csprojs to 1.9.1 — the exact MTP xunit.v3 3.2.2
+      # resolves, so this stays on mtp-v1 (see the csproj comments).
+      #
+      # The timeout is WALL CLOCK from the test host's start, not inactivity —
+      # measured, not read: on osx-arm64 a 60s timeout fired one minute into a
+      # healthy UiTests run whose in-flight tests were 0s old, and a 5m one
+      # fired five minutes into a healthy UiScreenshots run while no test had
+      # been running longer than two (not reproduced on Windows). So it cannot
+      # borrow CB-269's 5m: it has to sit above a healthy attempt's whole
+      # duration and below this step's timeout-minutes. Per suite, from four
+      # green CI runs (2026-11-10, step time including the first attempt's
+      # build): UiTests 165-271s → 10m here; UiScreenshots 496-513s → 15m
+      # there until CB-334 removed its four 120s waits (measured 50s locally
+      # after it; the screenshots job now uses 5m, ~6x that). Each retry attempt is a fresh host, so the clock restarts. If a
+      # suite's healthy run time ever approaches its figure, raise it: a dump
+      # firing on a healthy run is a false hang report at best, and a dump that
+      # succeeds is expected (not yet observed here) to end the host with it.
+      #
+      # What actually names the hung test is NOT the dump. Before it dumps,
+      # MTP writes `<assembly>_<pid>_hang.log` next to the TRX, listing every
+      # test in flight with how long it had been running; "Report hang dumps"
+      # below prints it into this log and uploads it. That matters on
+      # macOS, where no dump has completed yet. On one Mac (Developer Mode
+      # off) createdump stalled at the point it asks for the target's task
+      # port — under MTP, and run directly — and once MTP's own IPC to the
+      # host failed with EndOfStreamException instead. Either way no dump
+      # landed and nothing killed the host: a genuine hang then ends only at
+      # timeout-minutes, exactly as before this change, with the hang log
+      # already on disk. Whether the macos-latest runner can take a dump is
+      # unverified; the log does not depend on it. Mini, not the default
+      # Full, to keep an uploaded dump small.
+      #
+      # CB-438: every attempt's xunit and trx is kept as
+      # TestAttempts/<suite>-attempt<N>.* and uploaded ("Upload attempt
+      # reports"), and check-xunit-report.ps1 prints each failed test's name.
+      # Both loops used to overwrite one file, so attempt 1 failing and attempt
+      # 2 passing left no record of which test failed (PR 346). TestAttempts/ is
+      # outside TestResults/ on purpose: check-test-budget.py globs
+      # TestResults/**/*.trx and would budget the copies a second time.
       - name: UI tests (xUnit, headless)
+        if: ${{ !cancelled() && matrix.ui }}
         timeout-minutes: 20
         shell: pwsh
         run: |
@@ -269,11 +518,12 @@ jobs:
           # step comment above for what this is a belt against.
           $minimumExpectedTests = 1050
           for ($attempt = 1; $attempt -le 3; $attempt++) {
-            dotnet test tests/UiTests -c Release -- --report-xunit --report-xunit-filename ui-tests.xunit.xml --report-xunit-trx --report-xunit-trx-filename ui-tests.trx --minimum-expected-tests $minimumExpectedTests
+            dotnet test tests/UiTests -c Release -- --report-xunit --report-xunit-filename ui-tests.xunit.xml --report-xunit-trx --report-xunit-trx-filename ui-tests.trx --minimum-expected-tests $minimumExpectedTests --hangdump --hangdump-timeout 10m --hangdump-type Mini
             $testExitCode = $LASTEXITCODE
             $reportPath = "tests/UiTests/bin/Release/net10.0/${{ matrix.rid }}/TestResults/ui-tests.xunit.xml"
             & ./tools/check-xunit-report.ps1 -ReportPath $reportPath -SuiteName "UiTests" -MinimumExpectedTests $minimumExpectedTests -Attempt $attempt -MaxAttempts 3
             $guardExitCode = $LASTEXITCODE
+            & ./tools/save-test-attempt.ps1 -ResultsDir "tests/UiTests/bin/Release/net10.0/${{ matrix.rid }}/TestResults" -XunitName "ui-tests.xunit.xml" -TrxName "ui-tests.trx" -Suite "UiTests" -Attempt $attempt -Destination TestAttempts
             if ($testExitCode -eq 0 -and $guardExitCode -eq 0) { break }
             Write-Host "UI tests failed on attempt $attempt of 3"
             if ($attempt -eq 3) {
@@ -317,6 +567,7 @@ jobs:
       # the full explanation of why `dotnet test`'s own exit code can't be
       # trusted alone and why the filename options are space-separated.
       - name: UI screenshots
+        if: ${{ !cancelled() && matrix.screenshots }}
         timeout-minutes: 30
         shell: pwsh
         run: |
@@ -325,11 +576,12 @@ jobs:
           # step above for what this is a belt against.
           $minimumExpectedTests = 100
           for ($attempt = 1; $attempt -le 3; $attempt++) {
-            dotnet test tests/UiScreenshots -c Release -- --report-xunit --report-xunit-filename ui-screenshots.xunit.xml --report-xunit-trx --report-xunit-trx-filename ui-screenshots.trx --minimum-expected-tests $minimumExpectedTests
+            dotnet test tests/UiScreenshots -c Release -- --report-xunit --report-xunit-filename ui-screenshots.xunit.xml --report-xunit-trx --report-xunit-trx-filename ui-screenshots.trx --minimum-expected-tests $minimumExpectedTests --hangdump --hangdump-timeout 5m --hangdump-type Mini
             $testExitCode = $LASTEXITCODE
             $reportPath = "tests/UiScreenshots/bin/Release/net10.0/${{ matrix.rid }}/TestResults/ui-screenshots.xunit.xml"
             & ./tools/check-xunit-report.ps1 -ReportPath $reportPath -SuiteName "UiScreenshots" -MinimumExpectedTests $minimumExpectedTests -Attempt $attempt -MaxAttempts 3
             $guardExitCode = $LASTEXITCODE
+            & ./tools/save-test-attempt.ps1 -ResultsDir "tests/UiScreenshots/bin/Release/net10.0/${{ matrix.rid }}/TestResults" -XunitName "ui-screenshots.xunit.xml" -TrxName "ui-screenshots.trx" -Suite "UiScreenshots" -Attempt $attempt -Destination TestAttempts
             if ($testExitCode -eq 0 -and $guardExitCode -eq 0) { break }
             Write-Host "UI screenshots failed on attempt $attempt of 3"
             if ($attempt -eq 3) {
@@ -360,7 +612,7 @@ jobs:
       # itself as its own workflow_run trigger — "cannot listen to itself"
       # — hence the separate file rather than a second job here.)
       - name: Upload screenshots
-        if: always()
+        if: ${{ always() && matrix.screenshots }}
         uses: actions/upload-artifact@v7
         with:
           name: ui-screenshots-${{ matrix.rid }}
@@ -373,48 +625,45 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-results-${{ matrix.rid }}
-          path: |
-            TestResults/*.trx
-            TestResults/**/Sequence_*.xml
-          if-no-files-found: error
-          retention-days: 14
-
       # The probe is what every live OpenClaw check runs through, and its compile
       # list is kept by hand: a dependency added to any file in it breaks this
       # build and nothing else, so the break stayed invisible until somebody
       # next needed the probe (three times so far). Building it here turns that
       # into a red build.
       - name: Build (openclaw-probe)
+        if: ${{ !cancelled() && matrix.package }}
         run: dotnet build tools/openclaw-probe -c Release --nologo
 
       - name: Build
+        id: publish
+        if: ${{ !cancelled() && matrix.package }}
         run: dotnet publish Orbweaver.csproj -c Release -r ${{ matrix.rid }} -p:DebugType=none --nologo
 
+      # The packaging steps below wait on `publish`'s own outcome: !cancelled()
+      # lets them run after an earlier suite failed, but a failed publish must
+      # not be followed by a second, misleading packaging error.
+      #
       # Packaging is where the fiddly, platform-specific work lives (inside-out
       # codesigning, Inno Setup), so exercise it here rather than discovering a
       # break during a release. Signing and notarization are skipped: no secrets
       # are exposed to pull requests.
       - name: Package (macOS)
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && matrix.package && steps.publish.outcome == 'success' && runner.os == 'macOS' }}
         run: ./tools/build-macos-dmg.sh --rid ${{ matrix.rid }}
 
       - name: Install Inno Setup
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && matrix.package && steps.publish.outcome == 'success' && runner.os == 'Windows' }}
         run: choco install innosetup --no-progress -y
 
       - name: Package (Windows)
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && matrix.package && steps.publish.outcome == 'success' && runner.os == 'Windows' }}
         run: .\tools\build-windows-installer.ps1 -SkipPublish
         shell: pwsh
 
       # Not attached to a release, just kept so a failed build can be inspected
       # and so the installer can be smoke-tested from a PR.
       - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && matrix.package && steps.publish.outcome == 'success' }}
         with:
           name: unsigned-${{ matrix.rid }}
           path: |
@@ -422,3 +671,90 @@ jobs:
             dist/*.exe
           if-no-files-found: error
           retention-days: 14
+
+      # CB-367 / CB-375: one budget step, one hang-dump report and one results
+      # upload per job, over whichever suites the job ran. If a suite step was
+      # red before it copied a trx, the budget step adds "no .trx reports found"
+      # (exit 2): a symptom of the red suite, never its cause.
+      - name: Test time budget
+        if: ${{ !cancelled() && (matrix.unit || matrix.ui || matrix.screenshots) }}
+        run: python tools/check-test-budget.py --allowlist tools/test-budget-allowlist.txt TestResults
+
+      # CB-279: surfaces what `--hangdump` left behind in either UI suite.
+      # always(), because the case this exists for is a suite step killed by
+      # timeout-minutes. A hang log on a green run is still reported, as a
+      # warning: an attempt ran past its hangdump timeout.
+      - name: Report hang dumps
+        if: ${{ always() && (matrix.ui || matrix.screenshots) }}
+        shell: pwsh
+        run: |
+          $dest = "TestResults/hangdumps"
+          $found = @()
+          foreach ($suite in "UiTests", "UiScreenshots") {
+            $dir = "tests/$suite/bin/Release/net10.0/${{ matrix.rid }}/TestResults"
+            if (Test-Path $dir) { $found += Get-ChildItem -Path $dir -Filter "*_hang.*" -File }
+          }
+          if ($found.Count -eq 0) { Write-Host "No hang dumps."; exit 0 }
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          foreach ($f in $found) {
+            Copy-Item $f.FullName (Join-Path $dest $f.Name)
+            if ($f.Extension -eq ".log") {
+              $inFlight = (Get-Content $f.FullName) -join "; "
+              Write-Host "::warning title=Test host hang ($($f.Name))::In flight when the hang dump fired: $inFlight"
+            } else {
+              Write-Host "Dump written: $($f.Name) ($([math]::Round($f.Length / 1MB, 1)) MB)"
+            }
+          }
+
+      - name: Upload hang dumps
+        if: ${{ always() && (matrix.ui || matrix.screenshots) }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hang-dumps-${{ matrix.name }}-${{ matrix.rid }}
+          path: TestResults/hangdumps/*
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload attempt reports
+        if: ${{ always() && (matrix.ui || matrix.screenshots) }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-attempts-${{ matrix.name }}-${{ matrix.rid }}
+          path: TestAttempts/*
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload test results
+        if: ${{ always() && (matrix.unit || matrix.ui || matrix.screenshots) }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ matrix.name }}-${{ matrix.rid }}
+          path: |
+            TestResults/*.trx
+            TestResults/**/Sequence_*.xml
+          if-no-files-found: error
+          retention-days: 14
+
+
+  # The gate. Name and matrix reproduce the required status checks exactly.
+  build:
+    name: build (${{ matrix.os }}, ${{ matrix.rid }})
+    if: always()
+    needs: [suite]
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            rid: osx-arm64
+          - os: windows-latest
+            rid: win-x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job must have succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null \
+            || { echo "::error::a CI job was not green (failure, cancelled and skipped all count as red)"; exit 1; }

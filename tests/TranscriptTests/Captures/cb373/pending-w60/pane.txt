@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.336
+▝▜██████▀  Opus 5.5 with xhigh effort · Claude Team
+ ▝▝   ▝▝   /private/tmp/cb373cap-w · /rc
+
+  ⎿  SessionStart:startup says: 👋 here. Most recently
+     touched: s.json.
+
+❯ Use the AskUserQuestion tool to ask me exactly one
+  single-select question: Which colour do you prefer?
+  Options: Red, Green, Blue. Do nothing else.
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────
+ ☐ Colour
+
+Which colour do you prefer?
+
+❯ 1. Red
+     Red
+  2. Green
+     Green
+  3. Blue
+     Blue
+  4. Type something.
+────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

@@ -34,10 +34,19 @@ namespace Orbweaver.Tests
         // KEYCHAIN_TESTS, the opt-in gate on the one test that writes the login
         // Keychain, RELAY_URL, which points a build at a stub relay, and
         // RELAY_TEST_HOOKS, the scripted pairing for an end-to-end harness.
+        // CB-323 adds ACTIVITY_LOG, the hour gate's desktop activity log.
+        // CB-394 adds HOOK_LOOKUP_TIMEOUT_DS, the status hook's lookup deadline.
+        // CB-443 adds PAPERCLIP_LIVE, the opt-in gate on the chat panel's live proof.
+        // CB-382 adds TEST_STALL_SECONDS, WATCHDOG_SELFTEST_HANG and WATCHDOG_REPORT, the test host watchdog's three.
+        // CB-552 adds PICTURES_LIVE and its five options, the opt-in gate on the CLI pictures live proof.
+        // CB-437 adds ORB_TEST_HOOKS, the opt-in gate on the orb-menu test seam.
+        // CB-560 adds ASK_LIVE and ASK_LIVE_KEEP, the opt-in gate on the ask live proofs and its keep-the-scratch-folder option.
+        // CB-568 adds TEAMMATE_LIVE_PROOF, _PANE and _ANSWER, the opt-in gate on the desk-panel teammate live proof and its two inputs.
+        // CB-556 adds ZSHENV, the file the ~/.zshenv block's writer targets in tests.
         [Fact]
-        public void TheListHoldsTwentyNineDistinctVariables()
+        public void TheListHoldsFiftyFiveDistinctVariables()
         {
-            Assert.Equal(29, BrandEnv.All.Count);
+            Assert.Equal(55, BrandEnv.All.Count);
             Assert.Equal(BrandEnv.All.Count, BrandEnv.All.Distinct().Count());
         }
 

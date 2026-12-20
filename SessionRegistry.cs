@@ -124,8 +124,17 @@ namespace Orbweaver
         // header comment gives: the pid is reused, the socket path is not, and
         // a caller matching a key to an entry must match on the thing that is
         // actually unique to this run.
-        internal static string KeyFileName(int pid, string socketPath) =>
-            $"{pid}.{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(socketPath)))}.key";
+        //
+        // CB-546: on Windows Claude Code hashes the LOWERCASED pipe path (a
+        // pipe namespace is case-insensitive). Measured on 2 of 2 real Windows
+        // sessions: `\\.\pipe\LOCAL\cc-msg-e1581a26...` as-is hashes to a file that does
+        // not exist, lowercased to the real key file. Unix paths are hashed as
+        // they are (case-sensitive filesystem).
+        internal static string KeyFileName(int pid, string socketPath)
+        {
+            var hashed = PipeNameOf(socketPath) is null ? socketPath : socketPath.ToLowerInvariant();
+            return $"{pid}.{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(hashed)))}.key";
+        }
 
         // Every registration under every config root — one Claude Code account
         // can be running several background sessions at once, and a machine
@@ -138,6 +147,7 @@ namespace Orbweaver
         // other session's entry.
         internal static IReadOnlyList<Entry> Scan(IReadOnlyList<string> configRoots)
         {
+            Interlocked.Increment(ref _walksMade);
             var found = new List<Entry>();
 
             foreach (var root in configRoots)
@@ -177,6 +187,44 @@ namespace Orbweaver
             return found;
         }
 
+        // CB-415: how long ScanCached holds a walk. RemoteMirrorServer asks
+        // once per session while a roster is built on the peer pump, and each
+        // ask was a full walk of every registry on disk. Claude Code writes
+        // these files from its own process, so there is no in-process write to
+        // invalidate on; the hold is kept short instead. A session that
+        // registers is seen within this window, and a session that exits is
+        // never mistaken for live because callers re-check the pid on every
+        // lookup rather than trusting the cached row.
+        internal static readonly TimeSpan ScanHeldFor = TimeSpan.FromSeconds(2);
+
+        // Every call of Scan, whoever made it. Counted inside Scan so a test can
+        // tell how many walks a build cost on the old path as well as the new.
+        private static int _walksMade;
+        internal static int WalksMade => Volatile.Read(ref _walksMade);
+
+        // Seams so a test can count walks and move the clock without sleeping.
+        internal static Func<DateTime> Now { get; set; } = () => DateTime.UtcNow;
+        internal static Func<IReadOnlyList<string>, IReadOnlyList<Entry>> Walk { get; set; } = Scan;
+
+        private static readonly object CacheGate = new();
+        private static (DateTime At, string Roots, IReadOnlyList<Entry> Entries)? _held;
+
+        // Scan, answered from the last walk when it is younger than ScanHeldFor
+        // and was made over the same roots.
+        internal static IReadOnlyList<Entry> ScanCached(IReadOnlyList<string> configRoots)
+        {
+            var key = string.Join('\n', configRoots);
+            var now = Now();
+            lock (CacheGate)
+                if (_held is { } h && h.Roots == key && now - h.At < ScanHeldFor) return h.Entries;
+
+            var entries = Walk(configRoots);
+            lock (CacheGate) _held = (now, key, entries);
+            return entries;
+        }
+
+        internal static void ForgetScan() { lock (CacheGate) _held = null; }
+
         // The one live entry for a session id, or null.
         //
         // Ordinal, not ignore-case: session ids are GUIDs Claude Code assigns,
@@ -200,16 +248,24 @@ namespace Orbweaver
         }
 
         // Whether this entry is something SessionMessenger can actually write
-        // to: a protocol version this build understands, a socket path that
-        // is present, and not a Windows named pipe. Claude Code on Windows
-        // names its socket `\\.\pipe\...`, which .NET's UnixDomainSocketEndPoint
-        // cannot dial — a different transport, not merely a different path
-        // string — so it is refused here rather than failing later inside a
-        // real connect attempt.
+        // to: a protocol version this build understands and a socket path that
+        // is present. Claude Code on Windows names its endpoint
+        // `\\.\pipe\LOCAL\cc-msg-<hex>`, a named pipe rather than a Unix
+        // socket; SessionMessenger.WriteToSocket dials either (CB-546), so a
+        // pipe path speaks too. Before CB-546 it was refused here because
+        // .NET's UnixDomainSocketEndPoint cannot dial it.
         internal static bool Speaks(Entry e) =>
             e.PeerProtocol == SupportedPeerProtocol
-            && !string.IsNullOrEmpty(e.SocketPath)
-            && !e.SocketPath.StartsWith(@"\\.\pipe\", StringComparison.Ordinal);
+            && !string.IsNullOrEmpty(e.SocketPath);
+
+        private const string PipePrefix = @"\\.\pipe\";
+
+        // The pipe's name after `\\.\pipe\`, or null for a Unix socket path
+        // (or an empty one): the one decision WriteToSocket branches on.
+        internal static string? PipeNameOf(string? socketPath) =>
+            !string.IsNullOrEmpty(socketPath) && socketPath.StartsWith(PipePrefix, StringComparison.Ordinal)
+                ? socketPath[PipePrefix.Length..]
+                : null;
 
         private static string? Str(JsonElement element, string name) =>
             element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String

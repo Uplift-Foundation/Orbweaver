@@ -31,6 +31,7 @@ namespace Orbweaver
         public static List<Row> Map(IEnumerable<string> lines)
         {
             var mapped = new List<Row>();
+            var afterLogin = false;
 
             foreach (var line in lines)
             {
@@ -45,9 +46,18 @@ namespace Orbweaver
                 // is about to be discarded.
                 if (!IsInteresting(line)) continue;
 
+                // CB-412: what `/login` printed when it ended ("Login
+                // interrupted") is the row right after the command's own row. It is
+                // shown verbatim as a system turn and nothing is removed: the
+                // "Login reached its time limit" turn above it stays as what
+                // happened. Only that adjacency is matched, never the wording.
+                var wasAfterLogin = afterLogin;
+                afterLogin = line.Contains("<command-name>/login</command-name>", StringComparison.Ordinal);
+
                 try
                 {
                     using var doc = JsonDocument.Parse(line);
+                    if (wasAfterLogin && LoginOutcome(doc.RootElement) is { } outcome) { mapped.Add(outcome); continue; }
                     MapRow(doc.RootElement, mapped);
                 }
                 catch
@@ -59,15 +69,36 @@ namespace Orbweaver
             return mapped;
         }
 
+        private const string StdoutOpen = "<local-command-stdout>", StdoutClose = "</local-command-stdout>";
+
+        private static Row? LoginOutcome(JsonElement root)
+        {
+            if (Str(root, "type") != "user" || Bool(root, "isSidechain")) return null;
+            if (!root.TryGetProperty("message", out var message) || !message.TryGetProperty("content", out var content)
+                || content.ValueKind != JsonValueKind.String) return null;
+
+            var text = (content.SafeString() ?? "").Trim();
+            if (!text.StartsWith(StdoutOpen, StringComparison.Ordinal) || !text.EndsWith(StdoutClose, StringComparison.Ordinal)) return null;
+
+            var inner = text[StdoutOpen.Length..^StdoutClose.Length].Trim();
+            if (inner.Length == 0) return null;
+
+            return new Row(Str(root, "uuid"), new ChatTurn { Role = ChatRole.System, Text = inner, IsComplete = true, At = Time(root) });
+        }
+
         // A false positive costs nothing: a tool result whose text happens to
         // contain one of these parses to no turns anyway, because it has no text
         // blocks of its own. A false negative would silently drop a message, so
-        // the test that matters is that these three strings are exactly the row
-        // types MapRow handles.
+        // the test that matters is that these four strings are exactly the row
+        // types MapRow handles. CB-356: the system row MapRow handles is only the
+        // compaction boundary, so it is matched by its subtype, which holds
+        // whatever order the row's keys are written in, rather than by
+        // "type":"system", which would pass every turn_duration row too.
         public static bool IsInteresting(string line) =>
             line.Contains("\"type\":\"assistant\"", StringComparison.Ordinal)
             || line.Contains("\"type\":\"user\"", StringComparison.Ordinal)
-            || line.Contains("\"type\":\"queue-operation\"", StringComparison.Ordinal);
+            || line.Contains("\"type\":\"queue-operation\"", StringComparison.Ordinal)
+            || line.Contains("\"subtype\":\"compact_boundary\"", StringComparison.Ordinal);
 
         private static void MapRow(JsonElement root, List<Row> into)
         {
@@ -91,6 +122,12 @@ namespace Orbweaver
                     MapAssistant(root, uuid, at, into);
                     return;
 
+                // CB-356: the first half of a compaction. Always a row, even
+                // with no metadata; the summary that follows folds into it.
+                case "system" when Str(root, "subtype") == "compact_boundary":
+                    into.Add(new Row(uuid, CompactionTurn(CompactionNote.FromBoundary(root), at)));
+                    return;
+
                 // Sent while the session was busy. Claude Code holds it and
                 // picks it up at the end of the turn, and showing that is the
                 // difference between "did that send?" and knowing it did.
@@ -98,6 +135,15 @@ namespace Orbweaver
                 {
                     var queued = Str(root, "content");
                     if (string.IsNullOrWhiteSpace(queued) || IsNoise(queued)) return;
+
+                    // CB-330: no real queued row has carried a relay wrapper (0 of
+                    // 493 measured), but the same text arriving here would leak
+                    // exactly as it did on the plain user path.
+                    if (RelayedMessage.Classify(queued) is { } relayed)
+                    {
+                        AddClassified(relayed, uuid, at, into);
+                        return;
+                    }
 
                     into.Add(new Row(uuid, new ChatTurn
                     {
@@ -143,10 +189,26 @@ namespace Orbweaver
             // isMeta with origin.kind "peer" and its text wrapped in a sentence
             // of provenance. It is the user's own sentence as far as the panel
             // is concerned, so it is unwrapped and kept, uuid and all.
-            var meta = Bool(root, "isMeta");
-            if (meta && !IsPeerOrigin(root)) return;
             if (!root.TryGetProperty("message", out var message)) return;
             if (!message.TryGetProperty("content", out var content)) return;
+
+            // CB-356: the summary a compaction resumes from. Keyed on
+            // isCompactSummary alone (isVisibleInTranscriptOnly is missing from
+            // the partial-summary shape) and handled before the isMeta test, so
+            // it never reaches the user-text path. It folds into the boundary
+            // when that boundary's turn is still the last one: attachment rows
+            // in between produce no turn and so do not break the pair, while
+            // anything that did produce a turn makes this an orphan.
+            if (Bool(root, "isCompactSummary"))
+            {
+                var summary = CompactionTurn(CompactionNote.FromSummary(SummaryText(content)), at);
+                if (into.Count == 0 || !CompactionNote.TryAbsorb(into[^1].Turn, summary))
+                    into.Add(new Row(uuid, summary));
+                return;
+            }
+
+            var meta = Bool(root, "isMeta");
+            if (meta && !IsPeerOrigin(root)) return;
 
             if (meta)
             {
@@ -154,15 +216,15 @@ namespace Orbweaver
                 // every isMeta row was before: better a missing bubble than the
                 // provenance boilerplate shown as if the user had typed it.
                 if (content.ValueKind == JsonValueKind.String
-                    && UnwrapPeerMessage(content.SafeString() ?? "") is { } ours)
-                    AddText(ours, ChatRole.User, uuid, at, into);
+                    && RelayedMessage.Classify(content.SafeString() ?? "", meta: true) is { } peer)
+                    AddClassified(peer, uuid, at, into);
 
                 return;
             }
 
             if (content.ValueKind == JsonValueKind.String)
             {
-                AddText(content.SafeString(), ChatRole.User, uuid, at, into);
+                AddUserText(content.SafeString(), uuid, at, into);
                 return;
             }
 
@@ -183,6 +245,7 @@ namespace Orbweaver
             // limit a received picture already has.
             byte[]? image = null;
             var textBlocks = new List<string?>();
+            List<(byte[] Bytes, string Caption)>? toolPictures = null;
 
             foreach (var block in content.EnumerateArray())
             {
@@ -197,9 +260,40 @@ namespace Orbweaver
                 // tool_result blocks are the other half of a tool_use that is
                 // already one line in the panel. Rendering them would put the
                 // contents of every file read into the conversation.
+                //
+                // CB-552: except a picture. A Read of an image file comes back
+                // as an image block nested *inside* the tool_result's content
+                // (measured on Claude Code 2.x), and that is drawn under the
+                // "Read:" line. The same bytes are in the row's top-level
+                // toolUseResult too; only message.content is read, which is
+                // what keeps the picture drawn once.
+                if (kind == "tool_result")
+                {
+                    foreach (var picture in ToolResultPictures(block))
+                        (toolPictures ??= []).Add((picture, ChatPicturePaths.CaptionForCall(Str(block, "tool_use_id"))));
+                    continue;
+                }
+
                 if (kind != "text") continue;
 
                 textBlocks.Add(Str(block, "text"));
+            }
+
+            if (toolPictures is not null)
+            {
+                foreach (var (picture, caption) in toolPictures)
+                {
+                    into.Add(new Row(uuid, new ChatTurn
+                    {
+                        Role = ChatRole.System,
+                        Text = caption,
+                        IsComplete = true,
+                        At = at,
+                        ImageAlt = caption,
+                        ImageBytes = picture,
+                        IsPicture = true
+                    }));
+                }
             }
 
             if (textBlocks.Count == 0)
@@ -227,8 +321,66 @@ namespace Orbweaver
                 // block found in the real row this was measured against, so
                 // that is where the decoded picture rides too.
                 var carries = image is not null && i == textBlocks.Count - 1;
-                AddText(textBlocks[i], ChatRole.User, uuid, at, into, carries ? image : null);
+                if (carries) AddText(textBlocks[i], ChatRole.User, uuid, at, into, image);
+                else AddUserText(textBlocks[i], uuid, at, into);
             }
+        }
+
+        // CB-356: Role System and Text = Line, so anything that does not know
+        // about Compaction draws a one-line note.
+        private static ChatTurn CompactionTurn(CompactionNote note, DateTimeOffset at) => new()
+        {
+            Role = ChatRole.System,
+            Text = note.Line,
+            IsComplete = true,
+            At = at,
+            Compaction = note
+        };
+
+        // A string on every real summary (77 of 77); the text blocks of an array
+        // joined with blank lines in case one is ever written that way.
+        private static string SummaryText(JsonElement content)
+        {
+            if (content.ValueKind == JsonValueKind.String) return content.SafeString() ?? "";
+            if (content.ValueKind != JsonValueKind.Array) return "";
+
+            var parts = new List<string>();
+            foreach (var block in content.EnumerateArray())
+                if (Str(block, "type") == "text" && Str(block, "text") is { } text)
+                    parts.Add(text);
+            return string.Join("\n\n", parts);
+        }
+
+        // CB-330: a user row's text may be a message a teammate or another session
+        // relayed rather than anything the user typed. Those become compact system
+        // rows; the user's own words, and anything that is not the measured
+        // wrapper, go through AddText exactly as before.
+        private static void AddUserText(string? text, string? uuid, DateTimeOffset at, List<Row> into)
+        {
+            if (text is not null && RelayedMessage.Classify(text) is { } relayed)
+                AddClassified(relayed, uuid, at, into);
+            else
+                AddText(text, ChatRole.User, uuid, at, into);
+        }
+
+        // One system turn per relay, in tag order, all sharing the row's uuid, the
+        // way a row with several text blocks already yields several turns.
+        private static void AddClassified(Classified classified, string? uuid, DateTimeOffset at, List<Row> into)
+        {
+            foreach (var relay in classified.Relays)
+            {
+                into.Add(new Row(uuid, new ChatTurn
+                {
+                    Role = ChatRole.System,
+                    Text = relay.Line,
+                    IsComplete = true,
+                    At = at,
+                    Relay = relay
+                }));
+            }
+
+            if (classified.OwnText is not null)
+                AddText(classified.OwnText, ChatRole.User, uuid, at, into);
         }
 
         // Claude Code writes "[Image #1]", "[Image #2]" and so on directly
@@ -256,6 +408,19 @@ namespace Orbweaver
             catch { return null; }
         }
 
+        // CB-552: the pictures inside one tool_result block, decoded within
+        // ChatPicturePaths' inline cap. Text parts of the result stay unshown.
+        private static IEnumerable<byte[]> ToolResultPictures(JsonElement block)
+        {
+            if (!block.TryGetProperty("content", out var parts) || parts.ValueKind != JsonValueKind.Array) yield break;
+            foreach (var part in parts.EnumerateArray())
+            {
+                if (Str(part, "type") != "image" || !part.TryGetProperty("source", out var source)) continue;
+                if (Str(source, "type") != "base64") continue;
+                if (ChatPicturePaths.DecodeInline(Str(source, "data")) is { } bytes) yield return bytes;
+            }
+        }
+
         private static void MapAssistant(JsonElement root, string? uuid, DateTimeOffset at, List<Row> into)
         {
             if (!root.TryGetProperty("message", out var message)) return;
@@ -267,8 +432,15 @@ namespace Orbweaver
                 switch (Str(block, "type"))
                 {
                     case "text":
-                        AddText(Str(block, "text"), ChatRole.Assistant, uuid, at, into);
+                    {
+                        var text = Str(block, "text");
+                        AddText(text, ChatRole.Assistant, uuid, at, into);
+                        // CB-552: each picture path the reply names follows it as its own picture turn, so the
+                        // path stays a link in the text and the picture is drawn under it.
+                        foreach (var picture in ChatPicturePaths.PictureTurns(text, at))
+                            into.Add(new Row(uuid, picture));
                         break;
+                    }
 
                     // Shown, and as its own turn rather than folded into the
                     // reply — the same call OpenClawChatSession makes, for the
@@ -279,6 +451,28 @@ namespace Orbweaver
                         break;
 
                     case "tool_use":
+                        // CB-545: a SendUserFile call is the agent handing over files, so it is a turn in the
+                        // agent's own voice (caption, then a link per file) and not a grey tool line. A call
+                        // with neither a caption nor a file stays the tool line it always was.
+                        if (Str(block, "name") == "SendUserFile" && block.TryGetProperty("input", out var sent))
+                        {
+                            var call = ChatSentFiles.Read(sent);
+                            if (ChatSentFiles.Compose(call.Caption, call.Files, Str(root, "cwd")) is { } composed)
+                            {
+                                into.Add(new Row(uuid, new ChatTurn
+                                {
+                                    Role = ChatRole.Assistant,
+                                    Text = composed,
+                                    IsComplete = true,
+                                    At = at
+                                }));
+                                break;
+                            }
+                        }
+
+                        // CB-552: the Read's path, so the picture its result carries is captioned with its name.
+                        if (Str(block, "name") == "Read" && block.TryGetProperty("input", out var input))
+                            ChatPicturePaths.RememberCall(Str(block, "id"), Str(input, "file_path"));
                         into.Add(new Row(uuid, new ChatTurn
                         {
                             Role = ChatRole.System,
@@ -405,9 +599,23 @@ namespace Orbweaver
         // is only enough room for the longest option list plus its trailer.
         internal const int DialogWindow = 30;
 
-        // The most non-option lines crossed between two options: a three-line
-        // description, or one separating rule, in the real captures.
-        private const int MaxOptionGap = 3;
+        // The most non-option lines crossed between two options (CB-327). It was
+        // 3 — "a three-line description or one separating rule" — until a form on
+        // a narrow pane wrapped every label and every description across several
+        // rows: measured at 40 columns a gap of 10. The gap is now structural
+        // (see the walk in ParseDialogCore) and this is only its ceiling, so a
+        // run of indented prose cannot be crossed without end.
+        private const int MaxOptionGap = 16;
+
+        // The gap develop crossed, of lines of any kind, kept as a fallback.
+        private const int LegacyOptionGap = 3;
+
+        // How far above the options a form's tab bar may be looked for. The
+        // option walk is no longer held to the DialogWindow, since a narrow
+        // pane wraps one form over far more than 30 rows; the head search has
+        // to follow it, but not into scrollback, where an old form's bar would
+        // turn an ordinary dialog into a form.
+        private const int HeadWithin = 40;
 
         // The numbered dialog at the bottom of the pane, or null.
         //
@@ -451,7 +659,19 @@ namespace Orbweaver
         //
         // Null on anything unexpected, and every caller treats null as "send the
         // person to the terminal".
-        public static ChatPrompt? ParseDialog(string screen) => ParseDialogCore(screen, out _, out _);
+        //
+        // CB-400: a screen that is not a dialog at all but is drawn over the
+        // conversation and closed only by Esc (`/mobile`'s QR screen) reads as a
+        // one-option prompt with a Body, from OverlayScreen. It is the fallback
+        // after ParseDialogCore, never before it, so a real dialog always wins,
+        // and ParseDialogCore itself is untouched: everything that reads options
+        // (the ask-form parser, the fingerprint's numbered branch) sees what it
+        // always did. One line here carries it to PaneScreen, TypingGate, the
+        // mirror's PromptFromScreen and the local chat session.
+        public static ChatPrompt? ParseDialog(string screen) =>
+            ParseDialogCore(screen, out _, out _)
+            ?? ConfirmDialog.Of(screen)?.Prompt
+            ?? (OverlayScreen.Read(screen) is { } overlay ? OverlayScreen.ToPrompt(overlay) : null);
 
         // ParseDialog, also handing back the cleaned lines and the index of
         // option 1, so ParseAskForm reads the same option run rather than a
@@ -501,6 +721,15 @@ namespace Orbweaver
 
             if (runEnd < 0) return null;
 
+            // Between option n-1 and option n the walk crosses a line that is
+            // blank, a rule, or indented past the number (CB-327). That is the
+            // structure of a real form: a description sits under its option at
+            // the label column, a rule separates "Type something." from "Chat
+            // about this", and on a narrow pane both wrap over as many rows as
+            // they need. A line at the margin — the question, the assistant's
+            // prose — ends the run, a skipped number still stops it, and the
+            // walk is capped at MaxOptionGap lines. It reads above `from`: the
+            // window finds the last option, it does not bound the form.
             var picked = new List<int> { runEnd };
             var at = runEnd;
             while (true)
@@ -508,13 +737,39 @@ namespace Orbweaver
                 var want = int.Parse(OptionLine.Match(cleaned[at]).Groups[1].Value) - 1;
                 if (want < 1) break;
 
+                // Past the "N." of this option's own line: a description is at
+                // the label column, the question and the prose are not.
+                var numberColumn = lines[at].IndexOf(OptionLine.Match(cleaned[at]).Groups[1].Value, StringComparison.Ordinal);
+                var indentFloor = numberColumn + 2;
+
+                // `crossed` counts the lines walked past; the line after the 16th
+                // is still looked at, because it may be the option itself.
                 var above = -1;
-                for (var j = at - 1; j >= Math.Max(from, at - 1 - MaxOptionGap); j--)
+                var crossed = 0;
+                for (var j = at - 1; j >= 0 && crossed <= MaxOptionGap; j--)
                 {
-                    if (!OptionLine.IsMatch(cleaned[j])) continue;
-                    if (OptionLine.Match(cleaned[j]).Groups[1].Value == want.ToString()) above = j;
-                    break;
+                    if (OptionLine.IsMatch(cleaned[j]))
+                    {
+                        if (OptionLine.Match(cleaned[j]).Groups[1].Value == want.ToString()) above = j;
+                        break;
+                    }
+
+                    if (cleaned[j].Length > 0 && !IsHorizontalRule(cleaned[j]) && CrossColumn(lines[j]) < indentFloor) break;
+                    crossed++;
                 }
+
+                // What develop did, kept for what the structural walk refuses: up to
+                // LegacyOptionGap lines of anything, the nearest option being the
+                // right number. A dialog can carry a note at the margin between its
+                // options ("Remaining output is hidden"), which is no description
+                // and no rule, and develop read it as a dialog.
+                if (above < 0)
+                    for (var j = at - 1; j >= Math.Max(from, at - 1 - LegacyOptionGap); j--)
+                    {
+                        if (!OptionLine.IsMatch(cleaned[j])) continue;
+                        if (OptionLine.Match(cleaned[j]).Groups[1].Value == want.ToString()) above = j;
+                        break;
+                    }
 
                 if (above < 0) break;
                 picked.Add(above);
@@ -523,6 +778,7 @@ namespace Orbweaver
 
             picked.Reverse();
             var runStart = picked[0];
+            if (IsClippedList(cleaned, runStart)) return null;
 
             var width = ScreenWidth(lines);
             var options = new List<ChatPromptOption>();
@@ -561,6 +817,22 @@ namespace Orbweaver
             // Usually "Do you want to proceed?". A rule or a frame edge is not a
             // question, so those fall through to the generic title.
             var title = t >= 0 ? cleaned[t] : "";
+
+            // CB-414: "Background work is running / The following will stop when
+            // you exit: / teammate · …" has body rows between its title and the
+            // options; the nearest line above the options is a body row, not the
+            // title. A "The following …:" lead-in names the body, and the line
+            // above it is the title.
+            for (var b = t; b >= Math.Max(0, t - MaxOptionGap); b--)
+            {
+                if (!cleaned[b].StartsWith("The following ", StringComparison.Ordinal) || !cleaned[b].EndsWith(':')) continue;
+
+                var above = b - 1;
+                while (above >= 0 && IsBlankOrFrame(cleaned[above])) above--;
+                if (above >= 0 && cleaned[above].Any(char.IsLetterOrDigit)) title = cleaned[above];
+                break;
+            }
+
             if (title.Length == 0 || !title.Any(char.IsLetterOrDigit)) title = "Waiting for input";
 
             firstOption = runStart;
@@ -603,9 +875,16 @@ namespace Orbweaver
                 if (text.Length == 0 || OptionLine.IsMatch(text) || IsHorizontalRule(text) || IsHint(text)) break;
                 if (ContentColumn(lines[k]) < labelColumn) break;
 
+                // One column of slack: Claude Code wraps a line one short of
+                // the screen, so a word that would end exactly at the edge is
+                // still sent down. Measured on 2.1.330 in a 35-column pane
+                // (PaneFixtures.TeamLeadNarrowFreeTextTyped): "not fit on one row of
+                // a" (28) + " narrow" ends at 35 and was wrapped, and the row's
+                // last line was lost — the read-back of a typed answer then
+                // failed and the phone's answer was never sent (CB-406).
                 var firstWord = text.Split(' ', 2)[0];
                 var above = lines[previous].TrimEnd().Length;
-                if (above + 1 + firstWord.Length <= width) break;
+                if (above + 1 + firstWord.Length < width) break;
 
                 // A terminal also breaks a word at a hyphen ("cb313-" / "probe"); that one is
                 // rejoined without the space it never had. A label that truly ends in " -"
@@ -633,6 +912,17 @@ namespace Orbweaver
         {
             var rules = lines.Select(l => l.Trim()).Where(l => l.Length >= 40 && l.All(c => "─━═╌╍┄┈-=".Contains(c))).ToList();
             return rules.Count > 0 ? rules.Max(l => l.Length) : null;
+        }
+
+        // ContentColumn, but a leading cursor mark is padding too: the terminal
+        // draws ❯ at the margin on the row the cursor is on, and a description
+        // or the unnumbered Submit row does not leave the form by being selected.
+        private static int CrossColumn(string line)
+        {
+            var at = ContentColumn(line);
+            // Only called for a line with something on it, so `at` is on a character.
+            if (line[at] != '❯') return at;
+            return at + 1 + ContentColumn(line[(at + 1)..]);
         }
 
         // The column of a line's first character that is not padding or a frame.
@@ -675,7 +965,7 @@ namespace Orbweaver
             // The bar or the single-question header: the nearest one above the
             // options, inside the window.
             var head = -1;
-            for (var i = first - 1; i >= from && head < 0; i--)
+            for (var i = first - 1; i >= Math.Max(0, first - HeadWithin) && head < 0; i--)
                 if (IsTabBar(cleaned[i]) || cleaned[i].StartsWith("☐ ", StringComparison.Ordinal)) head = i;
 
             // Multi-select options are drawn "[ ] Cheese" / "[✔] Cheese", and a
@@ -699,14 +989,47 @@ namespace Orbweaver
                 return o with { Label = label };
             }).ToList();
 
-            var freeText = options.FirstOrDefault(o => o.Label.StartsWith(FreeTextLabel, StringComparison.Ordinal))?.Key;
-            var chatAbout = options.FirstOrDefault(o => o.Label.StartsWith(ChatAboutLabel, StringComparison.Ordinal))?.Key;
+            // A pane about twelve columns wide wraps even these two fixed rows ("Type
+            // somethi ng.", "Chat" / "about this"), and a form whose free-text row was
+            // missed here was declined as no form at all (CB-407). So each is also found
+            // by its letters with spaces ignored, "Chat about this" by being the last
+            // row right under the free-text row and a start of that label; and a row
+            // found that way is given its whole label.
+            var freeText = options.FirstOrDefault(o => o.Label.StartsWith(FreeTextLabel, StringComparison.Ordinal))?.Key
+                ?? options.FirstOrDefault(o => LettersStart(o.Label, FreeTextLabel))?.Key;
+            var chatAbout = options.FirstOrDefault(o => o.Label.StartsWith(ChatAboutLabel, StringComparison.Ordinal))?.Key
+                // Keys are the digits ParseDialog read off the numbered rows, so they always parse.
+                ?? (freeText is not null
+                    ? options.FirstOrDefault(o => o.Key == (int.Parse(freeText) + 1).ToString() && o == options[^1] && LettersStart(ChatAboutLabel, o.Label))?.Key
+                    : null);
+            // CB-557: 2.1.346 draws no "Chat about this" row, and the commit row sits straight under
+            // the free-text row, at the same indent a wrapped label's continuation has. A pane too narrow
+            // to leave it a row of its own reads it as the end of "Type something else Next"; it is the
+            // commit row, and not part of the label.
+            var mergedCommit = false;
+            if (multi && freeText is not null)
+                options = options.Select(o =>
+                {
+                    if (o.Key != freeText || !o.Label.StartsWith(FreeTextLabel, StringComparison.Ordinal)) return o;
+                    foreach (var row in new[] { NextRowLabel, SubmitRowLabel })
+                        if (o.Label.EndsWith(" " + row, StringComparison.Ordinal))
+                        {
+                            mergedCommit = true;
+                            return o with { Label = o.Label[..^(row.Length + 1)] };
+                        }
+                    return o;
+                }).ToList();
+            options = options.Select(o =>
+                o.Key == freeText && !o.Label.StartsWith(FreeTextLabel, StringComparison.Ordinal) ? o with { Label = FreeTextRowLabel }
+                : o.Key == chatAbout && !o.Label.StartsWith(ChatAboutLabel, StringComparison.Ordinal) ? o with { Label = ChatAboutLabel }
+                : o).ToList();
 
             // The Submit tab's own screen: "Review your answers", the answers as
             // "● question" / "→ answer" pairs, then Submit answers / Cancel.
             var isReview = false;
+            var headingless = false;
             var review = new List<AskReviewItem>();
-            for (var i = from; i < first; i++)
+            for (var i = Math.Max(0, first - HeadWithin); i < first; i++)
             {
                 if (cleaned[i] == ReviewHeading) isReview = true;
                 if (cleaned[i].StartsWith("● ", StringComparison.Ordinal) && i + 1 < first
@@ -714,19 +1037,54 @@ namespace Orbweaver
                     review.Add(new AskReviewItem(cleaned[i][2..].Trim(), cleaned[i + 1][2..].Trim()));
             }
 
+            // CB-557: 2.1.346's review tab has no "Review your answers" heading. It lists each answer as
+            // "Question:   answer" under the tab bar and offers exactly "Submit answers" / "Cancel".
+            if (!isReview && options.Count == 2 && options[0].Label == SubmitAnswersLabel && options[1].Label == CancelLabel)
+            {
+                isReview = true;
+                headingless = true;
+                for (var i = Math.Max(0, first - HeadWithin); i < first; i++)
+                    if (ReviewAnswerLine.Match(cleaned[i]) is { Success: true } m)
+                        review.Add(new AskReviewItem(m.Groups[1].Value.Trim(), m.Groups[2].Value.Trim()));
+            }
+
             if (head < 0 && freeText is null && !isReview) return null;
 
+            // A bar too wide for the pane wraps onto a second row that carries the
+            // names the first row had no room for (CB-327, measured at 32 columns).
+            var nameRow = head >= 0 && IsTabBar(cleaned[head]) && BarNeedsNames(cleaned[head]) && head + 1 < first
+                && cleaned[head + 1].Length > 0 && !raw[head + 1].StartsWith('│')
+                && cleaned[head + 1].IndexOfAny(TabMarks) < 0
+                ? head + 1 : -1;
+
             var tabs = head < 0 ? new List<AskTab>()
-                : IsTabBar(cleaned[head]) ? TabsOf(cleaned[head])
+                : IsTabBar(cleaned[head]) ? TabsOf(cleaned[head], nameRow < 0 ? null : cleaned[nameRow])
                 : new List<AskTab> { new(cleaned[head][2..].Trim(), AskTabState.Open) };
 
             // The question is the │-framed block between the head and option 1,
-            // which wraps; ParseDialog's title is only its last line.
+            // which wraps; ParseDialog's title is only its last line. Claude Code
+            // 2.1.325 no longer frames it, so with no │ line at all the question
+            // is every line there is between the head (and its name row) and
+            // option 1, joined as the terminal broke them (CB-327).
             var question = new List<string>();
-            for (var i = Math.Max(head + 1, from); i < first; i++)
+            var questionFrom = head < 0 ? from : Math.Max(head + 1, nameRow + 1);
+            for (var i = questionFrom; i < first; i++)
                 if (raw[i].StartsWith('│')) question.Add(cleaned[i]);
 
+            // Not on the review screen, whose lines between the bar and the options
+            // are the answers being reviewed: its title stays ParseDialog's. And not
+            // without a head: a form known only by its "Type something" row has no
+            // top to join from, and everything above would become the question.
+            if (question.Count == 0 && !isReview && head >= 0)
+                for (var i = questionFrom; i < first; i++)
+                    if (cleaned[i].Length > 0 && !IsHorizontalRule(cleaned[i])) question.Add(cleaned[i]);
+
             var title = question.Count > 0 ? string.Join(" ", question) : prompt.Title;
+
+            // CB-558: with no heading, ParseDialog's title is the last raw answer row ("Mail class:  First"),
+            // which is not a title and would lead the preview ahead of the ● rows. The review is named as
+            // the heading would have named it.
+            if (headingless) title = ReviewHeading;
 
             // Which tab is showing cannot be read off the bar: the terminal
             // marks it in reverse video, which capture-pane -p does not carry,
@@ -742,12 +1100,22 @@ namespace Orbweaver
 
             // The unnumbered row a multi-select question draws under its
             // options, and the option the terminal's cursor is on.
-            var submitRow = false;
+            var submitRow = mergedCommit;
             var lastOption = prompt.Options[^1].Key + ".";
             for (var i = first; i < cleaned.Length; i++)
             {
-                if (cleaned[i].TrimStart('❯', ' ').StartsWith(lastOption, StringComparison.Ordinal)) break;
-                if (cleaned[i] == SubmitRowLabel) submitRow = true;
+                if (cleaned[i].TrimStart('❯', ' ').StartsWith(lastOption, StringComparison.Ordinal))
+                {
+                    // CB-557: on 2.1.346 the commit row is the row right under the last option, "Type
+                    // something else", rather than above "Chat about this" (which that version does not draw).
+                    // The cursor sits on it as "❯    Next" when it is the selected row.
+                    var below = i + 1;
+                    while (below < cleaned.Length && cleaned[below].Length == 0) below++;
+                    if (multi && below < cleaned.Length && cleaned[below].TrimStart('❯', ' ') is SubmitRowLabel or NextRowLabel)
+                        submitRow = true;
+                    break;
+                }
+                if (cleaned[i] is SubmitRowLabel or NextRowLabel) submitRow = true;
             }
 
             string? cursor = null;
@@ -765,46 +1133,132 @@ namespace Orbweaver
                 KeyOf(SubmitAnswersLabel), KeyOf(CancelLabel));
         }
 
+        // Whether the form's free-text row is being typed into: no row reads
+        // "Type something" any more (its label is what was typed), there is a
+        // "Chat about this" row, and the cursor is on the row just above it,
+        // where Claude Code always draws the free-text row. A digit pressed now
+        // goes into that field as text rather than choosing an option — the
+        // second half of CB-406: a phone's "1" landed in a field a failed typed
+        // answer had left open, and pressed nothing. Measured on 2.1.330
+        // (PaneFixtures.TeamLeadNarrowFreeTextTyped).
+        internal static bool IsEditingFreeText(AskForm form) =>
+            !form.IsReview && form.FreeTextKey is null
+            && int.TryParse(form.ChatAboutKey, out var chat)
+            && form.CursorKey == (chat - 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        private static readonly Regex ReviewAnswerLine = new(@"^(\S.*?):\s{2,}(\S.*)$", RegexOptions.CultureInvariant);
+
         internal const string ReviewHeading = "Review your answers";
         internal const string SubmitAnswersLabel = "Submit answers";
         internal const string CancelLabel = "Cancel";
         internal const string SubmitRowLabel = "Submit";
+        // CB-323: the same row on a multi-select question that is not the form's
+        // last reads "Next" (live capture PaneFixtures.MacMultiSelectNext). It
+        // commits the same way, Right moving on to the next tab with the ticks
+        // kept, so HasSubmitRow means "has its commit row" whichever word it wears.
+        internal const string NextRowLabel = "Next";
 
         internal const string FreeTextLabel = "Type something";
+        internal const string FreeTextRowLabel = "Type something.";
+
+        // Whether `text` begins with `wanted`, comparing letters only: every space gone,
+        // because a narrow pane breaks the rows inside words.
+        internal static bool LettersStart(string text, string wanted) =>
+            Regex.Replace(text, @"\s+", "").StartsWith(Regex.Replace(wanted, @"\s+", ""), StringComparison.Ordinal)
+            && Regex.Replace(text, @"\s+", "").Length >= 3;
         internal const string ChatAboutLabel = "Chat about this";
 
         private static bool IsTabBar(string line) =>
             line.StartsWith('←') && line.EndsWith('→') && line.IndexOfAny(new[] { '☐', '☒', '✔' }) >= 0;
 
-        private static List<AskTab> TabsOf(string bar)
+        private static readonly char[] TabMarks = { '☐', '☒', '✔' };
+
+        // A mark with nothing after it before the next mark (or the end) has had
+        // its name moved to the bar's second row. A bar whose every mark carries
+        // its name has no second row, and the line under it is the question.
+        private static bool BarNeedsNames(string bar) =>
+            Regex.IsMatch(bar.Trim('←', '→'), @"[☐☒✔]\s*(?=[☐☒✔]|$)");
+
+        // The tabs of a bar, counted by their marks rather than parsed as
+        // "mark, space, name": a bar that ran out of room draws marks with no
+        // name beside them (`☐      ☐   ☐ S… ☐ T… ✔`). A mark's name is the text
+        // after it up to the next mark. Where that is empty, the names come, in
+        // order, from the bar's second row (`Venue  C…   Submit`), whose cells
+        // are separated by two or more spaces; a cell it has no name for is left
+        // empty, and the Submit tab is only ever called Submit.
+        private static List<AskTab> TabsOf(string bar, string? nameRow = null)
         {
             var inner = bar.Trim('←', '→').Trim();
+            var names = nameRow is null ? new Queue<string>()
+                : new Queue<string>(Regex.Split(nameRow.Trim(), @"\s{2,}").Where(n => n.Length > 0));
             var tabs = new List<AskTab>();
 
-            foreach (Match m in TabCell.Matches(inner))
+            var marks = new List<int>();
+            for (var i = 0; i < inner.Length; i++)
+                if (Array.IndexOf(TabMarks, inner[i]) >= 0) marks.Add(i);
+
+            for (var m = 0; m < marks.Count; m++)
             {
-                var state = m.Groups[1].Value switch
+                var end = m + 1 < marks.Count ? marks[m + 1] : inner.Length;
+                var name = inner[(marks[m] + 1)..end].Trim();
+                var state = inner[marks[m]] switch
                 {
-                    "☒" => AskTabState.Answered,
-                    "✔" => AskTabState.Submit,
+                    '☒' => AskTabState.Answered,
+                    '✔' => AskTabState.Submit,
                     _ => AskTabState.Open,
                 };
-                tabs.Add(new AskTab(m.Groups[2].Value.Trim(), state));
+                if (name.Length == 0 && names.Count > 0) name = names.Dequeue();
+                if (name.Length == 0 && state == AskTabState.Submit) name = SubmitRowLabel;
+                tabs.Add(new AskTab(name, state));
             }
 
             return tabs;
         }
 
-        private static readonly Regex TabCell = new(@"([☐☒✔])\s+(.*?)(?=\s+[☐☒✔]\s|$)", RegexOptions.Compiled);
-
         // (4) above: whether these trimmed, frame-stripped lines are a
         // navigated list such as `/permissions` rather than a question.
         internal const string PermissionsTabBar = "Permissions  Recently blocked";
 
+        // A list that does not fit the pane (CB-327): when it is taller than the
+        // screen the terminal marks the cut with a line that is only an arrow, or
+        // ends in spaces and one (`↓`, `       ↓`), as the /model picker does at
+        // 23 and 32 columns. Its footer and its last options are not on the screen,
+        // so whatever is read of it is a part of a list, and a button pressed on a
+        // part of a list can mean something its label does not say. Not minted.
+        //
+        // Only the two places a list's own scroll marks are drawn count: the last
+        // drawn line of the screen (measured at model-w23 and model-w32, where the
+        // mark is the final line) and the nearest line above option 1. An arrow in
+        // scrollback, higher up, is the assistant's prose and says nothing about
+        // the dialog beneath it.
+        internal static bool IsClippedList(string[] cleaned, int firstOption)
+        {
+            var last = cleaned.Length - 1;
+            while (last >= 0 && cleaned[last].Length == 0) last--;
+            // An option line is on screen, so there is a last drawn line.
+            if (IsClipped(cleaned[last])) return true;
+
+            var above = firstOption - 1;
+            while (above >= 0 && cleaned[above].Length == 0) above--;
+            return above >= 0 && IsClipped(cleaned[above]);
+        }
+
+        internal static bool IsClipped(string cleanedLine) =>
+            cleanedLine.Length > 0 && cleanedLine[^1] is '↓' or '↑'
+            && (cleanedLine.Length == 1 || char.IsWhiteSpace(cleanedLine[^2]));
+
+        // CB-557: what a form's footer says after its switch hint — "Enter to select" (2.1.339) or, in 2.1.346's
+        // lowercase, "space to toggle" / "enter to confirm" / "enter to select". A list's switch hint is followed
+        // by "Esc to cancel" or nothing.
+        private static readonly Regex FormSwitchHint = new(
+            @"←/→ to switch · (enter to select|space to toggle|enter to confirm)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         internal static bool IsNavigatedList(IEnumerable<string> cleanedLines) =>
             cleanedLines.Any(l =>
                 l.StartsWith(PermissionsTabBar, StringComparison.Ordinal)
-                || l.Contains("←/→ to switch", StringComparison.Ordinal)
+                || (l.Contains("←/→ to switch", StringComparison.Ordinal)
+                    // CB-508 / CB-557: a form's footer names the switch hint and then its action; a list has no such footer.
+                    && !FormSwitchHint.IsMatch(l))
                 || l.StartsWith('⌕'));
 
         private const string BoxDrawing = "─━═│┃║╭╮╰╯┌┐└┘├┤┬┴┼╔╗╚╝▐▌╌╍┄┅";
@@ -830,9 +1284,9 @@ namespace Orbweaver
             if (rule != cleaned.Length - 1) return false;
 
             for (var j = runEnd + 1; j < rule; j++)
-                if (cleaned[j].Contains("Enter to select", StringComparison.Ordinal)
-                    || cleaned[j].Contains("Enter to confirm", StringComparison.Ordinal)
-                    || cleaned[j].Contains("Esc to cancel", StringComparison.Ordinal))
+                if (cleaned[j].Contains("Enter to select", StringComparison.OrdinalIgnoreCase)
+                    || cleaned[j].Contains("Enter to confirm", StringComparison.OrdinalIgnoreCase)
+                    || cleaned[j].Contains("Esc to cancel", StringComparison.OrdinalIgnoreCase))
                     return true;
 
             return false;
@@ -851,7 +1305,9 @@ namespace Orbweaver
         // had hidden it, because generating them trimmed exactly those rows.
         internal static string[] ScreenLines(string screen)
         {
-            var lines = screen.Replace("\r", "").Split('\n');
+            // CB-353: a docked side panel is cut off first, because the rows
+            // under a form are blank only once the panel's text is gone.
+            var lines = PaneColumns.StripSidePanel(screen.Replace("\r", "").Split('\n'));
             var end = lines.Length;
             while (end > 0 && string.IsNullOrWhiteSpace(lines[end - 1])) end--;
             return end == lines.Length ? lines : lines[..end];

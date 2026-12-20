@@ -41,6 +41,11 @@ namespace Orbweaver
                     if (_looked) return _path;
                     _looked = true;
                     _path = Locate();
+                    // Once per process: the answer is cached, so this line is the
+                    // whole story of which binary the usage read will start (CB-548).
+                    MirrorLog.Say("codex-usage-ask", _path is null
+                        ? "no codex binary found"
+                        : $"codex binary {_path}");
                     return _path;
                 }
             }
@@ -54,9 +59,11 @@ namespace Orbweaver
         };
 
         // Windows resolves a bare name through PATHEXT; every other platform has
-        // exactly one form. The empty string first so a real extensionless
-        // binary still wins on a Windows machine that has one.
-        internal static readonly string[] WindowsExtensions = { "", ".exe", ".cmd", ".bat" };
+        // exactly one form. The executable forms lead and the bare name is the
+        // last resort: npm writes an extensionless `codex` shell shim beside
+        // `codex.cmd`, Windows cannot start it, and Process.Start throws
+        // (CB-548). A bare name that is all a directory holds still resolves.
+        internal static readonly string[] WindowsExtensions = { ".exe", ".cmd", ".bat", "" };
         internal static readonly string[] UnixExtensions = { "" };
 
         private static string[] DefaultExtensions =>
@@ -176,6 +183,13 @@ namespace Orbweaver
         internal const string RateLimitsRequest =
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":null}";
 
+        // CB-404: the models this Codex offers (measured at 0.154.0 and 0.167.0:
+        // result.data[] with id, displayName, hidden, supportedReasoningEfforts;
+        // an unknown method answers an `error` with no result). Same id, so
+        // ResultFrom finds it the same way.
+        internal const string ModelListRequest =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"model/list\",\"params\":{}}";
+
         // The one line worth reading out of the stream.
         //
         // Newline-delimited JSON carrying responses *and* notifications, so this
@@ -249,7 +263,7 @@ namespace Orbweaver
         // nothing at all. So the requests go out, the response is read, and the
         // process is killed rather than asked to leave.
         [ExcludeFromCodeCoverage]
-        internal static string? Ask(string codex, string? codexHome)
+        internal static string? Ask(string codex, string? codexHome, string request = RateLimitsRequest)
         {
             Process? process = null;
             try
@@ -271,7 +285,11 @@ namespace Orbweaver
                 if (codexHome is not null) psi.Environment["CODEX_HOME"] = codexHome;
 
                 process = Process.Start(psi);
-                if (process is null) return null;
+                if (process is null)
+                {
+                    MirrorLog.SayOnce("codex-usage-ask", "no process started");
+                    return null;
+                }
 
                 // Drained on its own thread before anything blocks: an undrained
                 // stderr can deadlock a chatty child, which is the hazard
@@ -279,7 +297,7 @@ namespace Orbweaver
                 var stderr = process.StandardError.ReadToEndAsync();
 
                 process.StandardInput.WriteLine(InitializeRequest);
-                process.StandardInput.WriteLine(RateLimitsRequest);
+                process.StandardInput.WriteLine(request);
                 process.StandardInput.Flush();
 
                 var reader = Task.Run(() =>
@@ -294,10 +312,26 @@ namespace Orbweaver
                     return null;
                 });
 
-                return reader.Wait(TimeoutMs) ? reader.Result : null;
+                if (!reader.Wait(TimeoutMs))
+                {
+                    MirrorLog.SayOnce("codex-usage-ask", $"no answer within {TimeoutMs} ms");
+                    return null;
+                }
+
+                if (reader.Result is null)
+                {
+                    // CB-548: stdout closed without a response carrying the id,
+                    // so the process exited or answered only with an error.
+                    MirrorLog.SayOnce("codex-usage-ask", "output ended with no result");
+                }
+
+                return reader.Result;
             }
-            catch
+            catch (Exception e)
             {
+                // CB-548: the reason used to vanish here. The type only, never
+                // the message, which can carry a path.
+                MirrorLog.SayOnce("codex-usage-ask", $"threw {e.GetType().Name}");
                 return null;
             }
             finally

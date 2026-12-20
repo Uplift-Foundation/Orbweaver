@@ -74,12 +74,45 @@ if (args.Length > 0)
             var first = t.Turn.Text.Split('\n')[0];
             if (first.Length > 96) first = first[..96] + "…";
             Console.WriteLine($"{t.Turn.Role,-9} {first}");
+
+            // CB-330: the fields a relayed turn carries, so a real transcript can
+            // be checked against what the panel will draw, not only its text.
+            if (t.Turn.Relay is { } r)
+                Console.WriteLine(
+                    $"          relay: kind={r.Kind} name={r.Name ?? "-"} color={r.Color ?? "-"} "
+                    + $"type={r.PayloadType} verb=\"{r.Verb}\" preview=\"{r.Preview}\"");
+
+            // CB-356: the fields a compaction turn carries.
+            if (t.Turn.Compaction is { } c)
+                Console.WriteLine(
+                    $"          compaction: trigger={c.Trigger ?? "-"} pre={c.PreTokens?.ToString() ?? "-"} "
+                    + $"post={c.PostTokens?.ToString() ?? "-"} boundary={c.HasBoundary} "
+                    + $"summary={c.Summary.Length} chars uuid={t.Uuid ?? "-"}");
         }
 
         return 0;
     }
 
-    var dialog = ChatTranscript.ParseDialog(File.ReadAllText(path));
+    var screen = File.ReadAllText(path);
+
+    // What the typing gate makes of the same screen, and which check decided
+    // it (CB-327): "no dialog" alone cannot tell a prompt from a screen the
+    // gate refuses, and that difference is the whole bug on a narrow pane.
+    var (reading, check) = PaneScreen.Read(screen);
+    Console.WriteLine($"pane: {reading} ({check})");
+
+    var form = ChatTranscript.ParseAskForm(screen);
+    Console.WriteLine(form is null
+        ? "form: none"
+        : $"form: {form.Tabs.Count} tab(s), {form.Prompt.Options.Count} option(s), free text [{form.FreeTextKey ?? "-"}]");
+
+    if (form is not null)
+    {
+        Console.WriteLine($"form question: {form.Prompt.Title}");
+        Console.WriteLine($"form tabs: {string.Join(" | ", form.Tabs.Select(t => $"{t.State}:{t.Name}"))}");
+    }
+
+    var dialog = ChatTranscript.ParseDialog(screen);
 
     if (dialog is null)
     {

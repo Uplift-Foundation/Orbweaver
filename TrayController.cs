@@ -109,7 +109,11 @@ namespace Orbweaver
             Rebuild(Array.Empty<SessionEntry>());
         }
 
-        public readonly record struct SessionEntry(string SessionId, SessionStatus Status);
+        // Hidden is CB-276's: a session the user hid with "Hide this orb". It
+        // is still listed, after the visible ones and marked, because hiding
+        // is about the screen and the menu is where you go to find something
+        // that is not on it — but it does not count towards the icon.
+        public readonly record struct SessionEntry(string SessionId, SessionStatus Status, bool Hidden = false);
 
         public void Update(IReadOnlyList<SessionEntry> sessions)
         {
@@ -137,12 +141,13 @@ namespace Orbweaver
 
         private void Apply(IReadOnlyList<SessionEntry> sessions)
         {
-            var signature = string.Join("|",
-                                sessions.Select(s => $"{s.SessionId}:{s.Status.State}:{s.Status.Cwd}:{s.Status.Title}"))
+            var signature = SessionsSignature(sessions)
                             + $"|orbs={SessionManager.Instance?.OrbsVisible}"
                             + $"|usage={SessionManager.Instance?.UsageOrbsVisible}"
                             + $"|muted={AudioMute.IsMuted}"
                             + $"|update={UpdateMenu.PendingVersion() ?? "-"}"
+                            + $"|paperclip={PaperclipHint.ShouldShow}"
+                            + $"|paperclipReconnect={PaperclipHint.ShouldShowReconnect}"
                             + $"|{ClaudeDesktopManager.Digest()}";
             if (signature == _lastSignature) return;
 
@@ -167,14 +172,32 @@ namespace Orbweaver
             Rebuild(sessions);
         }
 
+        // The session half of Apply's signature. The remote machine is in it
+        // because a hidden remote row's label names it.
+        internal static string SessionsSignature(IReadOnlyList<SessionEntry> sessions) =>
+            string.Join("|", sessions.Select(s =>
+                $"{s.SessionId}:{s.Status.State}:{s.Status.Cwd}:{s.Status.Title}:{s.Hidden}:{s.Status.RemoteMachine}"));
+
         private void UpdateIcon(IReadOnlyList<SessionEntry> sessions)
         {
-            var waiting = sessions.Count(s => s.Status.State == "waiting");
-            var generating = sessions.Count(s => s.Status.State == "generating");
+            var (total, waiting, generating) = IconCounts(sessions);
 
             var muted = AudioMute.IsMuted;
             _tray.Icon = LoadIcon(TrayIconLook.State(waiting, generating), muted);
-            _tray.ToolTipText = Summary(sessions.Count, waiting, generating, muted);
+            _tray.ToolTipText = Summary(total, waiting, generating, muted);
+        }
+
+        // What the icon and its tooltip count: the visible sessions only.
+        // CB-276: amber is an attention signal, and a session the user hid
+        // has been told not to ask for attention on this screen, so a hidden
+        // one waiting on you leaves the icon where a visible idle one would.
+        internal static (int Total, int Waiting, int Generating) IconCounts(
+            IReadOnlyList<SessionEntry> sessions)
+        {
+            var visible = sessions.Where(s => !s.Hidden).ToList();
+            return (visible.Count,
+                    visible.Count(s => s.Status.State == "waiting"),
+                    visible.Count(s => s.Status.State == "generating"));
         }
 
         // A colour change doesn't change the session list, so Apply's signature is
@@ -191,6 +214,65 @@ namespace Orbweaver
             UpdateIcon(_lastSessions);
         }
 
+        // CB-570: the "Hidden orbs (N)" entry. Orbs are hidden from the orb
+        // itself, so this lists only the hidden ones (click a row to show it
+        // again) with Hide all idle orbs and Show all. A callback left null
+        // leaves its item out.
+        internal static NativeMenuItem HiddenOrbsItem(
+            IReadOnlyList<SessionEntry> sessions,
+            Action<SessionEntry>? onShow = null,
+            Action<IReadOnlyList<SessionEntry>>? onHideAllIdle = null,
+            Action<IReadOnlyList<SessionEntry>>? onShowAll = null)
+        {
+            var byId = sessions.GroupBy(s => s.SessionId, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            var built = TrayAgentsMenu.Build(sessions);
+            var submenu = new NativeMenu();
+            for (var i = 0; i < built.Items.Count; i++)
+            {
+                var spec = built.Items[i];
+                switch (spec.Kind)
+                {
+                    case TrayAgentsMenu.Kind.Separator:
+                        // Only worth drawing between two things that render.
+                        if (submenu.Items.Count > 0 && Renders(built.Items[i + 1].Kind))
+                            submenu.Add(new NativeMenuItemSeparator());
+                        break;
+                    case TrayAgentsMenu.Kind.NoHidden:
+                        submenu.Add(new NativeMenuItem(spec.Label) { IsEnabled = false });
+                        break;
+                    case TrayAgentsMenu.Kind.Hidden:
+                        var row = new NativeMenuItem(spec.Label);
+                        var captured = byId[spec.SessionId!];
+                        if (onShow != null) row.Click += (_, _) => onShow(captured);
+                        submenu.Add(row);
+                        break;
+                    case TrayAgentsMenu.Kind.HideAllIdle:
+                        if (onHideAllIdle == null) break;
+                        var hideIdle = new NativeMenuItem(spec.Label);
+                        hideIdle.Click += (_, _) => onHideAllIdle(
+                            sessions.Where(s => !s.Hidden && TrayAgentsMenu.Group(s) == "idle").ToList());
+                        submenu.Add(hideIdle);
+                        break;
+                    default: // ShowAll
+                        if (onShowAll == null) break;
+                        var showAll = new NativeMenuItem(spec.Label);
+                        showAll.Click += (_, _) => onShowAll(sessions.Where(s => s.Hidden).ToList());
+                        submenu.Add(showAll);
+                        break;
+                }
+
+                bool Renders(TrayAgentsMenu.Kind next) => next switch
+                {
+                    TrayAgentsMenu.Kind.HideAllIdle => onHideAllIdle != null,
+                    TrayAgentsMenu.Kind.ShowAll => onShowAll != null,
+                    _ => true,
+                };
+            }
+
+            return new NativeMenuItem(built.Header) { Menu = submenu };
+        }
+
         private void Rebuild(IReadOnlyList<SessionEntry> sessions)
         {
             UpdateIcon(sessions);
@@ -198,40 +280,13 @@ namespace Orbweaver
             var menu = _menu;
             menu.Items.Clear();
 
-            if (sessions.Count == 0)
-            {
-                // Just "No sessions", for everyone.
-                //
-                // This used to name Claude Code unless the OpenClaw feature was
-                // on, on the reasoning that naming the only kind of session
-                // that could exist is more helpful than a generic phrase. Codex
-                // retires that reasoning: it has no enable switch to test —
-                // wiring its hooks is the whole of turning it on, and that
-                // happens in Codex's config where this app cannot see it. So
-                // there is no longer any state in which "no Claude Code
-                // sessions" is known to be the whole truth, and naming one CLI
-                // while another is quietly running reads as a bug in the other.
-                menu.Add(new NativeMenuItem("No sessions") { IsEnabled = false });
-            }
-            else
-            {
-                // Two sessions that resolve to the same name would otherwise
-                // produce identical menu entries, which is worse than useless —
-                // you can't tell which terminal a click will take you to.
-                var ambiguous = sessions.GroupBy(DisplayName)
-                    .Where(g => g.Count() > 1)
-                    .Select(g => g.Key)
-                    .ToHashSet();
-
-                foreach (var session in sessions)
-                {
-                    var item = new NativeMenuItem(SessionLabel(session, ambiguous.Contains(DisplayName(session))));
-                    var status = session.Status;
-                    var id = session.SessionId;
-                    item.Click += (_, _) => TerminalFocuser.Focus(status, null, id);
-                    menu.Add(item);
-                }
-            }
+            // A submenu, not top-level rows: 17+ live sessions pushed Show
+            // orbs, Settings and Quit off the bottom of the menu (CB-355).
+            menu.Add(HiddenOrbsItem(
+                sessions,
+                s => SessionManager.Instance?.ShowHiddenSession(s.SessionId),
+                idle => SessionManager.Instance?.HideSessions(idle.Select(e => e.SessionId)),
+                hidden => SessionManager.Instance?.ShowHiddenSessions(hidden.Select(e => e.SessionId))));
 
             ClaudeDesktopSection.Append(menu);
 
@@ -311,6 +366,24 @@ namespace Orbweaver
             var updateItem = new NativeMenuItem(UpdateMenu.Label(UpdateMenu.PendingVersion()));
             updateItem.Click += (_, _) => UpdateMenu.Activate();
             menu.Add(updateItem);
+
+            // CB-421: a Paperclip was found on this machine and the user has not
+            // yet said yes or no. One row, until it is used.
+            if (PaperclipHint.ShouldShow)
+            {
+                var paperclipItem = new NativeMenuItem(PaperclipHint.Label);
+                paperclipItem.Click += (_, _) => { PaperclipHint.MarkUsed(); OpenSettings(); };
+                menu.Add(paperclipItem);
+            }
+
+            // CB-421: the key was refused. Runs the same approval as Settings'
+            // Reconnect button and the orb menu's row.
+            if (PaperclipHint.ShouldShowReconnect)
+            {
+                var reconnectItem = new NativeMenuItem(PaperclipHint.ReconnectLabel);
+                reconnectItem.Click += (_, _) => OrbWindow.PaperclipReconnect?.Invoke();
+                menu.Add(reconnectItem);
+            }
 
             var settingsItem = new NativeMenuItem("Settings…");
             settingsItem.Click += (_, _) => OpenSettings();
@@ -449,6 +522,21 @@ namespace Orbweaver
 
         internal static string SessionLabel(SessionEntry session, bool disambiguate)
         {
+            var folder = ShortName(session, disambiguate);
+            var state = session.Status.State switch
+            {
+                "waiting" => "needs you",
+                "generating" => "working",
+                _ => "idle"
+            };
+            // CB-570: no "(hidden)" suffix; the menu's Hidden section says it.
+            return $"{folder} — {state}";
+        }
+
+        // The name half of a label: truncated, and with the id prefix when the
+        // name is not unique. Shared by the rows and the Hide / Show lists.
+        internal static string ShortName(SessionEntry session, bool disambiguate)
+        {
             var folder = DisplayName(session);
 
             // Chat names are sentence-ish and can run long; a menu that wide
@@ -467,13 +555,7 @@ namespace Orbweaver
                 folder += $" ({session.SessionId[..4]})";
             }
 
-            var state = session.Status.State switch
-            {
-                "waiting" => "needs you",
-                "generating" => "working",
-                _ => "idle"
-            };
-            return $"{folder} — {state}";
+            return folder;
         }
 
         private WindowIcon LoadIcon(string state, bool muted)

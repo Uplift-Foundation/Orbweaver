@@ -233,12 +233,24 @@ namespace Orbweaver
         // agree; the duplicate rule, not this one, is what protects members.
         // CB-307 addendum: Claude Code's own record says the TUI is waiting on a
         // dialog while the hook's status file still says `idle`, because no hook
-        // fires for a modal screen. Promote `idle` to `waiting` on that evidence
-        // and nothing else: `generating` and `waiting` already say more, and a
-        // record that does not say `waiting` decides nothing (its `busy` was
-        // measured two days stale on a session at its prompt).
+        // fires for a modal screen. CB-353: it can equally say `generating`, because
+        // a mod's own background tool call (the jira-board pane re-reading Jira
+        // every minute) fires PreToolUse under the host session's id and writes
+        // `generating` while the form is still on screen; the record stayed
+        // `waiting` through it. So a record that says `waiting` promotes both
+        // `idle` and `generating`. `waiting` already says it, and a record that
+        // does not say `waiting` decides nothing (its `busy` was measured two days
+        // stale on a session at its prompt).
+        // What the orb is drawn as (CB-560): while a hook request is open for the
+        // session it is waiting, because Claude Code fires no Notification for an
+        // approval a background subagent asks and the session record stays `busy`
+        // the whole time. Display only: nothing that decides (typing, the
+        // transcript, the prompt pipeline) is handed this.
+        internal static string DisplayedState(string state, bool askOpen) =>
+            askOpen && (state is "idle" or "generating") ? "waiting" : state;
+
         internal static string EffectiveState(string fileState, bool recordWaiting) =>
-            recordWaiting && fileState == "idle" ? "waiting" : fileState;
+            recordWaiting && fileState is "idle" or "generating" ? "waiting" : fileState;
 
         internal static OrbPresence WithQuiet(
             OrbPresence current, LocalSessionShape shape, string state,
@@ -736,6 +748,25 @@ namespace Orbweaver
         // dismissed; it just cannot be ended.
         internal static bool CanEndSession(SessionStatus status) =>
             status.IsLocalCli && !status.IsDesktopHosted && status.SessionPid > 0;
+
+        // CB-437: "End this session" for a session on another desktop, over the
+        // peer link. Offered only where the far desk has said it can do it
+        // (`farEnd`, the roster entry's `end`, which an older far desk never
+        // writes, so nothing is ever sent to one) and the link to it is up right
+        // now. A Muse row is another desktop's orb too, but it has no process
+        // to end, so only the three CLIs qualify. The far desk decides
+        // everything else (pid, husk guard) when asked: nothing local is read
+        // for a remote orb.
+        internal static bool CanEndRemote(SessionStatus status, int farEnd, bool peerOnline) =>
+            status.Source == SessionSource.RemoteControl
+            && IsEndableRemoteCli(status.RemoteCli)
+            && farEnd == PeerEndContract.RosterCapability
+            && peerOnline;
+
+        private static bool IsEndableRemoteCli(string? cli) =>
+            string.Equals(cli, MirrorProtocol.CliClaudeCode, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(cli, MirrorProtocol.CliCodex, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(cli, MirrorProtocol.CliGrok, StringComparison.OrdinalIgnoreCase);
 
         // CB-170: the two OpenClaw rows. An OpenClaw conversation has no pid, so
         // CanEndSession is correctly false for every one of them and these are

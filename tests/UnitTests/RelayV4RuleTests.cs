@@ -28,7 +28,7 @@ public class RelayV4RuleTests
     }
 
     [Fact]
-    public void Err_carries_why_only_on_the_four_codes_that_have_one()
+    public void Err_carries_why_only_on_the_codes_that_have_one()
     {
         Assert.Equal("""{"t":"err","ref":"r","code":"untypeable","session_id":"s"}""",
             RelayReplies.Err("r", RelayReplies.Untypeable, "s", "ignored"));
@@ -36,9 +36,21 @@ public class RelayV4RuleTests
             RelayReplies.Err("r", RelayReplies.NoTerminal, null, "tmux is not installed"));
         Assert.Equal("""{"t":"err","ref":"r","code":"not_at_prompt","session_id":"s"}""",
             RelayReplies.Err("r", RelayReplies.NotAtPrompt, "s"));
-        Assert.Equal(4, RelayReplies.OkCodes.Length);
-        // 18 from v4, plus v5's unknown_image (CB-321) and the launch account's unknown_account.
-        Assert.Equal(20, RelayReplies.ErrCodes.Length);
+        // frames-v19 (CB-505) adds two ok codes, interrupted and refreshing; frames-v24 (CB-363) adds file_same.
+        Assert.Equal(9, RelayReplies.OkCodes.Length);
+        Assert.Contains(InterruptFrames.Ok, RelayReplies.OkCodes);
+        Assert.Contains(RefreshFrames.Ok, RelayReplies.OkCodes);
+        // 18 from v4, plus v5's unknown_image (CB-321), the launch account's unknown_account and
+        // frames-v11's four folder-picker codes (CB-339), frames-v13's three set_run codes (CB-404), frames-v17's
+        // two resume codes and frames-v18's send_failed (CB-447), which carries why, and frames-v19's
+        // not_generating (CB-505), which does too, and frames-v21's send_unconfirmed (CB-521), which carries why,
+        // and frames-v24's five file codes (CB-363), of which only not_openable carries why.
+        Assert.Equal(37, RelayReplies.ErrCodes.Length);
+        Assert.Equal("""{"t":"err","ref":"r","code":"not_generating","session_id":"s","why":"It isn't running a turn."}""",
+            RelayReplies.Err("r", InterruptFrames.NotGenerating, "s", InterruptFrames.IdleWhy));
+        Assert.Equal("""{"t":"err","ref":"r","code":"send_failed","session_id":"s","why":"Can't reach Paperclip."}""",
+            RelayReplies.Err("r", RelayReplies.SendFailed, "s", "Can't reach Paperclip."));
+        Assert.Contains(RelayReplies.ForbiddenPath, RelayReplies.ErrCodes);
         Assert.Contains(RelayReplies.UnknownAccount, RelayReplies.ErrCodes);
     }
 
@@ -613,17 +625,19 @@ public class RelayV4RuleTests
     [Fact]
     public void Launch_line_runs_the_login_shell_with_every_word_quoted()
     {
-        Assert.Equal("'/bin/zsh' -lc 'exec '\\''/opt/claude'\\'' '\\''--model'\\'' '\\''opus'\\'''",
+        Assert.Equal("'/bin/zsh' -lic 'exec '\\''/opt/claude'\\'' '\\''--model'\\'' '\\''opus'\\'''",
             NewChatCommand.LaunchLine("/bin/zsh", "/opt/claude", ["--model", "opus"]));
     }
 
     [Fact]
     public void Detached_tmux_creates_the_orbweaver_session_once_then_adds_windows()
     {
-        Assert.Equal(["new-session", "-d", "-s", "orbweaver", "-c", "/w", "-P", "-F", "#{pane_id}", "cd -- '/w' || exit 1; cmd"],
-            TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd"));
-        Assert.Equal(["new-window", "-t", "orbweaver:", "-c", "/w", "-P", "-F", "#{pane_id}", "cd -- '/w' || exit 1; cmd"],
-            TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd"));
+        // The creating call chains `; set-option -g mouse on` (CB-529) after the command.
+        string[] Unwrapped(string[] a) => a[^1] == "on" ? [.. a[..^6], AgentEnvironment.Unwrap(a[^6]), .. a[^5..]] : [.. a[..^1], AgentEnvironment.Unwrap(a[^1])];
+        Assert.Equal(["-L", "orbweaver", "-f", "/dev/null", "new-session", "-d", "-s", "orbweaver", "-x", "200", "-y", "50", "-c", "/w", "-P", "-F", "#{socket_path}|#{pane_id}", "cd -- '/w' || exit 1; cmd", ";", "set-option", "-g", "mouse", "on"],
+            Unwrapped(TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd")));
+        Assert.Equal(["-L", "orbweaver", "new-window", "-t", "orbweaver:", "-c", "/w", "-P", "-F", "#{socket_path}|#{pane_id}", "cd -- '/w' || exit 1; cmd"],
+            Unwrapped(TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd")));
     }
 
     // conhost.exe named outright: a bare cmd.exe is handed to Windows Terminal
@@ -637,7 +651,7 @@ public class RelayV4RuleTests
         Assert.Equal("conhost.exe", start.FileName);
         Assert.Equal(["cmd.exe", "/k", "C:\\bin\\claude.exe", "--model", "opus"], start.ArgumentList);
         Assert.Equal("C:\\w", start.WorkingDirectory);
-        Assert.True(start.UseShellExecute);
+        Assert.False(start.UseShellExecute); // CB-525: scrubbed, so never shell-execute
     }
 }
 

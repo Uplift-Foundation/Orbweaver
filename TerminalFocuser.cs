@@ -584,6 +584,7 @@ namespace Orbweaver
         public static Task<bool> PressKey(SessionStatus? status, string key)
         {
             if (status is null || TerminalPress.Bytes(key) is not { } bytes || !CanPressSilently(status)) return Task.FromResult(false);
+            if (TerminalPress.Parts(key) is { Length: > 1 } parts) return PressEach(status, parts);
             return RouteFor(status) switch
             {
                 TerminalTyping.Route.Tmux => SendPaneKey(status, key),
@@ -592,6 +593,18 @@ namespace Orbweaver
                 TerminalTyping.Route.ITerm2 => Task.Run(() => TellTerminal(status.TermId, TerminalPress.ITerm2Args(status, key == "Enter" ? "" : bytes))),
                 _ => Task.Run(() => OperatingSystem.IsWindows() && WriteConsoleKeys(status, TerminalPress.ConsoleRecords(bytes))),
             };
+        }
+
+        // CB-359: the keys of a compound key one after another, stopping at the first
+        // that fails so an Enter is never sent after a selector that did not move.
+        private static async Task<bool> PressEach(SessionStatus status, string[] parts)
+        {
+            for (var i = 0; i < parts.Length; i++)
+            {
+                if (i > 0) await Task.Delay(TerminalPress.KeyGap).ConfigureAwait(false);
+                if (!await PressKey(status, parts[i]).ConfigureAwait(false)) return false;
+            }
+            return true;
         }
 
         // The press with the screen it landed on (CB-315 rule 8). On tmux the
@@ -619,7 +632,19 @@ namespace Orbweaver
                     if (!approved(look)) return (false, look);
                     var ok = TryRun(tmux, out var landed, TmuxArgs(status, TerminalPress.TmuxCaptureThenKey(status.TmuxPane, key)));
                     return (ok, ok ? landed : null);
-                });
+                }).ContinueWith(async t =>
+                {
+                    // The rest of a compound key, after the first has landed on the
+                    // dialog that was approved.
+                    var (ok, landed) = t.Result;
+                    foreach (var next in TerminalPress.RestOf(key))
+                    {
+                        if (!ok) break;
+                        await Task.Delay(TerminalPress.KeyGap).ConfigureAwait(false);
+                        ok = await SendPaneKey(status, next).ConfigureAwait(false);
+                    }
+                    return (ok, ok ? landed : null);
+                }).Unwrap();
             }
             var before = ScreenReaders.For(status) is { } reader ? await reader.ReadAsync(status) : null;
             if (!approved(before)) return (false, before);
@@ -653,8 +678,10 @@ namespace Orbweaver
         {
             lock (ConsoleGate)
             {
+                // CB-476: put the standard handles back afterwards (WindowsConsoleRead.StdHandles).
+                var std = WindowsConsoleRead.StdHandles.Save();
                 NativeMethods.FreeConsole();
-                if (!NativeMethods.AttachConsole((uint)status.SessionPid)) return false;
+                if (!NativeMethods.AttachConsole((uint)status.SessionPid)) { std.Restore(); return false; }
                 try
                 {
                     using var input = NativeMethods.OpenConsoleInput();
@@ -665,6 +692,7 @@ namespace Orbweaver
                 finally
                 {
                     NativeMethods.FreeConsole();
+                    std.Restore();
                 }
             }
         }
@@ -729,7 +757,7 @@ namespace Orbweaver
                     CreateNoWindow = true,
                 };
 
-                foreach (var a in args) psi.ArgumentList.Add(a);
+                foreach (var a in TerminalScripts.TmuxProcessArgs(exe, args)) psi.ArgumentList.Add(a);
 
                 using var p = Process.Start(psi);
                 if (p is null) return false;
@@ -904,9 +932,11 @@ namespace Orbweaver
                 // no-op — but "usually" is not "always" (a debugger, a
                 // console-allocating dependency), and AttachConsole fails
                 // outright if one is already attached.
+                // CB-476: put the standard handles back afterwards (WindowsConsoleRead.StdHandles).
+                var std = WindowsConsoleRead.StdHandles.Save();
                 NativeMethods.FreeConsole();
 
-                if (!NativeMethods.AttachConsole((uint)status.SessionPid)) return false;
+                if (!NativeMethods.AttachConsole((uint)status.SessionPid)) { std.Restore(); return false; }
 
                 try
                 {
@@ -924,6 +954,7 @@ namespace Orbweaver
                 finally
                 {
                     NativeMethods.FreeConsole();
+                    std.Restore();
                 }
             }
         }
@@ -993,10 +1024,22 @@ namespace Orbweaver
         // letting tmux interpret the argument is the point rather than the
         // hazard. Only ever called with a constant or with a digit this app
         // read off the pane itself, never with anything a person typed.
+        // CB-359: a compound key (TerminalPress.Parts), one send-keys each.
+        private static async Task<bool> SendPaneKeys(SessionStatus status, string[] parts)
+        {
+            for (var i = 0; i < parts.Length; i++)
+            {
+                if (i > 0) await Task.Delay(TerminalPress.KeyGap).ConfigureAwait(false);
+                if (!await SendPaneKey(status, parts[i]).ConfigureAwait(false)) return false;
+            }
+            return true;
+        }
+
         public static Task<bool> SendPaneKey(SessionStatus? status, string key)
         {
             if (status is null || string.IsNullOrEmpty(key)) return Task.FromResult(false);
             if (!CanSendQuietly(status)) return Task.FromResult(false);
+            if (TerminalPress.Parts(key) is { Length: > 1 } parts) return SendPaneKeys(status, parts);
 
             return Task.Run(() =>
             {
@@ -1529,7 +1572,8 @@ namespace Orbweaver
                 // What a WSL program writes is UTF-8, whatever this machine's console code page is.
                 if (string.Equals(Path.GetFileName(exe), "wsl.exe", StringComparison.OrdinalIgnoreCase))
                     psi.StandardOutputEncoding = System.Text.Encoding.UTF8;
-                foreach (var arg in args) psi.ArgumentList.Add(arg);
+                TmuxChildEnv.Apply(psi);
+                foreach (var arg in TerminalScripts.TmuxProcessArgs(exe, args)) psi.ArgumentList.Add(arg);
 
                 using var process = Process.Start(psi);
                 if (process is null) return false;

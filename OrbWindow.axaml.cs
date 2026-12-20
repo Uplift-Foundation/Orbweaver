@@ -33,7 +33,7 @@ namespace Orbweaver
         // guesses; correct one by reading the escape sequence Claude Code
         // writes for that color (`tmux capture-pane -p -e`, look for
         // `38;5;<n>`) if one ever looks off.
-        private static readonly Dictionary<string, Color> AgentColors = new(StringComparer.OrdinalIgnoreCase)
+        internal static readonly Dictionary<string, Color> AgentColors = new(StringComparer.OrdinalIgnoreCase)
         {
             ["red"] = Color.Parse("#D75F5F"),     // 167
             ["orange"] = Color.Parse("#D7875F"),  // 173
@@ -62,6 +62,10 @@ namespace Orbweaver
         public string SessionId { get; }
 
         private string _lastState = "";
+
+        // What this orb's session is doing — "idle", "generating" or "waiting" —
+        // as the thread between it and its lead needs to know it (ThreadTug).
+        internal string State => string.IsNullOrEmpty(_lastState) ? "idle" : _lastState;
         private string _lastColor = "";
         private Color? _accentColor;
         private string _lastGlyphName = "";
@@ -306,6 +310,14 @@ namespace Orbweaver
         public void UpdateFrom(SessionStatus status)
         {
             _lastStatus = status;
+            // A failed action's sentence is overtaken once the agent's state moves.
+            if (PaperclipRowNote != null && _noteStateKey != null && StateKeyOf(status) != _noteStateKey)
+            {
+                PaperclipRowNote = null;
+                _noteStateKey = null;
+                PaperclipNoteItem.Header = null;
+                PaperclipNoteItem.IsVisible = false;
+            }
             RefreshSoundKey(status);
 
             var folder = string.IsNullOrEmpty(status.Cwd)
@@ -370,7 +382,19 @@ namespace Orbweaver
             // often than a real detail.
             var tipPath = status.Source == SessionSource.ClaudeCloud
                 ? CloudTipDetail(status.StatusDetail, status.RecentAction)
-                : string.IsNullOrEmpty(status.Cwd) ? null : status.Cwd;
+                : status.Source == SessionSource.Paperclip
+                    ? PaperclipOrb.TipBody(WithPaperclipNote(status.HoverLines), status.FoldedCount, status.FoldedNames)
+                    // CB-521: a Muse orb has no folder; what it says is MuseScan's hover lines
+                    // (why it is dimmed, when a task runs next), one per line, or nothing.
+                    : status.Source == SessionSource.Muse || status.Source == SessionSource.RemoteControl && status.HoverLines.Count > 0
+                        ? (status.HoverLines.Count == 0 ? null : string.Join("\n", status.HoverLines))
+                        : string.IsNullOrEmpty(status.Cwd) ? null : status.Cwd;
+
+            // CB-556: a session that cannot find tmux says so on the first line
+            // under the title, local or on another desk, where a person
+            // hovering to see why a teammate would not start will read it.
+            if (TmuxReach.CodeOf(status) is not null)
+                tipPath = string.IsNullOrEmpty(tipPath) ? TmuxReach.Headline : TmuxReach.Headline + "\n" + tipPath;
 
             // UpdateFrom runs on every session poll, but SetTip always builds
             // a fresh Border. Doing that while the pointer is resting on the
@@ -433,7 +457,11 @@ namespace Orbweaver
             // than one that is not there.
             AgentsViewItem.IsVisible = ClickRouting.OffersTheAgentsView(status);
             DismissItem.IsVisible = SessionPresence.CanDismiss(status);
-            EndSessionItem.IsVisible = SessionPresence.CanEndSession(status);
+            _remoteEndOffered = !SessionPresence.CanEndSession(status)
+                && SessionPresence.CanEndRemote(status, status.RemoteEnd, PeerOnline(status.RemoteMachine));
+            EndSessionItem.IsVisible = SessionPresence.CanEndSession(status) || _remoteEndOffered;
+            EndSessionItem.StaysOpenOnClick = _remoteEndOffered;
+            if (_remoteEndOffered && !_remoteEndHeld) RestoreRemoteEndRow();
 
             // CB-170. Asked only of an OpenClaw orb — the context is read off
             // the live gateway connection, and no other orb has one.
@@ -474,6 +502,7 @@ namespace Orbweaver
             // orb offers neither — there's no local CLI to relaunch and no
             // OpenClaw agent to point at.
             NewChatHereItem.IsVisible = status.IsLocalCli || status.Source == SessionSource.OpenClaw;
+            ResumeHereItem.IsVisible = status.IsLocalCli;
 
             // Back to the plain wording on every pass, so a refusal explained
             // once does not outlive the thing it was about. A husk whose job has
@@ -486,7 +515,7 @@ namespace Orbweaver
             // Except while the menu is open (CB-228): the answer on screen then
             // is the one the user is reading, and RefreshEndSessionGuardAsync
             // owns it until SessionMenu_Closed lets go.
-            if (!_endGuardHeld) ApplyEndSessionGuard(SessionDependents.Nothing);
+            if (!_endGuardHeld && !_remoteEndOffered) ApplyEndSessionGuard(SessionDependents.Nothing);
             var resetIdleExplanation = status.Source switch
             {
                 SessionSource.OpenClaw => (
@@ -495,6 +524,9 @@ namespace Orbweaver
                 SessionSource.RemoteControl => (
                     "This session's state is controlled on its other machine",
                     "This session is managed on its other machine, so it must be reset there."),
+                SessionSource.Paperclip => (
+                    "Paperclip controls this agent's state",
+                    "This agent runs in Paperclip, so " + Brand.DisplayName + " cannot reset its state."),
                 SessionSource.ClaudeCloud => (
                     "Anthropic's cloud controls this session's state",
                     "This session runs in Anthropic's cloud, so its state is theirs to change "
@@ -525,14 +557,229 @@ namespace Orbweaver
             // about stillness, and the state block is the thing that starts
             // motion. Applied in the other order, an orb that parked and
             // changed state in one update would be left breathing.
-            ApplyPresence(status.Presence);
+            // Paperclip decides its own dimming (see PaperclipOrb.Dims). Forced when
+            // that verdict moves with the presence unchanged: a mark arriving on a
+            // parked agent changes whether it is dimmed, and ApplyPresence returns
+            // early on an unchanged presence.
+            var dims = PaperclipOrb.Dims(status);
+            var dimChanged = dims != _dimOverride;
+            _dimOverride = dims;
+            ApplyPresence(status.Presence, force: dimChanged);
 
             // After the state block too, and for a milder version of the same
             // reason: the ring is drawn over the orb's own glow, and applying it
             // before a colour fade starts would leave it underneath a brush that
             // is still animating.
-            ApplyContextRing(status.ContextPercent);
+            // A Paperclip agent's budget is drawn on the same ring a cloud
+            // session's context is, gated by source so the two can never both be
+            // drawn: a ring at 90% is the same red wherever it is drawn and there
+            // is one arc to keep clear of the corner badges, not two.
+            ApplyContextRing(PaperclipOrb.RingPercent(status));
+
+            ApplyPaperclip(status);
         }
+
+        // --- Paperclip (CB-421) -----------------------------------------------
+        // The drawn mark, the folded count and the menu rows. The badge in the
+        // bottom-left, the ring and the dimming are the existing channels:
+        // ApplyCli, ApplyContextRing and ApplyPresence.
+
+        private PaperclipMark _mark = PaperclipMark.None;
+
+        // What the presence corner is drawing, for the UI suite and for nothing
+        // else: the drawn mark's name, or null when the corner shows the typed
+        // glyph ("?" wins) or nothing.
+        internal string? PresenceMarkName { get; private set; }
+
+        internal string? FoldedPillLabel { get; private set; }
+
+        internal bool FoldedPillVisible => FoldedPill.IsVisible;
+
+        internal bool PresenceMarkVisible => PresenceMark.IsVisible;
+
+        internal bool PresenceBadgeVisible => PresenceBadge.IsVisible;
+
+        internal bool OpenPaperclipVisible => OpenPaperclipItem.IsVisible;
+
+        internal bool ReviewPaperclipVisible => ReviewPaperclipItem.IsVisible;
+
+        internal bool ReconnectPaperclipVisible => ReconnectPaperclipItem.IsVisible;
+
+        // What Reconnect does. Null until the Settings wiring installs it, which
+        // is the one place that knows how to run the approval again; the orb
+        // only asks.
+        internal static Action? PaperclipReconnect { get; set; }
+
+        private void ApplyPaperclip(SessionStatus status)
+        {
+            var paperclip = status.Source == SessionSource.Paperclip;
+            _mark = paperclip ? status.Mark : PaperclipMark.None;
+            ReconcilePresenceCorner();
+
+            FoldedPillLabel = PaperclipOrb.FoldedLabel(status);
+            FoldedPillVisible_Set(FoldedPillLabel);
+
+            var offer = PaperclipOrb.Offer(status, PaperclipSessions.Link);
+            OpenPaperclipItem.IsVisible = offer.Open;
+            ReviewPaperclipItem.IsVisible = offer.Review;
+            ReconnectPaperclipItem.IsVisible = offer.Reconnect;
+            WakePaperclipItem.IsVisible = offer.Wake;
+            PausePaperclipItem.IsVisible = offer.Pause;
+            ResumePaperclipItem.IsVisible = offer.Resume;
+            if (!offer.Pause && !offer.Resume) DisarmPaperclip();
+            PaperclipNeedsPanel.Refresh(status);
+        }
+
+        private void FoldedPillVisible_Set(string? label)
+        {
+            FoldedPill.IsVisible = label is not null;
+            FoldedPillText.Text = label;
+        }
+
+        // One corner, two possible occupants. The typed "?" / check is what a
+        // session wants from you and wins when both apply: a broke agent that is
+        // also waiting on you shows the question, and its mark's reason still
+        // rides the hover. The drawn mark is a Paperclip agent's own state and
+        // only fills the corner when presence has nothing to say.
+        private void ReconcilePresenceCorner()
+        {
+            var typed = PresenceMarkFor(_presence)?.Glyph;
+            var drawn = PaperclipOrb.MarkFor(_mark);
+
+            if (typed is not null)
+            {
+                PresenceGlyph.Text = typed;
+                PresenceGlyph.IsVisible = true;
+                PresenceMark.IsVisible = false;
+                PresenceMarkName = null;
+                PresenceBadge.IsVisible = true;
+            }
+            else if (drawn is { } look)
+            {
+                PresenceGlyph.Text = null;
+                PresenceGlyph.IsVisible = false;
+                PresenceMark.Data = StreamGeometry.Parse(look.Path);
+                PresenceMark.Fill = new SolidColorBrush(Color.Parse(look.FillHex));
+                PresenceMark.IsVisible = true;
+                PresenceMarkName = look.Name;
+                PresenceBadge.IsVisible = true;
+            }
+            else
+            {
+                PresenceGlyph.Text = null;
+                PresenceMark.IsVisible = false;
+                PresenceMarkName = null;
+                PresenceBadge.IsVisible = false;
+            }
+        }
+
+        // Both rows open the orb's own Url, which the Paperclip merge sets to the
+        // first need's page when something is waiting and to the agent's page
+        // otherwise. Excluded from coverage for TryOpenInBrowser's reason: its one
+        // effect launches a real browser. The rule it runs is PaperclipOrb.Offer
+        // and the launch is CloudSessionLink.StartInfoFor, both pure and covered.
+        [ExcludeFromCodeCoverage]
+        internal void OpenPaperclip_Click(object? sender, RoutedEventArgs e)
+        {
+            if (_lastStatus is { Source: SessionSource.Paperclip } status) CloudSessionLink.Open(status.Url);
+        }
+
+        // --- Paperclip actions (CB-427) -----------------------------------------
+        // Wake acts at once; Pause and Resume are armed-then-confirmed, like the
+        // OpenClaw end-conversation row: the first click asks, the second within
+        // four seconds does it. The effect goes through PaperclipActionsSource so
+        // the suite drives a fake and never reaches a Paperclip.
+        internal static Func<IPaperclipActions?> PaperclipActionsSource { get; set; } = () => PaperclipSessions.Actions;
+
+        private string? _paperclipArmed;
+        private DispatcherTimer? _paperclipDisarm;
+        internal string? PaperclipArmed => _paperclipArmed;
+        internal string? PaperclipRowNote { get; private set; }
+
+        internal async void WakePaperclip_Click(object? sender, RoutedEventArgs e) => await PaperclipActAsync("wake");
+        internal async void PausePaperclip_Click(object? sender, RoutedEventArgs e) => await PaperclipActAsync("pause");
+        internal async void ResumePaperclip_Click(object? sender, RoutedEventArgs e) => await PaperclipActAsync("resume");
+
+        internal async System.Threading.Tasks.Task PaperclipActAsync(string verb)
+        {
+            if (_lastStatus is not { Source: SessionSource.Paperclip } status || status.PaperclipAgentId.Length == 0) return;
+            if (verb != "wake" && _paperclipArmed != verb)
+            {
+                DisarmPaperclip();
+                _paperclipArmed = verb;
+                var row = verb == "pause" ? PausePaperclipItem : ResumePaperclipItem;
+                row.Header = verb == "pause" ? "Click again to pause" : "Click again to resume";
+                _paperclipDisarm = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+                _paperclipDisarm.Tick += (_, _) => DisarmPaperclip();
+                _paperclipDisarm.Start();
+                return;
+            }
+            DisarmPaperclip();
+            ShowPaperclipNote(null);
+            var actions = PaperclipActionsSource();
+            PaperclipOutcome result;
+            if (actions == null) result = new(PaperclipActionResult.Unreachable, "Paperclip is not connected.");
+            else
+            {
+                try
+                {
+                    result = verb switch
+                    {
+                        "wake" => await actions.WakeAsync(status.PaperclipAgentId, default),
+                        "pause" => await actions.PauseAsync(status.PaperclipAgentId, default),
+                        _ => await actions.ResumeAsync(status.PaperclipAgentId, default),
+                    };
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticsLog.Write("paperclip: " + verb + " threw " + ex.GetType().Name);
+                    result = new(PaperclipActionResult.Unreachable, PaperclipActions.UnreachableWhy);
+                }
+            }
+            ShowPaperclipNote(result.Settled ? null : result.Why ?? PaperclipActions.RefusedWhy);
+            if (!result.Settled) DiagnosticsLog.Write($"paperclip: {verb} failed: {result.Result}");
+        }
+
+        // A failed Wake, Pause or Resume says why on a disabled row in the menu
+        // (Paperclip's own sentence, never an exception's), until the next action,
+        // the next update that offers different rows, or the menu being rebuilt.
+        private void ShowPaperclipNote(string? why)
+        {
+            PaperclipRowNote = why;
+            PaperclipNoteItem.Header = why;
+            PaperclipNoteItem.IsVisible = why != null;
+            _noteStateKey = why == null || _lastStatus == null ? null : StateKeyOf(_lastStatus);
+            // The menu closes when its row is pressed, so the sentence is also the
+            // first line of the hover, where it can be read without reopening it.
+            if (_lastStatus is { Source: SessionSource.Paperclip } s) UpdateFrom(s);
+        }
+
+        // What the note was about. When the agent's state or status moves, the
+        // note has been overtaken and goes.
+        private string? _noteStateKey;
+        private static string StateKeyOf(SessionStatus s) => s.State + "|" + s.PaperclipAgentStatus;
+
+        private IReadOnlyList<string> WithPaperclipNote(IReadOnlyList<string> lines)
+        {
+            if (PaperclipRowNote is not { } note) return lines;
+            return new[] { note }.Concat(lines).ToList();
+        }
+
+        internal bool PaperclipNoteVisible => PaperclipNoteItem.IsVisible;
+
+        // The second part of the tooltip as last drawn, for a test to read.
+        internal string? TipBody => _lastTipPath;
+
+        internal void DisarmPaperclip()
+        {
+            _paperclipDisarm?.Stop();
+            _paperclipDisarm = null;
+            _paperclipArmed = null;
+            PausePaperclipItem.Header = "Pause";
+            ResumePaperclipItem.Header = "Resume";
+        }
+
+        internal void ReconnectPaperclip_Click(object? sender, RoutedEventArgs e) => PaperclipReconnect?.Invoke();
 
         // --- presence ---------------------------------------------------------
         // A third axis, beside identity and state. The orb's colour says which
@@ -555,6 +802,33 @@ namespace Orbweaver
         private const double ParkedOpacity = 0.45;
 
         private OrbPresence _presence = OrbPresence.Present;
+
+        // A Paperclip orb's own dimming verdict, or null for every other orb, whose
+        // dimming is the presence's (PaperclipOrb.Dims).
+        private bool? _dimOverride;
+
+        // Dimmed or not. A Paperclip orb dims its body and leaves the presence
+        // corner at full strength: the pause mark always sits on a dimmed orb and
+        // a mark ghosted along with it (grey on grey) cannot be read, which is the
+        // one place the dimming must not reach. Everything else dims the whole
+        // window, as before.
+        private void SetDim(bool dim)
+        {
+            var opacity = dim ? ParkedOpacity : 1.0;
+            if (_dimOverride is null)
+            {
+                Root.Opacity = opacity;
+                return;
+            }
+
+            Root.Opacity = 1.0;
+            foreach (var child in Root.Children)
+                child.Opacity = ReferenceEquals(child, PresenceBadge) ? 1.0 : opacity;
+        }
+
+        // What a test reads: how strongly the orb's body is drawn, whichever way
+        // the dimming is done.
+        internal double BodyOpacity => Disc.Opacity * Root.Opacity;
 
         // The two things a dimmed orb can be saying, and nothing for the two that
         // have nothing to add.
@@ -677,20 +951,13 @@ namespace Orbweaver
             if (!force && _presence == presence) return;
             _presence = presence;
 
-            var mark = PresenceMarkFor(presence);
-            if (mark?.Glyph is null)
-            {
-                PresenceBadge.IsVisible = false;
-            }
-            else
-            {
-                PresenceGlyph.Text = mark.Value.Glyph;
-                PresenceBadge.IsVisible = true;
-            }
+            // The corner is shared with a Paperclip agent's drawn mark, so what it
+            // shows is decided in one place rather than here and there.
+            ReconcilePresenceCorner();
 
-            if (presence != OrbPresence.Present)
+            if (_dimOverride ?? presence != OrbPresence.Present)
             {
-                Root.Opacity = ParkedOpacity;
+                SetDim(true);
 
                 // Off the shared roster as well as stopped. StopPulse alone
                 // leaves an orb on it when a heart is beating, which no local
@@ -702,7 +969,7 @@ namespace Orbweaver
                 return;
             }
 
-            Root.Opacity = 1.0;
+            SetDim(false);
 
             // Back to whatever it was doing. Guarded exactly as UpdateFrom's
             // state block is, and for the same two reasons: before Loaded there
@@ -815,7 +1082,9 @@ namespace Orbweaver
                 source = string.Equals(remoteCli, MirrorProtocol.CliGrok, StringComparison.OrdinalIgnoreCase)
                     ? SessionSource.Grok
                     : string.Equals(remoteCli, MirrorProtocol.CliCodex, StringComparison.OrdinalIgnoreCase)
-                        ? SessionSource.Codex : SessionSource.ClaudeCode;
+                        ? SessionSource.Codex
+                        : string.Equals(remoteCli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase)
+                            ? SessionSource.Muse : SessionSource.ClaudeCode;
             }
             var mark = CliMark.For(source);
             if (mark is null)
@@ -1195,11 +1464,24 @@ namespace Orbweaver
             // letters, which is what it did before any of this.
             if (status.Source == SessionSource.RemoteControl)
             {
+                // CB-521: another desktop's Muse agent plays the clip its desktop is playing, once the
+                // bundle has arrived; until then, and when it does not fit, it wears the still.
+                if (PeerMuseClips.For(status.PeerMuse, status.State, MotionPolicy.ReduceMotion) is { } clip) return clip;
+
                 var persona = PeerPersonas.For(SessionId);
                 return persona?.Avatar is null
                     ? null
                     : OpenClawAvatars.For(PeerPersonas.AvatarKey(SessionId), persona.Avatar);
             }
+
+            // CB-445: a Paperclip agent wears the picture Paperclip holds for it, once fetched.
+            if (status.Source == SessionSource.Paperclip)
+                return PaperclipAvatars.For(status.PaperclipAvatarFile);
+
+            // CB-521: the Muse agent's own picture on its main orb; side chats and tasks carry none.
+            if (status.Source == SessionSource.Muse)
+                return status.Kind == SessionKind.Cron ? null
+                    : MuseAvatars.ForState(MuseSessions.Snapshot().Identity, status.MuseClipState ?? "idle");
 
             if (!status.IsLocalCli) return null;
 
@@ -1836,6 +2118,9 @@ namespace Orbweaver
             _ackStartedAt = 0;
             _glowScale.ScaleX = _glowScale.ScaleY = 1.0;
             Glow.Opacity = 1.0;
+            // A Paperclip orb dims its children one by one (SetDim), the glow among them,
+            // so the halo's "back to full" must not undo that on a dimmed one.
+            if (_dimOverride == true) Glow.Opacity = ParkedOpacity;
 
             // Off the roster again if this put it there, following StopPulse's own
             // rule about the heart: a beating badge keeps the orb on the ticker
@@ -1877,6 +2162,12 @@ namespace Orbweaver
                 _flyout.SettingsClicked += OpenSettings;
                 _flyout.SpeakClicked += OnSpeakClicked;
                 _flyout.ChatClicked += OpenChat;
+                _flyout.HideClicked += HideThisOrb;
+
+                // The flyout's own buttons are the user attending to this agent too:
+                // talking to it or having it read aloud. Chat already says so above.
+                _flyout.MicClicked += AcknowledgeThread;
+                _flyout.SpeakClicked += AcknowledgeThread;
 
                 // The other half of the hover bridge described on
                 // _hideFlyoutTimer: entering the flyout must cancel a hide
@@ -1905,6 +2196,7 @@ namespace Orbweaver
                 && CliChatFormat.For(_lastStatus!.Source).ChatEnabled());
 
             _flyout.SetArranged(SessionManager.Instance?.IsArranged ?? false);
+            _flyout.SetHideTip(SessionManager.Instance?.LeadsATeam(SessionId) == true);
 
             // Speech is global rather than per-orb, so a flyout opening
             // while something is already being read has to show the stop
@@ -1983,6 +2275,8 @@ namespace Orbweaver
         // TextToSpeech.StateChanged is the single source now; see SessionManager,
         // which broadcasts it to every orb because speech is global rather than
         // per-orb.
+        internal void AcknowledgeThread() => ThreadTug.Acknowledge(this);
+
         internal void OnSpeakClicked()
         {
             if (TextToSpeech.IsSpeaking)
@@ -2212,6 +2506,8 @@ namespace Orbweaver
         [ExcludeFromCodeCoverage]
         internal void OpenChat()
         {
+            ThreadTug.Acknowledge(this);
+
             var chat = SessionManager.Instance?.RemoteChatFor(SessionId);
             if (chat is null) return;
 
@@ -2475,7 +2771,7 @@ namespace Orbweaver
             // Dictated at a gateway orb with no panel up: open one and put the
             // words in it. Still unsent — the panel is what makes "review before
             // Enter" possible for a session that has no terminal to review in.
-            if (_lastStatus?.Source == SessionSource.OpenClaw)
+            if (ClickRouting.DictationOpensPanel(_lastStatus))
             {
                 var chat = SessionManager.Instance?.RemoteChatFor(SessionId);
                 if (chat is not null)
@@ -2856,6 +3152,10 @@ namespace Orbweaver
 
         internal void OnClicked(int clicks)
         {
+            // Any click is the user attending to this agent, so its thread stops
+            // tugging for them.
+            ThreadTug.Acknowledge(this);
+
             // Beyond three there is nothing to bind, and treating a fourth click
             // as a fresh single would fire the single-click action in the middle
             // of somebody drumming on the orb.
@@ -2941,6 +3241,7 @@ namespace Orbweaver
             // is certainly no terminal, so without this arm the click fell all
             // the way through to TerminalFocuser.Focus and went hunting a pane
             // for a conversation that has never been on this disk.
+            if (TryOpenNeedsPanel()) return;
             if (TryOpenInBrowser()) return;
 
             // A Claude Desktop-hosted session has no terminal; its window is the
@@ -3006,6 +3307,19 @@ namespace Orbweaver
         // does: the orb knows which session was right-clicked and nothing else,
         // and every rule about what may be done to a session lives with the
         // manager that owns its file and its pid.
+        // CB-276. Hide is a different thing from Dismiss: Dismiss clears the
+        // orb until the session's next event, Hide keeps it away until the user
+        // restores it in Settings.
+        internal void Hide_Click(object? sender, RoutedEventArgs e) => HideThisOrb();
+
+        // The one place a hide starts, whether from the right-click menu or the
+        // flyout's button (CB-570). The scan takes the orb, and with it this
+        // flyout, away on its next pass.
+        internal void HideThisOrb()
+        {
+            SessionManager.Instance?.HideSession(SessionId);
+        }
+
         internal void Dismiss_Click(object? sender, RoutedEventArgs e)
         {
             SessionManager.Instance?.DismissSession(SessionId);
@@ -3013,7 +3327,135 @@ namespace Orbweaver
 
         internal void EndSession_Click(object? sender, RoutedEventArgs e)
         {
+            if (_remoteEndOffered)
+            {
+                _ = EndRemoteAsync();
+                return;
+            }
+
             _ = EndSessionRecordingFailureAsync();
+        }
+
+        // --- the orb menu as a test seam (CB-437, OrbTestHooks) ---------------------------------------------
+
+        // Runs the real Opening handler and reports the top-level rows as it leaves them. A row with a
+        // submenu says so; its children are not listed.
+        internal IReadOnlyList<OrbMenuRow> OpenMenuForTest()
+        {
+            SessionMenu_Opening(null, new System.ComponentModel.CancelEventArgs());
+            return Root.ContextMenu!.Items.OfType<MenuItem>().Select(RowOf).ToList();
+        }
+
+        internal static OrbMenuRow RowOf(MenuItem item) => new(
+            item.Header?.ToString() ?? "", item.IsVisible, item.IsEnabled, ToolTip.GetTip(item)?.ToString() ?? "",
+            item.Items.Count > 0);
+
+        // The row now showing this header, or the End row for "end". Null when no row says it.
+        internal MenuItem? RowForTest(string header) =>
+            string.Equals(header, "end", StringComparison.OrdinalIgnoreCase)
+                ? EndSessionItem
+                : Root.ContextMenu!.Items.OfType<MenuItem>().FirstOrDefault(i =>
+                    string.Equals(i.Header?.ToString(), header, StringComparison.Ordinal));
+
+        // Clicks it through the same Click handler a user's click reaches (the routed event the XAML's Click=
+        // subscribes to), and only a row a user could click: visible and enabled. Returns why not, or null.
+        internal string? ClickMenuItemForTest(string header)
+        {
+            if (RowForTest(header) is not { } item) return "no such row";
+            if (!item.IsVisible) return "row is hidden";
+            if (!item.IsEnabled) return "row is disabled";
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            return null;
+        }
+
+        // The menu closing, as it does when the user looks away.
+        internal void CloseMenuForTest() => SessionMenu_Closed(null, new RoutedEventArgs());
+
+        // --- End on another desktop (CB-437) ------------------------------------
+
+        // The request itself. Settable so a test can answer it without a peer
+        // link; production asks the paired link's client, which signs it and
+        // never throws (every failure is a code).
+        internal Func<string, string, CancellationToken, Task<PeerEndResult>> RemoteEndAction { get; set; } =
+            RealRemoteEnd;
+
+        // Whether the paired link to a machine is up right now. A test says.
+        internal Func<string, bool> PeerOnline { get; set; } = RealPeerOnline;
+
+        [ExcludeFromCodeCoverage]
+        private static Task<PeerEndResult> RealRemoteEnd(string machine, string route, CancellationToken ct) =>
+            (PeerSessions.Host?.LaunchClient as object as IPeerEnder)?.EndAsync(machine, route, ct)
+            ?? Task.FromResult(PeerEndResult.Fail(PeerEndCodes.LinkLost));
+
+        [ExcludeFromCodeCoverage]
+        private static bool RealPeerOnline(string machine) =>
+            !string.IsNullOrEmpty(machine) && (PeerSessions.Host?.Link.IsConnected(machine) ?? false);
+
+        // Whether the row on screen is the remote one, and whether it is saying
+        // something UpdateFrom must not overwrite (a request is out, or its
+        // refusal is being read). Busy stops a second click sending a second
+        // request. ReleaseWhenDone: the menu closed while the request was out,
+        // so the answer has nobody to be shown to.
+        private bool _remoteEndOffered;
+        private bool _remoteEndHeld;
+        private bool _remoteEndBusy;
+        private bool _remoteEndReleaseWhenDone;
+
+        // No confirmation, as the local item has none (right-click and then
+        // aim is the two-step gesture); the row reports on itself instead, the
+        // way the OpenClaw rows do. Stays open on click so the report can be
+        // read where the click was.
+        internal async Task EndRemoteAsync()
+        {
+            if (_remoteEndBusy || _lastStatus is not { } status) return;
+
+            _remoteEndBusy = true;
+            _remoteEndHeld = true;
+            SetRow(EndSessionItem, PeerEndCopy.Working(status.RemoteMachine), PeerEndCopy.Tip, enabled: false);
+
+            PeerEndResult result;
+            try
+            {
+                result = await RemoteEndAction(status.RemoteMachine, status.RemoteRoute, CancellationToken.None);
+            }
+            catch (Exception error)
+            {
+                CrashLog.Record("End this session (remote)", error);
+                result = PeerEndResult.Fail(PeerEndCodes.EndFailed);
+            }
+
+            _remoteEndBusy = false;
+
+            if (result.Ok)
+            {
+                // The orb leaves with the next roster; the menu goes now.
+                MirrorLog.Say("end-remote-ok", status.RemoteMachine);
+                ReleaseRemoteEndRow();
+                Root.ContextMenu?.Close();
+                return;
+            }
+
+            // The code only, never the route, title or folder.
+            MirrorLog.Say("end-remote-failed", status.RemoteMachine + " " + result.Code);
+
+            if (_remoteEndReleaseWhenDone)
+            {
+                ReleaseRemoteEndRow();
+                return;
+            }
+
+            var sentence = PeerEndCopy.Failure(result.Code, result.Why, status.RemoteMachine);
+            SetRow(EndSessionItem, sentence, sentence, enabled: true);
+        }
+
+        private void RestoreRemoteEndRow() =>
+            SetRow(EndSessionItem, PeerEndCopy.Header, PeerEndCopy.Tip, enabled: true);
+
+        private void ReleaseRemoteEndRow()
+        {
+            _remoteEndHeld = false;
+            _remoteEndReleaseWhenDone = false;
+            if (_remoteEndOffered) RestoreRemoteEndRow();
         }
 
         // The click's task, observed (CB-228). EndSession fails closed — a read
@@ -3223,6 +3665,9 @@ namespace Orbweaver
             _endGuardRequests.Retire();
             _endGuardHeld = false;
 
+            if (_remoteEndBusy) _remoteEndReleaseWhenDone = true;
+            else if (_remoteEndHeld) ReleaseRemoteEndRow();
+
             if (_cloudBusy) _cloudReleaseWhenDone = true;
             else ReleaseCloudRows();
 
@@ -3413,6 +3858,27 @@ namespace Orbweaver
             OpenNewChatWindow(prefill.Cli, prefill.Cwd, prefill.AgentId);
         }
 
+        // CB-361: what "Resume a session here…" would prefill — the orb's CLI
+        // and folder, and the account its transcript lives under (null for the
+        // default account or when it cannot be told). Pure, like
+        // NewChatPrefillFor. Null for anything that is not a local CLI.
+        internal static (NewChatCli Cli, string Cwd, string? ProfileDir)? ResumePrefillFor(SessionStatus? status)
+        {
+            if (status is null || !status.IsLocalCli) return null;
+            if (NewChatOrbWatch.CliOf(status.Source) is not { } cli) return null;
+            return (cli, status.Cwd, AutoGroupAccounts.HomeOf(status.Source, status.TranscriptPath));
+        }
+
+        internal void ResumeHere_Click(object? sender, RoutedEventArgs e)
+        {
+            if (ResumePrefillFor(_lastStatus) is not { } prefill) return;
+            OpenResumeWindow(prefill.Cli, prefill.Cwd, prefill.ProfileDir);
+        }
+
+        [ExcludeFromCodeCoverage]
+        private static void OpenResumeWindow(NewChatCli cli, string cwd, string? profileDir) =>
+            NewChatWindow.ToggleResume(cli, cwd, profileDir);
+
         [ExcludeFromCodeCoverage]
         private static void OpenNewChatWindow(NewChatCli? cli, string cwd, string? agentId) =>
             NewChatWindow.Toggle(cli, cwd, agentId);
@@ -3445,6 +3911,7 @@ namespace Orbweaver
             ResetPositionItem.IsVisible = IsPinned || OrbweaverSettings.OrbMemberOffsetFor(SoundKey) is not null;
 
             var manager = CurrentManager();
+            HideItem.Header = HiddenOrbs.MenuHeader(manager?.LeadsATeam(SessionId) == true);
             if (manager is null) return;
 
             _ = RefreshEndSessionGuardAsync(manager.DependentsOfAsync);
@@ -3479,7 +3946,7 @@ namespace Orbweaver
         internal async Task RefreshEndSessionGuardAsync(
             Func<string, Task<SessionDependents.Verdict>> read, TimeSpan? timeout = null)
         {
-            if (!EndSessionItem.IsVisible) return;
+            if (!EndSessionItem.IsVisible || _remoteEndOffered) return;
 
             var ticket = _endGuardRequests.Begin();
             _endGuardHeld = true;
@@ -3694,6 +4161,24 @@ namespace Orbweaver
             style.Click += (_, _) => GroupStyleWindow.Toggle(group.Id, focusName: false);
             GroupMenuItem.Items.Add(style);
 
+            GroupMenuItem.Items.Add(BuildColourMenu(group));
+
+            // CB-409: the per-group re-roll, for two groups that landed on the
+            // same hue. Hidden where it would do nothing: outside random mode, or
+            // when the group's own style sets both colours (an opacity-only or
+            // one-colour override still leaves a random hue to re-roll).
+            var reroll = new MenuItem
+            {
+                Header = "New random colour",
+                IsVisible = OrbweaverSettings.GroupColourRandom && !(group.Style is { Stroke: not null, Fill: not null })
+            };
+            reroll.Click += (_, _) =>
+            {
+                OrbweaverSettings.RerollOrbGroupColour(group.Id);
+                CurrentManager()?.ReapplyGroupStyles();
+            };
+            GroupMenuItem.Items.Add(reroll);
+
             GroupMenuItem.Items.Add(new Separator());
 
             // Hidden, not greyed, in main: there is nowhere further to leave to,
@@ -3701,6 +4186,65 @@ namespace Orbweaver
             var leave = new MenuItem { Header = "Leave group", IsVisible = group.Id != OrbGroups.Main };
             leave.Click += (_, _) => MoveTeamToGroup(context, OrbGroups.Main);
             GroupMenuItem.Items.Add(leave);
+        }
+
+        // CB-535: Group › Colour, the quick path to the two colours a group wears.
+        // Outline and Fill each list the palette as swatches (a tick on the one the
+        // group's own override holds) and a Default that clears just that field;
+        // More… opens the full dialog for opacities and custom colours.
+        private MenuItem BuildColourMenu(OrbGroup group)
+        {
+            var colour = new MenuItem { Header = "Colour" };
+            colour.Items.Add(ColourFieldMenu("Outline", group.Style?.Stroke,
+                swatch => GroupColourMenu.WithOutline(OrbweaverSettings.OrbGroupFor(group.Id)?.Style, swatch.Hex),
+                () => GroupColourMenu.ClearOutline(OrbweaverSettings.OrbGroupFor(group.Id)?.Style), group.Id));
+            colour.Items.Add(ColourFieldMenu("Fill", group.Style?.Fill,
+                swatch => GroupColourMenu.WithFill(OrbweaverSettings.OrbGroupFor(group.Id)?.Style, swatch.Hex),
+                () => GroupColourMenu.ClearFill(OrbweaverSettings.OrbGroupFor(group.Id)?.Style), group.Id));
+            colour.Items.Add(new Separator());
+
+            var more = new MenuItem { Header = "More…" };
+            more.Click += (_, _) => GroupStyleWindow.Toggle(group.Id, focusName: false);
+            colour.Items.Add(more);
+            return colour;
+        }
+
+        private MenuItem ColourFieldMenu(
+            string header, string? current,
+            Func<GroupColourMenu.Swatch, GroupStyle?> apply, Func<GroupStyle?> clear, string groupId)
+        {
+            var field = new MenuItem { Header = header };
+            foreach (var swatch in GroupColourMenu.Swatches)
+            {
+                var item = new MenuItem
+                {
+                    Header = swatch.Name,
+                    ToggleType = MenuItemToggleType.CheckBox,
+                    IsChecked = GroupColourMenu.IsCurrent(current, swatch),
+                    Icon = new Avalonia.Controls.Shapes.Ellipse
+                    {
+                        Width = 12,
+                        Height = 12,
+                        Fill = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse(swatch.Hex))
+                    }
+                };
+                var chosen = swatch;
+                item.Click += (_, _) => WriteColour(groupId, apply(chosen));
+                field.Items.Add(item);
+            }
+            field.Items.Add(new Separator());
+
+            var reset = new MenuItem { Header = "Default", IsVisible = current is not null };
+            reset.Click += (_, _) => WriteColour(groupId, clear());
+            field.Items.Add(reset);
+            return field;
+        }
+
+        private void WriteColour(string groupId, GroupStyle? style)
+        {
+            OrbweaverSettings.SetOrbGroupStyle(groupId, style);
+            CurrentManager()?.ReapplyGroupStyles();
+            GroupStyleWindow.ReloadIfOpenOn(groupId);
         }
 
         // A test seam, the same shape as CurrentManager: the context a manager
@@ -3719,13 +4263,26 @@ namespace Orbweaver
             var membership = OrbweaverSettings.OrbGroupMembershipFor(key);
             return new GroupMenuContext(
                 OrbGroups.GroupIdFor(membership, OrbCluster.Chats, ClusterMode.WithChats, ClusterMode.WithChats,
-                    ClusterMode.WithChats),
+                    ClusterMode.WithChats, null),
                 key, Array.Empty<string>());
         }
 
         private void MoveTeamToGroup(GroupMenuContext context, string groupId)
         {
-            OrbweaverSettings.AssignTeamToGroup(context.LeadKey, context.MemberKeys, groupId);
+            // CB-281: moving the team onto the auto group it classifies into
+            // makes it automatic again rather than writing it in by hand — the
+            // drag's rule (OrbDragCommit.Release) — so a later change of
+            // attribute still moves it.
+            if (groupId == CurrentManager()?.AutoGroupIdFor(SessionId))
+            {
+                OrbweaverSettings.UnassignOrbGroup(context.LeadKey);
+                foreach (var key in context.MemberKeys) OrbweaverSettings.UnassignOrbGroup(key);
+            }
+            else
+            {
+                OrbweaverSettings.AssignTeamToGroup(context.LeadKey, context.MemberKeys, groupId);
+            }
+
             CurrentManager()?.ReapplyArrangement();
         }
 
@@ -3879,6 +4436,21 @@ namespace Orbweaver
         // halves of what it decides are reachable elsewhere — the rule is
         // ClickRouting.OpensInABrowser and the launch is
         // CloudSessionLink.StartInfoFor, and both are pure and covered.
+        // An amber Paperclip orb holding something this app can answer opens the
+        // answer panel instead of the browser (CB-427); the panel's own "Review in
+        // Paperclip" is the browser. Covered headlessly: the suite shows the panel, closes it and
+        // shows it again.
+        internal bool TryOpenNeedsPanel()
+        {
+            if (!PaperclipOrb.ShowsNeeds(_lastStatus, PaperclipSessions.Link)) return false;
+            var scale = RenderScaling;
+            var anchor = new PixelPoint(Position.X + (int)(Bounds.Width * scale / 2), Position.Y + (int)(Bounds.Height * scale));
+            var work = (Screens.ScreenFromWindow(this) ?? Screens.Primary)?.WorkingArea
+                ?? new PixelRect(0, 0, 1920, 1080);
+            PaperclipNeedsPanel.ShowFor(_lastStatus!, anchor, work);
+            return true;
+        }
+
         [ExcludeFromCodeCoverage]
         internal bool TryOpenInBrowser()
         {

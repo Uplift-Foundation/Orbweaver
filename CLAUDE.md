@@ -51,15 +51,44 @@ Then the PM writes a plan, and **plans on a stronger model than the one that wil
 
 Those are the `model:` values the Agent and Workflow tools accept (`fable`, `opus`, `sonnet`, `haiku`). `effort:` is the other dial and moves the same way — high while planning, lower for the mechanical stages afterwards.
 
-**If the PM is not confident the requirement and plan are enough to build from autonomously, it asks a human before spending a team on it.** Ask on GitHub, against the repo, with a link to the CB ticket — and because the Jira site needs its own login separate from GitHub's, put enough of the requirement in the comment that the question stands on its own for someone who cannot open the link. Repo admins are the escalation point (`wtvamp` and `lunarjuice` at the time of writing; `gh api repos/Uplift-Foundation/Orbweaver/collaborators` prints the current list).
+**If the PM is not confident the requirement and plan are enough to build from autonomously, it asks once, with a recommendation, and proceeds on the recommended branch.** That question is for a decision that is genuinely a person's, such as a scope fork, money or a release to users, and never for a click or a check. The work does not wait for the answer; if it comes back different, the branch not taken is still cheap at this stage, which is why the question is asked here and not after a team has built it. Ask in the terminal if someone is driving, otherwise on GitHub, against the repo, with a link to the CB ticket — and because the Jira site needs its own login separate from GitHub's, put enough of the requirement in the comment that the question stands on its own for someone who cannot open the link. Repo admins are the escalation point (`wtvamp` and `lunarjuice` at the time of writing; `gh api repos/Uplift-Foundation/Orbweaver/collaborators` prints the current list).
 
 If it *is* confident, it hands straight to the architects and engineers, and the feature proceeds without a human in the loop.
 
+### Speed: the clock is part of done
+
+**A bounded bug should land in 30–40 minutes end to end, and a feature in an afternoon.** Past about two hours on any ticket, tell Warren where the time is going rather than carrying on. CB-391 is why this section exists. Its cause was diagnosed to the line before any agent was spawned, and it still headed for two hours. None of that time went on building. It went on process that repeated work or waited on itself:
+
+- **QA reran the full suites locally, on two machines, after CI had already passed them on both rids.** About fifteen minutes.
+- **A thirty-minute log-rate soak was planned**, where counting concurrent child processes for three minutes answers the same question.
+- **An architect stage ran for a bug whose fix was already known**, and a duplicate architect then produced a second plan for the team to reconcile.
+- **The engineer rebuilt beyond the fixes asked for**, which reset both the architect's review and QA's coverage run.
+
+So, for every ticket:
+
+1. **Staff to the uncertainty, not to the org chart.** The architect stage is for a new subsystem, a change to a contract someone else reads (hook, transcript, relay frames), or a cause nobody has found yet. For a bug or a bounded change whose shape is known, the lead writes the plan into the ticket and spawns the engineer and QA together, in one message. QA writes its test matrix while the engineer builds.
+2. **CI green on both rids is the suite gate.** Nobody reruns the full suites locally once CI has passed them at the same sha; see **Test cadence**. What QA adds on top is what CI cannot do: coverage of added lines, installs, and the real-machine proof.
+3. **The real-machine proof is short and paired.** It is one observation that shows the change working where it matters, plus the negative control that would have failed had the setup been wrong, measured in minutes. **Size every observation window to about three times the event's own cadence, never to a round number of minutes.** On CB-391 a usage line arrived 16 s after launch, so a usage-off control proves its point in about 90 s, and a planned ten-minute window measured nothing those 90 s had not. A soak or a rate comparison over half an hour is a post-merge check, if it is run at all. It is never a merge gate.
+4. **One fix round per batch.** QA sends its findings as one batch. The engineer pushes exactly what that batch lists and nothing else, because every unrequested change resets every review and run taken at the old sha. A redesign the engineer thinks is better goes to the lead as a question first.
+5. **Overlap the waits.** Open the PR at the first working push so CI runs while QA reviews. Install while CI runs, with **one install owner per ticket** so two agents never race for the same machine. The lead answers a teammate the moment it reports; a gate never waits on the lead.
+6. **The lead's briefs quote this section; they never override it.** CB-521 lost about two hours because the lead briefed QA to run "the full gate" on every slice, so it ran the whole local pass four times while CI was already running the same suites on both rids. A brief says which **Test cadence** step to run, and it means the targeted step unless the PR is ready to quote its coverage figure.
+7. **Split QA by machine, one agent each, in parallel.** The real-machine work (installs, real-account checks, negatives) goes to one owner per machine (MacBook, Windows box, mini), never all to one QA agent in sequence. On CB-521 one agent held all three and became the queue. Its Windows build died silently for twenty minutes, and installs were clobbered when its orders arrived late. The lead tells each owner what the others have, and nobody installs on a machine they don't own.
+8. **Clicking and typing go on the idle Windows box by default.** Warren's MacBook is usually in use, and synthesizing input there is off-limits, so any check that drives the UI (sign-in, sending from a panel, Sign out) is planned for the Windows box from the start, not discovered blocked on the MacBook halfway through the round.
+9. **Stop pushing once CI is running on the head meant to merge.** Each push cancels the PR's previous CI run. CB-521 lost four runs that way. Test-only coverage pushes count too, so batch them before that head and announce a no-push freeze when it is pushed.
+10. **A teammate in one long turn doesn't receive messages until it goes idle.** Keep the current orders in one directives file, and when a teammate's report shows it missed an order, type a pointer to that file into its tmux pane (`tmux -L orbweaver send-keys -t %<pane> -l "<msg>"`, then `Enter`; pane ids are in the team's `config.json`). Confirm delivery by grepping its transcript, not by trusting the send.
+
 ### Build and QA, in a loop
 
-Engineers and architects build, QA agents test, and the work goes back and forth until it stops coming back. The substance of QA's half is **Every feature ships with its tests** below — unit, integration and UI, covering 100% of the lines the branch adds — so "QA passed" means those exist and are green, not that somebody had a look.
+Engineers and architects build, QA agents test, and the work goes back and forth until it stops coming back. The substance of QA's half is **Every feature ships with its tests** below — unit, integration and UI, covering 100% of the lines the branch adds — so "QA passed" means those exist and are green, not that somebody had a look. *Which* runs QA repeats each round, and which it leaves to CI, is **Test cadence** below.
 
 **A feature works on Windows and macOS, or it is not a feature.** CI enforces the shape of that already: the matrix is `macos-latest`/`osx-arm64` and `windows-latest`/`win-x64`, and every suite runs on both legs. Parity is more than a green build, though — a feature no install path wires up is equally unfinished. Before calling it done, check `tools/build-macos-dmg.sh`, `tools/build-macos-app.sh`'s Resources copy, `tools/Orbweaver.iss`, `tools/install-hooks.sh`/`.ps1` and the README's install section, and satisfy yourself that any platform-specific gate is real (WSL) rather than accidental.
+
+**It also works on a remote machine and on the phone, or it is not done — features and bug fixes alike (CB-435).** Orbweaver is reached three ways: the desktop app on the machine where the session runs, a *remote* machine through the peer link (New Chat's machine row, CB-357; `PeerLaunchContract.cs`, `IPeerLauncher`), and the *phone* through the relay and the separate `Uplift-Foundation/Orbweaver-Mobile` repo (`RelayLaunch.cs`, `LaunchGate`). Anything a user can do or see on the local desktop, they must be able to do or see from the other two, and a bug fixed on one path is checked on the others, because the same defect usually lives in the shared code under all three. CB-361 is why this is written down: it shipped resume for the local machine only, greyed it out for a remote machine and filed the phone as a follow-up (CB-434), and every review passed it because nothing here said remote and mobile were part of done. They are now:
+
+- **Refinement** names the remote and mobile behaviour in the ticket's requirement, not in a follow-up. Where a surface genuinely cannot exist there — a tray icon has no phone equivalent — the ticket says so and why, as a decision, and that is the only exception.
+- **Shipping desktop-local first and filing the rest is not done.** The ticket stays out of Done until all three work. Splitting the build into stages is fine; closing the feature after the first stage is not.
+- **A contract change is expected, not a reason to defer.** Remote and mobile usually need a peer request or a relay frame, which is exactly the "contract someone else reads" the architect stage exists for, so staff it from the start, with an engineer on `Orbweaver-Mobile` beside the desktop ones and a paired PR there.
+- **The real-machine proof includes one remote and one phone observation,** sized like every other (see **Speed**), and the PR body's `## Verified` / `## Not verified` say which of the three paths were actually exercised.
 
 ### PR, screenshots, and the call on done
 
@@ -81,12 +110,17 @@ GitHub refuses an approving review on a PR the same account opened, which is the
 
 Approving is not the same as landing it. The ticket moves to Done when the change is actually on `develop`, so an approved-but-unmerged PR stays in Testing until the merge goes through.
 
-Only where the agent genuinely cannot approve does it ask a human to pull the branch, install it and approve by hand:
+**There is no human in the loop for testing, so an agent that cannot approve builds the proof it is missing; it does not ask a person to click, check or install.** This paragraph used to send the agent to a human, in the terminal or on the PR, to pull the branch and approve by hand. Warren withdrew that on 2026-11-24, after CB-443 was held in Testing while he was asked about ten times to click an orb and send a message: "Everything should always be built and tested autonomously. There's no human in the loop here to help with testing."
 
-- **If someone is driving the feature in Claude Code**, ask them in the terminal. They are already there and the round trip costs seconds.
-- **If nobody is watching the terminal**, ask on GitHub, on the PR.
+So "this needs a click on a real screen" names a missing test seam, and the seam is the work:
 
-Either way, name the specific thing you could not confirm from the screenshots. "The Windows flyout renders, but I can't tell from the capture whether the mic button is enabled" is a request someone can settle in a minute. "Needs manual approval" is not.
+- **Drive the real window code headlessly against the real backend**, behind an environment variable so no suite runs it by accident. `tests/UiTests/PaperclipChatLiveProofTests.cs` is the pattern: the real panel, feed and session against a live Paperclip with a real key, a paired negative control (a revoked key must get 401), and a transcript with timestamps.
+- **Stand in for the device you do not have.** `tools/relay-probe --answer-phone` is a phone for the desk, and `ORBWEAVER_RELAY_TEST_HOOKS=1` pairs the installed app without a person at the keyboard.
+- **Install and launch on all three machines yourself**, and read the result back from the machine (the process table, the log, the window server), not from somebody's eyes.
+
+A PR's `## Not verified` section may still name a limit. It names it as a fact, with the harness that would close it, never as a request: "the Windows flyout renders, and no capture shows whether the mic button is enabled; a `UiScreenshots` case for that state would" is a known gap. "Needs manual approval" is not, and neither is "please check and tell me what you saw". A ticket is never held open until its owner has looked.
+
+What still goes to a person is a decision that is genuinely theirs, such as scope, money or a release to users. That is one plain question with a recommendation, asked once, and the work carries on along the recommended branch while it is open.
 
 ## Branching: gitflow
 
@@ -124,9 +158,13 @@ So the sequence below runs to the end, in one go, by whoever started it:
 2. **Bump `<Version>`** in `Orbweaver.csproj` — the single source of truth the packaging scripts and `release.yml`'s `check-version` gate both parse. **Patch only** (`0.5.0-beta` → `0.5.1-beta`) unless you are told to bump the minor or major.
 3. **Write `.github/release-notes/v<version>.md`**, which the workflow publishes with the tag. Without it the release gets generated notes and a warning.
 4. **Open the PR against `main`** and let CI go green on *both* rids.
-5. **Merge it to `main`.**
+5. **Merge it to `main`.** Use `gh pr merge <n> --merge --admin` once both legs are green. Since CB-455, a ruleset restricts updates of `main` to admins, and GitHub refuses a plain merge with "the base branch policy prohibits the merge" until the admin bypass is asked for explicitly. That refusal is the ruleset working, not a red check. Hotfix PRs into `main` need the same flag (first seen on #369).
 6. **Push the tag** — `git tag -a v<version> <merge-sha> && git push upstream v<version>`. This is the step that actually builds, signs, notarizes and publishes the installers; `release.yml` is tag-driven and nothing before it ships anything.
 7. **Merge `main` back into `develop`**, so the bump and notes are not lost at the next release.
+
+**The `macos` job now pauses for the `release` environment, and approving it is part of cutting the release, not a checkpoint.** After step 6 the run waits on a required reviewer before the signing secrets are released to it. List the pending deployment with `gh api repos/Uplift-Foundation/Orbweaver/actions/runs/<id>/pending_deployments`, then approve it by POSTing the environment id from that listing: `gh api -X POST repos/Uplift-Foundation/Orbweaver/actions/runs/<id>/pending_deployments -F 'environment_ids[]=<environment id>' -f state=approved -f comment='<why>'`. The environment only deploys from `v*` tags and `e2e/*` branches, so a stuck run on any other ref is that restriction working, not a bug.
+
+Direct pushes to `main` and `develop` are refused by the rulesets (a PR with both CI legs green is the only way in), and only admins can create `v*` tags. The notarized end-to-end dispatch recipe has to run from an `e2e/*` branch for the same reason: the `release` environment will not deploy from anything else.
 
 **Do not stop between 4 and 7 to ask whether to proceed.** Cutting a release is already the decision to publish one; a second confirmation before the tag buys nothing and strands the release at exactly the point this section exists to prevent. The one thing worth pausing for is a *red* CI leg, which is a real answer to a real question. "Should I merge the release I was asked to cut" is not.
 
@@ -311,9 +349,20 @@ dotnet test tests/UnitTests --collect:"XPlat Code Coverage"
 
 **Nothing in the repository collects coverage today, and the flag fails silently without that package.** `--collect:"XPlat Code Coverage"` against a project with no `coverlet.collector` reference creates an empty `TestResults/` directory, prints no warning and exits 0 — a run that measured nothing, and reads exactly like one that measured everything. Add the package to whichever suite you are measuring and take it back out before you push, unless you are deliberately wiring collection into all three suites and CI, which is its own change and needs its own reasoning.
 
+## Test cadence: targeted while iterating, full once before push
+
+**Every command in this file is real, and none of them is meant to run on every round trip.** A full local pass — `dotnet test tests/Tests.sln`, the UI suite in Release through CB-119's guard, the screenshots, `tools/coverage.sh` — costs many minutes, and a feature takes many rounds; run all of it each time and most of a feature's wall clock is spent re-proving code nobody touched, while CI is going to run the full regression on both rids anyway. Which run belongs when:
+
+- **While iterating**, run only the test classes the change can affect. VSTest suites (`tests/UnitTests`, `tests/IntegrationTests`) take `--filter "FullyQualifiedName~<Class>"`; the MTP suites (`tests/UiTests`, `tests/UiScreenshots`) take `--filter-class <Namespace.Class>` or `--filter-method`, never `--filter` (CB-270, and read the total in the summary line to confirm the filter took). Add the matching console suite for any change to geometry (`ArrangementTests`), transcript parsing (`TranscriptTests`) or orb initials (`GlyphTests`) — CI fails on them whether or not `dotnet test` did.
+- **Before the first push, nothing beyond the targeted runs.** Push early and let CI run the full pass on both rids; it is the regression suite and it runs anyway. Run the full local pass (`dotnet test tests/Tests.sln`, `dotnet test tests/UiTests -c Release` through CB-119's guard, and `tests/UiScreenshots` if a visible surface changed) only when CI cannot give you that answer, for example when CI is down or you are chasing a failure CI reported, and run it against the commit you are about to push.
+- **Once per PR**, `./tools/coverage.sh --base upstream/develop` (or `origin/develop` where that is the remote's name) for the PR body's coverage figure. It rebuilds everything and runs all four suites, so it is a number to quote, not a loop to iterate in.
+- **QA** re-runs the targeted tests for whatever it sent back, plus whatever the fix touched, and leaves the full regression to CI. Repeating the full local pass every round is what this section exists to stop: CI on both rids is the regression suite, and a QA round that duplicates it only delays the answer.
+
+None of this relaxes what a run has to prove. A targeted run is a statement about the classes it named, and a PR body says which cadence step produced each figure — "full Release UI suite through the guard on <sha>" and "`UiTests` `--filter-class ChatPanelTests` only" are different claims and are worded differently.
+
 ## Testing UI behavior
 
-Orb *geometry* has a test suite — `dotnet run --project tests/ArrangementTests`. It walks every shape at every end of the spacing slider and orb size, mixed sizes included, across a range of orb counts and team shapes (nested teams, everything in one team, lead cycles, a lead that points at nothing) on three screen sizes, and asserts that nothing leaves the work area, nothing is drawn on top of anything else, and no team member ends up too far from its lead to be read as one. Run it after any change to `OrbArrangement`; it exits non-zero and prints the exact case that failed.
+Orb *geometry* has a test suite — `dotnet run --project tests/ArrangementTests`. It walks every shape at every end of the spacing slider and orb size, mixed sizes included, across a range of orb counts and team shapes (nested teams, everything in one team, lead cycles, a lead that points at nothing) on three screen sizes, and asserts that nothing leaves the work area, nothing is drawn on top of anything else, and no team member ends up too far from its lead to be read as one. Run it after any change to `OrbArrangement` (it is the console suite **Test cadence** names for geometry, so it belongs in the iterating loop, not only the final pass); it exits non-zero and prints the exact case that failed.
 
 That exists because the arrangement was fixed by eye half a dozen times and each fix broke a case the previous one had fixed. Keep the geometry in `OrbArrangement` — pure, no windows, no settings — so it stays testable, with `SessionManager` only mapping orbs onto its inputs and its answers back.
 
@@ -350,16 +399,16 @@ The wrong sentence survived because it read like a finding and was never checked
 
 ## The automated suite
 
-Three more suites, all xUnit rather than the bespoke console-exe pattern above, live in `tests/UnitTests`, `tests/IntegrationTests` and `tests/UiTests`. One command runs all three: `dotnet test tests/Tests.sln`. They join the three suites above rather than replacing them — `Tests.sln` holds only the xUnit projects, so it can't accidentally try to `dotnet test` an exe with no test SDK reference, and `Orbweaver.sln` stays app-only. CI (`.github/workflows/ci.yml`) runs every one of them, plus `tests/UiScreenshots`, on both runners, before packaging — a failing test blocks the build the same way a failed `dotnet publish` already did.
+Three more suites, all xUnit rather than the bespoke console-exe pattern above, live in `tests/UnitTests`, `tests/IntegrationTests` and `tests/UiTests`. One command runs all three: `dotnet test tests/Tests.sln`. They join the three suites above rather than replacing them — `Tests.sln` holds only the xUnit projects, so it can't accidentally try to `dotnet test` an exe with no test SDK reference, and `Orbweaver.sln` stays app-only. CI (`.github/workflows/ci.yml`) runs every one of them, plus `tests/UiScreenshots`, on both runners, as parallel jobs (CB-367, CB-375: five per rid on Windows — `checks`, `unit`, `ui`, `screenshots`, `package` — and three on macOS, `checks-screenshots`, `unit-package` and `ui`, because five macOS jobs per run queued behind each other), all one `suite` job in `ci.yml` whose matrix says which suites an instance runs, with a final `build` job that keeps the two required check names and is red unless every one of them is green. `package` no longer waits for the suites, so an installer is uploaded even from a red run; the `build` gate is what blocks, not the order. Every job that runs `unit`, `ui` or `screenshots` also fails a single test that runs past 30 s unless `tools/test-budget-allowlist.txt` names it with a reason (`tools/check-test-budget.py`) — that is what makes a test waiting out a production timeout (CB-334) a red build instead of a slow green one.
 
-**Run the UI suite in Release before pushing, because CI does and `dotnet test` does not.**
+**CI runs the UI suite in Release, and `dotnet test` defaults to Debug.** CI's Release run on both rids is the gate (see **Test cadence**). Run it locally only when CI can't give you the answer, such as chasing a Release-only failure CI reported. While iterating, a targeted `--filter-class` run is enough.
 
 ```bash
 dotnet test tests/Tests.sln            # Debug — what everyone runs
 dotnet test tests/UiTests -c Release   # what CI actually runs
 ```
 
-**Run CB-119's guard locally too — `dotnet test`'s own exit code is not enough.** During CB-120's work it fired three times (twice for an implementer, once for a reviewer), each time a test count one short with zero failures and zero skips, clean on immediate rerun — a higher rate than the 2-in-28 originally measured, and none of the three was caught, because the guard only ran in CI:
+**When you do run the Release suite locally, run CB-119's guard on it too — `dotnet test`'s own exit code is not enough.** During CB-120's work it fired three times (twice for an implementer, once for a reviewer), each time a test count one short with zero failures and zero skips, clean on immediate rerun — a higher rate than the 2-in-28 originally measured, and none of the three was caught, because the guard only ran in CI:
 
 ```bash
 dotnet test tests/UiTests -c Release -- --report-xunit --report-xunit-filename ui-tests.xunit.xml
@@ -368,7 +417,7 @@ pwsh tools/check-xunit-report.ps1 -ReportPath tests/UiTests/bin/Release/net10.0/
 
 (`<rid>` is whatever `dotnet test` printed for your machine. **1050 is the
 value `ci.yml` actually sets today — read off `$minimumExpectedTests` in the
-UiTests step, not remembered.** This paragraph said 1005 until CB-141 checked
+"UI tests (xUnit, headless)" step, not remembered.** This paragraph said 1005 until CB-141 checked
 it against the file, and a floor 45 too low is the worst kind of wrong number:
 it reads as measured, it never fails, and it silently stops being the guard it
 claims to be. If you quote it again, quote it from `ci.yml`. Bump the floor
@@ -411,7 +460,9 @@ All three new suites need settings.json out of the way, since even constructing 
 ./tools/coverage.sh --base upstream/develop    # ...and just the lines you added
 ```
 
-**Two collectors, not one, and it has to stay that way.** `tests/UnitTests` and `tests/IntegrationTests` run on VSTest and use `coverlet.collector`; `tests/UiTests` and `tests/UiScreenshots` run on the Microsoft Testing Platform (both moved to xUnit v3 for `Avalonia.Headless.XUnit` 12.x — see their csprojs) where VSTest data collectors do not apply at all, so they use `Microsoft.Testing.Extensions.CodeCoverage`'s own coverage switch instead. That package is **pinned to 17.14.2** in both, for the same reason everything else in those csprojs is pinned: 18.x depends on `Microsoft.Testing.Platform` 2.x while xunit.v3 3.2.2 brings the `mtp-v1` packages, and the mix throws `TypeLoadException` for `IDataConsumer` before one test runs. Bump xunit.v3 and you have to re-check both pins.
+Run it **once per PR**, for the body's figure — see **Test cadence**. It rebuilds everything and runs all four suites, so it is not part of the edit-and-retest loop.
+
+**Two collectors, not one, and it has to stay that way.** `tests/UnitTests` and `tests/IntegrationTests` run on VSTest and use `coverlet.collector`; `tests/UiTests` and `tests/UiScreenshots` run on the Microsoft Testing Platform (both moved to xUnit v3 for `Avalonia.Headless.XUnit` 12.x — see their csprojs) where VSTest data collectors do not apply at all, so they use `Microsoft.Testing.Extensions.CodeCoverage`'s own coverage switch instead. That package is **pinned to 17.14.2** in both, for the same reason everything else in those csprojs is pinned: 18.x depends on `Microsoft.Testing.Platform` 2.x while xunit.v3 3.2.2 brings the `mtp-v1` packages, and the mix throws `TypeLoadException` for `IDataConsumer` before one test runs. `Microsoft.Testing.Extensions.HangDump` (CB-279, what `--hangdump` in `ci.yml` needs) is pinned to **1.9.1** in both for the same reason — exactly the `Microsoft.Testing.Platform` xunit.v3 3.2.2 resolves. Bump xunit.v3 and you have to re-check all four pins.
 
 That leaves four cobertura files measuring the *same* assembly, which is what `tools/merge-coverage.py` is for: a line counts as covered if **any** suite covered it. Adding the reports up instead is wrong in both directions at once — it double-counts the denominator while undercounting the numerator, since a line only a UI test reaches is reported unhit by the other three.
 

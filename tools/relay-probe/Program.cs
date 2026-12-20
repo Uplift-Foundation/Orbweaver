@@ -89,6 +89,13 @@ if (args.Contains("--prompt-desktop"))
     List<string> All(string name) => args.Select((a, i) => (a, i)).Where(x => x.a == name && x.i + 1 < args.Length).Select(x => args[x.i + 1]).ToList();
     var pane = Arg("--pane", "");
     if (pane.Length == 0) { Console.WriteLine("--pane %N (or --pane - with --term-program/--term-id or --pid) is required"); return 2; }
+    // CB-560: without a scratch folder this would be a second store in the live ask folder: two processes
+    // writing one heartbeat and adopting the same requests, and this one deleting the heartbeat on exit.
+    if (args.Contains("--asks") && string.IsNullOrEmpty(BrandEnv.Get(BrandEnv.StatusRoot)))
+    {
+        Console.WriteLine("--asks needs ORBWEAVER_STATUS_ROOT set to a scratch folder; refusing to run in the live one");
+        return 2;
+    }
     var source = Arg("--cli", "claude") switch { "codex" => SessionSource.Codex, "grok" => SessionSource.Grok, _ => SessionSource.ClaudeCode };
     // Or a non-tmux terminal: --term-program iTerm.app|WezTerm|kitty|Apple_Terminal
     // --term-id <session GUID / pane id / window id> [--tty /dev/ttysNNN]
@@ -105,12 +112,23 @@ if (args.Contains("--prompt-desktop"))
     })).ToList();
     foreach (var (sid, st) in sessions)
         Console.WriteLine($"{sid}: route {TerminalFocuser.RouteFor(st)}; presses silently: {TerminalFocuser.CanPressSilently(st)}");
+    // CB-560: --asks runs the app's real question/approval store (AskRequests) beside the pipeline, so a
+    // Claude Code session whose hook helper writes into ORBWEAVER_STATUS_ROOT's ask folder goes out to the
+    // phone from the hook's own payload, with no screen read. Set ORBWEAVER_STATUS_ROOT to a scratch folder
+    // first, and name the session with --sid-prefix <its session id>. Identity stays on PlainSecretStore.
+    var withAsks = args.Contains("--asks");
+    if (withAsks)
+    {
+        AskRequests.StartShared();
+        Console.WriteLine(AskRequests.Shared is null ? "asks: store NOT started (ask folder could not be made)" : "asks: store started");
+    }
     var oneShotResolved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var oneShot = args.Contains("--one-shot");
     var seams = new PromptPipeline.Seams(
         s => ScreenReaders.For(s)?.ReadAsync(s) ?? Task.FromResult<string?>(null), TerminalFocuser.PressKey, TerminalFocuser.TypeQuietly,
         () => DateTimeOffset.UtcNow, Task.Delay, l => { Console.WriteLine($"{DateTimeOffset.UtcNow:HH:mm:ss.fff} {l}"); if (l.StartsWith("resolved ")) oneShotResolved.TrySetResult(); },
-        TerminalFocuser.CanPressSilently, TerminalFocuser.CaptureAndPress);
+        TerminalFocuser.CanPressSilently, TerminalFocuser.CaptureAndPress,
+        withAsks ? AskRequests.Shared : null, withAsks ? AskKeyAnswerSeams.Real() : null);
     var pd = new RelayClient(identity, new RelayClient.Options(baseUrl, OperatingSystem.IsWindows() ? "win" : "mac", "probe",
         Arg("--name", OperatingSystem.IsWindows() ? "Relay Probe PC" : "Relay Probe Mac")), new WebSocketRelayTransport(), promptSeams: seams);
     // Gate (a)'s timing, as the desktop sees it: the relay's push reply (with
@@ -119,7 +137,7 @@ if (args.Contains("--prompt-desktop"))
     pd.PushAcked += (phone, id, at) => Console.WriteLine($"{DateTimeOffset.UtcNow:HH:mm:ss.fff} push-ack {id} from {phone} at_ms={at}");
     // Say every connection change: a probe that goes quiet after the relay
     // closed its socket must show whether it reconnected.
-    pd.StateChanged += () => Console.WriteLine($"{DateTimeOffset.UtcNow:HH:mm:ss.fff} relay {pd.State}{(pd.LastError is { } le ? " (" + le + ")" : "")}");
+    pd.StateChanged += state => Console.WriteLine($"{DateTimeOffset.UtcNow:HH:mm:ss.fff} relay {state}{(pd.LastError is { } le ? " (" + le + ")" : "")}");
     pd.Start();
     while (pd.State != RelayClient.Status.Connected) await Task.Delay(50);
     var pdOffer = await pd.BeginPairingAsync();
@@ -148,6 +166,19 @@ if (args.Contains("--prompt-desktop"))
     await pd.StopAsync();
     pd.Dispose();
     return 0;
+}
+
+// ---- serve-desk mode (CB-363) -----------------------------------------------
+// A stand-in desk with one session and a real transcript, serving file_request: see ServeDesk.cs for the flags.
+// Scratch identity on PlainSecretStore, so the installed app's Keychain pairing is never touched.
+if (args.Contains("--serve-desk"))
+{
+    if (ServeDesk.Parse(baseUrl, args, out var serveError) is not { } serveOptions) { Console.WriteLine(serveError); return 2; }
+    using var serveStop = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) => { e.Cancel = true; serveStop.Cancel(); };
+    await using var desk = new ServeDesk(serveOptions, new WebSocketRelayTransport(), l => Console.WriteLine($"{DateTimeOffset.UtcNow:HH:mm:ss.fff} {l}"));
+    desk.Client.Logged += note => Console.WriteLine($"{DateTimeOffset.UtcNow:HH:mm:ss.fff} note {note}");
+    return await desk.RunAsync(Console.In, serveStop.Token);
 }
 
 // ---- desktop-only mode -----------------------------------------------------
@@ -457,23 +488,32 @@ static async Task<int> PhoneOnly(Uri baseUrl, string qrText, int wantDeltas)
     var deltas = 0;
     long expect = 0;
     var gapDone = false;
+    try
+    {
     while (true)
     {
         var env = await Receive(e => IsEnv(e, "state"), 120);
         if (env is null) { Console.WriteLine($"{Now()} FAIL  no state frame within 120 s"); failures++; break; }
         var m = OpenState(env.Value);
         if (m is not { } msg) { Console.WriteLine($"{Now()} FAIL  a state frame did not open"); failures++; break; }
-        var t = msg.GetProperty("t").GetString();
-        var seq = msg.GetProperty("seq").GetInt64();
+        var t = PhoneStateFrame.Kind(msg);
+        if (!PhoneStateFrame.IsSequenced(msg))
+        {
+            Console.WriteLine(PhoneStateFrame.OrbColorsLine(msg) is { } orbColors
+                ? $"{Now()} {orbColors}"
+                : $"{Now()} (state frame \"{t}\" carries no seq; not part of the roster/delta order, skipped)");
+            continue;
+        }
+        var seq = PhoneStateFrame.Seq(msg)!.Value;
         if (t == "roster")
         {
             Console.WriteLine($"{Now()} roster seq {seq}, {msg.GetProperty("sessions").GetArrayLength()} sessions: " +
-                string.Join(", ", msg.GetProperty("sessions").EnumerateArray().Select(x => $"{x.GetProperty("title").GetString()}={x.GetProperty("state").GetString()} since {x.GetProperty("since").GetInt64()}")));
+                string.Join(", ", msg.GetProperty("sessions").EnumerateArray().Select(PhoneStateFrame.Row)));
             if (gapDone) { Console.WriteLine($"{Now()} PASS  resync brought a fresh roster from seq 1"); break; }
             expect = seq + 1;
             continue;
         }
-        Console.WriteLine($"{Now()} delta seq {seq} {msg.GetProperty("session_id").GetString()} " +
+        Console.WriteLine($"{Now()} delta seq {seq} {(PhoneStateFrame.SessionId(msg) ?? "?")} " +
             (msg.TryGetProperty("state", out var st) ? $"state={st.GetString()} " : "") + (msg.TryGetProperty("removed", out _) ? "removed" : ""));
         if (seq != expect) { Console.WriteLine($"{Now()} FAIL  expected seq {expect}"); failures++; }
         expect = seq + 1;
@@ -491,6 +531,8 @@ static async Task<int> PhoneOnly(Uri baseUrl, string qrText, int wantDeltas)
             if (!gapDone) { failures++; break; }
         }
     }
+    }
+    catch (Exception e) { Console.WriteLine($"{Now()} FAIL  probe error before unlink: {e.GetType().Name}: {e.Message}"); failures++; }
 
     await Send(new { t = "unlink", peer_id = desktopId });
     var unl = await Receive(e => e.TryGetProperty("t", out var t) && t.GetString() == "ok" && e.TryGetProperty("ref", out var r) && r.GetString() == "unlink", 10);

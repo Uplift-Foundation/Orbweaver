@@ -39,12 +39,13 @@ namespace Orbweaver
     //    point; nothing here pretends to be faster than it is.
     //  * Nothing is ever mutated in place, so TurnUpdated is raised only when a
     //    message sent from the panel is reconciled against the transcript row it
-    //    produced. The contract's "TurnUpdated carries the whole turn" holds
+    //    produced, or (CB-356) when a compaction's summary folds into the
+    //    boundary row read before it. The contract's "TurnUpdated carries the whole turn" holds
     //    trivially, since the whole turn is all there ever is.
     internal sealed class LocalCliChatSession :
-        IRemoteChatSession, IRemoteChatBacklog, IRemoteChatComposer, IRemoteChatPrompts, IRemoteChatFreeText,
+        IRemoteChatSession, IRemoteChatBacklog, IRemoteChatComposer, IRemoteChatPrompts, IRemoteChatFreeText, IRemoteChatLoginCode,
         IRemoteChatImages, IRemoteChatSlashCommands, IRemoteChatSlashRunner, IRemoteChatElsewhere, IRemoteChatReadOnly,
-        IRemoteChatPeerInbound, IDisposable
+        IRemoteChatPeerInbound, IRemoteChatFiles, IRemoteChatRunOptions, IRemoteChatPictures, IDisposable
     {
         // How much of the tail to read when the panel first opens.
         //
@@ -137,16 +138,17 @@ namespace Orbweaver
                                    Func<SessionStatus, bool>? focusDesktop = null,
                                    Action<SessionStatus, string>? focusTerminal = null,
                                    Func<string, string?>? readSettings = null,
-                                   Func<string, bool, PeerInboundWrite>? applySetting = null)
+                                   Func<string, bool, PeerInboundWrite>? applySetting = null,
+                                   RunControlsHost? runControls = null)
         {
             SessionId = sessionId;
             _status = status;
             _format = CliChatFormat.For(status.Source);
             DisplayName = status.Title ?? "";
             _findTranscript = findTranscript ?? (id => TranscriptReader.FindTranscriptFor(id));
-            _messenger = messenger ?? new SessionMessenger(SessionMessenger.Live(ClaudeConfigRoots.AllWithDiscovered()));
+            _messenger = messenger ?? new SessionMessenger(SessionMessenger.Live(ClaudeConfigRoots.All()));
             _findRegistry = findRegistry ?? (id => SessionRegistry.Find(
-                SessionRegistry.Scan(ClaudeConfigRoots.AllWithDiscovered()), id, ProcessLiveness.IsRunning));
+                SessionRegistry.Scan(ClaudeConfigRoots.All()), id, ProcessLiveness.IsRunning));
             _startWatcher = startWatcher ?? StartRealWatcher;
             _cloudApi = cloudApi;
             _credentialsFor = credentialsFor;
@@ -157,6 +159,9 @@ namespace Orbweaver
             _readSettings = readSettings ?? PeerInboundSettingsFile.ReadText;
             _applySetting = applySetting ?? PeerInboundSettingsFile.Apply;
             _announced = DesktopView();
+            _runHost = runControls ?? RunControlsLive.Shared;
+            _runHost.Changed += OnRunHostChanged;
+            _runShown = RunSignature(RunOptions);
         }
 
         // CB-266: what sending into a Remote Control-bridged Claude Desktop chat
@@ -236,6 +241,7 @@ namespace Orbweaver
 
             _status = status;
             AnnounceView();
+            AnnounceRun();
             if (!string.IsNullOrEmpty(status.Title)) DisplayName = status.Title;
 
             // CB-267: the scan is also when replying gets switched on or off, the
@@ -245,11 +251,15 @@ namespace Orbweaver
 
             Start();
 
+            // CB-560: with a request open the panel shows it and nothing here reads the screen.
+            if (ShowAsk()) return;
+
             var waiting = string.Equals(status.State, "waiting", StringComparison.OrdinalIgnoreCase);
 
             if (!waiting)
             {
                 if (!_waiting) return;
+                if (_slashDialog) { _ = CheckSlashDialogGoneAsync(); return; }
 
                 _waiting = false;
                 SetPrompt(null);
@@ -267,7 +277,15 @@ namespace Orbweaver
             // This does not spin: a refresh always ends with a prompt set, even
             // when the screen could not be read, because "something is waiting
             // and I can't tell you what" is itself an answer.
-            if (Prompt is null && !_refreshing) _ = RefreshPromptAsync();
+            //
+            // An overlay on show is read again on every scan too (CB-400): some of
+            // these screens change while open (/status tabs, /usage's live figures),
+            // and a snapshot left in the panel would go on showing what the desk
+            // no longer does.
+            // A `/login` screen is read again on every scan as well (CB-412): the picker
+            // becomes the sign-in URL, the URL becomes an error, and a prompt left on
+            // the first would offer buttons for a screen that is gone.
+            if ((Prompt is null || _overlayHash is not null || _loginHash is not null) && !_refreshing) _ = RefreshPromptAsync();
         }
 
         // Idempotent, and called from both construction-time binding and every
@@ -277,6 +295,14 @@ namespace Orbweaver
         public void Start()
         {
             if (_started) return;
+
+            // CB-560: a question or approval the hook reports is shown the moment it
+            // opens or moves a step, not at the next scan.
+            if (Ask is not null && !_askSubscribed)
+            {
+                _askSubscribed = true;
+                Ask.Changed += OnAskChanged;
+            }
 
             // The hunt runs when the recorded path is missing as well as when
             // there is none. A recorded path can be wrong, not just late: a
@@ -361,8 +387,23 @@ namespace Orbweaver
             Pump();
         }
 
+        // CB-363: the file is on this computer already, so there is nothing to
+        // fetch — the path is handed back and ChatFileLinks asks the policy
+        // about the real file. One class backs Claude Code, Codex and Grok
+        // sessions alike (CliChatFormat), so all three get file links here.
+        public ChatFileHost FileHost => ChatFileHost.ThisMachine;
+
+        public string? FileHostName => null;
+
+        public Task<ChatFileResult> FetchFileAsync(
+            string path, IProgress<(long Done, long Total)>? progress, CancellationToken ct) =>
+            Task.FromResult(ChatFileResult.Local(path));
+
         public void Dispose()
         {
+            if (_askSubscribed) Ask!.Changed -= OnAskChanged;
+            _askSubscribed = false;
+            _runHost.Changed -= OnRunHostChanged;
             _watcher?.Dispose();
             _watcher = null;
             _poll?.Stop();
@@ -370,6 +411,71 @@ namespace Orbweaver
             _debounce?.Stop();
             _debounce = null;
         }
+
+        // --- CB-404: model and effort ---------------------------------------
+
+        // The windowless host does the reading and the setting for every local
+        // CLI (RunControlsHost); this session only asks it and says when the
+        // answer moved. One host for the panel, the phone and the mirror, so a
+        // change made from any of them is pending for all three.
+        private readonly RunControlsHost _runHost;
+        private string _runShown = "";
+
+        public RemoteRunOptions? RunOptions =>
+            _runHost.Options(_status) is { } o ? (_runNote is null ? o : o with { Note = _runNote }) : null;
+
+        // The host's word on the last set when it went but has something to say
+        // (RunSetKind.Sent with a Why). Cleared by the next set of either field.
+        private string? _runNote;
+
+        public event Action? RunOptionsChanged;
+
+        public Task<string?> SetModelAsync(string? id) => SetRunAsync(RunField.Model, id);
+
+        public Task<string?> SetThinkingAsync(string? id) => SetRunAsync(RunField.Effort, id);
+
+        // Fast mode and the time limit are OpenClaw's, and HasFast/HasTimeLimit
+        // keep the flyout from offering them here.
+        public Task<string?> SetFastModeAsync(bool? on) => Task.FromResult<string?>(RunText.NoRoute);
+
+        public int? TimeoutMinutes { get => null; set { } }
+
+        private async Task<string?> SetRunAsync(RunField field, string? value)
+        {
+            // No "Default" is offered for a CLI session (CanResetToDefault is
+            // false), so a null here is not a choice anyone made.
+            if (value is null) return field == RunField.Model ? "name a model" : "name an effort level";
+            _runNote = null;
+            var result = await _runHost.SetAsync(_status, field, value);
+            // Sent with a sentence is a note, not a refusal: the panel draws it
+            // as information, and the set is pending like any other.
+            if (result.Kind == RunSetKind.Sent) _runNote = result.Why;
+            AnnounceRun();
+            return result.Kind == RunSetKind.Sent ? null : result.Why;
+        }
+
+        // The host says a pending change moved; it may say so off the UI thread.
+        private void OnRunHostChanged(string sessionId)
+        {
+            if (!string.Equals(sessionId, _status.SessionId, StringComparison.Ordinal)) return;
+            if (Dispatcher.UIThread.CheckAccess()) AnnounceRun();
+            else Dispatcher.UIThread.Post(AnnounceRun);
+        }
+
+        // Raised only when what the panel would draw changed, so a 2 s poll does
+        // not rebuild an open flyout under the pointer.
+        internal void AnnounceRun()
+        {
+            var now = RunSignature(RunOptions);
+            if (now == _runShown) return;
+            _runShown = now;
+            RunOptionsChanged?.Invoke();
+        }
+
+        internal static string RunSignature(RemoteRunOptions? o) => o is null ? "" : string.Join("\u001f",
+            o.ChipText, o.ModelId, o.ThinkingId, o.ModelDisabledReason, o.EffortDisabledReason, o.ModelPending, o.EffortPending,
+            o.ConfirmedModelId, o.ConfirmedEffortId, o.DefaultWarning, o.ModelFailure, o.EffortFailure, o.Note,
+            string.Join(",", o.Models.Select(m => m.Id + "=" + m.Label)), string.Join(",", o.ThinkingChoices.Select(c => c.Id)));
 
         // --- reading ---
 
@@ -383,10 +489,9 @@ namespace Orbweaver
                 {
                     using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                     var length = fs.Length;
-                    var from = Math.Max(0, length - InitialBytes);
-                    var (lines, alignedFrom) = ReadWindow(fs, from, length);
-                    return (Turns: MapLines(lines), From: alignedFrom, To: length,
-                            Mode: PeerInbound.LastPermissionMode(lines));
+                    var first = FirstWindow(fs, length, MapLines);
+                    return (Turns: first.Turns, From: first.From, To: length,
+                            Mode: PeerInbound.LastPermissionMode(first.Lines));
                 }
                 catch
                 {
@@ -413,6 +518,7 @@ namespace Orbweaver
                 Trim();
                 SetState(RemoteChatState.Connected);
                 HistoryReplaced?.Invoke();
+                ResolvePictures(_history);
 
                 // A prompt may already be up when the panel opens — the session
                 // has been sitting on it since before anyone clicked.
@@ -463,11 +569,18 @@ namespace Orbweaver
                     older.Add(m.Turn);
                 }
 
+                // CB-356: a page that ends on a compaction boundary whose summary
+                // is already the first turn shown. The shown turn takes the
+                // boundary's numbers and the page's copy is not inserted.
+                if (CompactionNote.AdoptAcrossSeam(older, _history, 0) is { } adopted)
+                    TurnUpdated?.Invoke(adopted);
+
                 if (older.Count == 0) return;
 
                 _history.InsertRange(0, older);
                 added = older.Count;
                 HistoryPrepended?.Invoke(added);
+                ResolvePictures(older);
             });
 
             // A page that parsed to nothing but moved the offset is not the end
@@ -481,6 +594,10 @@ namespace Orbweaver
         // whole lines only.
         private void Pump()
         {
+            // CB-404: a new transcript row is also a new reading, which can
+            // confirm or contradict a pending change.
+            AnnounceRun();
+
             // Not before the opening read has landed. Watch() starts the poll
             // immediately after kicking off LoadInitialAsync, so without this a
             // tick that beat the initial read's post back to the UI thread would
@@ -585,6 +702,26 @@ namespace Orbweaver
         // internal for the same reason: the alignment rule below decides whether
         // scrolling to the top of a long transcript makes progress or re-reads
         // the same megabyte forever.
+        // CB-552: the first window, grown by ChatTailWindow's shared rule from InitialBytes until it holds enough
+        // conversation (picture rows not counted), reaches the start of the file or reaches 8 MiB. A fixed 512 KB
+        // could hold nothing but the newest picture Read row, which loses that Read and the reply after it.
+        internal readonly record struct Tail(List<string> Lines, List<Mapped> Turns, long From);
+
+        internal static Tail FirstWindow(FileStream fs, long length, Func<List<string>, List<Mapped>> map, bool grow = true)
+        {
+            Tail At(long span)
+            {
+                var (lines, from) = ReadWindow(fs, Math.Max(0, length - span), length);
+                return new Tail(lines, map(lines), from);
+            }
+
+            var first = At(InitialBytes);
+            return grow
+                ? ChatTailWindow.Grow(InitialBytes, first, At, t => t.From,
+                    t => ChatTailWindow.ConversationTurns(t.Turns.Select(m => m.Turn)))
+                : first;
+        }
+
         internal static (List<string> Lines, long From) ReadWindow(FileStream fs, long from, long to)
         {
             if (to <= from) return (new List<string>(), from);
@@ -605,7 +742,13 @@ namespace Orbweaver
                 // Reporting `from` steps over the window instead: the row is
                 // unparseable from here anyway, and the page before it picks up
                 // whatever came earlier.
-                if (nl < 0) return (new List<string>(), from);
+                //
+                // CB-552: the same when the only newline is the window's last
+                // byte, which is where a page lands exactly on the end of a row
+                // longer than the page (every Codex image view writes one, the
+                // picture as base64). Stepping to `from + nl + 1` would report
+                // `to` and stall paging for good behind that row.
+                if (nl < 0 || nl == buffer.Length - 1) return (new List<string>(), from);
 
                 start = nl + 1;
             }
@@ -624,10 +767,12 @@ namespace Orbweaver
         // session: which bytes to read, whose format to read them as, and what
         // to do with the turns afterwards.
 
-        private readonly record struct Mapped(string? Uuid, ChatTurn Turn);
+        internal readonly record struct Mapped(string? Uuid, ChatTurn Turn);
 
-        private List<Mapped> MapLines(List<string> lines) =>
-            _format.Map(lines).Select(r => new Mapped(r.Uuid, r.Turn)).ToList();
+        private List<Mapped> MapLines(List<string> lines) => MapWith(_format, lines);
+
+        internal static List<Mapped> MapWith(CliChatFormat format, List<string> lines) =>
+            ChatPicturePaths.KeyPictureRows(format.Map(lines)).Select(r => new Mapped(r.Uuid, r.Turn)).ToList();
 
         // --- slash commands ---
 
@@ -705,7 +850,7 @@ namespace Orbweaver
                     // already: how to switch Remote Control on.
                     Note(_status.IsDesktopHosted && channel == SlashChannel.PeerSocket
                         ? "Not sent: " + ComposerHint
-                        : SlashRouting.RefusalNote(cmd.Name, route.Reason!));
+                        : SlashRouting.RefusalNote(cmd.Name, route.Reason!, null, SessionPresence.CanEndSession(_status), endHint: true));
                     return ChatSendOutcome.Failed;
 
                 case SlashRouteKind.Control:
@@ -1022,10 +1167,67 @@ namespace Orbweaver
         private string _pendingCaption = "";
         private DateTimeOffset _pendingAt;
 
-        public Task<ChatSendOutcome> SendAsync(string text) =>
-            _status.IsDesktopHosted
+        public async Task<ChatSendOutcome> SendAsync(string text)
+        {
+            var outcome = await (_status.IsDesktopHosted
                 ? SendViaBridgeAsync(text)
-                : SendCoreAsync(typedText: text, displayText: text, imageBytes: null);
+                : SendCoreAsync(typedText: text, displayText: text, imageBytes: null));
+
+            // CB-414: a slash command can open a menu (/exit with teammates running)
+            // while the session record never says "waiting", so nothing else reads it.
+            if (outcome == ChatSendOutcome.Sent && !_status.IsDesktopHosted && text.TrimStart().StartsWith('/'))
+                _ = WatchForDialogAfterSlashAsync();
+
+            return outcome;
+        }
+
+        // CB-414: how often and how long the screen is read after a panel-sent slash
+        // command, and whether the prompt on show came from that read rather than
+        // from a "waiting" record (so a scan that is not waiting does not clear it).
+        internal const int SlashWatchReads = 8;
+        internal static readonly TimeSpan SlashWatchEvery = TimeSpan.FromMilliseconds(500);
+        private bool _slashDialog;
+
+        // Reads the screen until a numbered menu is on it, or the reads run out.
+        // An idle prompt pane is not a menu: it reads as null and offers nothing.
+        internal async Task WatchForDialogAfterSlashAsync()
+        {
+            for (var i = 0; i < SlashWatchReads; i++)
+            {
+                await Delay(SlashWatchEvery, CancellationToken.None);
+                if (_waiting) return;
+
+                var screen = await Capture(_status);
+                if (screen is null) continue;
+
+                var parsed = ReadPrompt(screen);
+                if (parsed is not { Options.Count: > 0 }) continue;
+
+                _slashDialog = true;
+                _waiting = true;
+                _dialogHash = PromptFingerprint.Of(screen)?.Hash;
+                SetPrompt(parsed);
+                return;
+            }
+        }
+
+        // A prompt that came from the slash watch stays until the screen no longer
+        // shows a menu; the record is not waiting, so the scan cannot tell us.
+        private async Task CheckSlashDialogGoneAsync()
+        {
+            if (_refreshing) return;
+            _refreshing = true;
+            try
+            {
+                var screen = await Capture(_status);
+                if (screen is not null && ReadPrompt(screen) is { Options.Count: > 0 }) return;
+                if (!_slashDialog) return;
+
+                _waiting = false;
+                SetPrompt(null);
+            }
+            finally { _refreshing = false; }
+        }
 
         // The uuid the bridge send went out with, held beside _pending so the
         // transcript row that comes back — Claude Code keeps the uuid the event
@@ -1277,6 +1479,13 @@ namespace Orbweaver
                 $"Handed to {name}. It's mid-turn and will read this when that turn ends — "
                 + "the message shows here once it has.",
 
+            // CB-400: Claude Code accepts and queues a message for a session sitting on
+            // a screen it must be closed or answered at, so "for its next turn" would
+            // promise a turn that is not coming until someone deals with that screen.
+            DeliveryResult.Accepted when string.Equals(receipt.AgentStatus, "waiting", StringComparison.Ordinal) =>
+                $"Handed to {name}, but it is showing a screen that has to be closed or answered in its terminal first. "
+                + "It will read this once that is done.",
+
             DeliveryResult.Accepted =>
                 $"Handed to {name} for its next turn. It arrives as a message from {Brand.DisplayName}, "
                 + "not keystrokes, so built-in slash commands won't run.",
@@ -1364,31 +1573,41 @@ namespace Orbweaver
         {
             // CB-307: keystrokes mean whatever the pane is showing, so ask first.
             // Before Add(mine), so a refused line never appears as a sent
-            // bubble. The decision and the note are RefuseIfNotAtPromptAsync's,
+            // bubble. The decision and the note are GateAsync's,
             // which is covered; only this one call line is not.
-            if (await RefuseIfNotAtPromptAsync() is { } refused) return refused;
-
-            var mine = new ChatTurn
+            var (refused, release, receipt) = await GateAsync();
+            try
             {
-                Role = ChatRole.User,
-                Text = displayText,
-                IsComplete = true,
-                ImageBytes = imageBytes
-            };
+                if (refused is { } r) return r;
 
-            Add(mine);
+                var mine = new ChatTurn
+                {
+                    Role = ChatRole.User,
+                    Text = displayText,
+                    IsComplete = true,
+                    ImageBytes = imageBytes
+                };
 
-            _pending = mine;
-            _pendingRaw = typedText.Trim();
-            _pendingCaption = displayText.Trim();
-            _pendingAt = DateTimeOffset.Now;
+                Add(mine);
 
-            var sent = await TerminalFocuser.SendTextAndSubmit(_status, typedText);
-            if (sent) return ChatSendOutcome.Sent;
+                _pending = mine;
+                _pendingRaw = typedText.Trim();
+                _pendingCaption = displayText.Trim();
+                _pendingAt = DateTimeOffset.Now;
 
-            _pending = null;
-            Note("Couldn't send that to the terminal.");
-            return ChatSendOutcome.Failed;
+                var sent = await TerminalFocuser.SendTextAndSubmit(_status, typedText);
+                if (sent) return await AfterTypedAsync(receipt, typedText);
+
+                _pending = null;
+                Note("Couldn't send that to the terminal.");
+                return ChatSendOutcome.Failed;
+            }
+            finally
+            {
+                // CB-554: a short pane zoomed so the gate could read it goes back,
+                // whether the send worked, failed or threw.
+                if (release is not null) await release();
+            }
         }
 
         // CB-307: the typing gate, asked once per send and never per frame.
@@ -1399,17 +1618,23 @@ namespace Orbweaver
 
         [ExcludeFromCodeCoverage]
         private Task<TypingVerdict> RealGate(SessionStatus status) =>
-            TypingGate.JudgeAsync(
+            TypingGate.JudgeWithWaitAsync(
                 status,
                 s => SessionPark.RecordStatus(s.SessionPid, SessionId),
                 TerminalFocuser.CapturePane,
-                TerminalFocuser.CanReadPane(status));
+                TerminalFocuser.CanReadPane(status),
+                probe: PaneProbe.Real,
+                log: MirrorLog.Say,
+                ask: Ask);
 
         // Null when typing may go ahead. Otherwise the note has been written
         // under the composer, nothing is pending, and the send has Failed — so
         // the composer keeps the user's text, which is the right thing to do
         // with words that never reached anything.
-        internal async Task<ChatSendOutcome?> RefuseIfNotAtPromptAsync()
+        // The gate for one send, plus CB-554's lease: when the gate zoomed a short
+        // pane to read it, the sender types and then awaits the second part. The third
+        // is a blind send's receipt (CB-554 reopened), for AfterTypedAsync.
+        internal async Task<(ChatSendOutcome? Refused, Func<Task>? Release, Func<string, Task<bool>>? Receipt)> GateAsync()
         {
             var verdict = await (Gate ?? RealGate)(_status);
             var shadow = (ShadowOn ?? RealShadowOn)();
@@ -1424,18 +1649,36 @@ namespace Orbweaver
                 MirrorLog.Say(
                     verdict.Allowed ? "local-typing-allowed" : "local-typing-refused",
                     RefusalLogDetail(SessionId, verdict, _status, CanReadPane(_status), shadow: true));
-                return null;
+                return (null, verdict.Release, verdict.Receipt);
             }
 
-            if (verdict.Allowed) return null;
+            if (verdict.Allowed) return (null, verdict.Release, verdict.Receipt);
 
             _pending = null;
             Note(NotAtPromptNote(verdict.Why));
             MirrorLog.Say(
                 "local-typing-refused",
                 RefusalLogDetail(SessionId, verdict, _status, CanReadPane(_status), shadow: false));
-            return ChatSendOutcome.Failed;
+            return (ChatSendOutcome.Failed, null, null);
         }
+
+        // CB-554 reopened: after typing into a pane the gate could not read, whether the
+        // message arrived. It stays in the history either way, as what was sent; when it
+        // never reached the transcript the note under it says so, and the panel stops
+        // waiting for an echo that will not come.
+        internal async Task<ChatSendOutcome> AfterTypedAsync(Func<string, Task<bool>>? receipt, string typedText)
+        {
+            if (receipt is null || await receipt(typedText)) return ChatSendOutcome.Sent;
+
+            _pending = null;
+            Note(BlindUnconfirmedNote);
+            MirrorLog.Say("local-typing-unconfirmed", $"session={SessionId}");
+            return ChatSendOutcome.Sent;
+        }
+
+        internal const string BlindUnconfirmedNote =
+            "Sent, but the terminal did not take it as a message. It may be showing something other than its prompt, "
+            + "such as history search or the transcript view. Nothing more is typed there until it changes.";
 
         // Whether the gate only logs. A seam so a test turns it on without a
         // file or an environment variable; the default reads the marker file
@@ -1467,12 +1710,18 @@ namespace Orbweaver
                 null => "allowed",
                 TypingGate.WaitingWhy => "record-waiting",
                 TypingGate.UnreadableWhy => "unreadable",
+                TypingGate.LatchedWhy => "latched",
+                TypingGate.HookWaitingWhy => "hook-waiting",
+                TypingGate.WorkingWhy => "working",
                 { } why when why.StartsWith("it is showing a dialog", StringComparison.Ordinal) => "dialog",
+                { } why when why.StartsWith(TypingGate.TeammateViewOpen, StringComparison.Ordinal) => "teammate-view",
                 _ => "other",
             };
 
             var line = $"session={sessionId} kind={kind} diag={verdict.Diagnostic ?? "none"}";
+            if (verdict.Blind) line += " blind=1";
             if (shadow) line += " shadow=1";
+            if (verdict.ScreenShape is { Length: > 0 } shape) line += " screen=" + shape;
             if (status is not null)
             {
                 line += $" state={status.State} source={status.Source} pid={(status.SessionPid > 0 ? "set" : "none")}"
@@ -1485,9 +1734,28 @@ namespace Orbweaver
 
         private static string SetOrEmpty(string? value) => string.IsNullOrEmpty(value) ? "empty" : "set";
 
+        // TypingGate.OverlayWhy(title) is `it is showing "<title>", which has to be
+        // closed first`. The note wants the title back out of it; the pair is pinned
+        // by a test that builds the reason with OverlayWhy and reads it here.
+        private const string OverlayWhyOpen = "it is showing \"";
+        private const string OverlayWhyClose = "\", which has to be closed first";
+
         internal static string NotAtPromptNote(string? why) =>
-            "This terminal isn't at its prompt" + (string.IsNullOrEmpty(why) ? "" : " — " + why)
-            + ". Nothing was typed; answer that screen in the terminal and send again.";
+            why == TypingGate.LatchedWhy
+                ? "Not sent: the last message sent to this session did not arrive, so nothing more is typed there until its terminal changes. Your message is still in the box."
+                : why is not null && why.StartsWith(TypingGate.TeammateViewOpen, StringComparison.Ordinal)
+                && why.EndsWith(TypingGate.TeammateViewClose, StringComparison.Ordinal)
+                ? "Not sent: this terminal is showing teammate "
+                  + why[TypingGate.TeammateViewOpen.Length..^TypingGate.TeammateViewClose.Length]
+                  + "'s view, not the lead. " + TypingGate.TeammateViewWayBack
+                  + ", then send again. Your message is still in the box."
+                : why is not null && why.StartsWith(OverlayWhyOpen, StringComparison.Ordinal)
+                && why.EndsWith(OverlayWhyClose, StringComparison.Ordinal)
+                ? "Not sent: this session is showing \""
+                  + why[OverlayWhyOpen.Length..^OverlayWhyClose.Length]
+                  + "\". Use the button above and send again. Your message is still in the box."
+                : "This terminal isn't at its prompt" + (string.IsNullOrEmpty(why) ? "" : " — " + why)
+                  + ". Nothing was typed; answer that screen in the terminal and send again.";
 
         // The body of a delivered message, unwrapped from the tag Claude Code's
         // own transcript holds it in.
@@ -1611,12 +1879,100 @@ namespace Orbweaver
 
         private bool _refreshing;
 
+        // --- CB-560: questions and approvals the hook reports ---
+        //
+        // Claude Code's PermissionRequest hook hands the question or approval to this app
+        // as a request (IAskRequests), so for a session that has one open the panel shows
+        // it from the store and answers it into the store: no capture, no key press, at any
+        // pane size and on any terminal. A session with no open request runs exactly the
+        // screen-reading code below, which is also what a session without the hook gets.
+        internal IAskRequests? Ask { get; init; } = AskRequests.Shared;
+
+        // CB-568: what a teammate's dialog read off the screen is checked against. A test sets its own.
+        internal TeammateScreen.Seams? Teammates { get; init; }
+
+        // The seams a key-answered card (always-ask, a teammate's, a background subagent's) presses through. Null
+        // refuses every such answer as key-unwired, so a test that forgot it cannot press a real key; the app's
+        // sessions get AskKeyAnswerSeams.Real() from SessionManager.NewLocalChat.
+        internal AskKeyAnswer.Seams? KeySeams { get; init; }
+
+        private readonly object _askLock = new();
+        private bool _askSubscribed;
+
+        // The request on show, by id and step, or null when the prompt is not one.
+        private AskRequest? _askShown;
+
+        private void OnAskChanged(string sessionId)
+        {
+            if (string.Equals(sessionId, SessionId, StringComparison.Ordinal)) ShowAsk();
+        }
+
+        // Brings the prompt in line with the store. True when a request is open, in which
+        // case the prompt is its current step and the caller reads nothing from the screen.
+        // A request that has closed takes its prompt down; the next scan then decides what
+        // the session is showing, as it always did.
+        private bool ShowAsk()
+        {
+            if (Ask is null) return false;
+
+            lock (_askLock)
+            {
+                var open = Ask.OpenFor(SessionId);
+                if (open is null)
+                {
+                    if (_askShown is not null)
+                    {
+                        _askShown = null;
+                        SetPrompt(null);
+                    }
+
+                    return false;
+                }
+
+                if (_askShown?.Id == open.Id && _askShown.StepHash == open.StepHash) return true;
+
+                _askShown = open;
+                _waiting = true;
+                _overlayHash = null;
+                _loginHash = null;
+                _dialogHash = null;
+                _formFingerprint = null;
+                SetPrompt(AskPromptView.Display(open));
+                return true;
+            }
+        }
+
+        private async Task AnswerAskAsync(AskRequest request, ChatPromptOption option, string? text)
+        {
+            var commit = option.Key == AskFormView.CommitKey;
+            string? why = null;
+            var code = await FormAnswer.AnswerAskAsync(
+                Ask!, request, request.StepHash,
+                key: commit ? null : option.Key,
+                action: commit ? MirrorProtocol.ActionCommit : null,
+                text: text, _status, KeySeams, w => why = w);
+
+            if (code is null)
+            {
+                // Taken, or on to the next step: the store's Changed already moved the prompt
+                // (or closed it); this makes sure it has, whichever order they arrive in.
+                ShowAsk();
+                return;
+            }
+
+            // An always-ask approval the terminal would not take: say why, and that it is answered there.
+            Note(why is not null ? AskKeyAnswer.Explain(why, request.Teammate) : FormRefusalNote(code));
+            ShowAsk();
+        }
+
         private async Task RefreshPromptAsync()
         {
             _refreshing = true;
 
             try
             {
+                if (ShowAsk()) return;
+
                 var generation = _generation;
                 var screen = await Capture(_status);
 
@@ -1628,6 +1984,96 @@ namespace Orbweaver
                 // have been given in the terminal while it did.
                 if (!_waiting) return;
 
+                // CB-400: a screen that is not a question but has to be closed (the
+                // /mobile QR overlay). Read first, off the tmux capture when there
+                // is one and otherwise off the route's own reader (a Windows console
+                // has no tmux), and only for this: an ordinary dialog on a non-tmux
+                // route is still not read here. A prompt carrying the overlay's rows
+                // answers through a verified Escape (AnswerOverlayAsync), so its
+                // fingerprint is remembered the way a form's is.
+                var overlayScreen = screen ?? await ReadAnyRoute(_status);
+                if (screen is null && (generation != _generation || !_waiting)) return;
+
+                // Nothing could read the pane this time. For an overlay already on show
+                // that is a failed read, not a closed screen: keep it (and its Close)
+                // rather than swapping it for an empty prompt on a transient failure.
+                if (overlayScreen is null && _overlayHash is not null) return;
+
+                // A question form first, though: one only the transcript can read looks like
+                // a bordered pane too, and showing it as an overlay would offer Escape where
+                // it has answers. (OverlayScreen.Read already steps aside for a numbered
+                // dialog; this is the form's half of that.)
+                var formAsk = screen is null ? null : AskFormTranscript.CallForSession(screen, _status);
+                var isForm = screen is not null && AskFormTranscript.ReadForm(screen, formAsk) is not null;
+
+                // CB-412: `/login`, before the overlay and the dialog readers, which
+                // would otherwise take its picker for a permission dialog. Remembered
+                // by hash the way an overlay is, so a press is verified against it.
+                if (!isForm && LoginScreen.Read(overlayScreen) is { } login)
+                {
+                    if (_closedLoginHash is not null)
+                    {
+                        if (login.Hash == _closedLoginHash && Clock() - _closedLoginAt < SettleAfterAnswer) return;
+                        _closedLoginHash = null;
+                    }
+
+                    _overlayHash = null;
+                    _formFingerprint = null;
+                    _loginHash = login.Hash;
+                    _loginCodeEntry = login.Step == LoginStep.Url && CanPress(_status);
+
+                    // Only when the screen changed: typing a code must not rebuild
+                    // the panel's prompt under the field.
+                    if (Prompt is null || _shownLoginHash != login.Hash)
+                    {
+                        _shownLoginHash = login.Hash;
+                        SetPrompt(LoginScreen.ToPrompt(login, CanPress(_status)));
+                    }
+
+                    return;
+                }
+
+                _loginHash = null;
+                _shownLoginHash = null;
+                _closedLoginHash = null;
+
+                if (!isForm && LoginScreen.UnreadablePrompt(overlayScreen) is { } unreadable)
+                {
+                    _overlayHash = null;
+                    if (!SameOverlay(Prompt, unreadable)) SetPrompt(unreadable);
+                    return;
+                }
+
+                if (!isForm && OverlayScreen.Read(overlayScreen) is { } overlay)
+                {
+                    // The same screen reads as an overlay twice over (Read here, Of
+                    // there), so Of always has a fingerprint to give.
+                    var hash = PromptFingerprint.Of(overlayScreen)!.Hash;
+
+                    // The overlay just pressed, read again before the terminal has redrawn,
+                    // is not shown again: a button on a screen that is going away invites a
+                    // second click. Held back until the screen is another one (a multi-level
+                    // screen's next level has its own title) or it has stayed long enough
+                    // that the press plainly did not take.
+                    if (_closedOverlayHash is not null)
+                    {
+                        if (hash == _closedOverlayHash && Clock() - _closedOverlayAt < SettleAfterAnswer) return;
+                        _closedOverlayHash = null;
+                    }
+
+                    _overlayHash = hash;
+                    _formFingerprint = null;
+
+                    // Only when the screen's words changed: a re-read of the same overlay
+                    // must not rebuild the panel's prompt under the pointer.
+                    var shown = OverlayScreen.ToPrompt(overlay);
+                    if (!SameOverlay(Prompt, shown)) SetPrompt(shown);
+                    return;
+                }
+
+                _overlayHash = null;
+                _closedOverlayHash = null;
+
                 // A prompt with no options is the honest outcome when the dialog
                 // could not be read: something is waiting, we cannot say what,
                 // and the panel offers the terminal instead of a guess.
@@ -1635,16 +2081,19 @@ namespace Orbweaver
                 // A question form (CB-307) first: it is a dialog with more on it
                 // (the whole question, which tab, a text option), and anything
                 // that is not a form falls through to the ordinary reading.
-                var parsed = screen is null ? null : ReadPrompt(screen);
+                // CB-327: the transcript's pending AskUserQuestion supplies the
+                // form's words where a narrow or short pane could not draw them.
+                var ask = AskFormTranscript.CallForSession(screen, _status);
+                var parsed = screen is null ? null : ReadPrompt(screen, ask);
 
                 // The fingerprint of a form as it was shown, so an answer to it
                 // is refused if the screen has since moved on. Null for an
                 // ordinary dialog, which answers by its key as it always has.
-                _formFingerprint = screen is not null && ChatTranscript.ParseAskForm(screen) is not null
+                _formFingerprint = screen is not null && AskFormTranscript.ReadForm(screen, ask) is not null
                     // A screen that parses as a form always has a wire reading
                     // (PromptFromScreen reads the same form first), so there is no
                     // null to guard here.
-                    ? MirrorProtocol.PromptFromScreen(screen)!.Fingerprint
+                    ? MirrorProtocol.PromptFromScreen(screen, ask)!.Fingerprint
                     : null;
 
                 // The form just answered, read again before the terminal has
@@ -1664,6 +2113,9 @@ namespace Orbweaver
                     _answeredFingerprint = null;
                 }
 
+                // The ordinary dialog's own fingerprint, for the verified press above.
+                _dialogHash = parsed is { Options.Count: > 0 } && screen is not null ? PromptFingerprint.Of(screen)?.Hash : null;
+
                 SetPrompt(parsed ?? new ChatPrompt("Waiting for input", Array.Empty<ChatPromptOption>()));
             }
             finally
@@ -1674,9 +2126,85 @@ namespace Orbweaver
 
         // The pane seams, so a test can hand over a screen and count what an
         // answer sends. The defaults are the real tmux/terminal reads and presses.
-        internal Func<SessionStatus, string, Task<bool>> PressKey { get; init; } = TerminalFocuser.SendPaneKey;
-        internal Func<SessionStatus, Task<string?>> Capture { get; init; } = TerminalFocuser.CapturePane;
-        internal Func<SessionStatus, string, Task<bool>> TypeLiteral { get; init; } = TerminalFocuser.SendPaneText;
+        //
+        // CB-412: route-aware, so `/login` (and any ordinary dialog) in iTerm2, kitty,
+        // WezTerm or a Windows console is read and pressed, not only one in tmux.
+        // tmux stays on exactly the calls it always made, so those sessions behave
+        // byte for byte as before. The typing gate is a separate seam and still reads
+        // the tmux pane directly.
+        internal Func<SessionStatus, string, Task<bool>> PressKey { get; init; } =
+            RealPress;
+        internal Func<SessionStatus, Task<string?>> Capture { get; init; } =
+            RealCapture;
+        internal Func<SessionStatus, string, Task<bool>> TypeLiteral { get; init; } =
+            RealType;
+
+        // The real defaults: they ask the machine which route the session is on and
+        // then run a tmux, osascript or console call, so a headless run cannot execute
+        // them. The choice they make is PickCapture/PickPress/PickType, which the
+        // route table test covers.
+        [ExcludeFromCodeCoverage]
+        private static Task<bool> RealPress(SessionStatus s, string key) => PickPress(TerminalFocuser.RouteFor(s))(s, key);
+
+        [ExcludeFromCodeCoverage]
+        private static Task<string?> RealCapture(SessionStatus s) => PickCapture(TerminalFocuser.RouteFor(s))(s);
+
+        [ExcludeFromCodeCoverage]
+        private static Task<bool> RealType(SessionStatus s, string text) => PickType(TerminalFocuser.RouteFor(s))(s, text);
+
+        [ExcludeFromCodeCoverage]
+        private static bool RealCanPress(SessionStatus s) => TerminalFocuser.CanPressSilently(s);
+
+        [ExcludeFromCodeCoverage]
+        private static TerminalTyping.Route RealRouteOf(SessionStatus s) => TerminalFocuser.RouteFor(s);
+
+        internal static Func<SessionStatus, Task<string?>> PickCapture(TerminalTyping.Route route) =>
+            route == TerminalTyping.Route.Tmux ? TerminalFocuser.CapturePane : RealReadAnyRoute;
+
+        internal static Func<SessionStatus, string, Task<bool>> PickPress(TerminalTyping.Route route) =>
+            route == TerminalTyping.Route.Tmux ? TerminalFocuser.SendPaneKey : TerminalFocuser.PressKey;
+
+        internal static Func<SessionStatus, string, Task<bool>> PickType(TerminalTyping.Route route) =>
+            route == TerminalTyping.Route.Tmux ? TerminalFocuser.SendPaneText : TerminalFocuser.TypeQuietly;
+
+        // Whether a key can be pressed here without bringing the terminal forward
+        // (Terminal.app cannot), and the wait between read-backs of a typed code.
+        internal Func<SessionStatus, TerminalTyping.Route> RouteOf { get; init; } = RealRouteOf;
+        internal static bool IsVerifiedRoute(TerminalTyping.Route route) =>
+            route is not (TerminalTyping.Route.Tmux or TerminalTyping.Route.None);
+        internal Func<SessionStatus, bool> CanPress { get; init; } = RealCanPress;
+        internal Func<TimeSpan, Task> LoginDelay { get; init; } = t => Task.Delay(t);
+
+        // CB-400: the overlay's two seams. ReadAnyRoute is the route-aware reader
+        // (tmux, kitty, WezTerm, a Windows console), used only to notice an
+        // overlay; CaptureAndPress is the verified press that re-reads, asks
+        // whether it is still the same overlay, and only then sends the key.
+        internal Func<SessionStatus, Task<string?>> ReadAnyRoute { get; init; } = RealReadAnyRoute;
+        internal Func<SessionStatus, string, Func<string?, bool>, Task<(bool Pressed, string? Before)>> CaptureAndPress { get; init; }
+            = TerminalFocuser.CaptureAndPress;
+
+        [ExcludeFromCodeCoverage]
+        private static Task<string?> RealReadAnyRoute(SessionStatus status) =>
+            ScreenReaders.For(status) is { } reader ? reader.ReadAsync(status) : Task.FromResult<string?>(null);
+
+        private static bool SameOverlay(ChatPrompt? shown, ChatPrompt next) =>
+            shown is { Body: { } body } && shown.Title == next.Title && body.SequenceEqual(next.Body!)
+            && shown.Options.Select(o => o.Label).SequenceEqual(next.Options.Select(o => o.Label));
+
+        // CB-412: the `/login` screen on show, by hash, and whether it takes a code.
+        // _shownLoginHash is the one the panel's prompt was built from; the pair
+        // _closedLoginHash/_closedLoginAt hold back the screen just pressed until it
+        // moves on, as the overlay's do.
+        private string? _loginHash, _shownLoginHash, _closedLoginHash, _dialogHash;
+        private bool _loginCodeEntry;
+        private DateTime _closedLoginAt;
+
+        // The fingerprint of the overlay on show, or null when the prompt is anything else.
+        private string? _overlayHash;
+
+        // The overlay a click just pressed Escape on, and when. See RefreshPromptAsync.
+        private string? _closedOverlayHash;
+        private DateTime _closedOverlayAt;
 
         // The fingerprint of the question form on show, or null when the prompt
         // is an ordinary dialog (or nothing).
@@ -1695,8 +2223,8 @@ namespace Orbweaver
         // being drawn as the current form.
         private int _generation;
 
-        internal static ChatPrompt? ReadPrompt(string screen) =>
-            ChatTranscript.ParseAskForm(screen) is { } form
+        internal static ChatPrompt? ReadPrompt(string screen, AskFormTranscript.Call? call = null) =>
+            AskFormTranscript.ReadForm(screen, call) is { } form
                 ? AskFormView.ToPrompt(form)
                 : ChatTranscript.ParseDialog(screen);
 
@@ -1707,6 +2235,9 @@ namespace Orbweaver
         // does not.
         internal void SetPrompt(ChatPrompt? prompt)
         {
+            // A cleared prompt is no overlay, so a later ordinary dialog is never
+            // answered as one.
+            if (prompt is null) { _slashDialog = false; _overlayHash = null; _loginHash = null; _shownLoginHash = null; _loginCodeEntry = false; }
             Prompt = prompt;
             Dispatcher.UIThread.Post(() => PromptChanged?.Invoke());
         }
@@ -1724,6 +2255,31 @@ namespace Orbweaver
             if (!_format.ReplyEnabled())
             {
                 Note("Replying is off, so this can only be answered in the terminal.");
+                return;
+            }
+
+            if (_askShown is { } askShown)
+            {
+                // Typed into the box and sent, never pressed: see AnswerFreeTextAsync.
+                if (option.FreeText)
+                {
+                    Note("Type your answer in the box, then send it.");
+                    return;
+                }
+
+                await AnswerAskAsync(askShown, option, text: null);
+                return;
+            }
+
+            if (_overlayHash is { } overlayHash)
+            {
+                await AnswerOverlayAsync(overlayHash);
+                return;
+            }
+
+            if (_loginHash is { } loginHash)
+            {
+                await AnswerLoginAsync(option.Key, loginHash);
                 return;
             }
 
@@ -1745,6 +2301,20 @@ namespace Orbweaver
                 return;
             }
 
+            // CB-568: a Yes on a teammate's dialog with no card for it is checked against the screen as it is now
+            // (TeammateScreen), and refused in the words the card's own path uses. The card stays.
+            if (TeammateScreen.IsYes(option.Label) && (Teammates ?? TeammateScreen.Shared) is { } teammates)
+            {
+                string? now;
+                try { now = await Capture(_status); }
+                catch { now = null; }
+                if (TeammateScreen.Refusal(now, _status.SessionId, option.Label, teammates) is { } no)
+                {
+                    Note(AskKeyAnswer.Explain(no.Why, no.Teammate));
+                    return;
+                }
+            }
+
             // Cleared first. The hook will report the session generating again
             // within a moment, but the buttons should stop being clickable the
             // instant one is clicked rather than staying live for a second
@@ -1754,8 +2324,18 @@ namespace Orbweaver
             // A capture already in flight saw the screen before this key, and is
             // dropped when it returns; bumped again once the key is down.
             _generation++;
+            // CB-412: a route that had no dialog buttons before this (iTerm2, kitty,
+            // WezTerm, a Windows console) does not start with a blind press: the key
+            // goes only if the screen re-read just before it is still the dialog that
+            // was shown. tmux presses exactly as it always did.
             bool pressed;
-            try { pressed = await PressKey(_status, option.Key); }
+            var verified = _dialogHash is { } shownHash && IsVerifiedRoute(RouteOf(_status));
+            try
+            {
+                pressed = verified
+                    ? (await CaptureAndPress(_status, option.Key, seen => PromptFingerprint.Of(seen)?.Hash == _dialogHash)).Pressed
+                    : await PressKey(_status, option.Key);
+            }
             finally { _generation++; }
 
             if (pressed) return;
@@ -1768,6 +2348,132 @@ namespace Orbweaver
             if (_waiting) await RefreshPromptAsync();
         }
 
+        internal const string OverlayClosedNote = "That screen has already closed.";
+        internal const string OverlayCloseFailedNote = "Couldn't close that from here. Press Esc in the terminal.";
+
+        // Close for an overlay. Escape is the one key here that is dangerous
+        // unchecked: at a working session it interrupts the turn, and at an idle
+        // prompt a second one opens the rewind picker. So it is never pressed
+        // blind: the press re-reads the screen, asks whether it is still the very
+        // overlay that was shown, and only then sends the key. One press per click,
+        // never a retry.
+        private async Task AnswerOverlayAsync(string hash)
+        {
+            SetPrompt(null);
+            _generation++;
+
+            (bool Pressed, string? Before) result;
+            try
+            {
+                result = await CaptureAndPress(
+                    _status, OverlayScreen.CloseKey, screen => PromptFingerprint.Of(screen)?.Hash == hash);
+            }
+            finally { _generation++; }
+
+            // Pressed: the screen is gone or is the next level of the same one (/mcp's detail goes
+            // back to its list, which is still blocked and has its own button). Either way the
+            // next scan shows what is there, and the one just pressed is not shown again meanwhile.
+            if (result.Pressed)
+            {
+                _closedOverlayHash = hash;
+                _closedOverlayAt = Clock();
+
+                // No read here: it would see the screen mid-redraw and, with the record
+                // still waiting, put an empty "Waiting for input" box up for a moment. The
+                // next scan reads it (there is no prompt, so it does).
+                return;
+            }
+
+            // Not pressed because the screen was no longer the one shown. Another overlay is
+            // not a failure and not "closed": it is shown with its own button, with nothing
+            // said. A screen that is not an overlay at all means the overlay is gone. Anything
+            // else (no readable route, or the same overlay and a press that failed) is the
+            // terminal's job.
+            var changed = result.Before is not null && PromptFingerprint.Of(result.Before)?.Hash != hash;
+            if (!(changed && OverlayScreen.Read(result.Before) is not null))
+            {
+                Note(changed ? OverlayClosedNote : OverlayCloseFailedNote);
+            }
+
+            if (_waiting) await RefreshPromptAsync();
+        }
+
+        internal const string LoginChangedNote = "That sign-in screen had changed, so nothing was pressed. Here is the current one.";
+        internal const string LoginGoneNote = "That sign-in screen has already closed.";
+        internal const string LoginFailedNote = "Couldn't answer that in the terminal. Finish signing in there.";
+        internal const string LoginNotEmptyNote = "The code field in the terminal isn't empty, so nothing was typed. Clear it there first.";
+        internal const string LoginUnverifiedNote = "Couldn't confirm the code was typed, so it was not sent. Finish in the terminal.";
+
+        internal static string LoginRefusalNote(string code) => code switch
+        {
+            LoginAnswer.PromptChanged => LoginChangedNote,
+            LoginAnswer.NoPrompt => LoginGoneNote,
+            LoginAnswer.NotEmpty => LoginNotEmptyNote,
+            LoginAnswer.Unverified => LoginUnverifiedNote,
+            _ => LoginFailedNote,
+        };
+
+        // Every login answer is a verified press: the key goes only if the screen
+        // re-read just before it is still the one that was shown.
+        private async Task AnswerLoginAsync(string key, string hash)
+        {
+            SetPrompt(null);
+            _generation++;
+
+            string? code;
+            try { code = await LoginAnswer.PressAsync(_status, (s, k, ok) => CaptureAndPress(s, k, ok), hash, key); }
+            catch (Exception) { code = LoginAnswer.PressFailed; }
+            finally { _generation++; }
+
+            await FinishLoginAnswerAsync(code, hash);
+        }
+
+        // The code goes from the panel's control to the type call in this one
+        // parameter. It is never stored, logged, noted or put in an exception message.
+        public async Task SubmitLoginCodeAsync(string code)
+        {
+            if (!_format.ReplyEnabled())
+            {
+                Note("Replying is off, so this can only be answered in the terminal.");
+                return;
+            }
+
+            if (_loginHash is not { } hash || !_loginCodeEntry)
+            {
+                Note(LoginGoneNote);
+                return;
+            }
+
+            SetPrompt(null);
+            _generation++;
+
+            string? result;
+            try
+            {
+                result = await LoginAnswer.SubmitCodeAsync(
+                    _status, s => Capture(s), (s, text) => TypeLiteral(s, text), (s, k, ok) => CaptureAndPress(s, k, ok), LoginDelay, hash, code);
+            }
+            catch (Exception) { result = LoginAnswer.TypeFailed; }
+            finally { _generation++; }
+
+            await FinishLoginAnswerAsync(result, hash);
+        }
+
+        private async Task FinishLoginAnswerAsync(string? code, string hash)
+        {
+            if (code is null)
+            {
+                // Pressed: the next scan shows what is there, and the screen just
+                // answered is not shown again while the terminal redraws.
+                _closedLoginHash = hash;
+                _closedLoginAt = Clock();
+                return;
+            }
+
+            Note(LoginRefusalNote(code));
+            if (_waiting) await RefreshPromptAsync();
+        }
+
         // The typed answer of a form's "Type something." row. Only for a form on
         // show and only for its free-text option; FormAnswer refuses blank or
         // multi-line text, and free text on a multi-select, with nothing pressed.
@@ -1776,6 +2482,12 @@ namespace Orbweaver
             if (!_format.ReplyEnabled())
             {
                 Note("Replying is off, so this can only be answered in the terminal.");
+                return;
+            }
+
+            if (_askShown is { } askShown)
+            {
+                if (option.FreeText) await AnswerAskAsync(askShown, option, text);
                 return;
             }
 
@@ -2060,12 +2772,81 @@ namespace Orbweaver
         // on it; Add stays one-argument because everything else has no uuid.
         private void AddRow(ChatTurn turn, string? uuid)
         {
+            // CB-356: a compaction summary arriving in a later read than its
+            // boundary folds into the boundary's row rather than adding one.
+            if (CompactionNote.AbsorbIntoLast(_history, turn) is { } merged)
+            {
+                TurnUpdated?.Invoke(merged);
+                return;
+            }
+
             if (Reconcile(turn, uuid)) return;
 
             _history.Add(turn);
             Trim();
             TurnAdded?.Invoke(turn);
+            ResolvePictures([turn]);
         }
+
+        // --- CB-552: pictures named by path ----------------------------------
+
+        // The shared cache by default; a test hands its own so its files and counts are its own.
+        internal ChatPictureSource Pictures { get; init; } = ChatPictureSource.Shared;
+
+        // Whether a panel is showing this conversation. Paths are resolved only then: a cached session nobody is
+        // looking at has no reason to hold a dozen decoded portraits.
+        private bool _picturesShown;
+
+        public void PicturesShown()
+        {
+            _picturesShown = true;
+            ResolvePictures(_history);
+        }
+
+        // The path pictures' bytes go; the words and the paths stay, so the next PicturesShown reads them back from
+        // the cache or the disk. Inline pictures (a Read result) are kept: they came out of the transcript, and the
+        // history is not re-read on the next bind, so letting them go would lose them for good. Returns what was freed.
+        public void PicturesHidden() => ReleasePictures();
+
+        internal long ReleasePictures()
+        {
+            _picturesShown = false;
+            long freed = 0;
+            foreach (var turn in _history)
+            {
+                if (turn.PicturePath is null || turn.ImageBytes is not { Length: > 0 } bytes) continue;
+                freed += bytes.Length;
+                turn.ImageBytes = null;
+            }
+            return freed;
+        }
+
+        // Off the UI thread: a stat, a read and an encode per picture. The bytes land on the UI thread, where the row
+        // already handles ImageBytes arriving late. A file that is gone, too large or not a picture gives nothing,
+        // and the path in the reply above it is still a link.
+        private void ResolvePictures(IEnumerable<ChatTurn> turns)
+        {
+            if (!_picturesShown) return;
+            var pending = PendingPictures(turns);
+            if (pending.Count == 0) return;
+            var source = Pictures;
+            _ = Task.Run(() => ResolveAll(pending, source)).ContinueWith(done =>
+            {
+                if (done.IsFaulted) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!_picturesShown) return;
+                    foreach (var (turn, bytes) in done.Result)
+                        if (bytes is not null && turn.ImageBytes is null) turn.ImageBytes = bytes;
+                });
+            }, TaskScheduler.Default);
+        }
+
+        internal static List<ChatTurn> PendingPictures(IEnumerable<ChatTurn> turns) =>
+            turns.Where(t => t.PicturePath is not null && t.ImageBytes is null).ToList();
+
+        internal static List<(ChatTurn Turn, byte[]? Bytes)> ResolveAll(IEnumerable<ChatTurn> pending, ChatPictureSource source) =>
+            pending.Select(t => (t, source.Resolve(t.PicturePath)?.Bytes)).ToList();
 
         private void Trim()
         {

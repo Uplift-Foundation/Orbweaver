@@ -45,6 +45,85 @@ namespace Orbweaver
         [JsonIgnore]
         public string Lead { get; set; } = "";
 
+        // Paperclip-only, and [JsonIgnore] for the reason Source is: the app's
+        // conclusion, never the hook's. Mark is the broke / paused / over
+        // budget corner glyph and MarkReason its hover words; BudgetPercent is
+        // null when no ring is drawn; FoldedCount and FoldedNames describe the
+        // sleeping agents folded into this lead (CB-421).
+        [JsonIgnore]
+        public PaperclipMark Mark { get; set; } = PaperclipMark.None;
+
+        [JsonIgnore]
+        public string? MarkReason { get; set; }
+
+        [JsonIgnore]
+        public int FoldedCount { get; set; }
+
+        [JsonIgnore]
+        public string? FoldedNames { get; set; }
+
+        [JsonIgnore]
+        public int? BudgetPercent { get; set; }
+
+        // A shallow copy, for the one caller that must change a status the relay may
+        // already hold: every field is a value, a string or a collection that is
+        // replaced, never edited in place.
+        internal SessionStatus Copy() => (SessionStatus)MemberwiseClone();
+
+        // Release 2 (CB-427): what the amber flyout answers and the menu acts on.
+        // The agent's own id and Paperclip's status word for it (so the menu can
+        // tell a paused agent from a running one), and the needs behind the amber,
+        // each with the id an answer is made against. Paperclip-only, set beside
+        // the mark by PaperclipScan.
+        [JsonIgnore]
+        public string PaperclipAgentId { get; set; } = "";
+
+        [JsonIgnore]
+        public string PaperclipAgentStatus { get; set; } = "";
+        // CB-445: the cached picture of a Paperclip agent, a file path; null draws initials.
+        public string? PaperclipAvatarFile { get; set; }
+
+        // CB-521: which of the Muse agent's clips this orb plays: idle, working, waking or
+        // waiting_for_subagents. Null on a Muse task, which keeps its cron glyph.
+        [JsonIgnore]
+        public string? MuseClipState { get; set; }
+
+        // CB-521 round 2 (contract 2.13, 2.14): what the relay and the peer link send for a Muse orb, set by MuseScan
+        // so both paths send the same words. MuseDetail is the one hover line that does not move with the clock (the
+        // sentence saying why an orb is parked, a live chat's last-message snippet, a task's cadence words). The rest
+        // are a task's schedule as data, for the far end to word against its own clock.
+        [JsonIgnore]
+        public string? MuseDetail { get; set; }
+
+        [JsonIgnore]
+        public DateTime? MuseNextRun { get; set; }
+
+        [JsonIgnore]
+        public DateTime? MuseLastRun { get; set; }
+
+        [JsonIgnore]
+        public string? MuseLastStatus { get; set; }
+
+        [JsonIgnore]
+        public string? MuseLastSummary { get; set; }
+
+        // The agent's own page, so an orb that stops asking points there again.
+        [JsonIgnore]
+        public string PaperclipAgentUrl { get; set; } = "";
+
+        // CB-524: the machine Paperclip runs on, as PaperclipHost names it; null when unknown.
+        [JsonIgnore]
+        public string? PaperclipHost { get; set; }
+
+        [JsonIgnore]
+        internal IReadOnlyList<PaperclipNeed> Needs { get; set; } = Array.Empty<PaperclipNeed>();
+
+        // The Paperclip orb's hover, one line each, already in the order plan 2.7
+        // gives and with the empty ones left out (PaperclipApi owns that). The
+        // orb draws what is here and decides nothing about it.
+        [JsonIgnore]
+        public IReadOnlyList<string> HoverLines { get; set; } = Array.Empty<string>();
+
         // What this agent is called inside its team — MenuUX, HitReactSpec.
         // Empty for everything that isn't a team member, and filled in beside
         // Lead from the same read of the process. Everything user-facing
@@ -60,6 +139,16 @@ namespace Orbweaver
         // does. Empty for everything that isn't a team member.
         [JsonIgnore]
         public string AgentColor { get; set; } = "";
+
+        // CB-281: the Claude config root that owns a cloud session — the row's
+        // OwnerRoot, the account ClaudeCloudSessions listed it under. Filled
+        // where the cloud status is built, so auto-grouping by Claude profile
+        // or account never has to look the row up again. Null everywhere else:
+        // a local Claude Code session's root comes from its transcript path
+        // (ClaudeConfigRoots.RootOfTranscript), which the hook already writes.
+        // App-derived, so not serialized, for the reason Lead is not.
+        [JsonIgnore]
+        public string? ConfigRoot { get; set; }
 
         // Which CLI wrote this file, in its own words: "codex", or absent for
         // Claude Code.
@@ -141,6 +230,25 @@ namespace Orbweaver
         [JsonIgnore]
         public string RemoteCli { get; set; } = "";
 
+        // CB-437: where a remote-control orb lives and how to name it there.
+        // The machine is the paired peer's name and the route is the far desk's
+        // own address for the session (RemoteMirrorServer.RouteFor), both
+        // straight off the roster. RemoteEnd is the roster's `end` capability:
+        // 0 for a far desk that never wrote it.
+        [JsonIgnore]
+        public string RemoteMachine { get; set; } = "";
+
+        [JsonIgnore]
+        public string RemoteRoute { get; set; } = "";
+
+        [JsonIgnore]
+        public int RemoteEnd { get; set; }
+
+        // CB-556: the far desk's warning code for this session (roster `warn`),
+        // null when it sent none. See TmuxReach.
+        [JsonIgnore]
+        public string? RemoteWarn { get; set; }
+
         // Whether this session is a CLI running in a terminal on this machine.
         //
         // Most of the rules in this file that name ClaudeCode mean this and not
@@ -166,6 +274,11 @@ namespace Orbweaver
         // OpenClawHeartbeat.
         [JsonIgnore]
         public bool Heartbeat { get; set; }
+
+        // CB-521: another desktop's Muse orb, as that desktop described it (kind, clip, the ids of its
+        // animated clips). [JsonIgnore]: derived from the peer roster, never a status file's.
+        [JsonIgnore]
+        internal MirrorProtocol.PeerMuse? PeerMuse { get; set; }
 
         // CB-270: whether the gateway lists this session with no chat surface
         // behind it. [JsonIgnore] for the same reason Heartbeat is — derived
@@ -238,6 +351,14 @@ namespace Orbweaver
         [JsonPropertyName("tmux_bin")]
         public string TmuxBin { get; set; } = "";
 
+        // True when the hook ran inside a tmux pane and its own PATH could not
+        // find tmux (CB-556): the shell that started the session was an ssh
+        // command with no login shell, and a teammate it spawns will fail.
+        // Its own key because an empty tmux_bin beside a pane already means
+        // "the app's guess" (ScanProbes, ClickRouting). Absent reads false.
+        [JsonPropertyName("tmux_missing")]
+        public bool TmuxMissing { get; set; }
+
         // Windows hook only: PID of the terminal process that owns a window.
         [JsonPropertyName("term_pid")]
         public int TermPid { get; set; }
@@ -278,6 +399,12 @@ namespace Orbweaver
         // Source and Kind are: it is the scan's conclusion, not the hook's.
         [JsonIgnore]
         public DateTime? LastTurnUtc { get; set; }
+
+        // When this session's hook last wrote its status file (CB-512): the file's mtime, set by the scan. It is what a
+        // transcript row has to be newer than to say the turn ended without a hook (TranscriptInterrupt). In memory
+        // only, for the reason Source and Kind are.
+        [JsonIgnore]
+        public DateTime? HookWrittenUtc { get; set; }
 
         // Claude Code's own session record says its TUI is waiting on a dialog
         // (CB-307 addendum): a permission prompt, /permissions, the exit
@@ -359,7 +486,19 @@ namespace Orbweaver
         // machine *of yours* reached through a relay that can type into it.
         // There is no machine of yours behind this one and nothing here can
         // type into it, so a click opens the session in a browser instead.
-        ClaudeCloud
+        ClaudeCloud,
+
+        // An agent in a Paperclip company, listed by Paperclip's own API
+        // rather than by a hook (see PaperclipSessions). No process, terminal
+        // or transcript here, so like ClaudeCloud a click opens a browser, and
+        // like it the orb outlives the agent's runs. Not in IsLocalCli.
+        Paperclip,
+
+        // A Muse (muse.ai) agent: the main chat, a side chat or a scheduled
+        // task, listed over Muse's gateway (see MuseSessions) rather than by a
+        // hook. No process, terminal or transcript here, so a click opens the
+        // chat panel and the orb outlives any one reply. Not in IsLocalCli.
+        Muse
     }
 
     // Watches %TEMP%\orbweaver\<session_id>.txt (one per running Claude
@@ -469,6 +608,10 @@ namespace Orbweaver
         // ORBWEAVER_PROFILE_ROOT.
         private readonly Func<IReadOnlyList<string>> _userConfigDirs;
 
+        // CB-294: maps a WSL session's cwd and transcript path to what this
+        // host can open. A seam so macOS CI can run the Windows-only arm.
+        private readonly Func<string, string?, (string Cwd, string? ConfigDir)> _wslPaths;
+
         public SessionManager()
             : this(StatusDirectory.Path(), null, legacyStatusDir: StatusDirectory.LegacyPath())
         {
@@ -516,10 +659,17 @@ namespace Orbweaver
             string? legacyStatusDir = null,
             Func<string, string?, bool>? stopJob = null,
             Func<SessionStatus, string?>? desktopBridge = null,
-            Func<IEnumerable<(string SessionId, string TranscriptPath)>, IReadOnlyDictionary<string, AgentTeam.Membership>>? fileTeams = null)
+            Func<IEnumerable<(string SessionId, string TranscriptPath)>, IReadOnlyDictionary<string, AgentTeam.Membership>>? fileTeams = null,
+            Func<string, string?, (string Cwd, string? ConfigDir)>? wslPaths = null)
         {
+            _wslPaths = wslPaths ?? ((cwd, transcript) => LocalPersona.MapWslPaths(cwd, transcript));
             _statusDir = statusDir;
             _legacyStatusDir = legacyStatusDir;
+
+            // CB-281: one account reader per manager, so its 30 s hold is
+            // shared by every orb a scan asks about.
+            var accounts = new AutoGroupAccounts(AutoGroupHome);
+            AutoGroupAccountOf = status => AccountOf(accounts, status);
             _jobListing = jobListing ?? BackgroundJobs.SnapshotForScan;
             // Wrapped rather than handed over as a method group: AttachedJobIds
             // grew an optional `fresh` parameter for the click path, and an
@@ -616,24 +766,48 @@ namespace Orbweaver
         // CB-217: first it tells the job listing which transcripts the Claude
         // Code sessions here have, so `claude agents --json` is only run for
         // the accounts that own one of them. See BackgroundJobs.AccountsToAsk.
-        private ScanProbes GatherProbes(List<ScanEntry> found)
+        internal ScanProbes GatherProbes(List<ScanEntry> found)
         {
             BackgroundJobs.NoteLiveTranscripts(ClaudeTranscripts(found));
+            var firstScan = !_firstScanGathered;
+            _firstScanGathered = true;
 
             // CB-212: every pid's team first, in one read, because the plan's
             // gates need the leads and the UI half needs the rest.
-            var teams = _teams(ScanProbePlan.TeamPids(found));
+            var teamPids = ScanProbePlan.TeamPids(found);
+            var teams = Timed("agent teams (pids)", teamPids.Count, () => _teams(teamPids));
+            StartupTimeline.Default.Mark("agent teams (pids) done");
 
             // The sessions with no pid to ask about, from their files instead
             // (AgentTeamFiles): a WSL session records none, so its team was
             // unknowable and its orb drew alone. Asked here, off the UI thread,
             // because it opens a file over a VM's share.
-            var fileTeams = _fileTeams(ScanProbePlan.FileTeamCandidates(found));
+            var fileCandidates = ScanProbePlan.FileTeamCandidates(found);
+            var fileTeams = Timed("agent teams (files)", fileCandidates.Count, () => _fileTeams(fileCandidates));
 
+            // Each probe Gather will run is timed on its own, so a slow pass names
+            // the one that was slow.
             return ScanProbes.Gather(
                 ScanProbePlan.For(found, pid => teams.TryGetValue(pid, out var m) ? m.Lead : ""),
-                teams, _paneOwners, _jobListing, _attachClients, _agentViewer, fileTeams);
+                teams,
+                claims => Timed("tmux pane owners", claims.Count, () => _paneOwners(claims)),
+                () =>
+                {
+                    StartupTimeline.Default.Mark("background-job listing begins");
+                    var jobs = Timed("background-job listing", found.Count, () => _jobListing());
+                    StartupTimeline.Default.Mark("background-job listing done");
+                    return jobs;
+                },
+                () => Timed("attach clients", found.Count, () => _attachClients()),
+                cwd => Timed("agent viewer", 1, () => _agentViewer(cwd)),
+                fileTeams,
+                jobListingBudget: firstScan ? FirstScanJobListingBudget : null);
         }
+
+        // CB-424: how long the launch's first scan waits for the job listing
+        // before showing orbs without it. See ScanProbes.ListJobs.
+        internal static readonly TimeSpan FirstScanJobListingBudget = TimeSpan.FromMilliseconds(500);
+        private bool _firstScanGathered;
 
         internal static IEnumerable<string?> ClaudeTranscripts(IEnumerable<ScanEntry> found) =>
             found.Where(e => e.Status.Source == SessionSource.ClaudeCode).Select(e => e.Status.TranscriptPath);
@@ -703,7 +877,11 @@ namespace Orbweaver
         // get one. Held apart from _accountOrbs because it runs on its own,
         // much longer floor: GrokUsageRefresher.MinimumInterval, not the five
         // minutes the account-orb read itself uses.
-        private readonly GrokUsageRefreshScheduler _grokRefresh = new();
+        //
+        // Not readonly since CB-391: a Mac that launched locked hands over the
+        // scheduler its pre-unlock poll was using (AdoptUsage), so the floor
+        // carries rather than restarting at the unlock.
+        private GrokUsageRefreshScheduler _grokRefresh = new();
         private readonly Dictionary<string, SessionStatus> _statuses = new();
         private readonly List<string> _order = new(); // stable stacking order
 
@@ -714,6 +892,7 @@ namespace Orbweaver
         // through generating → idle must not have that transition also
         // observed by some other test's tracker running in the same process.
         private readonly TurnSignalTracker _turnSignals = new();
+        private readonly AskTurnSounds _askSounds = new();
 
         private TrayController? _tray;
 
@@ -729,6 +908,24 @@ namespace Orbweaver
         // For tests that need to put account orbs on screen without a real
         // usage poll behind them.
         internal AccountOrbs AccountOrbsForTests => _accountOrbs;
+
+        internal GrokUsageRefreshScheduler GrokRefreshForTests => _grokRefresh;
+
+        // CB-505: the usage pump once the orbs own it (the one HeadlessUsage handed over, or their own).
+        internal UsagePump UsagePump => _accountOrbs.Pump;
+
+        // Where the pre-unlock poll points its pump at the unlock (CB-391).
+        internal Action<IReadOnlyList<AccountUsage>> UsageDelivery => _accountOrbs.Deliver;
+
+        // CB-391: what HeadlessUsage was polling with before the unlock, if it
+        // was polling at all. The orbs take its pump and readings; this takes
+        // the Grok refresh schedule.
+        internal void AdoptUsage(UsageHandoff? handoff)
+        {
+            if (handoff is null) return;
+            _accountOrbs.Adopt(handoff.Pump, handoff.Readings);
+            _grokRefresh = handoff.Grok;
+        }
 
         private DeferredWatcher? _watcher;
         private DeferredWatcher? _legacyWatcher;
@@ -798,6 +995,7 @@ namespace Orbweaver
         [ExcludeFromCodeCoverage]
         public void Start()
         {
+            StartupTimeline.Default.Mark("SessionManager.Start entered");
             Instance = this;
             OrbDragHost.Current = this;
 
@@ -816,6 +1014,9 @@ namespace Orbweaver
             _tray = new TrayController();
 
             StartWatching();
+
+            // CB-437: off unless ORBWEAVER_ORB_MENU_TEST_HOOKS=1; a local file in, a local file out.
+            OrbTestHooks.StartIfEnabled(FindOrbForTest);
 
             // CB-106: goes through ScheduleScan, not ScanAndUpdate directly, so
             // the file reads it triggers every two seconds run off this thread.
@@ -854,11 +1055,119 @@ namespace Orbweaver
             _debounce.Tick += (_, _) =>
             {
                 _debounce.Stop();
-                _ = ScheduleScan();
+                if (_nudge.OnDebounceTick(_scanInFlight)) _ = ScheduleScan();
             };
 
+            // CB-421: a Paperclip snapshot that changes what the orbs draw asks
+            // for a scan now rather than at the next 2 s tick. Marshalled to the
+            // UI thread, where the scan state lives; Paperclip-only.
+            PaperclipSessions.Changed += () => Dispatcher.UIThread.Post(OnPaperclipChanged);
+
+            // CB-521: the same for Muse. Its snapshot is replaced whole by the poll loop,
+            // so a change is just "scan now".
+            MuseSessions.Changed += () => Dispatcher.UIThread.Post(RequestScan);
+
+            StartupTimeline.Default.Mark("first scan requested");
             _ = ScheduleScan();
         }
+
+        // CB-427: the user answered a need in the panel and Paperclip took it. Clear
+        // that need from the orb's own status and update that one orb now, so the
+        // orb the user just acted on leaves amber at once instead of after the poll
+        // and a scan (the scan pass is slow on some machines, CB-425 / CB-424).
+        //
+        // On a copy, never the object in the table: the last scan handed that one to
+        // the relay, which reads it on its own threads, and every other path
+        // publishes a fresh object and leaves it alone.
+        //
+        // The need is also remembered against the snapshot it was answered on, and
+        // the scan's rows leave it out while that same snapshot is current, so a
+        // pass that applies before the nudged poll cannot flash the orb amber again
+        // ("it did not take"). The next published snapshot is the truth: the memory
+        // is dropped there, and a need Paperclip still lists comes back.
+        // UI thread. False when there is no such orb.
+        internal bool ClearPaperclipNeed(string agentId, string needId)
+        {
+            var key = PaperclipScan.KeyFor(agentId);
+            if (!_statuses.TryGetValue(key, out var existing) || !_windows.TryGetValue(key, out var window)) return false;
+            var copy = existing.Copy();
+            if (!PaperclipFastPath.WithoutNeed(copy, needId)) return false;
+            var snapshot = PaperclipSessions.Snapshot();
+            if (!ReferenceEquals(snapshot, _answeredOn)) { _answeredOn = snapshot; _answeredNeeds.Clear(); }
+            _answeredNeeds.Add(needId);
+            _statuses[key] = copy;
+            window.UpdateFrom(copy);
+            return true;
+        }
+
+        private IReadOnlyList<PaperclipAgent>? _answeredOn;
+        private readonly HashSet<string> _answeredNeeds = new();
+
+        // The snapshot the scan draws Paperclip rows from: the published one, less
+        // the needs answered here while it was current. A newer snapshot clears the
+        // memory and is used as it is.
+        // A test seam: runs just before the scan reads the Paperclip snapshot, where a
+        // poll publishing on its own thread can land in the middle of a pass.
+        internal Action? BeforePaperclipRead { get; set; }
+
+        internal IReadOnlyList<PaperclipAgent> PaperclipSnapshotForScan(out DateTime? changeSeen)
+        {
+            BeforePaperclipRead?.Invoke();
+            // The snapshot and the time its change was published, read as one.
+            var (snapshot, seen) = PaperclipSessions.TakeSnapshotAndSeen();
+            changeSeen = seen;
+            if (!ReferenceEquals(snapshot, _answeredOn))
+            {
+                _answeredOn = null;
+                _answeredNeeds.Clear();
+                return snapshot;
+            }
+            return _answeredNeeds.Count == 0 ? snapshot : PaperclipFastPath.WithoutAnswered(snapshot, _answeredNeeds);
+        }
+
+        // A published Paperclip change: draw it now on the orbs that exist
+        // (PaperclipFastPath, CB-425), then ask for the ordinary scan, which
+        // converges whatever the fast path leaves alone.
+        internal void OnPaperclipChanged()
+        {
+            ApplyPaperclipNow();
+            RequestScan();
+        }
+
+        private IReadOnlyList<ScanEntry> PaperclipRows(out DateTime? changeSeen) => _paperclipScan.Entries(
+            PaperclipSnapshotForScan(out changeSeen), PaperclipSessions.Link, PaperclipSessions.StatusText,
+            OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered, PaperclipHost.Current());
+
+        // UI thread. False when the set of Paperclip orbs differs from what is on
+        // screen, which the full pass handles. Writes the same one line per state
+        // change the full pass writes, so a change is logged once whichever path
+        // draws it. Works onto copies, never the objects the relay holds.
+        internal bool ApplyPaperclipNow()
+        {
+            var plan = PaperclipFastPath.Plan(PaperclipRows(out var seen), _statuses);
+            if (plan == null || plan.Count == 0)
+            {
+                // Not drawn here: the full pass will draw it, so the mark goes back for it.
+                if (seen is { } unused) PaperclipSessions.MarkChanged(unused);
+                return false;
+            }
+            foreach (var c in plan)
+            {
+                var applied = PaperclipFastPath.Applied(c.Existing, c.Fresh);
+                _statuses[c.Key] = applied;
+                if (_windows.TryGetValue(c.Key, out var window)) window.UpdateFrom(applied);
+                if (PaperclipFastPath.Line(c.Key, c.Existing.State, applied.State,
+                        seen is { } at ? PaperclipClock() - at : null) is { } line)
+                    PaperclipLatencySink(line);
+            }
+            return true;
+        }
+
+        // CB-425: one line per Paperclip state change drawn by the scan, with the
+        // milliseconds from the poll that published it. The clock and sink are
+        // injectable so a test reads the number off a fake clock.
+        internal Func<DateTime> PaperclipClock { get; set; } = () => DateTime.UtcNow;
+        internal Action<string> PaperclipLatencySink { get; set; } = line => DiagnosticsLog.Write(line);
 
         // Excluded from coverage: creates a FileSystemWatcher on the status
         // directory. The poll timer covers the same job — the comment in the catch
@@ -918,6 +1227,24 @@ namespace Orbweaver
         // One status file, already parsed. Written is the file's mtime, which is
         // what "how long since this session last said anything" means throughout.
         internal sealed record ScanEntry(string SessionId, SessionStatus Status, DateTime Written);
+
+        // Remembers which Paperclip agents were awake lately, so a short run does
+        // not make the folded picture jump (PaperclipApi.UnfoldHold).
+        private readonly PaperclipScan _paperclipScan = new();
+
+        // Applied only while Paperclip is enabled and its snapshot is non-empty;
+        // with it off nothing changes from before (plan 2.9).
+        internal static bool PaperclipFoldAway(SessionStatus status)
+        {
+            if (!OrbweaverSettings.PaperclipEnabled) return false;
+            var agents = PaperclipSessions.Snapshot();
+            if (agents.Count == 0) return false;
+            if (status.Source != SessionSource.ClaudeCode) return false;
+            return PaperclipApi.IsRunProcess(status.Entrypoint, status.Cwd,
+                status.SessionPid > 0 ? status.SessionPid : null, status.SessionId,
+                agents.Where(a => a.RunPid != null).Select(a => a.RunPid!.Value).ToHashSet(),
+                agents.Where(a => !string.IsNullOrEmpty(a.RunSessionId)).Select(a => a.RunSessionId!).ToHashSet());
+        }
 
         // Whether the user wants this kind of session tracked at all.
         //
@@ -1012,6 +1339,36 @@ namespace Orbweaver
         // real ones. The default is the cached SessionPark read.
         internal Func<int, string, string?> RecordStatusOf { get; init; } = (pid, id) => SessionPark.RecordStatus(pid, id);
 
+        // CB-560: the store of questions and approvals that reached the app through
+        // Claude Code's PermissionRequest hook. A session with one open is drawn
+        // waiting (ForDisplay). A seam so a scan test can hand over a store.
+        internal Func<IAskRequests?> AskStore { get; init; } = () => AskRequests.Shared;
+        private IAskRequests? _askSubscribed;
+
+        // The status as the orb draws it: the same object when nothing changes, a
+        // copy with State "waiting" when a request is open. The manager's own copy
+        // (what the typing check, the transcript code and the pipeline read) is never
+        // touched.
+        internal static SessionStatus ForDisplay(SessionStatus status, bool askOpen)
+        {
+            var shown = SessionPresence.DisplayedState(status.State, askOpen);
+            if (shown == status.State) return status;
+            var copy = status.Copy();
+            copy.State = shown;
+            return copy;
+        }
+
+        // A request opening or closing is "scan now", through the debounce, rather
+        // than the next 2 s tick. Subscribed once per store, on the UI thread, since
+        // the store may be started after this manager is.
+        private void EnsureAskSubscribed()
+        {
+            var store = AskStore();
+            if (store is null || ReferenceEquals(store, _askSubscribed)) return;
+            _askSubscribed = store;
+            store.Changed += _ => Dispatcher.UIThread.Post(RequestScan);
+        }
+
         // Reads the record and promotes the state, for a Claude Code session
         // with a pid. Only `waiting` counts — see SessionPark.RecordStatus.
         // Shared by the live scan and HeadlessSnapshot so the screen and the
@@ -1025,6 +1382,22 @@ namespace Orbweaver
                 recordStatus(status.SessionPid, sessionId), "waiting", StringComparison.Ordinal);
             status.State = SessionPresence.EffectiveState(status.State, status.RecordWaiting);
         }
+
+        // CB-512: Claude Code fires no hook when a turn is interrupted, so the status file says `generating` until the next
+        // prompt. When the transcript's newest message row is the interrupted row, newer than the hook's last write, the
+        // turn is over and the session is `idle`. In memory only: the file is the hook's record and its next write wins.
+        // Only a session the hook says is generating is asked, so nothing else has its transcript opened. `endedAfter` is
+        // the seam (TranscriptInterrupt.EndedAfter, which does not read a file the hook has written since).
+        internal static void ApplyInterruptEnded(SessionStatus status, DateTime hookWrittenUtc, Func<string?, DateTime, bool> endedAfter)
+        {
+            if (status.Source != SessionSource.ClaudeCode) return;
+            status.HookWrittenUtc = hookWrittenUtc;
+            if (status.State != "generating") return;
+            if (endedAfter(status.TranscriptPath, hookWrittenUtc)) status.State = "idle";
+        }
+
+        // Replaceable so a scan test does not read a transcript from the machine it runs on.
+        internal static Func<string?, DateTime, bool> InterruptEndedSource { get; set; } = TranscriptInterrupt.EndedAfter;
 
         // Which sessions get their transcript's last turn read: Claude Code,
         // with a transcript to read, and not mid-turn. A generating or waiting
@@ -1044,6 +1417,16 @@ namespace Orbweaver
             var membership = probes.TeamOf(entry.SessionId, entry.Status.SessionPid);
             return membership.Lead == entry.SessionId ? "" : membership.Lead;
         }
+
+        // CB-276: the lead a hide propagates through, as the pass can read it
+        // before its main loop assigns status.Lead. A Claude Code session's is
+        // the probe's team read (the duplicate rule's own reading); a Remote
+        // Control session's is already the lead's own orb key; every other
+        // source's is its own Lead — see HiddenOrbs.PropagatingLead.
+        private static string HideRuleLead(ScanEntry entry, ScanProbes probes) =>
+            entry.Status.Source == SessionSource.ClaudeCode
+                ? DuplicateRuleLead(entry, probes)
+                : HiddenOrbs.PropagatingLead(entry.Status.Source, entry.Status.Lead);
 
         internal static bool WantsIdentityFromTranscript(SessionStatus status) =>
             status.Source == SessionSource.ClaudeCode
@@ -1255,6 +1638,7 @@ namespace Orbweaver
                     status.TmuxSocket = donor.Status.TmuxSocket;
                     status.TmuxPane = donor.Status.TmuxPane;
                     status.TmuxBin = donor.Status.TmuxBin;
+                    status.TmuxMissing = donor.Status.TmuxMissing;
 
                     if (string.IsNullOrEmpty(status.Tty)) status.Tty = donor.Status.Tty;
                 }
@@ -1296,6 +1680,7 @@ namespace Orbweaver
                     recipient.Status.TmuxSocket = claim.Status.TmuxSocket;
                     recipient.Status.TmuxPane = claim.Status.TmuxPane;
                     recipient.Status.TmuxBin = claim.Status.TmuxBin;
+                    recipient.Status.TmuxMissing = claim.Status.TmuxMissing;
                     if (string.IsNullOrEmpty(recipient.Status.Tty)) recipient.Status.Tty = claim.Status.Tty;
                 }
 
@@ -1452,6 +1837,12 @@ namespace Orbweaver
             // `updated_at` back inside the window.
             if (staleAfter is not null
                 && status.Source != SessionSource.ClaudeCloud
+
+                // CB-421: an agent between runs is the normal state of a
+                // Paperclip company, not a husk. Its orb lasts until the agent
+                // is terminated or gone from a successful listing, switching
+                // the feature off, or disconnecting.
+                && status.Source != SessionSource.Paperclip
                 && status.State != "waiting"
                 && !(status.Source == SessionSource.OpenClaw && status.State == "generating")
 
@@ -1460,6 +1851,11 @@ namespace Orbweaver
                 // flag, not a clock — CB-182's argument above, for the same
                 // reason. OpenClawRetention says which sessions qualify.
                 && !(status.Source == SessionSource.OpenClaw && status.KeptRegardlessOfAge)
+
+                // CB-521: the main Muse chat, a pinned side chat and every enabled task
+                // are durable (MuseScan sets the flag); an unpinned side chat is not, and
+                // the user's "Keep orbs for" decides it.
+                && !(status.Source == SessionSource.Muse && status.KeptRegardlessOfAge)
                 && now - written > staleAfter)
             {
                 return ScanVerdict.Expired;
@@ -1594,6 +1990,23 @@ namespace Orbweaver
         // that predates the upgrade must not report it missing; left out with
         // a statusDir handed in, it is no second folder at all, so every test
         // written before the second folder existed still reads exactly one.
+        // CB-431: the Paperclip company in the roster a parked or unattended host serves. The live scan
+        // adds these rows in ScanAndUpdateCore, which only runs once the UI is attached; the poll loop
+        // (PaperclipSessions) runs without it, so its snapshot is carried here the same way. Without
+        // them a phone never sees the company, and PaperclipPrompts and the broke push, which need a
+        // row, have nothing to speak about.
+        private static readonly PaperclipScan HeadlessPaperclipScan = new();
+
+        internal static List<(string SessionId, SessionStatus Status)> HeadlessPaperclipRows(
+            List<(string SessionId, SessionStatus Status)> kept, DateTime now, string? host = null)
+        {
+            foreach (var e in HeadlessPaperclipScan.Entries(
+                         PaperclipSessions.Snapshot(), PaperclipSessions.Link, PaperclipSessions.StatusText,
+                         OrbweaverSettings.PaperclipSleeping, now, PaperclipSessions.Remembered, host ?? PaperclipHost.Current()))
+                kept.Add((e.SessionId, e.Status));
+            return kept;
+        }
+
         internal static List<(string SessionId, SessionStatus Status)> HeadlessSnapshot(
             string? statusDir = null,
             Func<Dictionary<string, string>?>? jobListing = null,
@@ -1620,7 +2033,7 @@ namespace Orbweaver
             {
                 // No directory yet means no sessions yet, which is an answer.
                 MirrorLog.SayOnce("headless-scan", $"dir={statusDir} unreadable");
-                return new List<(string, SessionStatus)>();
+                return HeadlessPaperclipRows(new List<(string, SessionStatus)>(), now);
             }
 
             var reads = NewestPerSession(current ?? new(), legacy ?? new());
@@ -1638,6 +2051,9 @@ namespace Orbweaver
                 var status = read.Status;
 
                 status.Source = SourceOf(status);
+                // As the live scan does: the file never carries its own id, and a peer's server finds a hook's or a
+                // teammate's open request by it (CB-568). Left empty, it found none and read the screen instead.
+                status.SessionId = read.SessionId;
                 if (!EnabledFor(status.Source)) continue;
                 if (MachineNames.LooksLikeALeftoverRelay(status.Cwd)) continue;
 
@@ -1647,6 +2063,9 @@ namespace Orbweaver
                 ApplyRecordWaiting(
                     status, read.SessionId,
                     recordStatus ?? ((pid, id) => SessionPark.RecordStatus(pid, id)));
+
+                // CB-512: and an interrupted turn the hook never reported, so a peer is not told it is still generating.
+                ApplyInterruptEnded(status, read.Written, InterruptEndedSource);
 
                 // And here too, so a peer asking this machine what it is running
                 // is told the same thing the screen shows. A summariser
@@ -1712,7 +2131,7 @@ namespace Orbweaver
                 var status = entry.Status;
                 var daemonCanAnswer = SessionPresence.LocalDaemonCanAnswerFor(status, windows);
                 var phase = status.Source == SessionSource.ClaudeCode && daemonCanAnswer
-                    ? BackgroundJobs.Phase(jobs, entry.SessionId)
+                    ? BackgroundJobs.Phase(jobs, entry.SessionId, status.SessionPid, running)
                     : JobPhase.Unknown;
 
                 Func<bool> handedToBackground = () =>
@@ -1765,7 +2184,8 @@ namespace Orbweaver
                 if (verdict == ScanVerdict.Keep && entry.Status.SessionPid <= 0)
                 {
                     verdict = JudgeReachability(
-                        entry.SessionId, entry.Status, new HashSet<string>(), phase, FileExists);
+                        entry.SessionId, entry.Status, new HashSet<string>(), phase, FileExists,
+                        FreshEnoughToKeepWithoutPid(entry.Written, now, StaleAfter));
                 }
 
                 if (verdict == ScanVerdict.Keep) kept.Add((entry.SessionId, entry.Status));
@@ -1812,7 +2232,7 @@ namespace Orbweaver
             if (claudePids.Count > 0)
                 ApplyTeams(kept, teams is null ? AgentTeam.OfAll(claudePids) : teams(claudePids));
 
-            return kept;
+            return HeadlessPaperclipRows(kept, now);
         }
 
         // Team membership onto snapshot statuses, by the live scan's own rule
@@ -1921,10 +2341,18 @@ namespace Orbweaver
         // SessionPresence.RuledOutAsAJob, which is now what both exemptions below
         // ask, and which keeps the fail-open direction: a listing that could not
         // be read rules nothing out.
+        // Whether a status file was written recently enough, by the user's own
+        // "Keep orbs for" rule, to vouch for a session that names no process.
+        // "Forever" vouches for nothing: with no clock, a leftover would never go.
+        internal static bool FreshEnoughToKeepWithoutPid(
+            DateTime written, DateTime now, TimeSpan? staleAfter) =>
+            staleAfter is not null && now - written <= staleAfter;
+
         internal static ScanVerdict JudgeReachability(
             string sessionId, SessionStatus status,
             ISet<string> leadsWithLiveAgents, JobPhase phase,
-            Func<string, bool> transcriptExists)
+            Func<string, bool> transcriptExists,
+            bool freshWithoutPid = false)
         {
             // An orb is good for two things: clicking it to reach the session's
             // terminal, and opening its chat to read the conversation. A session
@@ -2073,6 +2501,20 @@ namespace Orbweaver
             // the liveness check treats pid 0 as alive, so nothing else
             // would ever have removed it. With the orb lifetime set to
             // "forever", nothing would have removed it at all.
+            //
+            // CB-571: except a Codex file whose hook could not choose between
+            // two TUIs in one folder. It deliberately records no pid there
+            // (OrbweaverHook.sh, "Two TUIs in one folder"), so the file alone
+            // cannot tell that session from a leftover, and the only fact left
+            // is whether it is still being written. freshWithoutPid is that
+            // fact, from FreshEnoughToKeepWithoutPid. Kept, it has no terminal
+            // fields, so TerminalTyping.RouteFor gives it Route.None and no
+            // click or typed line can be sent to it.
+            if (status.Source == SessionSource.Codex && status.SessionPid <= 0 && freshWithoutPid)
+            {
+                return ScanVerdict.Keep;
+            }
+
             if ((status.Source == SessionSource.Codex || status.Source == SessionSource.Grok)
                 && status.SessionPid <= 0)
             {
@@ -2093,7 +2535,7 @@ namespace Orbweaver
         internal void ApplyPersona(
             string sessionId,
             SessionStatus status,
-            Dictionary<(string Cwd, SessionSource Source, string Agent), IReadOnlyList<LocalPersona.Candidate>> candidatesByCwd)
+            Dictionary<(string Cwd, SessionSource Source, string Agent, string ConfigDir), IReadOnlyList<LocalPersona.Candidate>> candidatesByCwd)
         {
             // A gateway session's identity comes from the gateway, and a
             // remote-control relay is not a conversation at all. Neither has a
@@ -2134,11 +2576,15 @@ namespace Orbweaver
             // walk level it was found at, which the fold needs to resolve a
             // picture profile-gen wrote relative to the project directory.
             // The signature below stats the paths alone, exactly as before.
-            var key = (status.Cwd, status.Source, status.Agent);
+            // CB-294: a WSL session's Linux cwd and account config dir are mapped
+            // to what this host can open before anything walks them.
+            var (cwd, wslConfigDir) = _wslPaths(status.Cwd, status.TranscriptPath);
+            var key = (cwd, status.Source, status.Agent, wslConfigDir ?? "");
             if (!candidatesByCwd.TryGetValue(key, out var candidates))
             {
+                var configDirs = _userConfigDirs();
                 candidates = LocalPersona.Candidates(
-                    status.Cwd, _userConfigDirs(), status.Source, status.Agent);
+                    cwd, wslConfigDir is null ? configDirs : configDirs.Prepend(wslConfigDir), status.Source, status.Agent);
                 candidatesByCwd[key] = candidates;
             }
 
@@ -2201,7 +2647,7 @@ namespace Orbweaver
             // guarded non-blank above, and it is what lets a picture written
             // relative to the workspace root — rather than to the directory
             // of the markdown that named it — still resolve.
-            var persona = LocalPersona.ResolveFrom(candidates, status.Cwd);
+            var persona = LocalPersona.ResolveFrom(candidates, cwd);
 
             // Stored over the set the *next* tick will compare, not the one
             // just compared. On the very first pass there is no previous read
@@ -2238,13 +2684,36 @@ namespace Orbweaver
         {
             SyncAutoColorMarker();
             var now = DateTime.UtcNow;
-            var found = ReadStatusFiles(now);
+            var found = ReadStatusFilesTimed(now);
             ScanAndUpdateCore(found, GatherProbes(found), now);
         }
 
         // Guards ScheduleScan against a tick landing while the previous scan's
         // background read is still in flight.
         private bool _scanInFlight;
+
+        private readonly ScanNudge _nudge = new();
+
+        // The slow-phase diagnostic (SlowPhase): a clock, a threshold and a sink,
+        // all replaceable so the suites can run a "slow" phase without sleeping.
+        internal Func<TimeSpan> ScanClock { get; set; } = SlowPhase.StopwatchClock();
+        internal TimeSpan SlowPhaseThreshold { get; set; } = SlowPhase.DefaultThreshold;
+        internal Action<string> SlowPhaseSink { get; set; } = SlowPhase.DefaultSink;
+
+        private T Timed<T>(string phase, int count, Func<T> work) =>
+            SlowPhase.Measure(phase, count, work, ScanClock, SlowPhaseThreshold, SlowPhaseSink);
+
+        private List<ScanEntry> ReadStatusFilesTimed(DateTime now) =>
+            SlowPhase.Measure("read status files", (List<ScanEntry> r) => r.Count,
+                () => ReadStatusFiles(now), ScanClock, SlowPhaseThreshold, SlowPhaseSink);
+
+        // Asks for a scan promptly, through the 150 ms debounce the status-file
+        // watcher uses, so a burst is one scan; if one is running, one more runs
+        // after it. UI thread only. See ScanNudge.
+        internal void RequestScan()
+        {
+            if (_nudge.Request(_scanInFlight)) RestartDebounce();
+        }
 
         // The production entry point: Start() wires the poll timer and the
         // file-watcher debounce to this instead of to ScanAndUpdate directly.
@@ -2286,21 +2755,44 @@ namespace Orbweaver
         {
             if (_scanInFlight) return;
             _scanInFlight = true;
+            var passStarted = ScanClock();
+            var passCount = 0;
             try
             {
                 var now = DateTime.UtcNow;
+                var queued = ScanClock();
                 var (found, probes) = await Task.Run(() =>
                 {
+                    // Time spent waiting for a worker thread is outside every
+                    // phase below, and a starved pool at launch would hide there.
+                    SlowPhase.Report("waiting for a worker thread", -1, ScanClock() - queued,
+                        SlowPhaseThreshold, SlowPhaseSink);
+                    StartupTimeline.Default.Mark("scan worker running");
                     SyncAutoColorMarker();
-                    var read = ReadStatusFiles(now);
-                    return (read, GatherProbes(read));
+                    var read = ReadStatusFilesTimed(now);
+                    StartupTimeline.Default.Mark($"status files read ({read.Count} sessions)");
+                    var gathered = GatherProbes(read);
+                    StartupTimeline.Default.Mark("probes gathered");
+                    return (read, gathered);
                 }).ConfigureAwait(true);
 
-                ScanAndUpdateCore(found, probes, now);
+                passCount = found.Count;
+
+                // The apply runs on the UI thread, so a slow one is a frozen UI.
+                StartupTimeline.Default.Mark("apply begins");
+                Timed("apply", found.Count, () => { ScanAndUpdateCore(found, probes, now); return 0; });
+                StartupTimeline.Default.ApplyDone();
             }
             finally
             {
                 _scanInFlight = false;
+
+                // The whole pass, from the tick to the end of the apply: when it
+                // is slow and no single phase above is, the time is spread over
+                // many short ones or sits between them, and this says so.
+                SlowPhase.Report("scan pass (total)", passCount, ScanClock() - passStarted,
+                    SlowPhaseThreshold, SlowPhaseSink);
+                if (_nudge.OnScanFinished()) RestartDebounce();
             }
         }
 
@@ -2321,8 +2813,15 @@ namespace Orbweaver
             // Both folders while the legacy one is watched, one file per
             // session — see NewestPerSession for which one and why the other
             // is left alone.
+            var primary = ReadStatusDirectory(_statusDir);
+
+            // CB-276: whether the primary folder answered at all. An unreadable
+            // folder lists nothing, and pruning must read that as "cannot say"
+            // rather than as every local session having ended.
+            _statusDirReadable = primary is not null;
+
             var reads = NewestPerSession(
-                ReadStatusDirectory(_statusDir) ?? new(),
+                primary ?? new(),
                 _legacyStatusDir is null ? new() : ReadStatusDirectory(_legacyStatusDir) ?? new());
 
             _statusFiles = reads.ToDictionary(r => r.SessionId, r => r.Path, StringComparer.Ordinal);
@@ -2365,6 +2864,10 @@ namespace Orbweaver
                 // the last-turn read, so a waiting session never has its
                 // transcript opened, and before anything judges liveness.
                 ApplyRecordWaiting(status, sessionId, RecordStatusOf);
+
+                // CB-512: an interrupted turn fires no hook; the transcript's interrupted row, newer than the hook's last
+                // write, ends it. After the transcript repair above so it reads the path the scan believes.
+                ApplyInterruptEnded(status, written, InterruptEndedSource);
 
                 // CB-307: when anyone last spoke in it, for the parked rule. After
                 // the repair above, so it reads the path the rest of the scan
@@ -2448,7 +2951,7 @@ namespace Orbweaver
             // nothing measurable. Several sessions in one repo is the common
             // case and is what this actually saves.
             var candidatesByCwd =
-                new Dictionary<(string Cwd, SessionSource Source, string Agent), IReadOnlyList<LocalPersona.Candidate>>();
+                new Dictionary<(string Cwd, SessionSource Source, string Agent, string ConfigDir), IReadOnlyList<LocalPersona.Candidate>>();
 
             // Which Remote Control bridge each Claude Desktop chat is on, before
             // anything below reads it: the cloud block asks whether a cloud row
@@ -2605,6 +3108,11 @@ namespace Orbweaver
             // machine sends no team shape, and its rows stay flat.
             foreach (var remote in RemoteControlSessions.Snapshot())
             {
+                // CB-521: another desktop's Muse orbs, unless this one has its own Muse link (the same
+                // account signed in on both would draw every orb twice).
+                if (string.Equals(remote.Cli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase)
+                    && !MuseOverPeer.ShouldDraw(MuseSessions.Snapshot().Link)) continue;
+
                 // Received data only. A remote cwd is intentionally absent
                 // from this ScanEntry, so ApplyPersona below returns before any
                 // local candidate path can be constructed for it.
@@ -2615,6 +3123,10 @@ namespace Orbweaver
                     {
                         Source = SessionSource.RemoteControl,
                         RemoteCli = remote.Cli ?? MirrorProtocol.CliClaudeCode,
+                        RemoteMachine = remote.Ref,
+                        RemoteRoute = remote.Route ?? remote.Name,
+                        RemoteEnd = remote.End,
+                        RemoteWarn = remote.Warn,
 
                         // The peer list's own word, translated into the two
                         // states an orb draws. Anything that isn't recognisably
@@ -2654,7 +3166,10 @@ namespace Orbweaver
                         Agent = remote.LeadKey is null ? "" : remote.Agent ?? "",
                         AgentColor = remote.LeadKey is null ? "" : remote.AgentColor ?? "",
 
-                        Kind = SessionKind.Remote,
+                        Kind = MuseOverPeer.KindFor(remote.Muse),
+                        Heartbeat = remote.Muse?.Kind == MirrorProtocol.MuseKindHeartbeat,
+                        PeerMuse = remote.Muse,
+                        HoverLines = MuseOverPeer.HoverLines(remote.Muse, DateTime.UtcNow),
 
                         // CB-307: the host's own verdict that nobody has spoken
                         // to this session for a while, carried on the roster.
@@ -2702,6 +3217,7 @@ namespace Orbweaver
                         Color = OpenClawSessions.ColourForAgent(session.Id),
 
                         Url = session.Url,
+                        ConfigRoot = session.OwnerRoot,
                         ContextPercent = session.ContextPercent,
                         StatusDetail = session.StatusDetail,
                         RecentAction = session.RecentAction,
@@ -2742,6 +3258,25 @@ namespace Orbweaver
                     // more; it stays because it is true.
                     session.LastActivity));
             }
+
+            // Paperclip agents (CB-421): one orb per agent, keyed "paperclip:<id>",
+            // the lead pointing at its manager. Empty and free unless
+            // paperclipEnabled is on - PaperclipSessions.Snapshot holds that gate.
+            // What the orb says is PaperclipScan's, so this is one call.
+            var paperclipSnapshot = PaperclipSnapshotForScan(out var paperclipChangeSeen);
+            found.AddRange(_paperclipScan.Entries(
+                paperclipSnapshot, PaperclipSessions.Link, PaperclipSessions.StatusText,
+                OrbweaverSettings.PaperclipSleeping, DateTime.UtcNow, PaperclipSessions.Remembered, PaperclipHost.Current()));
+
+            // Muse (CB-521): the main chat, side chats and scheduled tasks, from the
+            // poll loop's snapshot. The loop publishes an empty one while museEnabled is
+            // off; the check here is the same gate said twice so a stale snapshot can
+            // never draw an orb for a feature that has been switched off.
+            if (!OrbweaverSettings.MuseEnabled && _museChats.Count > 0) ClearMuseChats();
+            if (OrbweaverSettings.MuseEnabled)
+                found.AddRange(MuseScan.Entries(
+                    MuseSessions.Snapshot(), OrbweaverSettings.MuseSideChats,
+                    OrbweaverSettings.MuseCronMode, DateTime.UtcNow, MuseSignedInProvider()));
 
             // Before InheritTerminalInfo, so this describes the files as the
             // hooks wrote them. It happens to be immune to the donation — pid and
@@ -2844,6 +3379,21 @@ namespace Orbweaver
                     .Select(e => (e.SessionId, e.Status.Title, SessionLiveness.IsParked(
                         e.Status.State, e.Status.LastTurnUtc, now))));
 
+            // CB-276: every session hidden this pass — the settings entries,
+            // plus every member of a hidden agent-team lead. Asked once and
+            // over all of `found`, not over what survives the loop below, so a
+            // hidden lead that has outlived "Keep orbs for" but still has a
+            // file keeps its team hidden. See HiddenOrbs.Effective.
+            var hidden = HiddenOrbs.Effective(
+                OrbweaverSettings.HiddenOrbIds(),
+                found.Select(e => (e.SessionId, (string?)HideRuleLead(e, probes))));
+            _hideLeads = found
+                .Select(e => (e.SessionId, Lead: HideRuleLead(e, probes)))
+                .Where(x => !string.IsNullOrEmpty(x.Lead))
+                .GroupBy(x => x.SessionId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().Lead, StringComparer.OrdinalIgnoreCase);
+            var hiddenNow = new List<(string SessionId, SessionStatus Status)>();
+
             // Sessions that live agents name as their lead. Used for two things
             // below, and for nothing else — in particular *not* to excuse a
             // lead from the lifetime timer, which is the user's setting to make.
@@ -2863,8 +3413,8 @@ namespace Orbweaver
 
             foreach (var entry in found)
             {
-                if (superseded.Contains(entry.SessionId)) continue;
-                if (!ProcessLiveness.IsRunning(entry.Status.SessionPid)) continue;
+                if (superseded.Contains(entry.SessionId)) { StartupTimeline.Default.Mark("session not present: superseded"); continue; }
+                if (!ProcessLiveness.IsRunning(entry.Status.SessionPid)) { StartupTimeline.Default.Mark("session not present: process not running"); continue; }
 
                 presentIds.Add(entry.SessionId);
 
@@ -2924,7 +3474,7 @@ namespace Orbweaver
                 // SessionPresence.LocalDaemonCanAnswerFor.
                 var phase = worthAsking && status.Source == SessionSource.ClaudeCode
                             && SessionPresence.LocalDaemonCanAnswerFor(status, _onWindows)
-                    ? BackgroundJobs.Phase(jobs, sessionId)
+                    ? BackgroundJobs.Phase(jobs, sessionId, status.SessionPid, ProcessLiveness.IsRunning)
                     : JobPhase.Unknown;
 
                 // Whether this file is the husk a handoff to a background job
@@ -2988,13 +3538,13 @@ namespace Orbweaver
 
                 if (liveness != ScanVerdict.Keep)
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: liveness {liveness}"); continue;   // removed in the pass below
                 }
 
                 // CB-307: the quiet copy of a name a live session also wears.
                 if (suppressed.Contains(sessionId))
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: quiet duplicate"); continue;   // removed in the pass below
                 }
 
                 if (WantsAgentViewer(sessionId, status, leadsWithLiveAgents))
@@ -3002,10 +3552,11 @@ namespace Orbweaver
                     probes.AdoptViewer(status);
                 }
 
-                if (JudgeReachability(sessionId, status, leadsWithLiveAgents, phase, File.Exists)
+                if (JudgeReachability(sessionId, status, leadsWithLiveAgents, phase, File.Exists,
+                                      FreshEnoughToKeepWithoutPid(written, now, StaleAfter))
                         != ScanVerdict.Keep)
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: reachability"); continue;   // removed in the pass below
                 }
 
                 // CB-306: a session OpenClaw spawned to run one of its agents
@@ -3014,10 +3565,16 @@ namespace Orbweaver
                 // OpenClawCliSession.
                 if (!OpenClawCliSession.ShowHere(status))
                 {
-                    continue;   // removed in the pass below
+                    StartupTimeline.Default.Mark($"session dropped: openclaw cluster"); continue;   // removed in the pass below
                 }
 
-                seen.Add(sessionId);
+                // CB-421: a headless session Paperclip started to run one of its
+                // agents is the same work as that agent's orb, so the local row
+                // is folded away while Paperclip is connected and drawing.
+                if (PaperclipFoldAway(status))
+                {
+                    StartupTimeline.Default.Mark($"session dropped: paperclip fold-away"); continue;   // removed in the pass below
+                }
 
                 // Whether this session is an agent-team member, and whose. Read
                 // from its process rather than its status file — see AgentTeam
@@ -3085,6 +3642,16 @@ namespace Orbweaver
                 // its command line and is what Claude Code's own team UI shows.
                 if (string.IsNullOrEmpty(status.Color)) status.Color = membership.Color;
 
+                // CB-281 (a CB-306 gap): a session OpenClaw spawned to run a
+                // heartbeat or a cron is drawn as one. Its cluster used to
+                // decide only whether it was shown (ShowHere, above), so with
+                // heartbeats in their own shape it still sat with the chats —
+                // and auto-grouping, which yields only to a predefined cluster,
+                // grouped it as a chat. After the Background badge above, which
+                // would otherwise overwrite a cron's Kind.
+                MarkSpawnCluster(status, OpenClawCliSession.ClusterOf(
+                    status, OpenClawSessions.OwnerIndexSnapshot().AgentWorkspaces.Values.ToList()));
+
                 // Joining or leaving a team changes where this orb belongs in
                 // the stack, not just what it looks like, so it has to reflow.
                 // It isn't a set change and would otherwise go unnoticed — a
@@ -3102,6 +3669,28 @@ namespace Orbweaver
                 // persona changed.
                 ApplyPersona(sessionId, status, candidatesByCwd);
 
+                // CB-276: a hidden session leaves here. After every check that
+                // would have dropped it anyway, so the tray only lists one that
+                // would otherwise have had an orb; and after everything that
+                // finishes describing it — the team block, the shape, kind and
+                // presence block, and ApplyPersona — because the tray and the
+                // phone still show it, and the phone's row reads its persona
+                // from the registry ApplyPersona fills. Leaving any earlier
+                // handed the phone a bare status: no persona, and a background
+                // job reading as a terminal session (QA, wren-asare).
+                //
+                // From here it takes the path an ended session takes: never in
+                // `seen`, so the removal pass below closes its window, disposes
+                // its chat, drops its status and reflows; and never observed by
+                // the turn-sound tracker, so it cannot chime.
+                if (hidden.Contains(sessionId))
+                {
+                    hiddenNow.Add((sessionId, status));
+                    StartupTimeline.Default.Mark($"session dropped: hidden"); continue;   // removed in the pass below
+                }
+
+                seen.Add(sessionId);
+
                 // Immediately before the dictionary is overwritten, so the
                 // tracker is comparing against exactly the state this
                 // session was in on the previous tick — the same
@@ -3110,27 +3699,48 @@ namespace Orbweaver
                 // continues above, which is what makes CB-167's "husks can't
                 // chime" guarantee true by construction: a session that
                 // never reaches this line is never observed at all.
-                var turnSignal = _turnSignals.Observe(sessionId, status.State);
+                // CB-560: what the orb shows, and so what the chime is for, while a
+                // request is open; `status` itself stays the session's real state.
+                EnsureAskSubscribed();
+                var askOpen = AskStore()?.OpenFor(sessionId) is not null;
+                var shown = ForDisplay(status, askOpen);
+                // The way out of a request for a session that was idle all along is
+                // not a finished turn: settle to the real state, silently.
+                var turnSignal = _askSounds.Observe(_turnSignals, sessionId, status.State, shown.State, askOpen);
                 if (turnSignal != TurnSignal.None)
                 {
                     turnSoundEvents.Add(new TurnSoundEvent(
                         turnSignal, SoundKeyFor(status, sessionId), sessionId));
                 }
 
+                var paperclipBefore = status.Source == SessionSource.Paperclip && _statuses.TryGetValue(sessionId, out var prior)
+                    ? prior.State : null;
                 _statuses[sessionId] = status;
 
                 var isNew = !_windows.TryGetValue(sessionId, out var window);
                 if (isNew)
                 {
+                    StartupTimeline.Default.Mark($"orb window creating (#{_windows.Count + 1}, source {status.Source})");
                     window = new OrbWindow(sessionId);
                     window.SizeRelayoutRequested += ReapplyOrbSizes;
                     _windows[sessionId] = window;
                     _order.Add(sessionId);
-                    if (OrbsVisible) window.Show();
+                    if (sessionId.StartsWith("rc:", StringComparison.Ordinal))
+                        MirrorLog.Say("orb-created", "key=" + MirrorLog.ShortKey(sessionId));
+                    if (OrbsVisible)
+                    {
+                        window.Show();
+                        StartupTimeline.Default.OrbShown(_windows.Count);
+                    }
                     setChanged = true;
                 }
 
-                window!.UpdateFrom(status);
+                window!.UpdateFrom(shown);
+
+                if (paperclipBefore != null
+                    && PaperclipFastPath.Line(sessionId, paperclipBefore, status.State,
+                        paperclipChangeSeen is { } seenAt ? PaperclipClock() - seenAt : null) is { } latencyLine)
+                    PaperclipLatencySink(latencyLine);
 
                 // The chat panel's view of "waiting for a permission prompt"
                 // comes from here rather than from the transcript, because the
@@ -3146,7 +3756,7 @@ namespace Orbweaver
                 // After UpdateFrom, so the window is already showing something
                 // if the position turns out to be unusable. Before the reflow
                 // below, which steps over whatever this pins.
-                if (isNew) RestoreOrbPosition(window, status);
+                if (isNew) { RestoreOrbPosition(window, status); StartupTimeline.Default.Mark("orb positioned"); }
 
                 // After RestoreOrbPosition, which is what fills in
                 // window.PositionKey — the same key a pinned panel's saved
@@ -3158,6 +3768,8 @@ namespace Orbweaver
             var gone = _windows.Keys.Where(id => !seen.Contains(id)).ToList();
             foreach (var id in gone)
             {
+                if (id.StartsWith("rc:", StringComparison.Ordinal))
+                    MirrorLog.Say("orb-removed", "key=" + MirrorLog.ShortKey(id));
                 _windows[id].Close();
                 _windows.Remove(id);
                 _statuses.Remove(id);
@@ -3168,6 +3780,11 @@ namespace Orbweaver
                 // transcript that will never grow again, and a FileSystemWatcher
                 // per dead session is a handle leak measured in days.
                 if (_chats.Remove(id, out var chat)) chat.Dispose();
+                if (_paperclipChats.Remove(id, out var gonePaperclip)) gonePaperclip.PanelClosed();
+                // And the Muse panel: a side chat archived or deleted on the VM, or a
+                // task removed, would otherwise keep its history and its history
+                // reads for as long as the app runs, as the Paperclip panel above would.
+                if (_museChats.Remove(id, out var goneMuse)) { goneMuse.Cancel(); ChatPanel.HideFor(id); }
 
                 // A cloud panel is kept (see _cloudChats), but it hears that its
                 // row has gone — the orb can go for reasons of its own, so the
@@ -3178,6 +3795,12 @@ namespace Orbweaver
                 // is a Bitmap per frame, held by a process-wide cache that has
                 // no other reason to ever let one go. The registry entry is
                 // small; the picture behind it is not, and Forget drops both.
+                //
+                // CB-276: except for a session that left because it was hidden.
+                // The phone still lists it, and forgetting here would hand the
+                // phone a row with no persona for the pass it was hidden on.
+                if (hiddenNow.Any(h => h.SessionId == id)) continue;
+
                 _personas.Remove(id);
                 LocalPersonas.Forget(id);
                 PeerPersonas.Forget(id);
@@ -3190,6 +3813,7 @@ namespace Orbweaver
             // than before it, though the two do not actually interact: this
             // just keeps every "after the loop, once" step grouped together.
             _turnSignals.Prune(seen);
+            _askSounds.Prune(seen);
 
             // QA (CB-167): a deferred signal still waiting out the rate
             // limit for a session that has just dropped out of `seen` — a
@@ -3244,13 +3868,38 @@ namespace Orbweaver
             // directory and the same dictionary.
             SweepDeadFiles(found, dead, now);
 
+            // CB-276: the sessions this pass kept off the screen, for the tray
+            // and the phone; and the hides of any that have since ended.
+            // A hidden session's persona is kept for the phone (see the removal
+            // pass), so it is this pass's job to drop one whose session is no
+            // longer hidden and not on screen either — ended, or gone for any
+            // other reason. Otherwise a decoded portrait outlives its session
+            // for the life of the process, which is the leak the removal pass
+            // forgets personas to prevent.
+            foreach (var (id, _) in _hidden)
+            {
+                if (seen.Contains(id) || hiddenNow.Any(h => h.SessionId == id)) continue;
+                _personas.Remove(id);
+                LocalPersonas.Forget(id);
+                PeerPersonas.Forget(id);
+            }
+
+            _hidden = hiddenNow;
+            PruneHiddenOrbs(now);
+
             // Before the reflow, so an orb that just arrived is arranged in the
             // group its team is already in.
-            SyncOrbGroups();
+            var regroup = SyncOrbGroups();
 
             if (setChanged)
             {
                 ReflowPositions();
+            }
+            else if (regroup)
+            {
+                // CB-281: nobody arrived or left, but an orb's auto group
+                // changed under it.
+                Regroup();
             }
 
             RescueOffscreenOrbs();
@@ -3266,7 +3915,10 @@ namespace Orbweaver
             // _statuses itself, but the SessionStatus objects are the scan's own
             // and are mutated by the next pass — a subscriber projects what it
             // needs before returning (RelayRoster.Project) and keeps nothing.
-            SessionsScanned?.Invoke(_statuses.Select(kv => (kv.Key, kv.Value)).ToList());
+            //
+            // CB-276: plus the hidden sessions. Hiding is a statement about
+            // this screen; the PM decided the phone keeps listing them.
+            SessionsScanned?.Invoke(_statuses.Select(kv => (kv.Key, kv.Value)).Concat(_hidden).ToList());
         }
 
         // Raised on the scan's thread at the end of every pass. See the call
@@ -3358,10 +4010,19 @@ namespace Orbweaver
         {
             // Feed the tray in stacking order so the menu reads top-to-bottom
             // like the orbs do on screen.
-            _tray?.Update(DisplayOrder()
-                .Select(id => new TrayController.SessionEntry(id, _statuses[id]))
-                .ToList());
+            _tray?.Update(TrayEntries());
         }
+
+        // What the tray is handed: the visible orbs in stacking order, then
+        // (CB-276) the hidden sessions, marked, in the order the scan met
+        // them. Split out of UpdateTray because the tray itself only exists
+        // after Start(), which no headless test calls; this is the decision,
+        // and it needs no tray to be tested.
+        internal List<TrayController.SessionEntry> TrayEntries() =>
+            DisplayOrder()
+                .Select(id => new TrayController.SessionEntry(id, _statuses[id]))
+                .Concat(_hidden.Select(h => new TrayController.SessionEntry(h.SessionId, h.Status, Hidden: true)))
+                .ToList();
 
         // --- agent teams ------------------------------------------------------
 
@@ -3465,6 +4126,18 @@ namespace Orbweaver
 
                 return OpenClawSessions.RoomChatFor(sessionId, status.Title, members);
             }
+
+            // CB-443: a Paperclip agent's panel is its current task's thread, and a message
+            // is a comment on that task. Cached like a cloud panel (the thread and the
+            // "Waking…" state belong to the session, not to one opening of the window),
+            // and never null: an orb that answered a click with nothing would fall through
+            // to TerminalFocuser and hunt a pane for an agent that has no terminal.
+            if (status.Source == SessionSource.Paperclip) return PaperclipChatFor(sessionId, status);
+
+            // CB-521: a Muse chat (main or side). Task orbs ("muse:task:<id>") get the
+            // read-only runs panel instead. Cached like the others: the history came
+            // over the network and a rebuilt panel would reload it.
+            if (status.Source == SessionSource.Muse) return MuseChatFor(sessionId, status);
 
             if (status.Source == SessionSource.OpenClaw)
                 return OpenClawSessions.ChatFor(sessionId, status.Title);
@@ -3580,12 +4253,18 @@ namespace Orbweaver
             // Claude Desktop chat sends through the same HttpClient and Keychain
             // consent surface as the cloud panels. Neither is touched until a
             // send, and "Show cloud sessions" gates that.
-            var chat = new LocalCliChatSession(sessionId, status,
-                cloudApi: CloudChatApi, credentialsFor: CloudChatCredentialsFor);
+            var chat = NewLocalChat(sessionId, status, CloudChatApi, CloudChatCredentialsFor);
             _chats[sessionId] = chat;
             chat.Start();
             return chat;
         }
+
+        // A local CLI's chat panel session, as the app makes one. CB-568: with the real terminal's key seams, which
+        // a teammate's card and a background subagent's (CB-566) are answered through. Without them the panel
+        // refused every one of those as key-unwired: only the phone had been given them.
+        internal static LocalCliChatSession NewLocalChat(string sessionId, SessionStatus status,
+            ICloudApi? cloudApi = null, Func<string?, ICloudCredentialSource>? credentialsFor = null) =>
+            new(sessionId, status, cloudApi: cloudApi, credentialsFor: credentialsFor) { KeySeams = AskKeyAnswerSeams.Real() };
 
         // Local chat sessions, by session id. Only ever populated by a click —
         // there is no reason to watch a transcript nobody is reading — and
@@ -3602,6 +4281,85 @@ namespace Orbweaver
         // Cloud chat sessions, kept for the same reason the remote ones above
         // are: the transcript came over the network and there is nothing on this
         // disk to read it back from.
+        private readonly Dictionary<string, PaperclipChatSession> _paperclipChats = new();
+
+        private readonly Dictionary<string, IRemoteChatSession> _museChats = new(StringComparer.Ordinal);
+
+        // The open Muse gateway the poll loop holds, or null while there is none. Set
+        // where the loop is built at app start; panels read it per call so a
+        // reconnect is picked up without rebuilding them.
+        internal static Func<IMuseGateway?> MuseGatewayProvider { get; set; } = () => null;
+
+        // Whether the sign-in store holds a sign-in, which is what tells "Not signed in"
+        // from "expired". A seam so a test does not read the real store.
+        internal static Func<bool> MuseSignedInProvider { get; set; } = () => MuseStoreFactory().HasSignIn();
+
+        // The sign-in store, for Settings and the scan; a seam for the UI suite.
+        internal static Func<IMuseCookieStore> MuseStoreFactory { get; set; } = () => MuseCookieStore.Default();
+
+        // Sign out, or museEnabled going off: the cached panels hold the history of an
+        // account that is no longer connected, so they are closed and dropped. Opening an
+        // orb again, after signing back in, builds a fresh one.
+        internal void ClearMuseChats()
+        {
+            foreach (var (id, chat) in _museChats.ToList())
+            {
+                chat.Cancel();
+                ChatPanel.HideFor(id);
+            }
+            _museChats.Clear();
+        }
+
+        internal int MuseChatCount => _museChats.Count;
+
+        // museReplyEnabled flipped: every open Muse panel re-reads whether it is read-only.
+        internal void MuseReplySettingChanged()
+        {
+            foreach (var chat in _museChats.Values.OfType<MuseChatSession>()) chat.ReplySettingChanged();
+        }
+
+        internal static string MuseMediaDir => System.IO.Path.Combine(OrbweaverSettings.Directory, "muse-media");
+
+        internal IRemoteChatSession MuseChatFor(string sessionId, SessionStatus status)
+        {
+            if (_museChats.TryGetValue(sessionId, out var existing)) return existing;
+            IRemoteChatSession chat = sessionId.StartsWith(MuseScan.TaskKeyPrefix, StringComparison.Ordinal)
+                ? new MuseTaskRunsSession(
+                    sessionId, status.Title, () => MuseGatewayProvider(),
+                    post: a => Dispatcher.UIThread.Post(a))
+                : new MuseChatSession(
+                    sessionId, status.Title, () => MuseGatewayProvider(),
+                    () => OrbweaverSettings.MuseReplyEnabled, MuseChatSession.EnsureNodeId, MuseMediaDir,
+                    post: a => Dispatcher.UIThread.Post(a));
+            _museChats[sessionId] = chat;
+            return chat;
+        }
+
+        // The live feed for one agent's panel, replaced by a fake in the UI suite. It is handed the
+        // agent's id, whose company the feed reads in (CB-459), and the session's own task chooser,
+        // which is what the feed reads on every tick.
+        internal static Func<string, Func<ChatTarget>, IPaperclipChatFeed> PaperclipFeedFactory { get; set; } = (agentId, target) =>
+        {
+            var live = PaperclipSessions.LiveChatApi(agentId);
+            return live is { } l
+                ? new LiveChatFeed(new PaperclipChatFeed(l.Api, l.CompanyId, target))
+                : new IdleChatFeed();
+        };
+
+        internal IRemoteChatSession PaperclipChatFor(string sessionId, SessionStatus status)
+        {
+            if (_paperclipChats.TryGetValue(sessionId, out var existing)) return existing;
+            var agentId = sessionId.StartsWith(PaperclipScan.KeyPrefix, StringComparison.Ordinal)
+                ? sessionId[PaperclipScan.KeyPrefix.Length..] : sessionId;
+            PaperclipChatSession? chat = null;
+            chat = new PaperclipChatSession(
+                agentId, status.Title, status.Url, () => PaperclipFeedFactory(agentId, () => chat!.Target()),
+                () => PaperclipSessions.Actions,
+                readAssigned: ct => PaperclipTaskPicker.ReadAssignedLiveAsync(agentId, ct));
+            _paperclipChats[sessionId] = chat;
+            return chat;
+        }
+
         private readonly Dictionary<string, ClaudeCloudChatSession> _cloudChats =
             new(StringComparer.Ordinal);
 
@@ -3828,8 +4586,27 @@ namespace Orbweaver
                 pairs.Add((_windows[id], _windows[leadId]));
             }
 
-            TeamLinks.Update(pairs);
+            // Which leads sit in a group whose shape is the web: only those get the
+            // web drawn round them. A lead's group is its team's root's, the same
+            // answer the arrangement uses to decide how to place its members.
+            var shapeOf = OrbweaverSettings.OrbGroupList()
+                .GroupBy(g => g.Id, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First().Shape, StringComparer.Ordinal);
+            var webLeads = new HashSet<OrbWindow>();
+            foreach (var lead in pairs.Select(p => p.Lead).Distinct())
+            {
+                if (shapeOf.TryGetValue(GroupIdOf(tree, lead.SessionId), out var shape)
+                    && OrbArrangement.IsWeb(shape))
+                {
+                    webLeads.Add(lead);
+                }
+            }
+
+            TeamLinks.Update(pairs, webLeads);
         }
+
+        // The thread style changed in settings: redraw every team's links.
+        public void RefreshThreads() => UpdateTeamLinks();
 
         public void SetOrbsVisible(bool visible)
         {
@@ -3933,7 +4710,20 @@ namespace Orbweaver
             return OrbGroupMenu.ContextFor(
                 tree.RootOf(sessionId), tree.TeamOf(sessionId), AllStatuses,
                 OrbweaverSettings.OpenClawHeartbeatMode, OrbweaverSettings.OpenClawCronMode,
-                OrbweaverSettings.OpenClawNativeMode);
+                OrbweaverSettings.OpenClawNativeMode, AutoGroupOf());
+        }
+
+        // CB-281: the Settings row lands here when "Auto-group orbs by" changes.
+        // Every scan would get there on its own (SyncOrbGroups notices orbs
+        // whose group moved), but a setting the user just flipped should not
+        // wait for one. Ensures the new attribute's groups exist, gives an orb
+        // that just fell out of an auto group back its saved spot, and settles
+        // the current mode with the drop's spring, so only orbs whose slot
+        // changed move. Manual groups are untouched: nothing here writes
+        // membership.
+        public void ReapplyAutoGroups()
+        {
+            if (SyncAutoGroups(Teams())) Regroup();
         }
 
         // CB-287: an override was written elsewhere (the editor, a Settings
@@ -4018,6 +4808,90 @@ namespace Orbweaver
             });
         }
 
+        // The stack: one orb per slot down the right edge, except that a team is
+        // drawn as a spiderweb. Its lead takes the slot and its members hang off
+        // the lead on spokes and rings, facing into the screen, so a team is one
+        // object on the board and not a column of unrelated orbs with arrows
+        // running up it.
+        //
+        // The lead's slot is pushed down far enough that the web fits above it,
+        // and the next slot starts below whatever the web actually reached, so
+        // teams stack without drawing over each other. A member takes no slot of
+        // its own. One the user has pinned or is dragging keeps its place, and
+        // anything hanging off it is still drawn around it.
+        private static void StackLoose(
+            List<OrbWindow> loose, TeamTree tree, PixelRect work, double scale, int spacing, int margin)
+        {
+            var onScreen = new HashSet<string>(loose.Select(w => w.SessionId));
+            var membersOf = new Dictionary<string, List<OrbWindow>>();
+            var isMember = new HashSet<string>();
+
+            foreach (var window in loose)
+            {
+                if (tree.LeadOf(window.SessionId) is not { } lead
+                    || lead == window.SessionId || !onScreen.Contains(lead)) continue;
+
+                if (!membersOf.TryGetValue(lead, out var team)) membersOf[lead] = team = new List<OrbWindow>();
+                team.Add(window);
+                isMember.Add(window.SessionId);
+            }
+
+            // Hangs `lead`'s members off wherever it now is, then theirs off
+            // them, and reports the lowest edge anything reached.
+            int Web(OrbWindow lead)
+            {
+                var bottom = lead.Position.Y + OrbPixels(lead, scale);
+                if (!membersOf.TryGetValue(lead.SessionId, out var team)) return bottom;
+
+                var free = team.Where(m => !m.IsPinned && !m.HeldByDrag).ToList();
+
+                if (free.Count > 0)
+                {
+                    var size = OrbPixels(lead, scale);
+                    var circle = OrbArrangement.CircleDip * scale * lead.OrbSize;
+
+                    // Turned away from a point far to the right, so the web
+                    // faces left — into the screen, from a column on its edge.
+                    var at = OrbArrangement.WebAround(
+                        lead.Position,
+                        (lead.Position.X + size / 2.0 + 100000, lead.Position.Y + size / 2.0),
+                        free.Count, circle, work, size);
+
+                    for (var i = 0; i < free.Count; i++) free[i].Position = at[i];
+                }
+
+                foreach (var member in team) bottom = Math.Max(bottom, Web(member));
+                return bottom;
+            }
+
+            var y = work.Y + margin;
+
+            foreach (var window in loose)
+            {
+                if (isMember.Contains(window.SessionId)) continue;
+
+                var size = OrbPixels(window, scale);
+
+                if (window.IsPinned || window.HeldByDrag)
+                {
+                    Web(window);
+                    continue;
+                }
+
+                // Room for the web above the lead, before the lead is placed.
+                var direct = membersOf.TryGetValue(window.SessionId, out var team)
+                    ? team.Count(m => !m.IsPinned && !m.HeldByDrag)
+                    : 0;
+                var circle = OrbArrangement.CircleDip * scale * window.OrbSize;
+                var reach = OrbArrangement.WebReach(
+                    direct, OrbArrangement.ArrowRadius(circle, scale), circle * OrbArrangement.MemberScale);
+                var top = y + Math.Max(0, (int)Math.Ceiling(reach - size / 2.0));
+
+                window.Position = new PixelPoint(work.Right - size - margin, top);
+                y = Math.Max(top + size, Web(window)) + spacing;
+            }
+        }
+
         private void ReflowPositions()
         {
             if (_order.Count == 0 || !OrbsVisible) return;
@@ -4065,14 +4939,24 @@ namespace Orbweaver
             // shared 56, so a 2x orb pushes the next one down by what it
             // actually occupies. Right edges line up, the column keeps the
             // same margin from the screen edge at every size.
-            int y = work.Y + margin;
-            foreach (var window in loose)
+            // Teams hang off their lead as a web only on the web shape. On any
+            // other shape the stack is what it always was: one slot per orb,
+            // members included, with the arrows running up the column.
+            if (OrbArrangement.IsWeb(OrbweaverSettings.ArrangeShape))
             {
-                if (window.IsPinned || window.HeldByDrag) continue;
+                StackLoose(loose, tree, work, scale, spacing, margin);
+            }
+            else
+            {
+                int y = work.Y + margin;
+                foreach (var window in loose)
+                {
+                    if (window.IsPinned || window.HeldByDrag) continue;
 
-                int size = OrbPixels(window, scale);
-                window.Position = new PixelPoint(work.Right - size - margin, y);
-                y += size + spacing;
+                    int size = OrbPixels(window, scale);
+                    window.Position = new PixelPoint(work.Right - size - margin, y);
+                    y += size + spacing;
+                }
             }
 
             // F1/F2: the user groups, laid out where the loose orbs are not —
@@ -4356,7 +5240,18 @@ namespace Orbweaver
             // so window.SoundKey is already correct by the time execution
             // gets here.
 
-            if (string.IsNullOrEmpty(key)) return;
+            if (SavedPinFor(window, status, key) is { } pin) window.PinAt(pin);
+        }
+
+        // Where an orb's saved pin puts it now, or null for none: no key, a
+        // sibling already pinned there, nothing saved, or a saved spot on a
+        // screen that is gone. Split out of RestoreOrbPosition for CB-281, so
+        // an orb leaving an auto group can be given its pin back (or have it
+        // recorded for un-arranging) without RestoreOrbPosition's first job,
+        // reassigning PositionKey, which is set once when the orb is made.
+        private PixelPoint? SavedPinFor(OrbWindow window, SessionStatus status, string key)
+        {
+            if (string.IsNullOrEmpty(key)) return null;
 
             // A sibling session in the same directory already sits there;
             // stacking a second orb on top of it would just hide one.
@@ -4364,7 +5259,7 @@ namespace Orbweaver
                                              && other.IsPinned
                                              && other.PositionKey == key))
             {
-                return;
+                return null;
             }
 
             var saved = OrbweaverSettings.OrbPositionFor(key);
@@ -4389,7 +5284,7 @@ namespace Orbweaver
                 }
             }
 
-            if (saved is null) return;
+            if (saved is null) return null;
 
             // The monitor it was dragged onto may be gone, or its layout
             // changed. Anything that no longer lands on a screen falls back to
@@ -4398,10 +5293,10 @@ namespace Orbweaver
             // is at most half a 2x orb and should not decide which screen this
             // was.
             var screen = window.Screens.ScreenFromPoint(new PixelPoint(saved.X, saved.Y));
-            if (screen is null) return;
+            if (screen is null) return null;
 
             var point = RestoredTopLeft(saved, window.OrbSize, screen.Scaling);
-            window.PinAt(ClampIntoWork(point, screen.WorkingArea, OrbPixels(window, screen.Scaling)));
+            return ClampIntoWork(point, screen.WorkingArea, OrbPixels(window, screen.Scaling));
         }
 
         // CB-111: bring back a chat panel that was pinned before the app last
@@ -4640,6 +5535,149 @@ namespace Orbweaver
             DeleteStatusFile(sessionId);
         }
 
+        // ---- "Hide this orb" (CB-276) ---------------------------------------
+
+        // The sessions the last scan found and would have drawn, but did not
+        // because they are hidden. Kept for two readers that still want them:
+        // the tray, which lists a hidden session with a marker, and the phone,
+        // which the PM decided keeps showing it. Never in _statuses, so nothing
+        // that draws, arranges, links or chimes ever sees one.
+        private List<(string SessionId, SessionStatus Status)> _hidden = new();
+
+        // When each hidden session's source first said it no longer lists it.
+        // In memory on purpose: a restart starts every clock again, which
+        // errs toward keeping a hide. See HiddenOrbs.DuePrunes.
+        private readonly Dictionary<string, DateTime> _hiddenAbsentSince =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        // HiddenOrbs.PruneGrace, settable for the reason SweepGrace is: a test
+        // that wants to see a prune should not have to wait two minutes.
+        internal TimeSpan HiddenPruneGrace { get; set; } = HiddenOrbs.PruneGrace;
+
+        // Whether the last read of the primary status folder succeeded. See
+        // ReadStatusFiles.
+        private bool _statusDirReadable = true;
+
+        // Forgets the hides of sessions known to have ended. Once per pass,
+        // after the removal pass, beside SweepDeadFiles and for the same
+        // reason: it is a judgement about what this scan found.
+        //
+        // The remote listings are read through seams so a test can stand each
+        // source up without a gateway, an account or another machine.
+        private void PruneHiddenOrbs(DateTime now)
+        {
+            var entries = OrbweaverSettings.HiddenOrbList();
+            if (entries.Count == 0)
+            {
+                _hiddenAbsentSince.Clear();
+                return;
+            }
+
+            var peers = entries.ToDictionary(e => e.SessionId, e => e.Peer, StringComparer.OrdinalIgnoreCase);
+            var localIds = _statusDirReadable
+                ? new HashSet<string>(_statusFiles.Keys, StringComparer.Ordinal)
+                : null;
+            var openClawKeys = HiddenOpenClawListing();
+            var cloudIds = HiddenCloudListing();
+            var remoteByPeer = HiddenRemoteListing();
+
+            var due = HiddenOrbs.DuePrunes(
+                peers.Keys,
+                id => HiddenOrbs.Listed(id, peers[id], localIds, openClawKeys, cloudIds, remoteByPeer),
+                _hiddenAbsentSince,
+                now,
+                HiddenPruneGrace);
+
+            if (due.Count > 0) OrbweaverSettings.PruneHiddenOrbs(due);
+        }
+
+        // The three remote listings pruning asks, each null when its source
+        // cannot say: OpenClaw off, disconnected or not yet listed on this
+        // connection; any cloud account not authoritative. Remote Control has
+        // no null of its own; a peer that lists nothing is absent from the
+        // map, and HiddenOrbs.Listed reads an absent peer as "cannot say".
+        private static IReadOnlySet<string>? HiddenOpenClawListing() => OpenClawSessions.ListedKeys();
+        private static IReadOnlySet<string>? HiddenCloudListing() => ClaudeCloudSessions.ListedIds();
+        private static IReadOnlyDictionary<string, IReadOnlySet<string>>? HiddenRemoteListing() =>
+            RemoteControlSessions.ListedByPeer();
+
+        // Unlike Dismiss, which is a statement about the screen that the next
+        // hook event overrides, a hide is a setting: it lasts until it is
+        // restored in Settings or its session is known to have ended. Writing
+        // the entry is the whole of it; the scan reads the setting and takes
+        // the orb away through the path an ended session takes.
+        //
+        // A no-op for an id with no orb, because there is nothing to describe:
+        // the entry's title, badge and detail are read off the orb's status.
+        public void HideSession(string sessionId) => HideSessions(new[] { sessionId });
+
+        // CB-570: the tray's "Hide all idle". One scan for the batch rather
+        // than one per orb.
+        internal void HideSessions(IEnumerable<string> sessionIds)
+        {
+            var any = false;
+            foreach (var id in sessionIds)
+            {
+                if (!_statuses.TryGetValue(id, out var status)) continue;
+                var peer = status.Source == SessionSource.RemoteControl
+                    ? RemoteControlSessions.Snapshot().FirstOrDefault(r => r.Key == id)?.Ref
+                    : null;
+                OrbweaverSettings.HideOrb(HiddenOrbs.Describe(id, status, DateTime.UtcNow, peer));
+                any = true;
+            }
+
+            if (any) _ = ScheduleScan();
+        }
+
+        public void RestoreHiddenOrb(string sessionId)
+        {
+            if (OrbweaverSettings.RestoreHiddenOrb(sessionId)) _ = ScheduleScan();
+        }
+
+        // The leads the last scan hid by (HideRuleLead, not raw Status.Lead).
+        private IReadOnlyDictionary<string, string> _hideLeads =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // The tray's Show: a member hidden only through its lead has no entry
+        // of its own, so this restores the explicit hide that covers it.
+        internal void ShowHiddenSession(string sessionId)
+        {
+            var target = HiddenOrbs.ExplicitHider(sessionId, OrbweaverSettings.HiddenOrbIds(), _hideLeads);
+            if (target is not null) RestoreHiddenOrb(target);
+        }
+
+        // CB-570: the tray's "Show all (N)". Restores the explicit hide behind
+        // each listed session (deduped, so a lead covering members is restored
+        // once) and leaves any hidden entry with no live session alone, so the
+        // N in the label is what comes back.
+        internal void ShowHiddenSessions(IEnumerable<string> sessionIds)
+        {
+            var hiders = OrbweaverSettings.HiddenOrbIds();
+            var any = false;
+            foreach (var target in sessionIds
+                         .Select(id => HiddenOrbs.ExplicitHider(id, hiders, _hideLeads))
+                         .Where(t => t is not null).Distinct(StringComparer.OrdinalIgnoreCase))
+                any |= OrbweaverSettings.RestoreHiddenOrb(target!);
+            if (any) _ = ScheduleScan();
+        }
+
+        public void RestoreAllHiddenOrbs()
+        {
+            OrbweaverSettings.RestoreAllHiddenOrbs();
+            _ = ScheduleScan();
+        }
+
+        // Whether hiding this orb takes others with it: any orb on screen
+        // whose propagating lead is this one. Read off _statuses, which holds
+        // each orb's lead as the scan last assigned it.
+        internal bool LeadsATeam(string sessionId) =>
+            _statuses.Any(pair =>
+                !string.Equals(pair.Key, sessionId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(
+                    HiddenOrbs.PropagatingLead(pair.Value.Source, pair.Value.Lead),
+                    sessionId,
+                    StringComparison.OrdinalIgnoreCase));
+
         // One place that knows how a status file is removed, and the only place
         // that swallows the failure. Both callers want exactly the same thing:
         // the file gone if it can be, and no complaint if it cannot.
@@ -4761,48 +5799,35 @@ namespace Orbweaver
         // same re-check as the kill: the stop runs on a pool thread, and when
         // the daemon could not be asked, the session is checked again before
         // falling back to the signal it always got.
+        //
+        // CB-437: the rule itself now lives in SessionEnder, which the peer
+        // link and the relay call too, so the three cannot disagree. This
+        // hands it the manager's own statuses and seams; SessionEnder keeps
+        // every step described above (the off-thread read, the re-check after
+        // each hop, daemon first, one end per session at a time) and adds one:
+        // the session's agent-team members are stopped with it, as "Exit and
+        // stop tasks" would. A read that throws still escapes to the caller.
         public async Task EndSession(string sessionId)
         {
             if (!_statuses.TryGetValue(sessionId, out var status)) return;
             if (!SessionPresence.CanEndSession(status)) return;
-            if (!_ending.Add(sessionId)) return;
 
-            try
-            {
-                var pid = status.SessionPid;
-                var read = _dependents;
-
-                var dependents = await Task.Run(() => read(pid));
-                if (SessionDependents.BlocksTermination(dependents)) return;
-                if (!StillEndable(sessionId, pid)) return;
-
-                var source = status.Source;
-                var transcript = status.TranscriptPath;
-                var listing = _jobListing;
-                var stop = _stopJob;
-                var stopped = await Task.Run(() =>
-                    BackgroundJobs.WorthAskingTheDaemon(source, listing(), sessionId)
-                    && stop(sessionId, transcript));
-                if (stopped) return;
-                if (!StillEndable(sessionId, pid)) return;
-
-                var terminate = _terminate;
-                await Task.Run(() => terminate(pid, dependents));
-            }
-            finally
-            {
-                _ending.Remove(sessionId);
-            }
+            await (_ender ??= new SessionEnder(EnderSeams())).EndAsync(sessionId);
         }
 
-        private readonly HashSet<string> _ending = new(StringComparer.Ordinal);
+        private SessionEnder? _ender;
 
-        // Whether the session a click named is still there, still on the pid
-        // the read was about, and still endable.
-        private bool StillEndable(string sessionId, int pid) =>
-            _statuses.TryGetValue(sessionId, out var now)
-            && now.SessionPid == pid
-            && SessionPresence.CanEndSession(now);
+        // Read on the UI thread only: SessionEnder resumes on the caller's
+        // context between its pool-thread reads, and this is always called
+        // from the UI thread, so the snapshot never races a scan.
+        private SessionEnder.Seams EnderSeams() => new(
+            () => _statuses.Select(kv => (kv.Key, kv.Value)).ToList(),
+            _dependents,
+            _jobListing,
+            _stopJob,
+            _terminate,
+            ProcessLiveness.IsRunning,
+            Task.Delay);
 
         // What the orb's menu asks before it draws "End this session", so the
         // row and EndSession's refusal apply one rule to the same machine. See
@@ -4984,7 +6009,16 @@ namespace Orbweaver
             var tree = new TeamTree(orbs.Select(o => o.SessionId).ToList(), KnownLeads());
             var leadOf = tree.LeadIndices();
 
-            var groups = OrbweaverSettings.OrbGroupList();
+            // CB-281: hand-made groups before auto groups. Free mode places
+            // groups in slot order, each clear of the ones before it, and saves
+            // where each landed (CB-211) — so with `a-` ids sorting first, a
+            // new auto group took the space and pushed a manual group off its
+            // anchor for good. Placed last, auto groups go around the groups
+            // the user arranged. A stable sort, so the predefined four stay
+            // first and each kind keeps the table's order.
+            var groups = OrbweaverSettings.OrbGroupList()
+                .OrderBy(g => OrbAutoGroups.IsAuto(g.Id) ? 1 : 0)
+                .ToList();
             var slotOf = new Dictionary<string, int>(StringComparer.Ordinal);
             for (var i = 0; i < groups.Count; i++) slotOf[groups[i].Id] = i;
 
@@ -5407,6 +6441,7 @@ namespace Orbweaver
             if (!_isArranged)
             {
                 ReflowPositions();
+                UpdateTeamLinks();
                 return;
             }
 
@@ -5424,6 +6459,10 @@ namespace Orbweaver
                 orb.Position = target;
 
             RefreshOverlays();
+
+            // A shape change can switch a team's web on or off, which is not
+            // something a position update knows.
+            UpdateTeamLinks();
         }
 
         // --- CB-268 S7: teams and groups -----------------------------------------
@@ -5461,7 +6500,168 @@ namespace Orbweaver
             OrbGroupMenu.ContextFor(
                 tree.RootOf(id), Array.Empty<string>(), _statuses,
                 OrbweaverSettings.OpenClawHeartbeatMode, OrbweaverSettings.OpenClawCronMode,
-                OrbweaverSettings.OpenClawNativeMode).GroupId;
+                OrbweaverSettings.OpenClawNativeMode, AutoGroupOf()).GroupId;
+
+        // --- CB-281: auto groups ------------------------------------------------
+
+        // What a spawn's cluster means for the orb: a heartbeat wears the heart
+        // and joins the heartbeats cluster, a cron the stopwatch and the crons
+        // cluster, the way a gateway heartbeat or cron does. Chats and Native
+        // change nothing; null is a session OpenClaw did not spawn.
+        internal static void MarkSpawnCluster(SessionStatus status, OrbCluster? cluster)
+        {
+            if (cluster == OrbCluster.Heartbeats) status.Heartbeat = true;
+            else if (cluster == OrbCluster.Crons) status.Kind = SessionKind.Cron;
+        }
+
+        // The seams the classifier's facts come from, so a test hands in a
+        // dictionary instead of reading .claude.json or walking up to a .git.
+        // Account: a session to a stable key and a label, null for unknown.
+        // Repo root: a cwd to its repository's root, null for none. Both
+        // defaults are E1's cached readers, held 30 s, because a scan asks
+        // for every orb.
+        internal Func<SessionStatus, (string Key, string Label)?> AutoGroupAccountOf { get; set; }
+
+        internal Func<string, string?> AutoGroupRepoRootOf { get; set; } = RepoRoots.Cached;
+
+        internal string AutoGroupHome { get; set; } =
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        // A cloud session's account is the Claude config root that listed it,
+        // read the way a local Claude Code session's is: the owner root is a
+        // Claude config root like any other. Without a root, unknown.
+        internal static (string Key, string Label)? AccountOf(AutoGroupAccounts accounts, SessionStatus status) =>
+            status.Source == SessionSource.ClaudeCloud
+                ? accounts.Of(SessionSource.ClaudeCode, status.ConfigRoot)
+                : accounts.Of(status.Source, AutoGroupAccounts.HomeOf(status.Source, status.TranscriptPath));
+
+        // Each orb's last resolved group, to notice one that moved between
+        // scans: a setting flipped, a cwd that changed, an account that
+        // logged in.
+        private readonly OrbGroupSync.GroupTracker _autoGroupTracker = new();
+
+        // What the classifier may know about one orb. Only the fact the
+        // attribute needs is looked up, so grouping by CLI never reads an
+        // account file and grouping by account never walks a directory.
+        internal AutoGroupFacts AutoGroupFactsFor(AutoGroupBy by, SessionStatus status)
+        {
+            var configRoot = status.ConfigRoot
+                             ?? (status.Source == SessionSource.ClaudeCode
+                                 ? ClaudeConfigRoots.RootOfTranscript(status.TranscriptPath)
+                                 : null);
+
+            var account = by == AutoGroupBy.Account ? AutoGroupAccountOf(status) : null;
+            var repo = by == AutoGroupBy.Directory && status.Cwd.Length > 0 ? AutoGroupRepoRootOf(status.Cwd) : null;
+
+            return new AutoGroupFacts(
+                status.Source, status.RemoteCli, status.Cwd, configRoot,
+                account?.Key, account?.Label, repo);
+        }
+
+        // The auto group an orb classifies into, as (id, name), whether or not
+        // the group exists yet; null when the setting is Off or the orb has no
+        // value for the attribute.
+        private (string Id, string Name)? AutoGroupValueOf(AutoGroupBy by, SessionStatus status)
+        {
+            if (by == AutoGroupBy.Off) return null;
+            if (OrbAutoGroups.Classify(by, AutoGroupFactsFor(by, status), AutoGroupHome) is not { } value) return null;
+            return (OrbAutoGroups.IdFor(by, value.Key), value.Name);
+        }
+
+        // The function ContextFor asks for a root's auto group. Only a group
+        // that exists in the table is answered: the layout's slot lookup reads
+        // a missing id as main's slot, so naming one SyncAutoGroups has not
+        // created yet would draw the orb in the wrong place rather than none.
+        private Func<SessionStatus, string?> AutoGroupOf()
+        {
+            var by = OrbweaverSettings.AutoGroupBy;
+            return status => AutoGroupValueOf(by, status) is { } value
+                             && OrbweaverSettings.OrbGroupFor(value.Id) is not null
+                ? value.Id
+                : null;
+        }
+
+        // Ensures the groups every on-screen root classifies into exist (a root
+        // is a windowed orb, and a window never outlives its status), then
+        // compares each orb's group with the last time it was asked. An orb
+        // that left an auto group for a predefined one in free mode is loose
+        // again and gets its pin back (ReleaseFromAutoGroup). True when any
+        // orb's group changed, which is the caller's cue to regroup — arranged
+        // mode's reflow only re-lays out for an arrival, so a group change with
+        // nobody arriving would otherwise wait for one.
+        private bool SyncAutoGroups(TeamTree tree)
+        {
+            var by = OrbweaverSettings.AutoGroupBy;
+            // Only a group some root will actually be drawn in: one that an
+            // explicit membership or a predefined cluster outranks would sit in
+            // the table unused, and count as live against the cap.
+            var wanted = tree.Present
+                .Select(tree.RootOf)
+                .Distinct(StringComparer.Ordinal)
+                .Select(root => AutoGroupValueOf(by, _statuses[root]) is { } value && WouldJoin(root, value.Id)
+                    ? value
+                    : ((string Id, string Name)?)null)
+                .OfType<(string Id, string Name)>()
+                .DistinctBy(value => value.Id, StringComparer.Ordinal)
+                .ToList();
+            if (wanted.Count > 0) OrbweaverSettings.EnsureAutoOrbGroups(wanted);
+
+            var changes = _autoGroupTracker.Observe(
+                tree.Present.Select(id => (id, GroupIdOf(tree, id))).ToList());
+
+            foreach (var (id, old, now) in changes) ReleaseFromAutoGroup(tree, id, old, now);
+
+            return changes.Count > 0;
+        }
+
+        // Whether a root would be drawn in `autoId` once it exists: GroupIdFor's
+        // precedence, asked with the auto id handed in unfiltered.
+        private bool WouldJoin(string rootId, string autoId) =>
+            OrbGroupMenu.ContextFor(
+                rootId, Array.Empty<string>(), _statuses,
+                OrbweaverSettings.OpenClawHeartbeatMode, OrbweaverSettings.OpenClawCronMode,
+                OrbweaverSettings.OpenClawNativeMode, _ => autoId).GroupId == autoId;
+
+        // An orb the classifier stopped claiming — the setting went Off or to
+        // another attribute, or its value became unknown — goes back to where
+        // it was last left by hand, as it would at launch. Joining a group
+        // never clears an orb's pin flag or its saved spot, so without this it
+        // would freeze wherever the group last drew it. No saved spot means
+        // the stack.
+        //
+        // Not when the team's root has an explicit membership: that move was
+        // the user's (a drag out of the group writes main and leaves the orb
+        // pinned where it was dropped; so does the menu's Leave group), and
+        // the orb is already where they put it.
+        //
+        // Arranged, the arrangement owns positions, so nothing moves now; the
+        // orb's un-arrange entry is rewritten instead. AbsorbIntoArrangement
+        // recorded where its group had drawn it, and RestoreFromPattern, which
+        // only skips orbs still in a user group, would put it back there.
+        private void ReleaseFromAutoGroup(TeamTree tree, string id, string oldGroup, string newGroup)
+        {
+            if (!OrbAutoGroups.IsAuto(oldGroup) || !OrbGroups.IsPredefined(newGroup)) return;
+            if (OrbGroupMenu.MembershipOf(tree.RootOf(id), _statuses) is not null) return;
+
+            // Every id the tree holds has a window, and every window a status:
+            // the scan stores a status just before it makes the window and
+            // removes the two together.
+            var window = _windows[id];
+            var pin = SavedPinFor(window, _statuses[id], window.PositionKey);
+
+            if (_isArranged)
+            {
+                _preArrangeState[id] = pin is { } at ? (at, true) : (window.Position, false);
+                return;
+            }
+
+            window.Unpin();
+            if (pin is { } spot) window.PinAt(spot);
+        }
+
+        // A regroup with no drop behind it: the settle a drop ends with, with
+        // nobody arriving, so orbs spring to their new slots.
+        private void Regroup() => ((IOrbDragHost)this).SettleAfterDrop(Array.Empty<string>());
 
         // What every scan does for groups, before it lays anything out:
         //  - remembers this scan's leads and forgets ones nothing descends from;
@@ -5469,8 +6669,12 @@ namespace Orbweaver
         //    every known session rather than every orb on screen;
         //  - gives a team member with no group of its own its root's (T3), so a
         //    member that outlives its lead keeps the group.
-        // None of these moves an orb, so none of them breaks CB-161.
-        private void SyncOrbGroups()
+        //  - CB-281: ensures the auto groups exist and notices orbs whose group
+        //    changed. That is the one step here that can move orbs, and only
+        //    orbs whose group really changed; it returns true when the caller
+        //    has to regroup.
+        // The first three move no orb, so none of them breaks CB-161.
+        private bool SyncOrbGroups()
         {
             foreach (var (id, status) in _statuses)
             {
@@ -5508,6 +6712,8 @@ namespace Orbweaver
                     team.Skip(1).Select(id => OrbGroupMenu.KeyOf(id, _statuses)),
                     OrbGroupMenu.FallbackKeyOf(root, _statuses));
             }
+
+            return SyncAutoGroups(tree);
         }
 
         // --- IOrbDragHost: what the drag (S4) asks of the roster ----------------
@@ -5524,6 +6730,11 @@ namespace Orbweaver
         // The groups with at least one orb on screen: what an orb's "Move to"
         // offers. A group whose every session has ended keeps its members (they
         // rejoin it when they come back), but has nothing to move to.
+        // CB-437 (OrbTestHooks): the orb for a session key, exactly or by a substring that names one orb.
+        // An ambiguous key is refused with its candidates.
+        internal OrbMatch FindOrbForTest(string key) =>
+            OrbTestHooks.Resolve(key, _windows);
+
         internal IReadOnlySet<string> GroupsOnScreen()
         {
             var visible = DisplayOrder().Where(id => _windows.TryGetValue(id, out var w) && w.IsVisible).ToList();
@@ -5541,6 +6752,15 @@ namespace Orbweaver
             _windows.TryGetValue(sessionId, out var window) ? window : null;
 
         string IOrbDragHost.GroupIdOf(string sessionId) => GroupIdOf(VisibleTeams(), sessionId);
+
+        // CB-281: the auto group the orb's root classifies into, whatever its
+        // explicit membership says — what a drop onto that group compares with.
+        string? IOrbDragHost.AutoGroupIdOf(string sessionId) => AutoGroupIdFor(sessionId);
+
+        // The same for the orb's Group menu, so "Move to" follows the drag's
+        // rule.
+        internal string? AutoGroupIdFor(string sessionId) =>
+            _statuses.TryGetValue(VisibleTeams().RootOf(sessionId), out var root) ? AutoGroupOf()(root) : null;
 
         string IOrbDragHost.PositionKeyOf(string sessionId) => OrbGroupMenu.KeyOf(sessionId, _statuses);
 

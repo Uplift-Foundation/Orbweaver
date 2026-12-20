@@ -17,6 +17,160 @@ namespace Orbweaver.Tests
     // the clauses that were bought with real bug reports.
     public class TerminalScriptsTests
     {
+        // --- CB-521: New Chat with no attached client goes onto the desk's server ---
+
+        [Theory]
+        [InlineData(false, false, "BareTerminal")]
+        [InlineData(false, true, "BareTerminal")]
+        [InlineData(true, true, "OwnTmuxWindow")]
+        [InlineData(true, false, "DeskServerAttached")]
+        public void NewChatRouteFollowsTmuxAndTheAttachedClient(bool tmux, bool attached, string expected)
+        {
+            Assert.Equal(expected, TerminalScripts.NewChatRouteFor(tmux, attached).ToString());
+        }
+
+        [Fact]
+        public void TheDeskAttachSelectsTheNewWindowThenAttachesToTheDesksSessionWithTmuxUnset()
+        {
+            var command = TerminalScripts.DeskAttachCommand("/opt/homebrew/bin/tmux", DeskTmuxPane.For("/tmp/tmux-501/orbweaver", "%7"));
+
+            Assert.Equal(
+                "'/opt/homebrew/bin/tmux' '-L' 'orbweaver' 'select-window' '-t' '%7' >/dev/null 2>&1; "
+                + "unset TMUX; exec '/opt/homebrew/bin/tmux' '-L' 'orbweaver' 'attach' '-t' '=orbweaver'",
+                command);
+        }
+
+        // The same RunScriptFor every terminal launch goes through (CB-80's iTerm Automation
+        // reasoning) carries the attach, cd guard first, for both scriptable terminals.
+        [Fact]
+        public void TheDeskAttachRunsInITermAsTheCdGuardedLine()
+        {
+            var attach = TerminalScripts.DeskAttachCommand("/opt/homebrew/bin/tmux", "%2");
+            var script = TerminalScripts.RunScriptFor("/Applications/iTerm.app", "/Users/u/proj", attach, "/bin/zsh");
+
+            Assert.Equal(
+                TerminalScripts.ITermRunScript(TerminalScripts.ITermCommand("/bin/zsh",
+                    TerminalScripts.ShellCommandLine("/Users/u/proj", attach))),
+                script);
+        }
+
+        [Fact]
+        public void TheDeskAttachRunsInTerminalAppWithTheUnsetAndTheDesksSocket()
+        {
+            var attach = TerminalScripts.DeskAttachCommand("/opt/homebrew/bin/tmux", "%2");
+            var script = TerminalScripts.RunScriptFor("/System/Applications/Utilities/Terminal.app", "/Users/u/proj", attach, "/bin/zsh");
+
+            Assert.NotNull(script);
+            Assert.Contains("/Users/u/proj", script);
+            Assert.Contains("unset TMUX", script);
+            Assert.Contains("orbweaver", script);
+        }
+
+        private static (string? Pane, bool? Term) Resolve(
+            TerminalScripts.NewChatRoute route, string? own, string? desk, bool attach, bool bare, List<string> calls) =>
+            TerminalScripts.ResolveNewChat(route,
+                () => { calls.Add("own"); return own; },
+                () => { calls.Add("desk"); return desk; },
+                p => { calls.Add("attach:" + p); return attach; },
+                () => { calls.Add("bare"); return bare; });
+
+        [Fact]
+        public void AnAttachedClientsOwnWindowWinsAndNothingElseRuns()
+        {
+            var calls = new List<string>();
+            Assert.Equal(("%1", (bool?)null), Resolve(TerminalScripts.NewChatRoute.OwnTmuxWindow, "%1", "d", true, true, calls));
+            Assert.Equal(new[] { "own" }, calls);
+        }
+
+        [Fact]
+        public void AnAttachedPlacementThatFailsFallsThroughToTheDesksServer()
+        {
+            var calls = new List<string>();
+            Assert.Equal(("d", (bool?)null), Resolve(TerminalScripts.NewChatRoute.OwnTmuxWindow, null, "d", true, true, calls));
+            Assert.Equal(new[] { "own", "desk", "attach:d" }, calls);
+        }
+
+        [Fact]
+        public void NoClientGoesStraightToTheDesksServerWithoutTryingAnOwnWindow()
+        {
+            var calls = new List<string>();
+            Assert.Equal(("d", (bool?)null), Resolve(TerminalScripts.NewChatRoute.DeskServerAttached, "%1", "d", true, true, calls));
+            Assert.Equal(new[] { "desk", "attach:d" }, calls);
+        }
+
+        [Fact]
+        public void ADeskChatWhoseTerminalWillNotOpenIsAFailureAndOpensNoSecondCopy()
+        {
+            var calls = new List<string>();
+            Assert.Equal((null, (bool?)false), Resolve(TerminalScripts.NewChatRoute.DeskServerAttached, null, "d", false, true, calls));
+            Assert.DoesNotContain("bare", calls);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void ADeskServerThatWillNotStartFallsBackToTheBareTerminal(bool opened)
+        {
+            var calls = new List<string>();
+            Assert.Equal((null, (bool?)opened), Resolve(TerminalScripts.NewChatRoute.DeskServerAttached, null, null, true, opened, calls));
+            Assert.Equal(new[] { "desk", "bare" }, calls);
+        }
+
+        [Fact]
+        public void NoTmuxIsTheBareTerminalAndTouchesNoTmux()
+        {
+            var calls = new List<string>();
+            Assert.Equal((null, (bool?)true), Resolve(TerminalScripts.NewChatRoute.BareTerminal, "%1", "d", true, true, calls));
+            Assert.Equal(new[] { "bare" }, calls);
+        }
+
+        [Fact]
+        public void TheDeskAttachAcceptsAPlainPaneIdToo()
+        {
+            Assert.Contains("'select-window' '-t' '%3'", TerminalScripts.DeskAttachCommand("tmux", "%3"));
+        }
+
+        // --- TmuxProcessArgs: tmux -u (CB-335) ---
+
+        [Theory]
+        [InlineData("/opt/homebrew/bin/tmux")]
+        [InlineData("tmux")]
+        [InlineData("/usr/local/bin/tmux")]
+        public void TmuxIsToldItsTerminalIsUtf8(string exe)
+        {
+            Assert.Equal(new[] { "-u", "list-clients" }, TerminalScripts.TmuxProcessArgs(exe, ["list-clients"]));
+        }
+
+        // -u is a global flag, so it has to come before -S and the command.
+        [Fact]
+        public void TheUtf8FlagPrecedesThePinnedSocket()
+        {
+            var args = TerminalScripts.TmuxProcessArgs("/opt/homebrew/bin/tmux",
+                TerminalScripts.TmuxArgs("/tmp/tmux-501/default", "list-clients"));
+
+            Assert.Equal(new[] { "-u", "-S", "/tmp/tmux-501/default", "list-clients" }, args);
+        }
+
+        [Fact]
+        public void NoArgumentsStillGetTheFlag()
+        {
+            Assert.Equal(new[] { "-u" }, TerminalScripts.TmuxProcessArgs("tmux", []));
+        }
+
+        // The same helpers run ps, id, osascript and powershell, which do not
+        // take -u and must be handed exactly what they were.
+        [Theory]
+        [InlineData("/bin/ps")]
+        [InlineData("/usr/bin/osascript")]
+        [InlineData("powershell.exe")]
+        [InlineData("/usr/local/bin/tmux-wrapper")]
+        public void OtherToolsAreLeftAlone(string exe)
+        {
+            var args = new[] { "-eo", "args=" };
+
+            Assert.Equal(args, TerminalScripts.TmuxProcessArgs(exe, args));
+        }
+
         // --- TmuxArgs: pinning the server ---
 
         // Several tmux servers can coexist (plain tmux, tmuxinator, a -L named
@@ -1226,7 +1380,7 @@ namespace Orbweaver.Tests
 
             var args = TerminalScripts.TmuxSplitArgs(null, "user:3", "/tmp/x", command);
 
-            Assert.Equal("cd -- '/tmp/x' || exit 1; " + command, args[^1]);
+            Assert.Equal("cd -- '/tmp/x' || exit 1; " + command, AgentEnvironment.Unwrap(args[^1]));
         }
 
         // tmux format-expands -c, so a directory named with `#{…}` or `#(…)`
@@ -1243,8 +1397,8 @@ namespace Orbweaver.Tests
         {
             var guard = "cd -- " + TerminalScripts.ShellQuote(cwd) + " || exit 1; exec 'x'";
 
-            Assert.Equal(guard, TerminalScripts.TmuxSplitArgs(null, "user:3", cwd, "exec 'x'")[^1]);
-            Assert.Equal(guard, TerminalScripts.TmuxNewWindowArgs(null, "user", cwd, "exec 'x'")[^1]);
+            Assert.Equal(guard, AgentEnvironment.Unwrap(TerminalScripts.TmuxSplitArgs(null, "user:3", cwd, "exec 'x'")[^1]));
+            Assert.Equal(guard, AgentEnvironment.Unwrap(TerminalScripts.TmuxNewWindowArgs(null, "user", cwd, "exec 'x'")[^1]));
         }
 
         // No cwd, no guard — `cd -- ''` would fail and take the command with it.
@@ -1253,8 +1407,8 @@ namespace Orbweaver.Tests
         [InlineData("")]
         public void NoCwdMeansTheBareCommand(string? cwd)
         {
-            Assert.Equal("exec 'x'", TerminalScripts.TmuxSplitArgs(null, "user:3", cwd, "exec 'x'")[^1]);
-            Assert.Equal("exec 'x'", TerminalScripts.TmuxNewWindowArgs(null, "user", cwd, "exec 'x'")[^1]);
+            Assert.Equal("exec 'x'", AgentEnvironment.Unwrap(TerminalScripts.TmuxSplitArgs(null, "user:3", cwd, "exec 'x'")[^1]));
+            Assert.Equal("exec 'x'", AgentEnvironment.Unwrap(TerminalScripts.TmuxNewWindowArgs(null, "user", cwd, "exec 'x'")[^1]));
         }
 
         // The new window hands back its pane id, which is what the caller treats
@@ -1352,6 +1506,24 @@ namespace Orbweaver.Tests
 
             Assert.Equal("-S", window[0]);
             Assert.Equal("new-window", window[2]);
+        }
+
+        // CB-514: the desk's launch never depends on the default tmux server.
+        [Fact]
+        public void The_desks_has_session_and_launch_are_aimed_at_its_own_socket_name()
+        {
+            Assert.Equal(["-L", "orbweaver", "has-session", "-t", "=orbweaver"], TerminalScripts.TmuxDetachedHasSessionArgs());
+            Assert.Equal("-L", TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd")[0]);
+            Assert.Equal("orbweaver", TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd")[1]);
+            // The other new-window builders keep the pane-only answer.
+            Assert.Contains("#{pane_id}", TerminalScripts.TmuxNewWindowArgs(null, "s", "/w", "cmd"));
+            Assert.DoesNotContain("-L", TerminalScripts.TmuxNewWindowArgs(null, "s", "/w", "cmd"));
+            // CB-514: only the creating call reads a config, and the desk's server reads none.
+            var create = TerminalScripts.TmuxDetachedArgs(false, "/w", "cmd");
+            Assert.Equal(["-L", "orbweaver", "-f", "/dev/null", "new-session"], create[..5]);
+            // CB-529: and sets the mouse on itself, chained after the creating call.
+            Assert.Equal([";", "set-option", "-g", "mouse", "on"], create[^5..]);
+            Assert.DoesNotContain("-f", TerminalScripts.TmuxDetachedArgs(true, "/w", "cmd"));
         }
     }
 }

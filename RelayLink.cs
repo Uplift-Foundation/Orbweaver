@@ -56,10 +56,16 @@ namespace Orbweaver
             internal required RelaySendCounter Counter;
             internal required RelayReceiveWindow Window;
             internal readonly RelayPhoneStream Stream = new();
+            // CB-358: this phone's alert choice (default: today's behaviour), and
+            // per lead, how many of its members finished since the lead's last
+            // done alert to this phone.
+            internal AlertPrefs Alerts = AlertPrefs.Default;
+            internal readonly Dictionary<string, int> MembersDone = new(StringComparer.Ordinal);
             internal readonly Dictionary<ushort, byte[]> EpochKeys = new();
             internal bool Online;
             internal bool EpochPersisted;
             internal DateTimeOffset? LastSeen;
+            internal DateTimeOffset RosterSentAt;                                   // CB-464: when this phone was last sent a whole roster
 
             internal byte[] KeyFor(ushort epoch)
             {
@@ -71,6 +77,13 @@ namespace Orbweaver
                 return key;
             }
         }
+
+        // CB-428: the envelope ids of broke pushes in flight, so a bad_envelope answer can be told from any
+        // other. Bounded; see BrokeFor.
+        private readonly HashSet<string> _brokeIds = new(StringComparer.Ordinal);
+        private readonly Queue<string> _brokeOrder = new();
+        private bool _relayKnowsBroke = true;
+        private bool _rebaseline;
 
         private readonly RelayIdentity _identity;
         private readonly RelaySessionBook _book;
@@ -123,6 +136,11 @@ namespace Orbweaver
         // ---- events -----------------------------------------------------------
 
         internal event Action WelcomeReceived = delegate { };
+        // CB-401: a paired phone came online or asked to resync, so it needs
+        // the prompts still pending. Raised after its roster frames are
+        // returned, and the client defers it past the lock, so the replay
+        // lands behind the roster that names the session.
+        internal event Action<string> PhoneNeedsPrompts = delegate { };
         internal event Action Unauthorized = delegate { };
         internal event Action<string> Refused = delegate { };                    // version, or any hello error but unauthorized
         internal event Action<PairRequest> PairRequested = delegate { };
@@ -155,10 +173,30 @@ namespace Orbweaver
         // die with it, so the relay's queue never fills with windows for a
         // phone that is not reading them.
         internal event Action<string> PhoneWentOffline = delegate { };
+        // CB-323: a scan's activity frame was deferred by the 2 s debounce;
+        // call FlushActivity at this time. Raised once per deferral.
+        internal event Action<DateTimeOffset> ActivityDue = delegate { };
+        // CB-323: the relay's reply to an activity frame (ref, t, code), for
+        // the activity log. Every reply, ok and err alike.
+        internal event Action<string, string, string> ActivityReplied = delegate { };
 
         // This desktop's name, for the done push's label (the amber's rule:
         // "<title> on <machine>"). Set by RelayClient from its options.
         internal string Machine { get; init; } = "";
+
+        // CB-323: this process's activity numbering (frames-v7 `activity`).
+        // Null sends none — the protocol tests that predate v7 run without it;
+        // RelayClient always sets one.
+        internal RelayActivity.Tracker? Activity { get; init; }
+
+        // CB-323: the minted prompt behind a waiting session, for the activity
+        // frame's oldest amber (PromptPipeline.ActivityFor). Set by RelayClient
+        // once the pipeline exists.
+        internal Func<string, ActivityPrompt?> ActivityPrompts { get; set; } = _ => null;
+
+        // One "this relay predates activity" line per connection, not one per
+        // frame every two seconds.
+        private bool _activityUnexpectedNoted;
 
         // The usage frame a phone coming online is sent after its roster:
         // whatever SendUsage last sent, or nothing before the first reading.
@@ -174,6 +212,13 @@ namespace Orbweaver
         // The accounts frame a phone coming online is sent after the personas frame,
         // and what SendAccounts compares against so an unchanged one is not resent.
         private string? _latestAccounts;
+
+        // CB-339: the caps frame, after accounts. Constant today, but sent through the same
+        // changed-bytes gate so a later capability needs no new plumbing.
+        private string? _latestCaps;
+
+        // CB-577 (frames-v30): the orb_colors frame, after caps, through the same changed-bytes gate.
+        private string? _latestOrbColors;
 
         // A session this desktop saw go generating -> idle, by id.
         internal event Action<string> SessionFinished = delegate { };
@@ -208,6 +253,8 @@ namespace Orbweaver
             _retryAttempts.Clear();
             _revokeKeys.Clear();
             _retryPending.Clear();
+            Activity?.Reset();
+            _activityUnexpectedNoted = false;
         }
 
         internal IReadOnlyList<string> OnFrame(string text)
@@ -228,7 +275,7 @@ namespace Orbweaver
             switch (t)
             {
                 case "ok" when Str(f, "ref") == "hello":
-                    return OnWelcome();
+                    return OnWelcome(f);
                 case "err" when Str(f, "ref") == "hello":
                     Welcomed = false;
                     if (Str(f, "code") == "unauthorized") Unauthorized();
@@ -238,6 +285,11 @@ namespace Orbweaver
                 // frame to resend, not a refusal to settle.
                 case "err" when Str(f, "code") == "rate_limited":
                     OnRateLimited(Str(f, "ref"));
+                    return [];
+                // CB-323: the relay's answer to an activity frame. After the
+                // rate_limited case, which resends it.
+                case "ok" or "err" when RelayActivity.IsActivityRef(Str(f, "ref")):
+                    OnActivityReply(t, Str(f, "ref")!, Str(f, "code") ?? "");
                     return [];
                 case "err" when Str(f, "ref") == "unlink":
                     // not_linked: already gone, which is what was wanted. Any
@@ -250,6 +302,11 @@ namespace Orbweaver
                     // id only in `message` (hana, 8 Nov), so both are read.
                     var gone = Str(f, "peer_id") ?? Str(f, "message");
                     if (gone is not null) DropPhone(gone, byPhone: true);
+                    return [];
+                case "err" when Str(f, "code") == "bad_envelope" && Str(f, "ref") is { } brokeRef && _brokeIds.Remove(brokeRef):
+                    // An older relay does not know push broke: no more until the next welcome.
+                    _relayKnowsBroke = false;
+                    Note("relay does not know push broke; no more broke pushes on this connection");
                     return [];
                 case "err":
                     Note($"relay err ref={Safe(Str(f, "ref"))} code={Safe(Str(f, "code"))}");
@@ -264,7 +321,9 @@ namespace Orbweaver
                     // (the relay answers a socket's frames in order).
                     _retryable.Clear();
                     _retryAttempts.Remove("link");
-                    return [];
+                    // CB-530: the relay stores no snapshot from a desk with no linked phone, so the
+                    // first link is when it can hold one; Welcome sends regardless of debounce.
+                    return ActivityFrames(RelayActivity.Reason.Welcome);
                 case "ok" when Str(f, "code") is "pushed" or "push_throttled" or "push_no_token" && Str(f, "ref") is { } pushed:
                     PushReplied(pushed, Str(f, "code")!, f.TryGetProperty("apns_ms", out var ms) && ms.ValueKind == JsonValueKind.Number && ms.TryGetInt32(out var n) ? n : null);
                     return [];
@@ -278,7 +337,8 @@ namespace Orbweaver
                     if (Str(f, "peer_id") is { } peer && _channels.TryGetValue(peer, out var c) && c.Online)
                     {
                         Note($"resync from {peer}: fresh roster");
-                        return Collect(RosterFor(c));
+                        if (Welcomed) PhoneNeedsPrompts(peer);
+                        return Collect(RosterFor(c, "resync"));
                     }
                     // Said, not silent: a phone stuck waiting on a roster
                     // that never comes is otherwise undiagnosable.
@@ -292,9 +352,16 @@ namespace Orbweaver
             }
         }
 
-        private IReadOnlyList<string> OnWelcome()
+        private IReadOnlyList<string> OnWelcome(JsonElement f)
         {
             Welcomed = true;
+            // CB-428: a new connection may be to a relay that has since been upgraded, and the first scan
+            // after it only sets the baseline for breaks.
+            _relayKnowsBroke = true;
+            _rebaseline = true;
+            _brokeIds.Clear();
+            _brokeOrder.Clear();
+            DropUnlinkedPhones(f);
             var phones = _identity.Phones;
             var keep = new HashSet<string>(StringComparer.Ordinal);
             foreach (var phone in phones) keep.Add(phone.PhoneId);
@@ -308,7 +375,29 @@ namespace Orbweaver
             // run, or sent and never answered: Remove on the PC must reach the
             // relay (acceptance 4), so every one is sent again here.
             _unlinksInFlight.Clear();
-            return _identity.PendingUnlinks.Select(SendUnlink).ToList();
+            // CB-323: the activity snapshot first, on every welcome — before
+            // anything else this connection sends, rosters included.
+            var frames = ActivityFrames(RelayActivity.Reason.Welcome);
+            frames.AddRange(_identity.PendingUnlinks.Select(SendUnlink));
+            return frames;
+        }
+
+        // CB-530: the welcome lists every peer the relay still has linked to this desk. A stored phone
+        // missing from it was unlinked while this desk was offline (the phone's Settings action, or a
+        // phone-side unpair) and its `unlinked` frame is long gone, so it is dropped here as if that
+        // frame had arrived. A frame without a `links` array (an older relay) drops nobody. A pairing
+        // still owing its link is never dropped: Allow sends accept and link only once welcomed, and
+        // Disconnected clears the owed link, so at a welcome that guard is a belt against a repeated
+        // welcome on one connection rather than a case seen today.
+        private void DropUnlinkedPhones(JsonElement f)
+        {
+            if (!f.TryGetProperty("links", out var links) || links.ValueKind != JsonValueKind.Array) return;
+            if (_retryable.ContainsKey("link")) return;
+            var linked = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var l in links.EnumerateArray())
+                if (l.ValueKind == JsonValueKind.String && l.GetString() is { } id) linked.Add(id);
+            foreach (var phone in _identity.Phones.ToList())
+                if (!linked.Contains(phone.PhoneId)) DropPhone(phone.PhoneId, byPhone: true);
         }
 
         private IReadOnlyList<string> OnPresence(JsonElement f)
@@ -325,6 +414,9 @@ namespace Orbweaver
             c.Online = online;
             PresenceChanged();
             if (wentOffline) PhoneWentOffline(id);
+            // Not before the welcome: SendPromptTo would send nothing, and the
+            // welcome replay covers every phone then anyway.
+            if (cameOnline && Welcomed) PhoneNeedsPrompts(id);
             return cameOnline ? RosterAndUsage(c) : [];
         }
 
@@ -374,6 +466,14 @@ namespace Orbweaver
                 else
                     Note("pair.revoke with a bad signature ignored");
             }
+            // CB-358: the phone's alert choice. Class pair, under this pair's key,
+            // as the watch key below; sent on change and on connect.
+            else if (cls == "pair" && Json(plain) is { } prefsFrame && Str(prefsFrame, "t") == "prefs")
+                return PrefsReceived(channel, from, Str(f, "id") ?? "", prefsFrame);
+            // CB-323: the phone's watch key, added or removed. Class pair only,
+            // out of a box that opened under this pair's key, as pair.revoke.
+            else if (cls == "pair" && Json(plain) is { } keyFrame && RelayWatchKey.IsKeyFrame(Str(keyFrame, "t")))
+                return OnWatchKey(channel, from, keyFrame);
             // CB-315: the phone's answer to an amber prompt. Class action only,
             // so nothing that arrived on another class — and nothing that did
             // not open under this pair's key — can reach the gate.
@@ -400,6 +500,37 @@ namespace Orbweaver
                 RequestReceived(from, channel.Phone.IdPublic, new BadFrameRequest(Str(f, "id") ?? "", null));
             }
             return [];
+        }
+
+        // CB-358: a malformed or unknown choice keeps the phone's last good one
+        // (or the default), and says so in the log rather than guessing.
+        // The desktop answers every prefs frame, sealed under the pair key, with
+        // prefs.ok or prefs.err, echoing the envelope id as ref. A desktop too
+        // old to know the frame never answers, which is how the phone tells.
+        private IReadOnlyList<string> PrefsReceived(Channel c, string from, string envelopeId, JsonElement body)
+        {
+            var parsed = AlertPrefs.Parse(body);
+            var ok = parsed is not null;
+            // CB-447: a phone whose paperclip_personas flipped is sent a fresh whole roster (frames-v18).
+            var personasFlipped = false;
+            if (parsed is { } prefs)
+            {
+                // CB-521: a phone whose muse_rows flipped is sent a fresh whole roster too, since its Muse rows come or go.
+                personasFlipped = c.Alerts.PaperclipPersonas != prefs.PaperclipPersonas || c.Alerts.MuseRows != prefs.MuseRows;
+                c.Alerts = prefs;
+                Note($"prefs from {Safe(from)} done_alerts={prefs.DoneAlerts} amber_members={prefs.AmberMembers} broke_alerts={prefs.BrokeAlerts} paperclip_personas={prefs.PaperclipPersonas} paperclip_unreachable={prefs.PaperclipUnreachable} muse_rows={prefs.MuseRows}");
+                // Still prefs.ok when the write fails: the choice is in force
+                // now, and the phone has nothing better to do with a refusal.
+                if (!_identity.SaveAlerts(c.Phone.PhoneId, prefs))
+                    Note($"prefs from {Safe(from)} not saved; they hold until this desktop restarts");
+            }
+            else Note($"prefs from {Safe(from)} malformed; refused");
+            var reply = ok
+                ? new CanonicalJson().Str("t", "prefs.ok").Str("ref", envelopeId)
+                : new CanonicalJson().Str("t", "prefs.err").Str("ref", envelopeId).Str("code", "malformed");
+            var frames = new List<string>(Collect(SealTo(c, "pair", "", Encoding.UTF8.GetBytes(reply.ToString()))));
+            if (personasFlipped && c.Online && Welcomed) frames.AddRange(Collect(RosterFor(c, "personas")));
+            return frames;
         }
 
         private byte[]? OpenFromPhone(Channel c, string cls, string ct)
@@ -562,6 +693,26 @@ namespace Orbweaver
             return frames;
         }
 
+        // key.add / key.remove: decided against what is stored for this phone,
+        // persisted before key.ok goes, and answered sealed, class pair, to the
+        // phone that sent it. A decision that could not be persisted is not
+        // answered at all — the phone resends, and a repeat of an applied add
+        // or remove is confirmed without changing anything.
+        private IReadOnlyList<string> OnWatchKey(Channel channel, string from, JsonElement frame)
+        {
+            var phone = _identity.PhoneById(from);
+            if (phone is null) return [];
+            var before = new WatchKeyState(phone.WatchPublic, phone.WatchAt);
+            var d = RelayWatchKey.Decide(frame, from, phone.IdPublic, before);
+            if (d.Accepted && !d.After.Same(before) && !_identity.SaveWatchKey(from, d.After.Public, d.After.At!.Value))
+            {
+                Note($"key.{d.Op} from {from}: accepted but not persisted; no reply");
+                return [];
+            }
+            Note($"key.{d.Op} from {from}: {d.Code ?? "ok"}");
+            return Collect(SealTo(channel, "pair", "", Encoding.UTF8.GetBytes(d.Reply())));
+        }
+
         private void DropPhone(string phoneId, bool byPhone)
         {
             var known = _identity.RemovePhone(phoneId) | _channels.Remove(phoneId);
@@ -573,13 +724,26 @@ namespace Orbweaver
         internal IReadOnlyList<string> OnScan(IReadOnlyList<RelaySession> rows)
         {
             var update = _book.Update(rows, _now());
-            if (update.IsEmpty || !Welcomed) return [];
+            // CB-428: the first scan after a welcome, changed or not, is the baseline breaks are judged from.
+            var rebaseline = Welcomed && _rebaseline;
+            if (Welcomed) _rebaseline = false;
+            if (!Welcomed) return [];
+            // CB-464: an arrival roster has no ack, and a quiet session sends no delta, so a phone that
+            // missed it would never see a seq gap. A phone not sent a roster for RosterRefresh is
+            // sent one on the next scan, changed or not.
+            if (update.IsEmpty) return StaleRosters();
 
             // Once per finished session, whoever is paired: the client turns it into
             // the phone's spoken-style summary (watched sessions only).
             foreach (var d in update.Deltas.Where(d => d.Finished)) SessionFinished(d.SessionId);
 
-            var frames = new List<string>();
+            // CB-323: the activity snapshot leads the scan's frames. A scan that
+            // sends a done push sends a changed snapshot at once, so the relay's
+            // counts on that alert already include it; any other scan is
+            // debounced.
+            var sentBroke = new HashSet<(string, string)>();
+            var pushes = _channels.Count > 0 && update.Deltas.Any(d => d.Finished || d.Broke);
+            var frames = ActivityFrames(pushes ? RelayActivity.Reason.Push : RelayActivity.Reason.Scan);
             foreach (var c in _channels.Values)
             {
                 // CB-316: a session that went generating -> idle rides its own
@@ -588,19 +752,43 @@ namespace Orbweaver
                 // even when this scan also needs a roster, which would
                 // otherwise swallow the transition.
                 foreach (var d in update.Deltas.Where(d => d.Finished))
-                    frames.AddRange(Collect(DoneFor(c, d)));
+                    frames.AddRange(Collect(FinishedFor(c, d)));
+                // CB-428 (frames-v16): a Paperclip row that broke rides its own delta with push broke,
+                // to every paired phone for the same reason: the push is what reaches a backgrounded one.
+                foreach (var d in update.Deltas.Where(d => d.Broke))
+                    if (BrokeFor(c, d, rebaseline) is { } pushed)
+                    {
+                        frames.AddRange(Collect(pushed));
+                        sentBroke.Add((c.Phone.PhoneId, d.SessionId));
+                    }
                 if (!c.Online) continue;
-                if (update.NeedsRoster)
+                if (update.NeedsRoster || RosterStale(c))
                 {
-                    frames.AddRange(Collect(RosterFor(c)));
+                    frames.AddRange(Collect(RosterFor(c, update.NeedsRoster ? "arrival" : "refresh")));
                     continue;
                 }
                 // An online phone has always been sent a roster (presence,
                 // Allow and resync all send one), so its stream is numbered.
-                foreach (var d in update.Deltas.Where(d => !d.Finished))
+                // CB-521 (frames-v21): a delta for a Muse row goes only to a phone that was sent the row.
+                foreach (var d in update.Deltas.Where(d => !d.Finished && !sentBroke.Contains((c.Phone.PhoneId, d.SessionId))
+                                                           && (c.Alerts.MuseRows || !RelayRoster.IsMuseKey(d.SessionId))))
                     if (SealTo(c, "state", RelayCrypto.Ck(c.CkKey, d.SessionId), c.Stream.Delta(d)!) is { } frame)
                         frames.Add(frame);
             }
+            return frames;
+        }
+
+        // CB-464: how long a phone may go without a roster before a scan sends it one. A resync from a
+        // phone that did notice resets the clock, as does any roster.
+        internal static readonly TimeSpan RosterRefresh = TimeSpan.FromSeconds(60);
+
+        private bool RosterStale(Channel c) => c.Online && _now() - c.RosterSentAt >= RosterRefresh;
+
+        private List<string> StaleRosters()
+        {
+            var frames = new List<string>();
+            foreach (var c in _channels.Values.Where(RosterStale))
+                frames.AddRange(Collect(RosterFor(c, "refresh")));
             return frames;
         }
 
@@ -617,8 +805,61 @@ namespace Orbweaver
             // removal), so it is there to name the session.
             var row = _book.Find(d.SessionId)!;
             var persona = PushPersona.Of(row.Persona);
-            var e = PushE(c, "done", persona, p => DoneE(d.SessionId, row.Title, Machine, p));
+            var membersSince = c.MembersDone.GetValueOrDefault(d.SessionId);
+            c.MembersDone.Remove(d.SessionId);
+            var e = PushE(c, "done", persona, p => DoneE(d.SessionId, row.Title, Machine, p, membersSince));
             return SealTo(c, "state", RelayCrypto.Ck(c.CkKey, d.SessionId), c.Stream.DeltaForPush(d), push: "done", e: e);
+        }
+
+        // CB-428 (frames-v16 broke_push): the delta itself, push broke, and an e naming the agent
+        // the done way plus why it broke. The push goes only where the pin says: to a phone whose
+        // stored prefs ask for it, not on the first scan after a (re)connect (which only sets the
+        // baseline), not for an agent whose Wake was pressed on this desktop in the last 30 s, and
+        // not once the relay has answered bad_envelope to one (an older relay that does not know the
+        // value) until the next welcome. Otherwise the delta goes as an ordinary one: null here, and
+        // the caller sends it the way every other delta goes. A refused push costs the phone the
+        // alert, and its gap resync recovers the delta.
+        private string? BrokeFor(Channel c, RelayDelta d, bool baseline)
+        {
+            if (baseline || !_relayKnowsBroke || !RelayAlertRules.PushBroke(c.Alerts) || OwnWake(d.SessionId, _now())) return null;
+            var row = _book.Find(d.SessionId)!;
+            var ck = RelayCrypto.Ck(c.CkKey, d.SessionId);
+            var e = PushE(c, "broke", null, _ => BrokeE(d.SessionId, row.Title, Machine, d.BrokeWhy!));
+            var id = Ulid(_now());
+            var frame = SealTo(c, "state", ck, c.Stream.DeltaForPush(d), id: id, push: "broke", e: e);
+            if (frame is null) return null;
+            _brokeIds.Add(id);
+            _brokeOrder.Enqueue(id);
+            while (_brokeOrder.Count > 64) _brokeIds.Remove(_brokeOrder.Dequeue());
+            return frame;
+        }
+
+        // CB-428: set by the desktop to say that Wake was pressed on this desktop for this agent in
+        // the last 30 seconds, so the break that follows is the user's own doing and not news.
+        internal Func<string, DateTimeOffset, bool> OwnWake { get; set; } = (_, _) => false;
+
+        internal static string BrokeE(string sessionId, string title, string machine, string why) =>
+            new CanonicalJson().Num("v", 1).Str("t", "broke").Str("session_id", sessionId)
+                .Str("label", DoneLabel(title, machine)).Str("title", title).Str("why", why).ToString();
+
+        // CB-358: a finished session to one phone under its alert choice. A
+        // member under "leads" (or "off") still rides the delta, numbered and
+        // sealed like the rest, so the orb updates; only the push is left off.
+        // Every member finish is counted against its lead, whatever the choice:
+        // "off" sends no lead alert, so the count is the members since the last
+        // alert that was actually sent, as the lead's next alert will say.
+        // A member's own count is for its members' summary, which a withheld
+        // member never sends, so it is dropped rather than left to grow.
+        private string? FinishedFor(Channel c, RelayDelta d)
+        {
+            var row = _book.Find(d.SessionId)!;
+            var member = RelayAlertRules.IsMember(row.ParentSessionId, id => _book.Find(id) is not null);
+            if (member)
+                c.MembersDone[row.ParentSessionId!] = c.MembersDone.GetValueOrDefault(row.ParentSessionId!) + 1;
+            if (RelayAlertRules.PushDone(c.Alerts, member)) return DoneFor(c, d);
+            c.MembersDone.Remove(d.SessionId);
+            Note($"done push withheld for member {(member ? "yes" : "no")} alerts={c.Alerts.DoneAlerts}");
+            return SealTo(c, "state", RelayCrypto.Ck(c.CkKey, d.SessionId), c.Stream.DeltaForPush(d));
         }
 
         // A push e sealed to this phone, or none when it could not fit the
@@ -627,9 +868,12 @@ namespace Orbweaver
         // frames-v6: with a persona, the e is tried with it first and then
         // without it before giving up, so the persona goes before e does. The
         // log line says which, by the persona's id prefix only.
-        private string? PushE(Channel c, string kind, PushPersona? persona, Func<PushPersona?, string> plaintext)
+        private string? PushE(Channel c, string kind, PushPersona? persona, Func<PushPersona?, string> plaintext) =>
+            PushSealed(c, kind, persona, PushPlaintext(persona, plaintext));
+
+        private string? PushSealed(Channel c, string kind, PushPersona? persona, (byte[]? Bytes, bool WithPersona) fitted)
         {
-            var (bytes, withPersona) = PushPlaintext(persona, plaintext);
+            var (bytes, withPersona) = fitted;
             Note($"push {kind} e={(bytes is null ? "none" : "yes")} {PushPersona.LogTagFor(persona, withPersona)}");
             return bytes is null ? null : PushSeal.Seal(c.Phone.KaPublic, bytes);
         }
@@ -649,18 +893,35 @@ namespace Orbweaver
             }
         }
 
+        // The limit fitting rule (frames-v12 limit_e): if the sealed e would
+        // exceed the relay's cap, drop display_name, then persona, then
+        // account_id, and only then send no e. Pure, like PushPlaintext.
+        internal static (byte[]? Bytes, bool WithPersona) LimitPlaintext(RelayUsage.Account crossing, PushPersona? persona)
+        {
+            foreach (var (p, accountId, name) in new (PushPersona?, bool, bool)[]
+                     { (persona, true, true), (persona, true, false), (null, true, false), (null, false, false) })
+            {
+                var bytes = Encoding.UTF8.GetBytes(RelayUsage.LimitE(crossing, p, accountId, name));
+                if (PushSeal.SealedLength(bytes.Length) <= PushSeal.MaxE) return (bytes, p is not null);
+            }
+            return (null, false);
+        }
+
         // CB-321 addendum 2: the persona a session's amber speaks as — its
         // roster row's, as last projected. Null for a session the book does not
         // hold or one with no persona.
+        // CB-428: whether the phones hold a row for this session (a Paperclip prompt is minted only for one).
+        internal bool HasRow(string sessionId) => _book.Find(sessionId) is not null;
+
         internal PushPersona? PersonaFor(string sessionId) => PushPersona.Of(_book.Find(sessionId)?.Persona);
 
         internal static string DoneLabel(string title, string machine) =>
             string.IsNullOrWhiteSpace(title) ? machine : $"{title} on {machine}";
 
-        internal static string DoneE(string sessionId, string title, string machine, PushPersona? persona = null)
+        internal static string DoneE(string sessionId, string title, string machine, PushPersona? persona = null, int membersSince = 0)
         {
             var j = new CanonicalJson().Num("v", 1).Str("t", "done").Str("session_id", sessionId)
-                .Str("label", DoneLabel(title, machine)).Str("title", title);
+                .Str("label", RelayAlertRules.WithMembersSince(DoneLabel(title, machine), membersSince)).Str("title", title);
             if (persona is not null) j.Raw("persona", persona.Canonical());
             return j.ToString();
         }
@@ -687,6 +948,16 @@ namespace Orbweaver
             return Collect(SealTo(c, "chat", RelayCrypto.Ck(c.CkKey, sessionId), Encoding.UTF8.GetBytes(plaintext)));
         }
 
+        // CB-404: a frames-v13 run frame to the phone watching. class state, ck
+        // Ck("run:" + session_id), so the relay keeps only the newest per session
+        // and the roster's ck is untouched. Online only, as windows are: run
+        // frames go to watchers, and a watch dies with its phone.
+        internal IReadOnlyList<string> SendRun(string phoneId, string sessionId, string plaintext)
+        {
+            if (!Welcomed || !_channels.TryGetValue(phoneId, out var c) || !c.Online) return [];
+            return Collect(SealTo(c, "state", RelayCrypto.Ck(c.CkKey, RunFrames.CkFor(sessionId)), Encoding.UTF8.GetBytes(plaintext)));
+        }
+
         // The usage frame to every online phone — or, carrying a limit crossing,
         // to every paired phone with push limit and that phone's own e, since
         // the alert has to reach a phone that is not open. Remembered either
@@ -703,10 +974,23 @@ namespace Orbweaver
             foreach (var c in _channels.Values)
             {
                 if (crossing is null && !c.Online) continue;
-                var e = crossing is null ? null : PushE(c, "limit", _defaultPersona, p => RelayUsage.LimitE(crossing, p));
+                var e = crossing is null ? null : PushSealed(c, "limit", _defaultPersona, LimitPlaintext(crossing, _defaultPersona));
                 frames.AddRange(Collect(SealTo(c, "state", RelayCrypto.Ck(c.CkKey, UsageCk), Encoding.UTF8.GetBytes(plaintext),
                     push: crossing is null ? "none" : "limit", e: e)));
             }
+            return frames;
+        }
+
+        // CB-505 (frames-v19 usage_resend): the usage frame to the phones whose accepted refresh_usage a finished read
+        // serves, EVEN WHEN its shape is unchanged. The same bytes, class and ck as SendUsage's, no push, and
+        // nothing remembered: a phone that did not ask gets a frame only when the shape changed.
+        internal IReadOnlyList<string> SendUsageTo(IEnumerable<string> phoneIds, string plaintext)
+        {
+            if (!Welcomed) return [];
+            var frames = new List<string>();
+            foreach (var id in phoneIds)
+                if (_channels.TryGetValue(id, out var c) && c.Online)
+                    frames.AddRange(Collect(SealTo(c, "state", RelayCrypto.Ck(c.CkKey, UsageCk), Encoding.UTF8.GetBytes(plaintext))));
             return frames;
         }
 
@@ -743,6 +1027,39 @@ namespace Orbweaver
             return frames;
         }
 
+        // frames-v11 caps: what this desk can do beyond frames-v10, so a phone never has to guess from a
+        // silence. class state, ck Ck("caps"), to every online phone when its bytes changed and to a phone
+        // coming online after the accounts frame.
+        internal IReadOnlyList<string> SendCaps(string plaintext)
+        {
+            if (plaintext == _latestCaps) return [];
+            _latestCaps = plaintext;
+            if (!Welcomed) return [];
+            var frames = new List<string>();
+            foreach (var c in _channels.Values.Where(c => c.Online))
+                frames.AddRange(Collect(CapsFor(c, plaintext)));
+            return frames;
+        }
+
+        // frames-v30 orb_colors: this desk's state colours and when they last changed. class state, ck Ck("orb_colors"),
+        // to every online phone when its bytes changed and to a phone coming online after caps. The same rule as SendCaps.
+        internal IReadOnlyList<string> SendOrbColors(string plaintext)
+        {
+            if (plaintext == _latestOrbColors) return [];
+            _latestOrbColors = plaintext;
+            if (!Welcomed) return [];
+            var frames = new List<string>();
+            foreach (var c in _channels.Values.Where(c => c.Online))
+                frames.AddRange(Collect(OrbColorsFor(c, plaintext)));
+            return frames;
+        }
+
+        private string? OrbColorsFor(Channel c, string plaintext) =>
+            SealTo(c, "state", RelayCrypto.Ck(c.CkKey, RelayOrbColors.Ck), Encoding.UTF8.GetBytes(plaintext));
+
+        private string? CapsFor(Channel c, string plaintext) =>
+            SealTo(c, "state", RelayCrypto.Ck(c.CkKey, BrowseFrames.CapsCk), Encoding.UTF8.GetBytes(plaintext));
+
         private string? AccountsFor(Channel c, string plaintext) =>
             SealTo(c, "state", RelayCrypto.Ck(c.CkKey, "accounts"), Encoding.UTF8.GetBytes(plaintext));
 
@@ -765,6 +1082,22 @@ namespace Orbweaver
         // Ck("img:" + hash). Online only, as transcript windows are: a picture
         // in flight to a phone that went away is abandoned upstream, and a
         // window that still arrives here for it is dropped rather than queued.
+        // CB-521 (frames-v21): one chat_image window, class chat, ck Ck("cimg:" + hash), online only for the same reason.
+        internal IReadOnlyList<string> SendChatImageWindow(string phoneId, string hash, string plaintext)
+        {
+            if (!Welcomed || !_channels.TryGetValue(phoneId, out var c) || !c.Online) return [];
+            return Collect(SealTo(c, "chat", RelayCrypto.Ck(c.CkKey, MusePictureFrames.CkFor(hash)), Encoding.UTF8.GetBytes(plaintext)));
+        }
+
+        // CB-363 (frames-v24): one `file` window to the phone that asked, class chat, ck Ck("file:" + ref), online only
+        // for the same reason: a batch in flight to a phone that went away is abandoned upstream, and the phone pulls
+        // the batch again when it is back.
+        internal IReadOnlyList<string> SendFileWindow(string phoneId, string reference, string plaintext)
+        {
+            if (!Welcomed || !_channels.TryGetValue(phoneId, out var c) || !c.Online) return [];
+            return Collect(SealTo(c, "chat", RelayCrypto.Ck(c.CkKey, FileFrames.CkFor(reference)), Encoding.UTF8.GetBytes(plaintext)));
+        }
+
         internal IReadOnlyList<string> SendImageWindow(string phoneId, string hash, string plaintext)
         {
             if (!Welcomed || !_channels.TryGetValue(phoneId, out var c) || !c.Online) return [];
@@ -775,21 +1108,30 @@ namespace Orbweaver
         // session for coalescing, and a roster is every session at once.
         // Always the whole book, unconditionally — a resync asks for the book,
         // not the diff — and it restarts the phone's numbering at 1.
+        private string? RosterFor(Channel c, string why)
+        {
+            c.RosterSentAt = _now();
+            Note($"roster to {c.Phone.PhoneId}: {why}");
+            return RosterFor(c);
+        }
+
         private string? RosterFor(Channel c) =>
-            SealTo(c, "state", "", c.Stream.Roster(_book.Snapshot()));
+            SealTo(c, "state", "", c.Stream.Roster(RelayRoster.ForPhone(_book.Snapshot(), c.Alerts.PaperclipPersonas, c.Alerts.MuseRows)));
 
         // CB-316: a phone coming online (or just paired) gets its roster, then
         // the latest usage frame (frames-v4: "sent on connect, after the
         // roster"), when there has been a reading at all.
         private List<string> RosterAndUsage(Channel c)
         {
-            var frames = new List<string>(Collect(RosterFor(c)));
+            var frames = new List<string>(Collect(RosterFor(c, "online")));
             if (_latestUsage is { } usage)
                 frames.AddRange(Collect(SealTo(c, "state", RelayCrypto.Ck(c.CkKey, UsageCk), Encoding.UTF8.GetBytes(usage))));
             // CB-321: then the personas frame (frames-v5: after the roster and
             // the usage frame).
             if (_latestPersonas is { } personas) frames.AddRange(Collect(PersonasFor(c, personas)));
             if (_latestAccounts is { } accounts) frames.AddRange(Collect(AccountsFor(c, accounts)));
+            if (_latestCaps is { } caps) frames.AddRange(Collect(CapsFor(c, caps)));
+            if (_latestOrbColors is { } orbColors) frames.AddRange(Collect(OrbColorsFor(c, orbColors)));
             return frames;
         }
 
@@ -822,7 +1164,10 @@ namespace Orbweaver
                 || S("screen_hash") is not { } hash || S("sig") is not { } sig
                 || !f.TryGetProperty("expires_at", out var e) || e.ValueKind != JsonValueKind.Number || !e.TryGetInt64(out var exp))
                 return null;
-            return new PhoneAnswer(rid, sid, action, scope, note, nonce, exp, hash, sig);
+            // CB-323: `key` picks the verifying key. A non-string is no name
+            // the gate knows, so it reads as "" and fails rule 1.
+            var key = f.TryGetProperty("key", out var k) ? (k.ValueKind == JsonValueKind.String ? k.GetString() : "") : null;
+            return new PhoneAnswer(rid, sid, action, scope, note, nonce, exp, hash, sig, key);
         }
 
         // One amber to every paired phone, online or not — action frames are
@@ -830,17 +1175,33 @@ namespace Orbweaver
         // The envelope id is the request_id (frames-v3), and each phone gets
         // its own e, sealed to its own agreement key; the e is left off when
         // the plaintext cannot fit the relay's 3600-character cap.
-        internal IReadOnlyList<string> SendPrompt(string requestId, string sessionId, string prompt, string? pushPlaintext)
+        // CB-400: quiet sends the prompt as an ordinary action frame with push none, which
+        // the relay queues and forwards like an answer's but never turns into an alert.
+        internal IReadOnlyList<string> SendPrompt(string requestId, string sessionId, string prompt, string? pushPlaintext, bool quiet = false)
         {
             if (!Welcomed) return [];
             var frames = new List<string>();
+            var member = RelayAlertRules.IsMember(_book.Find(sessionId)?.ParentSessionId, id => _book.Find(id) is not null);
             foreach (var c in _channels.Values)
             {
-                var e = pushPlaintext is null ? null : PushSeal.Seal(c.Phone.KaPublic, System.Text.Encoding.UTF8.GetBytes(pushPlaintext));
-                if (SealTo(c, "action", RelayCrypto.Ck(c.CkKey, sessionId), System.Text.Encoding.UTF8.GetBytes(prompt), requestId, "amber", e) is { } frame)
+                // CB-358: the prompt itself always goes (it is blocked work); only
+                // a member's alert push can be withheld, by the phone's choice.
+                var withPush = !quiet && pushPlaintext is not null && RelayAlertRules.PushAmber(c.Alerts, member);
+                var e = withPush ? PushSeal.Seal(c.Phone.KaPublic, System.Text.Encoding.UTF8.GetBytes(pushPlaintext!)) : null;
+                if (SealTo(c, "action", RelayCrypto.Ck(c.CkKey, sessionId), System.Text.Encoding.UTF8.GetBytes(prompt), requestId, quiet ? "none" : "amber", e) is { } frame)
                     frames.Add(frame);
             }
-            return frames;
+            return WithActivity(frames);
+        }
+
+        // CB-401: the same prompt (request_id and plaintext; the ciphertext is
+        // fresh, it takes the next counter) again, to one phone, quietly. Push "none" and
+        // no e: it already alerted when minted, and the phone is online now.
+        internal IReadOnlyList<string> SendPromptTo(string phoneId, string requestId, string sessionId, string prompt)
+        {
+            if (!Welcomed || !_channels.TryGetValue(phoneId, out var c)) return [];
+            return Collect(SealTo(c, "action", RelayCrypto.Ck(c.CkKey, sessionId),
+                System.Text.Encoding.UTF8.GetBytes(prompt), requestId));
         }
 
         // resolved to every paired phone, so a sheet open on any of them closes:
@@ -848,7 +1209,7 @@ namespace Orbweaver
         // amber's own (the same session's Ck) so the passive "Answered at the
         // desk" alert replaces the amber in its thread. e, when the pipeline
         // gives a plaintext, is the sealed resolve, per phone, for that alert.
-        internal IReadOnlyList<string> SendResolved(string requestId, string sessionId, string by, string? pushPlaintext = null)
+        internal IReadOnlyList<string> SendResolved(string requestId, string sessionId, string by, string? pushPlaintext = null, bool quiet = false)
         {
             if (!Welcomed) return [];
             var plain = System.Text.Encoding.UTF8.GetBytes(PromptFrames.Resolved(requestId, sessionId, by));
@@ -856,18 +1217,80 @@ namespace Orbweaver
             foreach (var c in _channels.Values)
             {
                 var e = pushPlaintext is null ? null : PushSeal.Seal(c.Phone.KaPublic, System.Text.Encoding.UTF8.GetBytes(pushPlaintext));
-                if (SealTo(c, "action", RelayCrypto.Ck(c.CkKey, sessionId), plain, requestId, "resolve", e) is { } frame)
+                if (SealTo(c, "action", RelayCrypto.Ck(c.CkKey, sessionId), plain, requestId, quiet ? "none" : "resolve", e) is { } frame)
                     frames.Add(frame);
             }
+            return WithActivity(frames);
+        }
+
+        // frames-v18: paperclip_unreachable only for a phone whose stored prefs say so, else stale_prompt.
+        internal static string RefusalFor(string code, bool phoneAsked) =>
+            code == PaperclipPrompts.UnreachableCode && !phoneAsked ? AnswerGate.StalePrompt : code;
+
+        // A refusal goes only to the phone that answered.
+        internal IReadOnlyList<string> SendRefusal(string phoneId, string requestId, string sessionId, string code, string? why = null)
+        {
+            if (!Welcomed || !_channels.TryGetValue(phoneId, out var c)) return [];
+            // CB-447 (frames-v18): the new code only for a phone that asked for it; every other phone is told what
+            // it always was (the same outcome, worded stale_prompt), so an older build never meets a code it does not know.
+            code = RefusalFor(code, c.Alerts.PaperclipUnreachable);
+            return Collect(SealTo(c, "action", RelayCrypto.Ck(c.CkKey, sessionId),
+                System.Text.Encoding.UTF8.GetBytes(PromptFrames.Refusal(requestId, sessionId, code, why))));
+        }
+
+        // ---- CB-323 activity -------------------------------------------------------
+
+        // The snapshot as of now, as zero or one frames to send now.
+        private List<string> ActivityFrames(RelayActivity.Reason reason)
+        {
+            if (Activity is null) return [];
+            var frame = Activity.Offer(Snapshot(), _now(), reason, out var becameDue);
+            if (becameDue) ActivityDue(Activity.DueAt!.Value);
+            return frame is null ? [] : [frame];
+        }
+
+        private ActivitySnapshot Snapshot() => RelayActivity.Snapshot(_book.Snapshot(), ActivityPrompts, Machine);
+
+        // A push-bearing send: the snapshot goes first, and only when the push
+        // itself went somewhere.
+        private List<string> WithActivity(List<string> pushFrames)
+        {
+            if (pushFrames.Count == 0) return pushFrames;
+            var frames = ActivityFrames(RelayActivity.Reason.Push);
+            frames.AddRange(pushFrames);
             return frames;
         }
 
-        // A refusal goes only to the phone that answered.
-        internal IReadOnlyList<string> SendRefusal(string phoneId, string requestId, string sessionId, string code)
+        // The relay did not take a snapshot (rate_limited): the latest one goes
+        // again, same boot, next seq, once the interval has passed — whatever
+        // the desk does meanwhile, so a quiet desk is not left wrong at the
+        // relay. Refused again, it is re-armed again, until one is taken.
+        private void RetryActivity()
         {
-            if (!Welcomed || !_channels.TryGetValue(phoneId, out var c)) return [];
-            return Collect(SealTo(c, "action", RelayCrypto.Ck(c.CkKey, sessionId),
-                System.Text.Encoding.UTF8.GetBytes(PromptFrames.Refusal(requestId, sessionId, code))));
+            if (Activity?.Retry(_now()) is true) ActivityDue(Activity.DueAt!.Value);
+        }
+
+        // The deferred send ActivityDue asked for, when it is time.
+        internal IReadOnlyList<string> FlushActivity()
+        {
+            if (Activity is null || !Welcomed) return [];
+            return Collect(Activity.Flush(Snapshot(), _now()));
+        }
+
+        private void OnActivityReply(string t, string reference, string code)
+        {
+            ActivityReplied(reference, t, code);
+            if (t == "ok" && code == "activity") return;
+            if (t == "err" && code == "unexpected")
+            {
+                // frames-v7 back_compat: a relay that predates activity. Said
+                // once per connection; everything else carries on.
+                if (_activityUnexpectedNoted) return;
+                _activityUnexpectedNoted = true;
+                Note("relay does not know activity frames (err unexpected): an older relay; the island will not count this desktop");
+                return;
+            }
+            Note($"activity {Safe(reference)} answered {Known(t, ControlKinds)} code={Safe(code)}");
         }
 
         // ---- sealing out ------------------------------------------------------
@@ -892,6 +1315,9 @@ namespace Orbweaver
                 Window = phone.Received is { } r ? new RelayReceiveWindow(r.Epoch, r.Counter) : new RelayReceiveWindow(),
                 // A fresh pairing's epoch 0 is already on disk (AddPhone).
                 EpochPersisted = fresh || _identity.SaveSendEpoch(phone.PhoneId, counter.Epoch, counter.Exhausted),
+                // CB-358: the choice the phone last sent, from the file; a
+                // phone that never sent one gets every alert, as before.
+                Alerts = phone.Alerts ?? AlertPrefs.Default,
             };
             _channels[phone.PhoneId] = c;
             return c;
@@ -993,6 +1419,15 @@ namespace Orbweaver
                     _unlinksInFlight.Clear();
                     foreach (var peer in unlinks) ScheduleRetry("unlink:" + peer);
                     foreach (var key in _retryable.Keys.ToList()) ScheduleRetry(key);
+                    // CB-323: refused before parsing, so the last snapshot may be
+                    // among what the relay never took. Sent again, as of then.
+                    RetryActivity();
+                    break;
+                case var r when RelayActivity.IsActivityRef(r):
+                    // Not stored at the relay: the next snapshot goes whatever
+                    // it carries, after the debounce.
+                    ActivityReplied(r!, "err", "rate_limited");
+                    RetryActivity();
                     break;
                 default:
                     if (_retryable.ContainsKey("env:" + reference)) ScheduleRetry("env:" + reference);

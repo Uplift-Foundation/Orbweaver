@@ -130,15 +130,17 @@ public class RelayV5FileTests : IDisposable
     }
 
     [Fact]
-    public void A_changed_picture_on_disk_is_offered_under_its_new_hash()
+    public async Task A_changed_picture_on_disk_is_offered_under_its_new_hash()
     {
         var path = Gif("nova.gif", 32, 32, 2);
         var store = RealStore();
         store.Offer(path);
+        await Until(() => store.Offer(path) is not null);
         var first = store.Offer(path);
         File.WriteAllBytes(path, TinyGif.Write(32, 32, [TinyGif.Solid(32, 32, 3)], [10]));
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
-        Assert.Null(store.Offer(path));
+        Assert.Equal(first, store.Offer(path));                                          // CB-553: the old hash until the new bundle is ready
+        await Until(() => store.Offer(path) != first);
         var second = store.Offer(path);
         Assert.NotNull(second);
         Assert.NotEqual(first, second);
@@ -254,5 +256,38 @@ public class RelayV5FileTests : IDisposable
         Assert.Equal((true, "Aurora", PersonaImageBundle.HashOf(File.ReadAllBytes(gif))), (row.Default, row.Name, row.ImageHash));
         Assert.Equal(PersonaFrames.PersonaId(persona.AvatarSource, "Aurora"), row.Id);
         Assert.DoesNotContain(config, PersonaFrames.Personas(rows));         // no path on the wire
+    }
+
+    // CB-553: an evicted picture on a real file is fetched by its hash and served from a rebuild, and the hash is
+    // the same in a new process, so a phone's cached picture still matches after the desk restarts.
+    [Fact]
+    public async Task An_evicted_real_picture_is_fetched_by_hash_and_the_hash_survives_a_restart()
+    {
+        var path = Gif("keep.gif", 32, 32, 2);
+        var store = RealStore();
+        store.Offer(path);
+        await Until(() => store.Offer(path) is not null);
+        var hash = store.Offer(path)!;
+        for (var i = 0; i <= PersonaImageStore.Capacity; i++)
+        {
+            var other = Gif($"other{i}.gif", 32, 32, 1 + i % 3);
+            File.WriteAllBytes(other, TinyGif.Write(32, 32, [TinyGif.Solid(32, 32, (byte)(i % 4))], [10 + i]));
+            store.Offer(other);
+        }
+        await Until(() => store.Count == PersonaImageStore.Capacity);
+        Assert.Equal(hash, store.Offer(path));                                        // offered, evicted or not
+
+        var served = store.ById(hash);
+        Assert.NotNull(served);                                                       // rebuilt from the file
+        Assert.Equal(hash, served!.Hash);
+
+        var restarted = RealStore();                                                  // a new process: nothing remembered
+        restarted.Offer(path);
+        await Until(() => restarted.Offer(path) is not null);
+        Assert.Equal(hash, restarted.Offer(path));
+        Assert.Equal(PersonaImageBundle.HashOf(File.ReadAllBytes(path)), hash);
+
+        File.Delete(path);                                                            // genuinely gone: nothing offered
+        Assert.Null(store.Offer(path));
     }
 }

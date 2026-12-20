@@ -94,6 +94,81 @@ namespace Orbweaver
         // Explicit opt-in only; nothing sets it by default.
         internal const string RelayTestHooks = "RELAY_TEST_HOOKS";
 
+        // CB-437: a harness drives an orb's right-click menu on a machine where synthetic input cannot open
+        // one (OrbTestHooks). Explicit opt-in only; nothing sets it by default.
+        internal const string OrbTestHooks = "ORB_MENU_TEST_HOOKS";
+
+        // CB-323: the hour gate's desktop activity log (RelayActivityLog), a
+        // path. Unset means no log. No older spelling ever existed.
+        internal const string ActivityLog = "ACTIVITY_LOG";
+
+        // CB-394: the status hook's deadline, in tenths of a second, for each
+        // Codex-daemon ps/lsof/tmux lookup. Unset means 20 (2 s); a test sets it
+        // short. No older spelling ever existed.
+        internal const string HookLookupTimeoutDs = "HOOK_LOOKUP_TIMEOUT_DS";
+
+        // CB-443: opt-in gate on the one test that drives the chat panel against
+        // a real Paperclip (PaperclipChatLiveProofTests). Its value is the path
+        // of a settings file holding the address, ids and two keys, so the keys
+        // never sit in an environment. CI must never set it.
+        internal const string PaperclipLive = "PAPERCLIP_LIVE";
+
+        // CB-560: opt-in gates on the live proofs that a real Claude Code session is
+        // answered from the chat panel and from a peer (AskRequestLiveProofTests,
+        // MirrorRoundTripTests.AskLive). ASK_LIVE=1 runs them; ASK_LIVE_KEEP=1 keeps
+        // the scratch folder for reading afterwards. CI must never set either.
+        internal const string AskLive = "ASK_LIVE";
+        internal const string AskLiveKeep = "ASK_LIVE_KEEP";
+
+        // CB-552: opt-in gate on the live proof of CLI chat pictures
+        // (CliPicturesLiveProofTests): a real transcript drawn by the real
+        // session and panel on this machine. PICTURES_LIVE is the transcript and
+        // runs the test; the rest are optional. CI must never set them.
+        internal const string PicturesLive = "PICTURES_LIVE";
+        internal const string PicturesLiveCwd = "PICTURES_LIVE_CWD";
+        internal const string PicturesLiveCli = "PICTURES_LIVE_CLI";
+        internal const string PicturesLiveExpect = "PICTURES_LIVE_EXPECT";
+        internal const string PicturesLiveExpectFirst = "PICTURES_LIVE_EXPECT_FIRST";
+        internal const string PicturesLiveOut = "PICTURES_LIVE_OUT";
+
+        // CB-466, the anonymous install count. INSTALL_PING=0/off/false disables it
+        // whatever the setting says; INTERNAL=1 marks the install as ours; and
+        // INSTALL_PING_URL replaces the analytics base URL (a fixture in a test),
+        // the same shape as UPDATE_FEED_URL. None had an older spelling.
+        internal const string InstallPing = "INSTALL_PING";
+        internal const string InternalInstall = "INTERNAL";
+        internal const string InstallPingUrl = "INSTALL_PING_URL";
+
+        // CB-382: the integration test host's watchdog (HostWatchdog), test-only.
+        // TEST_STALL_SECONDS is how long the host may show no progress before it
+        // is killed; WATCHDOG_SELFTEST_HANG makes the watchdog's own child host
+        // hang on purpose; WATCHDOG_REPORT is a file the watchdog also writes its
+        // kill report to, so the self-test reads the report from disk instead of
+        // from a stderr stream that dies with the host. None had an older spelling.
+        internal const string TestStallSeconds = "TEST_STALL_SECONDS";
+        internal const string WatchdogSelftestHang = "WATCHDOG_SELFTEST_HANG";
+        internal const string WatchdogReport = "WATCHDOG_REPORT";
+
+        // OrbweaverAsk.sh/.ps1's polling intervals (CB-560): how often it looks at
+        // the app, how long a frozen heartbeat is tolerated, how long it polls fast, and how long an
+        // absent app gets before the question is given up.
+        // Read only by those two scripts, and only so a test need not wait out 30 s
+        // per case. New in CB-560, so no older spelling.
+        internal const string AskCheckSeconds = "ASK_CHECK_SECONDS";
+        internal const string AskFrozenSeconds = "ASK_FROZEN_SECONDS";
+        internal const string AskFastSeconds = "ASK_FAST_SECONDS";
+        internal const string AskGraceSeconds = "ASK_GRACE_SECONDS";
+
+        // CB-568's desk-panel live proof (TeammateDeskLiveProofTests), test-only: PROOF=1 runs it, PANE is the lead's
+        // tmux pane id, ANSWER is yes or no. New in CB-568, so no older spelling.
+        internal const string TeammateLiveProof = "TEAMMATE_LIVE_PROOF";
+        internal const string TeammateLivePane = "TEAMMATE_LIVE_PANE";
+        internal const string TeammateLiveAnswer = "TEAMMATE_LIVE_ANSWER";
+
+        // CB-556: the file tools/headless-path.sh writes its block into instead of ~/.zshenv. Test-only: every suite's
+        // bootstrap sets it to a scratch file so nothing can touch a real one. New in CB-556, so no older spelling.
+        internal const string Zshenv = "ZSHENV";
+
         internal static readonly IReadOnlyList<string> All =
         [
             SettingsDir, LogDir, StatusRoot, BundleRoot, ProfileRoot,
@@ -102,7 +177,14 @@ namespace Orbweaver
             KeepAliveDryRun, LaunchAgentsDir, KeepAliveAppCandidates, StopGraceSeconds,
             Personas, TeamBuiltinRoles, TeamLiveNames, TeamWindowsUsers,
             ProbeScopes, ProbeCaps, ProbeAllowResolve,
-            UpdateFeedUrl, UpdateCurrentVersion, NetworkTests, KeychainTests, RelayUrl, RelayTestHooks,
+            UpdateFeedUrl, UpdateCurrentVersion, NetworkTests, KeychainTests, RelayUrl, RelayTestHooks, OrbTestHooks, ActivityLog,
+            HookLookupTimeoutDs, PaperclipLive, AskLive, AskLiveKeep,
+            PicturesLive, PicturesLiveCwd, PicturesLiveCli, PicturesLiveExpect, PicturesLiveExpectFirst, PicturesLiveOut,
+            InstallPing, InternalInstall, InstallPingUrl,
+            AskCheckSeconds, AskFrozenSeconds, AskFastSeconds, AskGraceSeconds,
+            TestStallSeconds, WatchdogSelftestHang, WatchdogReport,
+            TeammateLiveProof, TeammateLivePane, TeammateLiveAnswer,
+            Zshenv,
         ];
 
         // Pure: the environment is a parameter, so the precedence is a test

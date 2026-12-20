@@ -18,7 +18,9 @@
 # apply. Otherwise a Grok session is labelled cli:claude and auto-color
 # appends a Claude Code agent-color record into Grok's updates.jsonl.
 #
-# It must exit 0 and print nothing, whatever happens. That has always been good
+# It must exit 0 and print nothing, whatever happens (one exception, below: a
+# Claude Code SessionStart in a tmux pane whose PATH cannot find tmux prints the
+# one JSON object Claude Code reads as session context). That has always been good
 # manners; under Codex it is load-bearing. Codex reads a hook's stdout as JSON
 # with `additionalProperties: false`, so anything printed is
 # "hook returned invalid permission-request JSON output" — and **exit status 2
@@ -64,6 +66,27 @@ field() {
         | sed 's/.*:[[:space:]]*"\(.*\)"$/\1/'
 }
 
+# A Claude Code mod's own MCP call (the jira-board pane re-reading Jira every
+# minute, say) fires PreToolUse under the host session's id, and writing
+# `generating` for it flips an idle or waiting session to "working" with nobody
+# at the keyboard (CB-353). Claude Code marks those calls: the top-level
+# `tool_use_id` starts `toolu_plugin_`, where the model's own start `toolu_01`.
+# Write nothing and leave whatever state the session is in.
+#
+# Top-level, so the LAST match, not `field`'s first: `tool_input` is written
+# before `tool_use_id` and can carry that very text (a prompt about this fix
+# would). A nested object in tool_input holding its own `tool_use_id` key would
+# also precede the top-level one, so last is right there too.
+if [ "$STATE" = "generating" ]; then
+    TOOL_USE_ID=$(printf '%s' "$PAYLOAD" \
+        | grep -o '"tool_use_id"[[:space:]]*:[[:space:]]*"[^"]*"' \
+        | tail -1 \
+        | sed 's/.*:[[:space:]]*"\(.*\)"$/\1/')
+    case "$TOOL_USE_ID" in
+        toolu_plugin_*) exit 0 ;;
+    esac
+fi
+
 SESSION_ID=$(field session_id)
 [ -n "$SESSION_ID" ] || SESSION_ID=$(field sessionId)
 [ -n "$SESSION_ID" ] || SESSION_ID="${GROK_SESSION_ID:-}"
@@ -104,6 +127,38 @@ fi
 [ -n "$DIR" ] || DIR="${TMPDIR:-/tmp/}"
 DIR="${DIR%/}/orbweaver"
 
+# CB-562: a tmux agent-team teammate's question never reaches PermissionRequest, so the
+# form it draws in the LEAD's pane is findable only by reading that screen, and a small lead
+# pane hides it. PreToolUse does fire in the teammate's own session, before the form is drawn,
+# with the whole question. Record it and return at once: nothing here answers, waits or
+# decides (a hook that waited here would hide the form from the terminal). The app matches
+# the note to the lead's waiting form (TeammateQuestions). Every AskUserQuestion is noted,
+# the lead's own included; the app ignores a note whose session is not a teammate's.
+# Whatever fails is skipped in silence, like everything else in this script.
+if [ "$STATE" = "generating" ] && [ "$AGENT" = "claude" ] \
+    && [ "${#PAYLOAD}" -le 200000 ] \
+    && printf '%s' "$PAYLOAD" | grep -q '"tool_name"[[:space:]]*:[[:space:]]*"AskUserQuestion"'; then
+    case "$TOOL_USE_ID" in
+        ''|*[!A-Za-z0-9_-]*) ;;
+        *)
+            [ -d "$DIR" ] || mkdir -p "$DIR" 2>/dev/null
+            if [ "${#TOOL_USE_ID}" -le 128 ] && [ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -O "$DIR" ]; then
+                NOTE_DIR="$DIR/ask/teammate"
+                ( umask 077
+                  [ -d "$DIR/ask" ] || mkdir -m 700 "$DIR/ask"
+                  [ -d "$DIR/ask" ] && [ ! -L "$DIR/ask" ] && [ -O "$DIR/ask" ] || exit 1
+                  [ -d "$NOTE_DIR" ] || mkdir -m 700 "$NOTE_DIR"
+                  [ -d "$NOTE_DIR" ] && [ ! -L "$NOTE_DIR" ] && [ -O "$NOTE_DIR" ] || exit 1
+                  NOTE="$NOTE_DIR/$TOOL_USE_ID.note.json"
+                  [ ! -L "$NOTE" ] || exit 1
+                  printf '{"v":1,"at":%s,"payload":%s}\n' "$(date +%s)" "$PAYLOAD" > "$NOTE.tmp.$$" \
+                      && mv -f "$NOTE.tmp.$$" "$NOTE" ) 2>/dev/null
+                rm -f "$DIR/ask/teammate/$TOOL_USE_ID.note.json.tmp.$$" 2>/dev/null
+            fi
+            ;;
+    esac
+fi
+
 # Whether to give a session a colour when it has none.
 #
 # A marker file the app writes beside the status files, not a flag in the hook
@@ -119,6 +174,90 @@ DIR="${DIR%/}/orbweaver"
 AUTO_COLOR=0
 [ -f "$DIR/.auto-color" ] && AUTO_COLOR=1
 FILE="$DIR/$SESSION_ID.txt"
+
+# Run log (CB-394). One start line and one end line per run, so a stall can be
+# attributed to a step instead of guessed at. It is a file, never stdout or
+# stderr — Codex reads stdout as permission JSON — and every write is wrapped
+# so a log that cannot be written changes nothing. Size-bounded: past 64 KiB
+# the log is moved to hook.log.1 (replacing the previous one), so the two
+# together never exceed about 128 KiB. The name does not end in .txt, which is
+# all the app's watcher and scan look at.
+HOOK_LOG="$DIR/hook.log"
+HOOK_LOG_MAX=65536
+HOOK_TIMED_OUT=""
+HOOK_T0=$SECONDS
+hook_log() {
+    {
+        mkdir -p "$DIR"
+        if [ -f "$HOOK_LOG" ] && [ "$(wc -c < "$HOOK_LOG")" -gt "$HOOK_LOG_MAX" ]; then
+            mv -f "$HOOK_LOG" "$HOOK_LOG.1"
+        fi
+        printf '%s pid=%s %s agent=%s state=%s session=%s%s\n' \
+            "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$$" "$1" "$AGENT" "$STATE" "$SESSION_ID" "$2" >> "$HOOK_LOG"
+    } 2>/dev/null || true
+}
+hook_log start ""
+trap 'hook_log end " elapsed=$((SECONDS - HOOK_T0))s timed_out=${HOOK_TIMED_OUT:-none}"' EXIT
+
+# Bounded wait for the Codex-daemon lookups (CB-394). stock macOS has no
+# timeout(1), and a command substitution cannot be bounded from inside: it
+# waits for the pipe to close, which a hung child holds open. So the command
+# runs in the background with its output in a file, and the shell polls it
+# every 0.01 s at first, then every 0.1 s (sleep takes fractions on macOS and on Linux) and kills it at the
+# deadline. Nothing but bash, sleep, kill, pkill and mktemp, all in the base
+# system on macOS and in WSL.
+#
+#   bounded <step> <command...>   leaves the command's stdout in BOUNDED_OUT
+#                                 (empty on any failure) and returns its status;
+#                                 124 on timeout, with the step named in the log.
+#
+# Called directly, never inside $( ): a command substitution is a subshell, and
+# the timed-out flag it set would die with it.
+#
+# After one timeout every later lookup is skipped (return 125): the caller
+# treats whatever it could not resolve as unknown, and the run costs one
+# timeout, not one per candidate. ORBWEAVER_HOOK_LOOKUP_TIMEOUT_DS is the
+# deadline in tenths of a second (default 20, i.e. 2 s); a test shortens it.
+brand_env() { local n="ORBWEAVER_$1" l="CLAUDE_BUDDY_$1"; printf '%s' "${!n:-${!l:-}}"; }
+HOOK_LOOKUP_DS="$(brand_env HOOK_LOOKUP_TIMEOUT_DS)"
+[ -n "$HOOK_LOOKUP_DS" ] || HOOK_LOOKUP_DS=20
+case "$HOOK_LOOKUP_DS" in ''|*[!0-9]*) HOOK_LOOKUP_DS=20 ;; esac
+bounded() {
+    BOUNDED_OUT=""
+    [ -z "$HOOK_TIMED_OUT" ] || return 125
+    local step="$1" out pid n=0 f=0 rc
+    shift
+    out=$(mktemp "$DIR/.lookup.XXXXXX" 2>/dev/null) || return 1
+    "$@" < /dev/null > "$out" 2>/dev/null &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$n" -ge "$HOOK_LOOKUP_DS" ]; then
+            pkill -KILL -P "$pid" 2>/dev/null
+            kill -KILL "$pid" 2>/dev/null
+            { wait "$pid"; } 2>/dev/null
+            HOOK_TIMED_OUT="$step"
+            rm -f "$out"
+            return 124
+        fi
+        # Fine phase first: ps, lsof and a live tmux answer in a few ms, and a
+        # flat 0.1 s step made every one of the 6 to 15 lookups a Codex hook
+        # runs cost about 130 ms (CB-394 review). 30 ticks of 0.01 s cover
+        # the fast answers; only a slow one falls through to the coarse step,
+        # which is what the deadline is counted in.
+        if [ "$f" -lt 30 ]; then
+            sleep 0.01
+            f=$((f + 1))
+        else
+            sleep 0.1
+            n=$((n + 1))
+        fi
+    done
+    { wait "$pid"; } 2>/dev/null
+    rc=$?
+    BOUNDED_OUT=$(cat "$out" 2>/dev/null)
+    rm -f "$out"
+    return "$rc"
+}
 
 if [ "$STATE" = "ended" ]; then
     rm -f "$FILE"
@@ -431,6 +570,7 @@ fi
 TMUX_SOCKET=""
 TMUX_PANE_ID=""
 TMUX_BIN=""
+TMUX_MISSING=false
 TERM_ID=""
 #
 # term_id is "the handle this terminal understands", not an iTerm2 field —
@@ -447,6 +587,10 @@ if [ -n "$TMUX" ]; then
     TMUX_SOCKET="${TMUX%%,*}"
     TMUX_PANE_ID="$TMUX_PANE"
     TMUX_BIN=$(command -v tmux 2>/dev/null)
+    # An empty bin next to a pane already means "the app's guess" elsewhere, so
+    # "this session cannot find tmux" gets its own key (CB-556): in a pane, and
+    # no tmux on the PATH this very process was handed.
+    [ -n "$TMUX_BIN" ] || TMUX_MISSING=true
 elif [ -n "$ITERM_SESSION_ID" ]; then
     TERM_ID="${ITERM_SESSION_ID#*:}"
 elif [ -n "$KITTY_WINDOW_ID" ]; then
@@ -615,25 +759,34 @@ done
 # pid and no pane: the app then refuses to type into it, which is the safe
 # direction (the orb still appears, from the file).
 if [ -n "$CODEX_DAEMON" ]; then
-    TMUX_SOCKET=""; TMUX_PANE_ID=""; TMUX_BIN=""; TERM_ID=""; TTY=""; TERM_PROGRAM=""
+    TMUX_SOCKET=""; TMUX_PANE_ID=""; TMUX_BIN=""; TMUX_MISSING=false; TERM_ID=""; TTY=""; TERM_PROGRAM=""
     WANT=$(cd "$CWD" 2>/dev/null && pwd -P)
     FOUND=""; COUNT=0
     if [ -n "$WANT" ]; then
-        for CAND in $(ps -axo pid=,comm= 2>/dev/null | awk '{ n=$2; sub(/.*\//, "", n); if (n == "codex") print $1 }'); do
-            case "$(ps -o args= -p "$CAND" 2>/dev/null)" in *" app-server"*) continue ;; esac
-            CANDCWD=$(lsof -a -p "$CAND" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
+        bounded ps-scan ps -axo pid=,comm=
+        for CAND in $(printf '%s\n' "$BOUNDED_OUT" | awk '{ n=$2; sub(/.*\//, "", n); if (n == "codex") print $1 }'); do
+            bounded ps-args ps -o args= -p "$CAND"
+            case "$BOUNDED_OUT" in *" app-server"*) continue ;; esac
+            bounded lsof lsof -a -p "$CAND" -d cwd -Fn
+            CANDCWD=$(printf '%s\n' "$BOUNDED_OUT" | sed -n 's/^n//p' | head -1)
             [ -n "$CANDCWD" ] || continue
             CANDCWD=$(cd "$CANDCWD" 2>/dev/null && pwd -P)
             if [ "$CANDCWD" = "$WANT" ]; then FOUND="$CAND"; COUNT=$((COUNT + 1)); fi
         done
     fi
+    # A candidate that could not be read may have been the second one in this
+    # folder, so a count taken across a timeout proves nothing: record no pid.
+    [ -z "$HOOK_TIMED_OUT" ] || COUNT=0
     if [ "$COUNT" = "1" ]; then
         SESSION_PID="$FOUND"
-        T=$(ps -o tty= -p "$FOUND" 2>/dev/null | tr -d ' ')
+        bounded ps-tty ps -o tty= -p "$FOUND"
+        T=$(printf '%s' "$BOUNDED_OUT" | tr -d ' ')
         [ -n "$T" ] && [ "$T" != "??" ] && TTY="$T"
         TMUX_CMD=$(command -v tmux 2>/dev/null)
         if [ -n "$TMUX_CMD" ]; then
-            PANES=$("$TMUX_CMD" list-panes -a -F '#{pane_pid} #{pane_id} #{socket_path}' 2>/dev/null)
+            # Space-separated on purpose: a tab here would be rewritten to "_" for a non-UTF-8 client (CB-335), a space is not.
+            bounded tmux "$TMUX_CMD" list-panes -a -F '#{pane_pid} #{pane_id} #{socket_path}'
+            PANES="$BOUNDED_OUT"
             A="$FOUND"
             for _ in 1 2 3 4 5 6 7 8; do
                 LINE=$(printf '%s\n' "$PANES" | awk -v p="$A" '$1 == p { print; exit }')
@@ -644,7 +797,8 @@ if [ -n "$CODEX_DAEMON" ]; then
                     TERM_PROGRAM="tmux"
                     break
                 fi
-                A=$(ps -o ppid= -p "$A" 2>/dev/null | tr -d ' ')
+                bounded ps-ppid ps -o ppid= -p "$A"
+                A=$(printf '%s' "$BOUNDED_OUT" | tr -d ' ')
                 { [ -z "$A" ] || [ "$A" = "0" ] || [ "$A" = "1" ]; } && break
             done
         fi
@@ -675,8 +829,22 @@ ENTRYPOINT=""
 HOST_SESSION_ID=""
 [ "$AGENT" = "claude" ] && HOST_SESSION_ID=$(printf '%s' "${CLAUDE_CODE_HOST_SESSION_ID:-}" | tr -cd 'A-Za-z0-9_-')
 
-printf '{"state":"%s","cli":"%s","entrypoint":"%s","host_session_id":"%s","cwd":"%s","title":"%s","color":"%s","term_program":"%s","term_id":"%s","tty":"%s","tmux_socket":"%s","tmux_pane":"%s","tmux_bin":"%s","session_pid":%s,"transcript_path":"%s"}' \
+printf '{"state":"%s","cli":"%s","entrypoint":"%s","host_session_id":"%s","cwd":"%s","title":"%s","color":"%s","term_program":"%s","term_id":"%s","tty":"%s","tmux_socket":"%s","tmux_pane":"%s","tmux_bin":"%s","tmux_missing":%s,"session_pid":%s,"transcript_path":"%s"}' \
     "$STATE" "$AGENT" "$ENTRYPOINT" "$HOST_SESSION_ID" "$CWD" "$TITLE" "$COLOR" "$TERM_PROGRAM" "$TERM_ID" "$TTY" \
-    "$TMUX_SOCKET" "$TMUX_PANE_ID" "$TMUX_BIN" "${SESSION_PID:-0}" "$TRANSCRIPT" > "$FILE"
+    "$TMUX_SOCKET" "$TMUX_PANE_ID" "$TMUX_BIN" "$TMUX_MISSING" "${SESSION_PID:-0}" "$TRANSCRIPT" > "$FILE"
+
+# The one thing this script prints (CB-556). A teammate spawned from a pane
+# whose session cannot find tmux fails with "Could not determine current tmux
+# pane/window" and the model then replaces it with a standalone session, so the
+# session is told once, at its start, in the form Claude Code reads as context.
+# Claude Code only: Codex reads stdout as strict JSON of its own shape, and
+# Grok loads this script through Claude's settings. The event comes from the
+# payload because every event is registered as `idle`.
+if [ "$TMUX_MISSING" = true ] && [ "$AGENT" = "claude" ] && [ -z "${GROK_SESSION_ID:-}" ] \
+        && [ "$(field hook_event_name)" = "SessionStart" ]; then
+    ow_json() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\n\r'; }
+    CTX="Orbweaver: this session is running in tmux pane $TMUX_PANE_ID, but tmux is not on this session's PATH ($PATH). Starting a named teammate will fail with \"Could not determine current tmux pane/window\"; the pane itself is fine. Do not replace the teammate with a standalone session. Tell the user: start this session again from a login shell (for example zsh -lc 'claude --resume <this session id>'), or turn on \"Let SSH commands find tmux\" in Orbweaver's Settings and start it again."
+    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$(ow_json "$CTX")"
+fi
 
 exit 0

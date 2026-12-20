@@ -76,7 +76,7 @@ namespace Orbweaver
         {
             "version", "showOrbs", "showUsageOrbs", "tintActiveWindow", "orbLifetimeMinutes",
             "voiceInputEnabled", "twoLetterGlyphs", "accountUsageEnabled",
-            "arrangeShape", "arrangeSpacing",
+            "arrangeShape", "arrangeSpacing", "autoGroupBy",
             "speakVoice", "neuralVoiceEnabled", "neuralVoice",
             "speakCommand", "speakCommandArgs",
             "speakVoicesCommand", "speakVoicesCommandArgs", "speakCommandVoice", "speakEngine",
@@ -84,12 +84,14 @@ namespace Orbweaver
             "muted", "turnSoundsEnabled", "turnFinishedSound", "needsAttentionSound", "orbTurnSounds",
             "orbColors", "claudeCodeProfileDirs", "codexHomes", "grokHomes", "profiles", "orbPositions",
             "collapsedSettingsSections",
-            "chatPanelSizes", "pinnedChatPanels", "arrangeAnchor", "chatTextScale",
+            "chatPanelSizes", "pinnedChatPanels", "arrangeAnchor", "chatTextScale", "relayedMessages",
             "orbSize", "orbSizes", "orbMemberOffsets", "accountOrbOverrides",
             "speechVolume", "alertVolume",
             "openclawEnabled", "openclawHost", "openclawPort", "openclawFingerprint",
             "openclawReplyEnabled", "openclawApproveEnabled", "openclawActiveWithinMinutes",
             "claudeCloudEnabled", "bridgeCommandsEnabled",
+            "paperclipEnabled", "paperclipUrl", "paperclipCompanyId", "paperclipSleeping", "paperclipHintShown",
+            "museEnabled", "museReplyEnabled", "museSideChats", "museCronMode", "museNodeId",
             // Still written, though nothing reads it into the model any more —
             // see OpenClawHeartbeatMode. Listed here so it does not also
             // round-trip through _unknownKeys, which Save would reject as a
@@ -102,6 +104,7 @@ namespace Orbweaver
             // to orbGroups, so an older build still reads the file.
             "orbGroups", "groupOutlinesEnabled", "groupNamesVisible", "groupOutlineStroke",
             "groupOutlineStrokeOpacity", "groupOutlineFill", "groupOutlineFillOpacity",
+            "groupColourMode", "groupColourSeed",
             "codexChatEnabled", "codexReplyEnabled", "codexAccountUsageEnabled", "autoColorSessions",
             "claudeCodeEnabled", "codexEnabled",
             "grokChatEnabled", "grokReplyEnabled", "grokEnabled", "grokAccountUsageEnabled",
@@ -110,7 +113,7 @@ namespace Orbweaver
             "personaPoolDir",
             "remoteControlEnabled", "remoteControlProfileDir", "remoteControlProfileDirs",
             "remoteControlIdleMinutes", "remoteControlServeOnLaunch",
-            "peerLinkEnabled", "peerLinkPort",
+            "peerLinkEnabled", "peerLinkPort", "peerLaunchInboundEnabled",
             // CB-314: the phone relay. Read, written and listed here, all three:
             // a model property alone is never persisted (measured on the
             // installed app: pairing set it, a restart lost it, and the relay
@@ -121,14 +124,25 @@ namespace Orbweaver
             // and Save() would then throw adding it twice.
             "autoCheckForUpdates", "includePrereleaseUpdates", "skippedUpdateVersion",
             "lastUpdateCheckUtc", "lastRunVersion",
+            // CB-556: the ~/.zshenv block that lets ssh commands find tmux.
+            "headlessShellPath",
+            // CB-466, the anonymous install count. All four, for the same reason.
+            "installPingEnabled", "installId", "lastInstallPingUtc", "internalInstall",
             "newChatRecentFolders", "newChatLastCli", "newChatLastProfile",
             "newChatLastProfiles",
+            "newChatResumeModes",
             "phoneLaunchProfiles",
+            // CB-339: what a paired phone's folder picker may browse. See PhoneBrowseRoots.
+            "phoneBrowseRoots", "phoneBrowseHome",
             // Every hotkey override. toggleOrbsHotkey was missing from this
             // list from CB-155 until the new-chat hotkey was added beside it;
             // Save's ContainsKey guard kept that from throwing, but it meant
             // the value was carried in _unknownKeys as well as the model.
-            "toggleOrbsHotkey", "newChatHotkey", "toggleUsageOrbsHotkey", "toggleMuteHotkey"
+            "toggleOrbsHotkey", "newChatHotkey", "toggleUsageOrbsHotkey", "toggleMuteHotkey",
+            // CB-276. Listed here as well as read and written, for the reason
+            // the comment above gives: a key Save writes that is missing here
+            // is also carried in _unknownKeys.
+            "hiddenOrbs"
         };
 
         // JsonNode.ToJsonString(options) needs a TypeInfoResolver on the
@@ -236,7 +250,25 @@ namespace Orbweaver
         public const int DefaultOrbLifetimeMinutes = 5;
         public const int OrbLifetimeForever = 0;
 
-        public const string DefaultArrangeShape = "heart";
+        // The web: the team shape. Roots gather on a ring, and every team is drawn
+        // as a spiderweb around its lead — members on spokes and rings, joined by
+        // silk. It is the default because it is what a team looks like when the app
+        // is leaning into being Orbweaver; a saved choice of any other shape is
+        // untouched by this, and behaves exactly as it always did.
+        public const string DefaultArrangeShape = "web";
+
+        // How a team member is tied to its lead. Silk is the default; arrows are
+        // what the app drew before there was a choice, and still are on request.
+        public const string ThreadStyleSilk = "silk";
+        public const string ThreadStyleArrows = "arrows";
+        public const string DefaultThreadStyle = ThreadStyleSilk;
+
+        // Anything that is not "arrows" is silk, so a hand-edited or newer value
+        // lands on the default and not on a style nothing knows how to draw.
+        internal static string NormalizeThreadStyle(string? value) =>
+            string.Equals(value, ThreadStyleArrows, StringComparison.OrdinalIgnoreCase)
+                ? ThreadStyleArrows
+                : ThreadStyleSilk;
         public const double DefaultArrangeSpacing = 0.85;
 
         // The shapes the timer-driven groups arrange into when the user gives
@@ -261,6 +293,8 @@ namespace Orbweaver
         public const double DefaultGroupOutlineStrokeOpacity = 0.35;
         public const string DefaultGroupOutlineFill = "#FFFFFF";
         public const double DefaultGroupOutlineFillOpacity = 0.06;
+        public const string GroupColourModeSame = "same";
+        public const string GroupColourModeRandom = "random";
 
         private sealed class Model
         {
@@ -331,6 +365,28 @@ namespace Orbweaver
             // asks the OS for the Claude Code login, and nobody should meet a
             // Keychain prompt they did not ask for.
             public bool ClaudeCloudEnabled { get; set; }
+
+            // Paperclip (CB-421). Off by default for the reason the two above are:
+            // nothing is contacted and nothing is stored until the user connects.
+            // The board key is deliberately not here: it is full board power and
+            // lives in PaperclipCredentials, 0600, outside this file.
+            public bool PaperclipEnabled { get; set; }
+            public string? PaperclipUrl { get; set; }
+            public string? PaperclipCompanyId { get; set; }
+            public string? PaperclipSleeping { get; set; }
+            public bool PaperclipHintShown { get; set; }
+
+            // Muse (CB-521). Off by default for the reason the two above are: it
+            // opens a connection to a third party with the user's browser
+            // sign-in. MuseReplyEnabled is the second switch, as
+            // OpenClawReplyEnabled is: sending acts on the user's account, so the
+            // panel is read-only until it is on. The sign-in itself is not here;
+            // it lives in MuseCookieStore, outside this file.
+            public bool MuseEnabled { get; set; }
+            public bool MuseReplyEnabled { get; set; }
+            public bool MuseSideChats { get; set; } = true;
+            public ClusterMode MuseCronMode { get; set; } = ClusterMode.WithChats;
+            public string? MuseNodeId { get; set; }
 
             // On by default (CB-306's product-readiness round): slash control
             // commands — /color, /rename, /model, /permissions, /think — reach a
@@ -477,6 +533,9 @@ namespace Orbweaver
             // keeps writing it, so a downgrade still hides what the user hid.
             public ClusterMode OpenClawHeartbeatMode { get; set; } = ClusterMode.WithChats;
 
+            // CB-281.
+            public AutoGroupBy AutoGroupBy { get; set; } = AutoGroupBy.Off;
+
             // CB-268: these four are no longer fields of their own. They are
             // views over the predefined groups in Groups below, so every caller
             // that read or wrote them keeps working and the group table stays
@@ -535,6 +594,12 @@ namespace Orbweaver
             // point of it.
             public bool PeerLinkEnabled { get; set; }
 
+            // CB-357: whether another paired desktop may start a session on
+            // this one over the peer link. Off by default and separate from
+            // PeerLinkEnabled, because seeing another machine's sessions and
+            // letting it run a process here are different amounts of trust.
+            public bool PeerLaunchInboundEnabled { get; set; }
+
             // CB-314: whether this desktop keeps its connection to the phone
             // relay. Off until the user first chooses "Pair phone…", so an
             // install that never pairs a phone never opens the socket.
@@ -545,6 +610,12 @@ namespace Orbweaver
             // check is one anonymous GET to GitHub a day and installing is always
             // the user's click, so on-by-default asks nothing of them.
             public bool AutoCheckForUpdates { get; set; } = true;
+
+            // CB-556. On by default, so a Mac an agent is reached over ssh finds
+            // tmux without anyone opening Settings; turning it off is the opt-out
+            // and takes the block out of ~/.zshenv. install-hooks.sh reads this
+            // same key from the file, which makes it the single truth.
+            public bool HeadlessShellPath { get; set; } = true;
 
             // Off by default so a stable user is never offered a -beta; the
             // channel is the release's own prerelease flag, not its version text.
@@ -557,6 +628,21 @@ namespace Orbweaver
             // ISO-8601 round-trip text rather than a typed value so a hand-edited
             // or garbled entry degrades to "never checked" instead of failing Load.
             public string? LastUpdateCheckUtc { get; set; }
+
+            // CB-466. On by default, disclosed in the README and Settings. Turning it
+            // off deletes InstallId and LastInstallPingUtc (see InstallPingEnabled).
+            public bool InstallPingEnabled { get; set; } = true;
+
+            // Random, minted at the first ping, never at load. Null until then.
+            public string? InstallId { get; set; }
+
+            // ISO-8601 text, same reasoning as LastUpdateCheckUtc.
+            public string? LastInstallPingUtc { get; set; }
+
+            // Hidden, no UI: marks this machine as ours so its pings are counted as
+            // install-ping-internal. A GUI app launched by launchd or the Dock never
+            // sees a shell's environment, so the env var alone cannot do this.
+            public bool InternalInstall { get; set; }
 
             // The version that was running at the last launch; the post-update
             // notice compares it to the current one to know an update just landed.
@@ -758,6 +844,11 @@ namespace Orbweaver
             public string? GeneratingColor { get; set; }
             public string? WaitingColor { get; set; }
 
+            // CB-577 (frames-v30): Unix seconds of the last real change to the three colours above, stamped by
+            // OrbColors.Set and sent to phones as orb_colors.changed_at so they can tell which desktop changed last.
+            // 0 means never stamped, which is also what a file without the key (or an older build that rewrote it) reads as.
+            public long OrbColorsChangedAt { get; set; }
+
             public Dictionary<string, ProfileSettings> Profiles { get; init; } =
                 new(StringComparer.Ordinal);
 
@@ -765,6 +856,15 @@ namespace Orbweaver
             // Case-insensitive because Windows paths are, and the same repo
             // shouldn't get two entries over a capitalization difference.
             public Dictionary<string, OrbPlacement> OrbPositions { get; init; } =
+                new(StringComparer.OrdinalIgnoreCase);
+
+            // CB-276: sessions the user hid with "Hide this orb", keyed by
+            // session id. A session id, unlike the position key above, is the
+            // right key here: a hide is about one conversation, and a new
+            // conversation in the same folder is a new orb the user has not
+            // said anything about. Case-insensitive so a hand edit that
+            // changes the case of an id cannot make two entries for one orb.
+            public Dictionary<string, HiddenOrb> HiddenOrbs { get; init; } =
                 new(StringComparer.OrdinalIgnoreCase);
 
             // Keyed exactly the way OrbPositions above is — by the orb's
@@ -885,11 +985,29 @@ namespace Orbweaver
             // nor a downgrade loses a saved pick.
             public Dictionary<string, string> NewChatLastProfiles { get; init; } = new(StringComparer.Ordinal);
 
+            // CB-361: the CLIs whose New chat dialog was last left in Resume
+            // mode. Value is always "resume"; absence means New.
+            public Dictionary<string, string> NewChatResumeModes { get; init; } = new(StringComparer.Ordinal);
+
             // CB-316: the account a session started from a phone runs under when the phone names
             // none, per CLI ("ClaudeCode": ".claude-uplift"). A designated default, not a
             // last-used: it stays what the user said until they say otherwise. "default" names
             // the CLI's own default directory. Saved as "phoneLaunchProfiles".
             public Dictionary<string, string> PhoneLaunchProfiles { get; init; } = new(StringComparer.Ordinal);
+
+            // CB-339: the project roots a paired phone's folder picker may browse. Null means
+            // automatic (derived on each request from the folders sessions recently ran in); a
+            // list, which may be empty, is the user's own. Saved as "phoneBrowseRoots".
+            public List<string>? PhoneBrowseRoots { get; set; }
+
+            // CB-339: "Let the phone browse my whole home folder". Off by default; a desk with no
+            // roots and this off answers the top level with an empty listing. Saved as
+            // "phoneBrowseHome".
+            public bool PhoneBrowseHome { get; set; }
+
+            // How team members are tied to their leads: "silk" or "arrows". Saved as
+            // "threadStyle".
+            public string ThreadStyle { get; set; } = DefaultThreadStyle;
 
             // Auto-organize: which shape and how much space between orbs.
             public string ArrangeShape
@@ -914,11 +1032,18 @@ namespace Orbweaver
             public double GroupOutlineStrokeOpacity { get; set; } = DefaultGroupOutlineStrokeOpacity;
             public string GroupOutlineFill { get; set; } = DefaultGroupOutlineFill;
             public double GroupOutlineFillOpacity { get; set; } = DefaultGroupOutlineFillOpacity;
+            // CB-409: "same" (every group wears the global outline) or "random".
+            public string GroupColourMode { get; set; } = GroupColourModeSame;
+            public int GroupColourSeed { get; set; }
             public double ArrangeSpacing { get; set; } = DefaultArrangeSpacing;
 
             // How much bigger or smaller than shipped the chat panel draws its
             // text. A multiplier, not a point size — see ChatZoom.
             public double ChatTextScale { get; set; } = ChatZoom.Default;
+
+            // CB-330: how the chat panel draws a message a teammate or another
+            // session relayed into it. Collapsed unless told otherwise.
+            public RelayedMessageDisplay RelayedMessages { get; set; } = RelayedMessageDisplay.Collapsed;
 
             // How big every session orb is drawn, as a multiplier over the
             // shipped 56-DIP orb — see OrbSizing. An orb's own entry in
@@ -1311,6 +1436,79 @@ namespace Orbweaver
             set { Load(); lock (Gate) _model.ClaudeCloudEnabled = value; Save(); }
         }
 
+        public static bool PaperclipEnabled
+        {
+            get { Load(); lock (Gate) return _model.PaperclipEnabled; }
+            set { Load(); lock (Gate) _model.PaperclipEnabled = value; Save(); }
+        }
+
+        // The base URL of the Paperclip the user connected, "" until then.
+        public static string PaperclipUrl
+        {
+            get { Load(); lock (Gate) return _model.PaperclipUrl ?? ""; }
+            set { Load(); lock (Gate) _model.PaperclipUrl = value; Save(); }
+        }
+
+        public static string PaperclipCompanyId
+        {
+            get { Load(); lock (Gate) return _model.PaperclipCompanyId ?? ""; }
+            set { Load(); lock (Gate) _model.PaperclipCompanyId = value; Save(); }
+        }
+
+        // What to do with sleeping agents once a company outgrows the screen:
+        // "fold" (the default), "show" or "hide". Anything else reads as fold.
+        public static string PaperclipSleeping
+        {
+            get
+            {
+                Load();
+                lock (Gate) return NormalisePaperclipSleeping(_model.PaperclipSleeping);
+            }
+            set { Load(); lock (Gate) _model.PaperclipSleeping = NormalisePaperclipSleeping(value); Save(); }
+        }
+
+        internal static string NormalisePaperclipSleeping(string? value) =>
+            value is "show" or "hide" ? value : "fold";
+
+        // Whether the one-time "Paperclip found" hint has been used or dismissed.
+        // Muse (CB-521). See the model fields for why the first two are off.
+        public static bool MuseEnabled
+        {
+            get { Load(); lock (Gate) return _model.MuseEnabled; }
+            set { Load(); lock (Gate) _model.MuseEnabled = value; Save(); }
+        }
+
+        public static bool MuseReplyEnabled
+        {
+            get { Load(); lock (Gate) return _model.MuseReplyEnabled; }
+            set { Load(); lock (Gate) _model.MuseReplyEnabled = value; Save(); }
+        }
+
+        public static bool MuseSideChats
+        {
+            get { Load(); lock (Gate) return _model.MuseSideChats; }
+            set { Load(); lock (Gate) _model.MuseSideChats = value; Save(); }
+        }
+
+        public static ClusterMode MuseCronMode
+        {
+            get { Load(); lock (Gate) return _model.MuseCronMode; }
+            set { Load(); lock (Gate) _model.MuseCronMode = value; Save(); }
+        }
+
+        // The 16-hex id chat.stream wants. Made on first send and kept: "" until then.
+        public static string MuseNodeId
+        {
+            get { Load(); lock (Gate) return _model.MuseNodeId ?? ""; }
+            set { Load(); lock (Gate) _model.MuseNodeId = value; Save(); }
+        }
+
+        public static bool PaperclipHintShown
+        {
+            get { Load(); lock (Gate) return _model.PaperclipHintShown; }
+            set { Load(); lock (Gate) _model.PaperclipHintShown = value; Save(); }
+        }
+
         // Read on every send rather than cached, so the toggle takes effect on
         // the next command, locally and on the mirror's far side alike.
         public static bool BridgeCommandsEnabled
@@ -1354,6 +1552,31 @@ namespace Orbweaver
         {
             get { Load(); lock (Gate) return _model.OpenClawHeartbeatMode; }
             set { Load(); lock (Gate) _model.OpenClawHeartbeatMode = value; Save(); }
+        }
+
+        // CB-281: what orbs are auto-grouped by. Off by default; one deliberate
+        // change, so it saves at once like the cluster modes.
+        public static AutoGroupBy AutoGroupBy
+        {
+            get { Load(); lock (Gate) return _model.AutoGroupBy; }
+            set { Load(); lock (Gate) _model.AutoGroupBy = value; Save(); }
+        }
+
+        // CB-281: makes sure each wanted auto group exists in the table, in one
+        // lock and one Save (only when something was created). The wanted ids are
+        // also the live set that protects a group from cap eviction.
+        internal static void EnsureAutoOrbGroups(IReadOnlyList<(string Id, string Name)> wanted)
+        {
+            if (wanted.Count == 0) return;
+            Load();
+
+            var live = new HashSet<string>(wanted.Select(w => w.Id), StringComparer.Ordinal);
+            var created = false;
+            lock (Gate)
+                foreach (var (id, name) in wanted)
+                    created |= _model.Groups.EnsureAuto(id, name, live);
+
+            if (created) Save();
         }
 
         public static string OpenClawHeartbeatShape
@@ -1533,6 +1756,24 @@ namespace Orbweaver
             }
         }
 
+        // CB-361: whether New chat was last left in Resume mode for this CLI.
+        internal static bool NewChatResumeModeFor(NewChatCli cli)
+        {
+            Load();
+            lock (Gate) return _model.NewChatResumeModes.ContainsKey(cli.ToString());
+        }
+
+        internal static void SetNewChatResumeMode(NewChatCli cli, bool resume)
+        {
+            Load();
+            lock (Gate)
+            {
+                if (resume) _model.NewChatResumeModes[cli.ToString()] = "resume";
+                else _model.NewChatResumeModes.Remove(cli.ToString());
+            }
+            Save();
+        }
+
         internal static string? PhoneLaunchProfileFor(NewChatCli cli)
         {
             Load();
@@ -1549,6 +1790,31 @@ namespace Orbweaver
                 else _model.PhoneLaunchProfiles[cli.ToString()] = value;
             }
             Save();
+        }
+
+        // CB-339: the folders a paired phone may browse. Null is automatic, "derived from recent
+        // sessions", and is what the file holds until the user edits the list; an empty list is a
+        // deliberate "none". Entries are stored as given, in order.
+        internal static IReadOnlyList<string>? PhoneBrowseRoots
+        {
+            get
+            {
+                Load();
+                lock (Gate) return _model.PhoneBrowseRoots?.ToList();
+            }
+        }
+
+        internal static void SetPhoneBrowseRoots(IEnumerable<string>? roots)
+        {
+            Load();
+            lock (Gate) _model.PhoneBrowseRoots = roots?.Where(r => !string.IsNullOrWhiteSpace(r)).ToList();
+            Save();
+        }
+
+        internal static bool PhoneBrowseHome
+        {
+            get { Load(); lock (Gate) return _model.PhoneBrowseHome; }
+            set { Load(); lock (Gate) _model.PhoneBrowseHome = value; Save(); }
         }
 
         internal static void SetNewChatLastProfile(NewChatCli cli, string? profileDir)
@@ -1587,10 +1853,22 @@ namespace Orbweaver
             set { Load(); lock (Gate) _model.PeerLinkEnabled = value; Save(); }
         }
 
+        public static bool PeerLaunchInboundEnabled
+        {
+            get { Load(); lock (Gate) return _model.PeerLaunchInboundEnabled; }
+            set { Load(); lock (Gate) _model.PeerLaunchInboundEnabled = value; Save(); }
+        }
+
         public static bool RelayEnabled
         {
             get { Load(); lock (Gate) return _model.RelayEnabled; }
             set { Load(); lock (Gate) _model.RelayEnabled = value; Save(); }
+        }
+
+        public static bool HeadlessShellPath
+        {
+            get { Load(); lock (Gate) return _model.HeadlessShellPath; }
+            set { Load(); lock (Gate) _model.HeadlessShellPath = value; Save(); }
         }
 
         public static bool AutoCheckForUpdates
@@ -1626,6 +1904,52 @@ namespace Orbweaver
                 lock (Gate) _model.LastUpdateCheckUtc = value?.UtcDateTime.ToString("O");
                 Save();
             }
+        }
+
+        // CB-466. Switching the count off forgets who we were: opting back in starts
+        // with a fresh ID, so nothing links the two periods.
+        public static bool InstallPingEnabled
+        {
+            get { Load(); lock (Gate) return _model.InstallPingEnabled; }
+            set
+            {
+                Load();
+                lock (Gate)
+                {
+                    _model.InstallPingEnabled = value;
+                    if (!value) { _model.InstallId = null; _model.LastInstallPingUtc = null; }
+                }
+                Save();
+            }
+        }
+
+        public static string? InstallId
+        {
+            get { Load(); lock (Gate) return _model.InstallId; }
+            set { Load(); lock (Gate) _model.InstallId = string.IsNullOrWhiteSpace(value) ? null : value; Save(); }
+        }
+
+        public static DateTimeOffset? LastInstallPingUtc
+        {
+            get
+            {
+                Load();
+                lock (Gate)
+                    return DateTimeOffset.TryParse(_model.LastInstallPingUtc, null,
+                        System.Globalization.DateTimeStyles.RoundtripKind, out var at) ? at : null;
+            }
+            set
+            {
+                Load();
+                lock (Gate) _model.LastInstallPingUtc = value?.UtcDateTime.ToString("O");
+                Save();
+            }
+        }
+
+        public static bool InternalInstall
+        {
+            get { Load(); lock (Gate) return _model.InternalInstall; }
+            set { Load(); lock (Gate) _model.InternalInstall = value; Save(); }
         }
 
         public static string? LastRunVersion
@@ -1850,6 +2174,12 @@ namespace Orbweaver
             set { Load(); lock (Gate) _model.ArrangeShape = value; Save(); }
         }
 
+        public static string ThreadStyle
+        {
+            get { Load(); lock (Gate) return NormalizeThreadStyle(_model.ThreadStyle); }
+            set { Load(); lock (Gate) _model.ThreadStyle = NormalizeThreadStyle(value); Save(); }
+        }
+
         public static double ArrangeSpacing
         {
             get { Load(); lock (Gate) return _model.ArrangeSpacing; }
@@ -1864,6 +2194,16 @@ namespace Orbweaver
         {
             get { Load(); lock (Gate) return ChatZoom.Clamp(_model.ChatTextScale); }
             set { Load(); lock (Gate) _model.ChatTextScale = ChatZoom.Clamp(value); Save(); }
+        }
+
+        // CB-330: Collapsed (a one-line row, the default), Expanded (the full text
+        // open) or Hidden (no row at all) for relayed teammate and peer messages.
+        // Always one of the three: an unknown word in the file reads as Collapsed
+        // (RelayedMessageWords.Parse), so there is nothing to clamp on the way out.
+        public static RelayedMessageDisplay RelayedMessages
+        {
+            get { Load(); lock (Gate) return _model.RelayedMessages; }
+            set { Load(); lock (Gate) _model.RelayedMessages = value; Save(); }
         }
 
         // Every session orb's size, as a multiplier over the shipped orb.
@@ -1929,6 +2269,14 @@ namespace Orbweaver
         {
             get { Load(); lock (Gate) return _model.WaitingColor; }
             set { Load(); lock (Gate) _model.WaitingColor = value; SaveSoon(); }
+        }
+
+        // CB-577: when the three colours above last changed, in Unix seconds; 0 when never stamped. Written only by
+        // OrbColors.Set, in the same breath as the colour, so one picker drag is one stamp per write.
+        public static long OrbColorsChangedAt
+        {
+            get { Load(); lock (Gate) return _model.OrbColorsChangedAt; }
+            set { Load(); lock (Gate) _model.OrbColorsChangedAt = value; SaveSoon(); }
         }
 
         // ---- orb groups (CB-268) ---------------------------------------------
@@ -2117,6 +2465,49 @@ namespace Orbweaver
             }
         }
 
+        // CB-409. Whether groups without their own style each wear a hue of their
+        // own instead of the global outline colours.
+        public static bool GroupColourRandom
+        {
+            get { Load(); lock (Gate) return _model.GroupColourMode == GroupColourModeRandom; }
+            set
+            {
+                Load();
+                lock (Gate) _model.GroupColourMode = value ? GroupColourModeRandom : GroupColourModeSame;
+                Save();
+            }
+        }
+
+        // Re-rolls every group's colour at once: a new seed changes the hash
+        // input for all of them. The seed is random on purpose, unlike the hash.
+        public static void ShuffleGroupColours()
+        {
+            Load();
+            lock (Gate) _model.GroupColourSeed = Random.Shared.Next(1, int.MaxValue);
+            Save();
+        }
+
+        // One group's re-roll: bumps its salt through the table, so the change
+        // saves like any other group edit.
+        public static void RerollOrbGroupColour(string id)
+        {
+            var salt = OrbGroupFor(id)?.ColourSalt;
+            if (salt is null) return;
+            ChangeGroups(groups => groups.SetColourSalt(id, salt.Value == int.MaxValue ? 1 : salt.Value + 1));
+        }
+
+        // The hue `group` wears in random mode, or null in "Same for all" (and
+        // for no group), which is what makes GroupStyle.Resolve behave as before.
+        public static string? RandomColourFor(OrbGroup? group)
+        {
+            if (group is null) return null;
+            Load();
+            lock (Gate)
+                return _model.GroupColourMode == GroupColourModeRandom
+                    ? GroupColour.For(group.Id, _model.GroupColourSeed, group.ColourSalt)
+                    : null;
+        }
+
         // The four globals as the fully populated GroupStyle that
         // GroupStyle.Resolve takes as its `globals` argument.
         public static GroupStyle GroupOutlineGlobals()
@@ -2158,6 +2549,84 @@ namespace Orbweaver
             }
 
             Save();
+        }
+
+        // ---- hidden orbs (CB-276) -------------------------------------------
+
+        // Newest hidden first, then by title, so the list does not reshuffle
+        // between two entries hidden in the same instant. A copy: the caller
+        // can hold it across a Save.
+        internal static IReadOnlyList<HiddenOrb> HiddenOrbList()
+        {
+            Load();
+            lock (Gate)
+                return _model.HiddenOrbs.Values
+                    .OrderByDescending(o => o.HiddenAtUtc)
+                    .ThenBy(o => o.Title, StringComparer.CurrentCultureIgnoreCase)
+                    .ToList();
+        }
+
+        // The ids alone, case-insensitive, as the scan's predicate wants them.
+        // A copy, for the same reason as above.
+        public static IReadOnlyCollection<string> HiddenOrbIds()
+        {
+            Load();
+            lock (Gate)
+                return new HashSet<string>(_model.HiddenOrbs.Keys, StringComparer.OrdinalIgnoreCase);
+        }
+
+        // Adds or replaces the entry for orb.SessionId. Replacing keeps the
+        // original key's spelling, so hiding an already-hidden orb under a
+        // different case does not leave two entries in the file.
+        internal static void HideOrb(HiddenOrb orb)
+        {
+            Load();
+            lock (Gate)
+            {
+                if (_model.HiddenOrbs.GetValueOrDefault(orb.SessionId) == orb) return;
+                _model.HiddenOrbs[orb.SessionId] = orb;
+            }
+
+            Save();
+        }
+
+        // False, and no write, when the id was not hidden.
+        public static bool RestoreHiddenOrb(string sessionId)
+        {
+            Load();
+            lock (Gate)
+            {
+                if (!_model.HiddenOrbs.Remove(sessionId)) return false;
+            }
+
+            Save();
+            return true;
+        }
+
+        public static void RestoreAllHiddenOrbs()
+        {
+            Load();
+            lock (Gate)
+            {
+                if (_model.HiddenOrbs.Count == 0) return;
+                _model.HiddenOrbs.Clear();
+            }
+
+            Save();
+        }
+
+        // Forgets the entries for sessions known to have ended (see
+        // HiddenOrbs.DuePrunes), in one write for the whole batch.
+        internal static void PruneHiddenOrbs(IReadOnlyCollection<string> ids)
+        {
+            Load();
+            var changed = false;
+            lock (Gate)
+            {
+                foreach (var id in ids) changed |= _model.HiddenOrbs.Remove(id);
+            }
+
+            if (changed) Save();
         }
 
         // ---- chat panel sizes -----------------------------------------------
@@ -2474,6 +2943,16 @@ namespace Orbweaver
                         VoiceInputEnabled = root["voiceInputEnabled"]?.GetValue<bool>() ?? false,
                         OpenClawEnabled = root["openclawEnabled"]?.GetValue<bool>() ?? false,
                         ClaudeCloudEnabled = root["claudeCloudEnabled"]?.GetValue<bool>() ?? false,
+                        PaperclipEnabled = root["paperclipEnabled"]?.GetValue<bool>() ?? false,
+                        PaperclipUrl = Text(root["paperclipUrl"]),
+                        PaperclipCompanyId = Text(root["paperclipCompanyId"]),
+                        PaperclipSleeping = Text(root["paperclipSleeping"]),
+                        PaperclipHintShown = root["paperclipHintShown"]?.GetValue<bool>() ?? false,
+                        MuseEnabled = root["museEnabled"]?.GetValue<bool>() ?? false,
+                        MuseReplyEnabled = root["museReplyEnabled"]?.GetValue<bool>() ?? false,
+                        MuseSideChats = root["museSideChats"]?.GetValue<bool>() ?? true,
+                        MuseCronMode = ClusterModeFrom(root["museCronMode"], null),
+                        MuseNodeId = Text(root["museNodeId"]),
                         BridgeCommandsEnabled = root["bridgeCommandsEnabled"]?.GetValue<bool>() ?? true,
                         OpenClawHost = Text(root["openclawHost"]),
                         OpenClawPort = root["openclawPort"]?.GetValue<int>() ?? DefaultOpenClawPort,
@@ -2500,12 +2979,19 @@ namespace Orbweaver
                         RemoteControlServeOnLaunch =
                             root["remoteControlServeOnLaunch"]?.GetValue<bool>() ?? false,
                         PeerLinkEnabled = root["peerLinkEnabled"]?.GetValue<bool>() ?? false,
+                        PeerLaunchInboundEnabled = Bool(root["peerLaunchInboundEnabled"], false),
                         RelayEnabled = root["relayEnabled"]?.GetValue<bool>() ?? false,
+                        PhoneBrowseHome = Bool(root["phoneBrowseHome"], false),
                         PeerLinkPort = root["peerLinkPort"]?.GetValue<int>() ?? 0,
                         AutoCheckForUpdates = Bool(root["autoCheckForUpdates"], true),
+                        HeadlessShellPath = Bool(root["headlessShellPath"], true),
                         IncludePrereleaseUpdates = Bool(root["includePrereleaseUpdates"], false),
                         SkippedUpdateVersion = Text(root["skippedUpdateVersion"]),
                         LastUpdateCheckUtc = Text(root["lastUpdateCheckUtc"]),
+                        InstallPingEnabled = Bool(root["installPingEnabled"], true),
+                        InstallId = Text(root["installId"]),
+                        LastInstallPingUtc = Text(root["lastInstallPingUtc"]),
+                        InternalInstall = Bool(root["internalInstall"], false),
                         LastRunVersion = Text(root["lastRunVersion"]),
                         ToggleOrbsHotkey = Text(root["toggleOrbsHotkey"]),
                         NewChatHotkey = Text(root["newChatHotkey"]),
@@ -2531,6 +3017,7 @@ namespace Orbweaver
                         TwoLetterGlyphs = root["twoLetterGlyphs"]?.GetValue<bool>() ?? false,
                         AccountUsageEnabled = root["accountUsageEnabled"]?.GetValue<bool>() ?? false,
                         ArrangeShape = root["arrangeShape"]?.GetValue<string>() ?? DefaultArrangeShape,
+                        ThreadStyle = NormalizeThreadStyle(root["threadStyle"]?.GetValue<string>()),
                         ArrangeSpacing = root["arrangeSpacing"]?.GetValue<double>() ?? DefaultArrangeSpacing,
 
                         // Clamped on the way in as well as on the way out: this
@@ -2539,6 +3026,10 @@ namespace Orbweaver
                         // setting that caused it.
                         ChatTextScale = ChatZoom.Clamp(
                             root["chatTextScale"]?.GetValue<double>() ?? ChatZoom.Default),
+
+                        // Text() and a parse that falls back to Collapsed: a
+                        // hand-edited 7 or "sideways" costs this one choice.
+                        RelayedMessages = RelayedMessageWords.Parse(Text(root["relayedMessages"])),
 
                         // Number() rather than GetValue<double>(): a new key,
                         // so it gets the defence Number's comment describes
@@ -2594,6 +3085,23 @@ namespace Orbweaver
                         }
                     }
 
+                    if (root["newChatResumeModes"] is JsonObject resumeModes)
+                    {
+                        foreach (var (cliName, node) in resumeModes)
+                        {
+                            if (Enum.TryParse<NewChatCli>(cliName, out var parsedCli)
+                                && parsedCli.ToString() == cliName && Text(node) is not null)
+                                model.NewChatResumeModes[cliName] = "resume";
+                        }
+                    }
+
+                    if (root["phoneBrowseRoots"] is JsonArray browseRoots)
+                    {
+                        model.PhoneBrowseRoots = [];
+                        foreach (var node in browseRoots)
+                            if (Text(node) is { } browseRoot) model.PhoneBrowseRoots.Add(browseRoot);
+                    }
+
                     if (root["phoneLaunchProfiles"] is JsonObject phoneProfiles)
                     {
                         foreach (var (cliName, node) in phoneProfiles)
@@ -2634,13 +3142,21 @@ namespace Orbweaver
                         model.IdleColor = Text(orbColors["idle"]);
                         model.GeneratingColor = Text(orbColors["generating"]);
                         model.WaitingColor = Text(orbColors["waiting"]);
+                        // CB-577: absent, not a number or negative all read as 0 (never stamped).
+                        model.OrbColorsChangedAt = Number(orbColors["changedAt"]) is { } stamp && stamp >= 0 && stamp <= long.MaxValue / 2
+                            ? (long)stamp
+                            : 0;
                     }
 
                     if (root["claudeCodeProfileDirs"] is JsonArray profileDirs)
                     {
                         foreach (var node in profileDirs)
                         {
-                            if (node?.GetValue<string>() is { Length: > 0 } dirName)
+                            // Text(), not GetValue<string>(): one non-string entry
+                            // must cost that entry, not throw into the catch below
+                            // that resets every setting (and so every account) to
+                            // defaults, which the next Save then writes over the file.
+                            if (Text(node) is { } dirName)
                             {
                                 model.ClaudeCodeProfileDirs.Add(dirName);
                             }
@@ -2745,6 +3261,37 @@ namespace Orbweaver
                         }
                     }
 
+                    // CB-276. An entry that is not an object is skipped; one
+                    // whose hiddenAt is missing or unreadable is kept with
+                    // MinValue, because a bad timestamp must never un-hide an
+                    // orb. Unknown fields inside an entry are not carried, the
+                    // same as orbPositions.
+                    if (root["hiddenOrbs"] is JsonObject hiddenOrbs)
+                    {
+                        foreach (var (id, node) in hiddenOrbs)
+                        {
+                            if (node is not JsonObject entry || string.IsNullOrWhiteSpace(id)) continue;
+
+                            var hiddenAt = DateTime.MinValue;
+                            if (Text(entry["hiddenAt"]) is string at
+                                && DateTime.TryParse(at, System.Globalization.CultureInfo.InvariantCulture,
+                                    System.Globalization.DateTimeStyles.AdjustToUniversal
+                                    | System.Globalization.DateTimeStyles.AssumeUniversal,
+                                    out var parsed))
+                            {
+                                hiddenAt = parsed;
+                            }
+
+                            model.HiddenOrbs[id] = new HiddenOrb(
+                                id,
+                                hiddenAt,
+                                Text(entry["title"]) ?? "",
+                                Text(entry["source"]) ?? "",
+                                Text(entry["detail"]) ?? "",
+                                Text(entry["peer"]));
+                        }
+                    }
+
                     if (root["chatPanelSizes"] is JsonObject panelSizes)
                     {
                         foreach (var (key, node) in panelSizes)
@@ -2796,7 +3343,10 @@ namespace Orbweaver
                             if (node is not JsonObject entry) continue;
 
                             var parsed = new AccountOrbOverride(
-                                Text(entry["initials"]), Text(entry["name"]), Text(entry["iconFile"])).Normalise();
+                                Text(entry["initials"]), Text(entry["name"]), Text(entry["iconFile"]),
+                                // CB-340: absent in a file written before the
+                                // stamp existed; the phone is told 0 for it.
+                                Number(entry["updatedAt"]) is double stamp && stamp >= 0 ? (long)stamp : null).Normalise();
 
                             // An entry that overrides nothing is dropped, as
                             // SetAccountOrbOverride would have on the way in.
@@ -2876,12 +3426,18 @@ namespace Orbweaver
                     model.GroupOutlineStrokeOpacity =
                         OrbGroups.ClampOpacity(Number(root["groupOutlineStrokeOpacity"]))
                         ?? DefaultGroupOutlineStrokeOpacity;
+                    model.AutoGroupBy = OrbAutoGroups.Parse(Text(root["autoGroupBy"]));
                     model.GroupOutlineFill =
                         OrbGroups.NormalizeColor(Text(root["groupOutlineFill"]))
                         ?? DefaultGroupOutlineFill;
                     model.GroupOutlineFillOpacity =
                         OrbGroups.ClampOpacity(Number(root["groupOutlineFillOpacity"]))
                         ?? DefaultGroupOutlineFillOpacity;
+                    model.GroupColourMode = Text(root["groupColourMode"]) == GroupColourModeRandom
+                        ? GroupColourModeRandom
+                        : GroupColourModeSame;
+                    model.GroupColourSeed = Number(root["groupColourSeed"]) is { } seed
+                        && seed >= 0 && seed <= int.MaxValue ? (int)seed : 0;
 
                     // Anything above this line is a key this build understands.
                     // Whatever is left belongs to a different version and is kept
@@ -2897,6 +3453,14 @@ namespace Orbweaver
                         // came from is about to go out of scope and a JsonNode
                         // cannot belong to two parents.
                         _unknownKeys[key] = node?.DeepClone();
+                    }
+
+                    // CB-466: opted out means no ID kept, however the key got to false
+                    // (a hand edit as much as the toggle, which clears them itself).
+                    if (!model.InstallPingEnabled)
+                    {
+                        model.InstallId = null;
+                        model.LastInstallPingUtc = null;
                     }
 
                     _model = model;
@@ -2930,6 +3494,20 @@ namespace Orbweaver
         {
             var node = new JsonObject();
             foreach (var (cliName, dir) in profiles.OrderBy(p => p.Key, StringComparer.Ordinal)) node[cliName] = dir;
+            return node;
+        }
+
+        // CB-577: the three colours and, once any has changed, when. changedAt is left out while it is 0 so a file never
+        // stamped keeps the bytes it had (a null would still write the key).
+        private static JsonObject OrbColorsNode(Model model)
+        {
+            var node = new JsonObject
+            {
+                ["idle"] = model.IdleColor,
+                ["generating"] = model.GeneratingColor,
+                ["waiting"] = model.WaitingColor
+            };
+            if (model.OrbColorsChangedAt > 0) node["changedAt"] = model.OrbColorsChangedAt;
             return node;
         }
 
@@ -3067,6 +3645,24 @@ namespace Orbweaver
                         positions[key] = entry;
                     }
 
+                    var hiddenOrbs = new JsonObject();
+                    foreach (var (id, orb) in _model.HiddenOrbs)
+                    {
+                        var entry = new JsonObject
+                        {
+                            ["hiddenAt"] = orb.HiddenAtUtc == DateTime.MinValue
+                                ? null
+                                : orb.HiddenAtUtc.ToString("yyyy-MM-ddTHH:mm:ssZ",
+                                    System.Globalization.CultureInfo.InvariantCulture),
+                            ["title"] = orb.Title,
+                            ["source"] = orb.Source,
+                            ["detail"] = orb.Detail
+                        };
+
+                        if (orb.Peer is string peer) entry["peer"] = peer;
+                        hiddenOrbs[id] = entry;
+                    }
+
                     var panelSizes = new JsonObject();
                     foreach (var (key, size) in _model.ChatPanelSizes)
                     {
@@ -3090,12 +3686,16 @@ namespace Orbweaver
                     var accountOverrides = new JsonObject();
                     foreach (var (key, o) in _model.AccountOrbOverrides)
                     {
-                        accountOverrides[key] = new JsonObject
+                        var written = new JsonObject
                         {
                             ["initials"] = o.Initials,
                             ["name"] = o.Name,
                             ["iconFile"] = o.IconFile
                         };
+                        // Only when stamped, so a file nobody has edited since
+                        // CB-340 stays byte for byte what it was.
+                        if (o.UpdatedAt is { } at) written["updatedAt"] = at;
+                        accountOverrides[key] = written;
                     }
 
                     var orbSizes = new JsonObject();
@@ -3134,6 +3734,13 @@ namespace Orbweaver
                     var newChatRecentFolders = new JsonArray();
                     foreach (var folder in _model.NewChatRecentFolders) newChatRecentFolders.Add(folder);
 
+                    JsonArray? phoneBrowseRoots = null;
+                    if (_model.PhoneBrowseRoots is { } browseList)
+                    {
+                        phoneBrowseRoots = new JsonArray();
+                        foreach (var folder in browseList) phoneBrowseRoots.Add(folder);
+                    }
+
                     var speakArgs = new JsonArray();
                     foreach (var argument in _model.SpeakCommandArgs) speakArgs.Add(argument);
 
@@ -3155,6 +3762,16 @@ namespace Orbweaver
                         ["voiceInputEnabled"] = _model.VoiceInputEnabled,
                         ["openclawEnabled"] = _model.OpenClawEnabled,
                         ["claudeCloudEnabled"] = _model.ClaudeCloudEnabled,
+                        ["paperclipEnabled"] = _model.PaperclipEnabled,
+                        ["paperclipUrl"] = _model.PaperclipUrl,
+                        ["paperclipCompanyId"] = _model.PaperclipCompanyId,
+                        ["paperclipSleeping"] = _model.PaperclipSleeping,
+                        ["paperclipHintShown"] = _model.PaperclipHintShown,
+                        ["museEnabled"] = _model.MuseEnabled,
+                        ["museReplyEnabled"] = _model.MuseReplyEnabled,
+                        ["museSideChats"] = _model.MuseSideChats,
+                        ["museCronMode"] = OrbClusters.Name(_model.MuseCronMode),
+                        ["museNodeId"] = _model.MuseNodeId,
                         ["bridgeCommandsEnabled"] = _model.BridgeCommandsEnabled,
                         ["openclawHost"] = _model.OpenClawHost,
                         ["openclawPort"] = _model.OpenClawPort,
@@ -3172,6 +3789,7 @@ namespace Orbweaver
                         // does for one it has.
                         ["openclawShowHeartbeats"] =
                             _model.OpenClawHeartbeatMode != ClusterMode.Hidden,
+                        ["autoGroupBy"] = OrbAutoGroups.Name(_model.AutoGroupBy),
                         ["openclawHeartbeatMode"] = OrbClusters.Name(_model.OpenClawHeartbeatMode),
                         ["openclawHeartbeatShape"] = _model.OpenClawHeartbeatShape,
                         ["openclawCronMode"] = OrbClusters.Name(_model.OpenClawCronMode),
@@ -3180,12 +3798,18 @@ namespace Orbweaver
                         ["openclawNativeShape"] = _model.OpenClawNativeShape,
                         ["remoteControlEnabled"] = _model.RemoteControlEnabled,
                         ["peerLinkEnabled"] = _model.PeerLinkEnabled,
+                        ["peerLaunchInboundEnabled"] = _model.PeerLaunchInboundEnabled,
                         ["relayEnabled"] = _model.RelayEnabled,
                         ["peerLinkPort"] = _model.PeerLinkPort,
                         ["autoCheckForUpdates"] = _model.AutoCheckForUpdates,
+                        ["headlessShellPath"] = _model.HeadlessShellPath,
                         ["includePrereleaseUpdates"] = _model.IncludePrereleaseUpdates,
                         ["skippedUpdateVersion"] = _model.SkippedUpdateVersion,
                         ["lastUpdateCheckUtc"] = _model.LastUpdateCheckUtc,
+                        ["installPingEnabled"] = _model.InstallPingEnabled,
+                        ["installId"] = _model.InstallId,
+                        ["lastInstallPingUtc"] = _model.LastInstallPingUtc,
+                        ["internalInstall"] = _model.InternalInstall,
                         ["lastRunVersion"] = _model.LastRunVersion,
                         ["toggleOrbsHotkey"] = _model.ToggleOrbsHotkey,
                         ["newChatHotkey"] = _model.NewChatHotkey,
@@ -3220,8 +3844,10 @@ namespace Orbweaver
                         ["twoLetterGlyphs"] = _model.TwoLetterGlyphs,
                         ["accountUsageEnabled"] = _model.AccountUsageEnabled,
                         ["arrangeShape"] = _model.ArrangeShape,
+                        ["threadStyle"] = NormalizeThreadStyle(_model.ThreadStyle),
                         ["arrangeSpacing"] = _model.ArrangeSpacing,
                         ["chatTextScale"] = _model.ChatTextScale,
+                        ["relayedMessages"] = RelayedMessageWords.Name(_model.RelayedMessages),
                         ["orbSize"] = _model.OrbSize,
                         ["speechVolume"] = _model.SpeechVolume,
                         ["alertVolume"] = _model.AlertVolume,
@@ -3251,24 +3877,23 @@ namespace Orbweaver
                         ["newChatLastProfile"] = _model.NewChatLastProfiles.TryGetValue(
                             nameof(NewChatCli.ClaudeCode), out var claudeLastProfile) ? claudeLastProfile : null,
                         ["newChatLastProfiles"] = NewChatLastProfilesNode(_model.NewChatLastProfiles),
+                        ["newChatResumeModes"] = NewChatLastProfilesNode(_model.NewChatResumeModes),
                         ["phoneLaunchProfiles"] = NewChatLastProfilesNode(_model.PhoneLaunchProfiles),
+                        ["phoneBrowseRoots"] = phoneBrowseRoots,
+                        ["phoneBrowseHome"] = _model.PhoneBrowseHome,
                         // Grouped rather than three top-level keys: it reads as
                         // one setting in the file the way it reads as one card in
                         // the window. A null entry — which is what a colour left
                         // at its default writes — is the same shape the profile
                         // entries already use for "not set".
-                        ["orbColors"] = new JsonObject
-                        {
-                            ["idle"] = _model.IdleColor,
-                            ["generating"] = _model.GeneratingColor,
-                            ["waiting"] = _model.WaitingColor
-                        },
+                        ["orbColors"] = OrbColorsNode(_model),
                         ["claudeCodeProfileDirs"] = profileDirs,
                         ["collapsedSettingsSections"] = collapsedSections,
                         ["codexHomes"] = codexHomeDirs,
                         ["grokHomes"] = grokHomeDirs,
                         ["profiles"] = profiles,
                         ["orbPositions"] = positions,
+                        ["hiddenOrbs"] = hiddenOrbs,
                         ["chatPanelSizes"] = panelSizes,
                         ["orbTurnSounds"] = turnSounds,
                         ["orbSizes"] = orbSizes,
@@ -3282,7 +3907,9 @@ namespace Orbweaver
                         ["groupOutlineStroke"] = _model.GroupOutlineStroke,
                         ["groupOutlineStrokeOpacity"] = _model.GroupOutlineStrokeOpacity,
                         ["groupOutlineFill"] = _model.GroupOutlineFill,
-                        ["groupOutlineFillOpacity"] = _model.GroupOutlineFillOpacity
+                        ["groupOutlineFillOpacity"] = _model.GroupOutlineFillOpacity,
+                        ["groupColourMode"] = _model.GroupColourMode,
+                        ["groupColourSeed"] = _model.GroupColourSeed
                     };
 
                     // Keys this build doesn't understand, put back exactly as they

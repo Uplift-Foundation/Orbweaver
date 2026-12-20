@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.339
+▝▜██████▀  Opus 5.5 with xhigh effort · Claude Team
+ ▝▝   ▝▝   /private/tmp/cb508r2-a · /rc
+
+
+❯ Use the AskUserQuestion tool exactly once, with four questions in the single call: (1) Backend: which backend? options Claude, Codex,
+  Local. (2) NSFW: allow NSFW? options Yes, No. (3) GIF: include a GIF? options Yes, No. (4) Voice: which voice? options Warm, Neutral,
+  Bright. Do nothing else; wait for my answers.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Backend   NSFW   GIF   Voice   Submit
+
+  Which backend should be used?
+  ❯ 1. Claude
+       Use Claude as the backend.
+    2. Codex
+       Use Codex as the backend.
+    3. Local
+       Use a local backend.
+    4. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel

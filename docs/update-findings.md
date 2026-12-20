@@ -58,6 +58,14 @@ Through `FinishAsync`: on APFS a successful finish exchanged once (`SWAP(Orbweav
 
 What this does not show: a finisher actually killed mid-swap (the point of the change is that there is no longer a mid), and a power loss. The fallback path on HFS+ keeps the old two-rename window; on such volumes it is as before, with the old bundle left as `Orbweaver.app.old-<ts>`.
 
+## Confirmed on the Mac mini (2026-12-07): the relaunch needs `-n`
+
+On a Mac without the keep-alive LaunchAgent (the Mac mini is one), nothing starts the new executable after the swap. Three self-update attempts on 2026-12-07 all rolled back with "The new version was installed but did not start, so the previous version was put back." `FinishAsync` waited its ~5 s for launchd, then fell back to `MacOpenInstalled`, which ran `open -a <app>` with no `-n`.
+
+The finisher is itself an instance of the same bundle id, was started with `open -n` from the staged bundle, and the swap had just moved that bundle to `/Applications/Orbweaver.app`. LaunchServices therefore saw the app as already running and only focused it. The unified log shows it: at 11:35:19.597 `open` resulted in RunningBoard setting `RoleUserInteractiveFocal` on the finisher's pid, with no "Launch request". The control is the MacBook, which has the agent: launchd starts the new binary, the `open` fallback never runs, and updates there succeed.
+
+The fix is `-n` on `MacOpenInstalled`, which also covers the rollback relaunch (the second call site). A copy launchd starts late exits on the CB-206 single-instance mutex, and the finisher never takes the mutex. The 2026-11-06 measurement above covered only `open -n` for the finisher, never the later relaunch of the installed app from inside that finisher, which is why this went unseen. Not yet confirmed: the fixed build updating the mini end to end (QA's install).
+
 ## Not confirmed
 
 - **The real signed finisher.** The probes were unsigned shell scripts. Whether LaunchServices treats a *signed, hardened-runtime* staged bundle the same, and whether the staged bundle's own start-up (it must reach `Startup.Run`'s `finishUpdate` step before any window or mutex) behaves under a locked console, is for QA's end-to-end run with a real build.

@@ -47,6 +47,9 @@ namespace Orbweaver
         public const string Input = "input";
         public const string Ok = "ok";
         public const string Err = "err";
+        // CB-346: the dialling side's own proof of the pairing code, sent only
+        // after it has checked the accepting side's.
+        public const string PairConfirm = "pair-confirm";
         // Optional capability negotiation: an older Buddy ignores these two
         // messages, and the requester simply keeps its local/global fallback.
         // CB-322: the link's own keepalive, consumed by the read loop and never
@@ -56,6 +59,32 @@ namespace Orbweaver
 
         public const string OpenClawIdentityGet = "openclaw-identity-get";
         public const string OpenClawIdentity = "openclaw-identity";
+
+        // CB-357: starting a session on the far desktop. Same precedent as the
+        // OpenClaw pair above — an older peer ignores a type it does not know,
+        // so the version stays 1 and the asker simply gets no answer.
+        public const string LaunchInfoGet = "launch-info-get";
+        public const string LaunchInfo = "launch-info";
+        public const string Launch = "launch";
+        // CB-397: the signed answer to a trust question the far desk asked.
+        public const string LaunchTrust = "launch-trust";
+        // CB-357 (reopened): browsing the far desktop's folders, same shape as
+        // the launch-info pair and just as silent from an older peer.
+        public const string ListDirGet = "list-dir-get";
+        public const string ListDir = "list-dir";
+        public const string LaunchResult = "launch-result";
+        // CB-434: one page of the far desk's past sessions. Unsigned and
+        // read-only, gated like list-dir; resume itself is a `launch` carrying
+        // resume_session_id. An older peer ignores both types, and launch-info's
+        // `resume` capability tells the asker so before it waits.
+        public const string PastSessionsGet = "past-sessions-get";
+        public const string PastSessions = "past-sessions";
+        // CB-437: ending a session on the far desktop. Signed like `launch`
+        // (PeerEndContract), and silent from an older peer like every type
+        // since CB-357, so the version stays 1. The asker only ever sends it
+        // for a roster entry carrying `end`, which an older desk never writes.
+        public const string End = "end";
+        public const string EndResult = "end-result";
 
         // Error codes, carried in `err`. The same set MirrorProtocol used, since
         // they describe the far machine's state rather than the transport: the
@@ -90,7 +119,9 @@ namespace Orbweaver
             [property: JsonPropertyName("id")] string Id,
             [property: JsonPropertyName("n")] string? Name = null,
             [property: JsonPropertyName("code")] string? Code = null,
-            [property: JsonPropertyName("body")] JsonElement? Body = null);
+            [property: JsonPropertyName("body")] JsonElement? Body = null,
+            [property: JsonPropertyName("proof")] string? Proof = null,
+            [property: JsonPropertyName("nonce")] string? Nonce = null);
 
         // Reflection-based on purpose, matching the rest of this app: there is no
         // source-generated context anywhere here, and introducing one for a
@@ -206,8 +237,9 @@ namespace Orbweaver
         internal static string NewId() => Guid.NewGuid().ToString("N")[..8];
 
         internal static PeerMessage Message(
-            string type, string id, string? name = null, string? code = null, JsonElement? body = null) =>
-            new(Version, type, id, name, code, body);
+            string type, string id, string? name = null, string? code = null, JsonElement? body = null,
+            string? proof = null, string? nonce = null) =>
+            new(Version, type, id, name, code, body, proof, nonce);
 
         internal static JsonElement BodyOf<T>(T value) =>
             JsonSerializer.SerializeToElement(value, Json);

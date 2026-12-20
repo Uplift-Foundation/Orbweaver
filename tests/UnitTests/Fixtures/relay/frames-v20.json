@@ -1,0 +1,73 @@
+{
+  "version": 20,
+  "note": "CB-506: Add on the phone's Personas screen. A persona is not a record either app owns: it is markdown and a picture that the profile-gen skill writes into a folder on a desk, and the desk resolves a persona per session from the files beside its work. So Add starts an ordinary Claude Code session in a chosen folder whose first message runs the skill, through frames-v4's signed `launch`, unchanged. What v20 adds on the wire is ONE `caps` name, `profile_gen`, so a phone never starts that session on a desk where the skill is not installed. ADDITIVE over frames-v4 (`launch`), frames-v11 (`caps`) and frames-v19 (the caps names so far): `hello.proto` stays 2, no earlier plaintext changes, no new frame, no new reply code, no new envelope field and no relay change. Also pinned here, because two phones must build the same text: the first message the phone sends and the rule for the one line the person writes. Written by the architect (Marisol Vandenberg) from the CB-506 plan and spike; rulings by the lead (Jennifer Voss), 28 Nov 2026: the Personas list stays a view of what is in use, Add is drawn disabled when no desk names the cap, the sheet chooses machine and folder, and the sheet collects the choices so the skill has nothing to ask in a form.",
+  "layers": {
+    "socket": "Unchanged. The relay still acts on `push`, `ck`, `id`, `from`, `to`, `ts`, `class` and `e` only.",
+    "sealed": "The `caps` frame with one more name. The launch that follows is frames-v4's frame, byte for byte in shape; only its `first_message` text is described here.",
+    "phone": "The offer rule for Add, the rule for the person's line, and the first message."
+  },
+  "canonical": "The caps plaintext is frames-v4's canonical form, as every caps frame is. The first message is plain text, not JSON: its lines are joined by one U+000A and it has no trailing newline.",
+  "limits": {
+    "max_who_utf8_bytes": 200
+  },
+  "limits_rules": "max_who_utf8_bytes: the person's line, after cleaning, is at most 200 UTF-8 bytes. With the fixed text around it the first message stays far below frames-v4's 8,000-byte `first_message` limit (the checker recomputes the largest).",
+  "caps": {
+    "direction": "desktop to phone, class state, push none, ck = Ck(ck_key, 'caps') (frames-v11, unchanged)",
+    "frame": {
+      "t": "caps",
+      "caps": [
+        "interrupt",
+        "list_dir",
+        "paperclip_chat",
+        "profile_gen",
+        "resume",
+        "run_options",
+        "usage_refresh"
+      ]
+    },
+    "rules": "frames-v11's frame with one more name. `profile_gen` means: the profile-gen skill is installed for Claude Code on this desk, so a Claude Code session started here understands a first message that begins `/profile-gen`. The names stay sorted in byte order: `profile_gen` sorts after `paperclip_chat` and before `resume`. A desk that does not name it sends frames-v19's bytes.",
+    "limit": "The name says the skill is INSTALLED. It does not say an image backend is configured (an API key, a logged-in CLI, a reachable ComfyUI server), that a backend is reachable from this desk, or that the desk's settings let the skill's scripts run without approval. A desk with the skill and no usable backend ends with the session saying so in its transcript; that is the skill's answer and the phone shows it like any other line.",
+    "older_phone": "ignores a name it does not know (frames-v11). Its Add item is not built.",
+    "older_desk": "does not name `profile_gen`, so the phone never offers it for Add. Nothing is ever sent to it for this."
+  },
+  "detection": {
+    "rules": "The desk names `profile_gen` exactly when, for at least one Claude Code configuration directory it already enumerates for personas (the user-level config directories: the default one and each configured profile's), the path `skills/profile-gen/SKILL.md` under that directory, with every symbolic link followed, is a regular file. A directory by that name, a missing path and a link whose target is gone do not count. Nothing is read from the file: its presence is the whole test.",
+    "when": "DECISION: no file watcher. The desk evaluates the rule each time it builds its caps frame, so a skill installed or removed while the desk runs is reflected the next time the frame is built and its bytes differ (frames-v11: sent when the bytes change, and to a phone coming online).",
+    "account": "DECISION: one answer per desk, not per account. A launch that names an account whose config directory lacks the skill starts a session that answers `Unknown command`; the phone shows that line. Accepted for a first version: the directories are normally all one person's."
+  },
+  "phone_rules": {
+    "add_offer": "The Add item is always drawn on the Personas bar. It is ENABLED when at least one online desk's caps name `profile_gen`; otherwise it is disabled, never hidden. The sheet offers only those desks.",
+    "sheet": "The sheet collects everything the skill would otherwise ask in a form: the machine, the folder (frames-v11's picker, as New session), one line saying who the persona is (`who`), whether the picture is animated, and a voice or none. It never offers an NSFW variant.",
+    "who": "Cleaning, in order: every C0 control (U+0000 to U+001F, so tab and newline too), U+007F and every C1 control (U+0080 to U+009F) becomes one space; runs of spaces become one space; leading and trailing spaces are removed. Then the line is refused, and Launch is disabled with the reason beside it, in this order: `empty` (nothing is left); `too_long` (more than max_who_utf8_bytes UTF-8 bytes); `flag` (some space-separated word begins with two hyphens, so the person's words can never add an option to the command).",
+    "voice": "Empty for none, else a name matching ^[a-z]{2}_[a-z]{2,16}$ (the skill's voice names, for example am_michael). Anything else is refused as `bad_voice`; the sheet's list makes that unreachable by hand.",
+    "first_message": "Five lines joined by U+000A, no trailing newline. Line 1: `/profile-gen `, the cleaned who, ` --output claude-md-ref --assets gitignored`, then ` --gif` when animated, then ` --voice ` and the name when a voice was chosen. Line 2: `Use whichever image backend is already configured on this machine; if none is configured, say so and stop.` Line 3: `Do not make an NSFW variant.`, then ` Do not make a GIF.` when not animated, then ` Do not record a voice.` when no voice was chosen. Line 4: `Ask nothing in a pop-up form: put the name and personality to me as plain text and wait for my reply.` Line 5: `Stay inside this folder and the skill's own directory.`",
+    "why_these_flags": "`claude-md-ref` because it is the output that makes an ordinary session in the folder wear the persona: the profile plus a one-line import in the folder's CLAUDE.md (measured in the CB-506 spike that `--output file` does not). `gitignored` so a persona made from a phone is never committed by accident. `--nsfw` is never sent.",
+    "launch": "frames-v4's `launch`, signed after Face ID exactly as New session's: cli `claude`, the chosen cwd, persona \"\", model \"\", no parent, and this text as `first_message`. Its replies and refusals are frames-v4's. The phone then opens the launched session; the one exchange left is the name and personality, which the skill puts as text and the person answers in the composer with frames-v4's `input`."
+  },
+  "blindness": {
+    "rules": "Nothing in v20 gives the relay a readable field: the caps names are inside `ct` and the first message is inside the sealed launch. No envelope field is added and no push value.",
+    "relay_visible": [
+      "id",
+      "from",
+      "to",
+      "class",
+      "push",
+      "ck",
+      "ct"
+    ]
+  },
+  "errors_added": {
+    "socket_err_codes": [],
+    "socket_ok_codes": [],
+    "sealed_ok_codes": [],
+    "sealed_err_codes": []
+  },
+  "back_compat": {
+    "old_phone_new_desk": "The phone ignores the name. Nothing else changes.",
+    "new_phone_old_desk": "The desk does not name `profile_gen`; if every desk is old, Add is disabled.",
+    "bytes": "frames-v19's `caps` frame is reproduced byte for byte by a desk without the skill; no frames-v4 to v19 plaintext changes.",
+    "relay": "Any relay that forwards frames-v4 traffic forwards this. No relay deploy is needed."
+  },
+  "deploy_order": "This contract PR; then the desk and the phone in either order. No relay deploy. Android may adopt the name later; until it does it behaves as older_phone.",
+  "not_verified": "Measured in the CB-506 spike on one desk (the Mac mini, Claude Code 2.1.332, 28 Nov 2026): a first message beginning `/profile-gen` typed into a fresh session starts the skill; an unknown slash command prints `Unknown command` and starts no turn; `--output file` does not make an ordinary session wear the persona. NOT measured: that the skill follows line 4 on its first round (in the spike it opened its four-question form first and moved to plain text only when told); that a five-line first message is delivered whole by every typing route; that `claude-md-ref` with `gitignored` is resolved for an ordinary session (read from the desktop's source and this repository's own layout, not run); how many approvals the skill's scripts raise on a desk whose settings do not already allow them; and that a real picture is produced (the spike used the skill's mock backend, and Python on that desk could not reach the ComfyUI server that curl could). A waiting question form on a headless desk produced no prompt on the phone in that spike (CB-508); this contract is written so that Add does not depend on it."
+}

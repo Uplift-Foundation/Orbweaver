@@ -1,0 +1,475 @@
+{
+ "_source": {
+  "generated_by": "Orbweaver-Mobile contracts/make_v20_vectors.py (architect, CB-506); to be reproduced by Uplift-Foundation/Orbweaver tools/relay-vectors",
+  "orbweaver_sha": "hand-authored",
+  "spec": "CB-506 plan and spike; contracts/frames-v20.json",
+  "encoding": "ct is standard base64 with padding of nonce(12) || ciphertext || tag(16) as in session-vectors.json; the caps plaintext is the canonical form; a first message is plain text with U+000A between its lines"
+ },
+ "_rules": "A detection case lists, per Claude Code config directory in the order the desk enumerates them, what skills/profile-gen/SKILL.md is once every link is followed: file, dir, missing or broken_link. An offer case lists desks as the phone sees them.",
+ "inputs": {
+  "desktop_id": "dsk_5f3c9a0e1b7d2468",
+  "phone_id": "ph_a1b2c3d4e5f60718"
+ },
+ "limits": {
+  "max_who_utf8_bytes": 200
+ },
+ "caps": {
+  "plaintexts": {
+   "with-the-skill": "{\"t\":\"caps\",\"caps\":[\"interrupt\",\"list_dir\",\"paperclip_chat\",\"profile_gen\",\"resume\",\"run_options\",\"usage_refresh\"]}",
+   "without-is-frames-v19": "{\"t\":\"caps\",\"caps\":[\"interrupt\",\"list_dir\",\"paperclip_chat\",\"resume\",\"run_options\",\"usage_refresh\"]}",
+   "a-desk-with-nothing-else": "{\"t\":\"caps\",\"caps\":[\"profile_gen\"]}",
+   "without-paperclip": "{\"t\":\"caps\",\"caps\":[\"interrupt\",\"list_dir\",\"profile_gen\",\"resume\",\"run_options\",\"usage_refresh\"]}"
+  },
+  "_note": "without-is-frames-v19 is frames-v19-vectors caps.plaintexts.both byte for byte."
+ },
+ "detection": [
+  {
+   "name": "one-directory-with-the-file",
+   "config_dirs": [
+    "file"
+   ],
+   "named": true
+  },
+  {
+   "name": "the-skill-directory-is-a-symlink-to-a-clone",
+   "config_dirs": [
+    "file"
+   ],
+   "named": true
+  },
+  {
+   "name": "no-config-directory",
+   "config_dirs": [],
+   "named": false
+  },
+  {
+   "name": "the-path-is-missing",
+   "config_dirs": [
+    "missing"
+   ],
+   "named": false
+  },
+  {
+   "name": "the-skill-folder-exists-without-skill-md",
+   "config_dirs": [
+    "missing"
+   ],
+   "named": false
+  },
+  {
+   "name": "skill-md-is-a-directory",
+   "config_dirs": [
+    "dir"
+   ],
+   "named": false
+  },
+  {
+   "name": "a-link-whose-target-is-gone",
+   "config_dirs": [
+    "broken_link"
+   ],
+   "named": false
+  },
+  {
+   "name": "only-the-second-profile-has-it",
+   "config_dirs": [
+    "missing",
+    "file"
+   ],
+   "named": true
+  },
+  {
+   "name": "three-directories-none-has-it",
+   "config_dirs": [
+    "missing",
+    "dir",
+    "broken_link"
+   ],
+   "named": false
+  },
+  {
+   "name": "the-first-has-it-and-the-second-is-broken",
+   "config_dirs": [
+    "file",
+    "broken_link"
+   ],
+   "named": true
+  }
+ ],
+ "offer": [
+  {
+   "desks": [],
+   "enabled": false,
+   "offered": []
+  },
+  {
+   "desks": [
+    {
+     "online": true,
+     "profile_gen": true
+    }
+   ],
+   "enabled": true,
+   "offered": [
+    0
+   ]
+  },
+  {
+   "desks": [
+    {
+     "online": true,
+     "profile_gen": false
+    }
+   ],
+   "enabled": false,
+   "offered": []
+  },
+  {
+   "desks": [
+    {
+     "online": false,
+     "profile_gen": true
+    }
+   ],
+   "enabled": false,
+   "offered": []
+  },
+  {
+   "desks": [
+    {
+     "online": false,
+     "profile_gen": true
+    },
+    {
+     "online": true,
+     "profile_gen": false
+    }
+   ],
+   "enabled": false,
+   "offered": []
+  },
+  {
+   "desks": [
+    {
+     "online": true,
+     "profile_gen": false
+    },
+    {
+     "online": true,
+     "profile_gen": true
+    }
+   ],
+   "enabled": true,
+   "offered": [
+    1
+   ]
+  },
+  {
+   "desks": [
+    {
+     "online": true,
+     "profile_gen": true
+    },
+    {
+     "online": true,
+     "profile_gen": true
+    }
+   ],
+   "enabled": true,
+   "offered": [
+    0,
+    1
+   ]
+  },
+  {
+   "desks": [
+    {
+     "online": false,
+     "profile_gen": false
+    }
+   ],
+   "enabled": false,
+   "offered": []
+  }
+ ],
+ "who": [
+  {
+   "input": "a calm release manager",
+   "clean": "a calm release manager",
+   "utf8_bytes": 22,
+   "refusal": null
+  },
+  {
+   "input": "  a calm   release manager  ",
+   "clean": "a calm release manager",
+   "utf8_bytes": 22,
+   "refusal": null
+  },
+  {
+   "input": "a calm\trelease\nmanager",
+   "clean": "a calm release manager",
+   "utf8_bytes": 22,
+   "refusal": null
+  },
+  {
+   "input": "tabdelnext",
+   "clean": "tab del next",
+   "utf8_bytes": 12,
+   "refusal": null
+  },
+  {
+   "input": "",
+   "clean": "",
+   "utf8_bytes": 0,
+   "refusal": "empty"
+  },
+  {
+   "input": "   ",
+   "clean": "",
+   "utf8_bytes": 0,
+   "refusal": "empty"
+  },
+  {
+   "input": "\n\t",
+   "clean": "",
+   "utf8_bytes": 0,
+   "refusal": "empty"
+  },
+  {
+   "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "clean": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "utf8_bytes": 200,
+   "refusal": null
+  },
+  {
+   "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "clean": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "utf8_bytes": 201,
+   "refusal": "too_long"
+  },
+  {
+   "input": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "clean": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "utf8_bytes": 200,
+   "refusal": null
+  },
+  {
+   "input": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "clean": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "utf8_bytes": 202,
+   "refusal": "too_long"
+  },
+  {
+   "input": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "clean": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "utf8_bytes": 200,
+   "refusal": null
+  },
+  {
+   "input": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "clean": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "utf8_bytes": 204,
+   "refusal": "too_long"
+  },
+  {
+   "input": "a manager --nsfw",
+   "clean": "a manager --nsfw",
+   "utf8_bytes": 16,
+   "refusal": "flag"
+  },
+  {
+   "input": "--nsfw",
+   "clean": "--nsfw",
+   "utf8_bytes": 6,
+   "refusal": "flag"
+  },
+  {
+   "input": "calm -- manager",
+   "clean": "calm -- manager",
+   "utf8_bytes": 15,
+   "refusal": "flag"
+  },
+  {
+   "input": "a well-known, dry-witted lead",
+   "clean": "a well-known, dry-witted lead",
+   "utf8_bytes": 29,
+   "refusal": null
+  },
+  {
+   "input": "-starts with one hyphen",
+   "clean": "-starts with one hyphen",
+   "utf8_bytes": 23,
+   "refusal": null
+  },
+  {
+   "input": "em—dash and en–dash",
+   "clean": "em—dash and en–dash",
+   "utf8_bytes": 23,
+   "refusal": null
+  },
+  {
+   "input": "x --output claude-md",
+   "clean": "x --output claude-md",
+   "utf8_bytes": 20,
+   "refusal": "flag"
+  },
+  {
+   "input": "x\n--gif",
+   "clean": "x --gif",
+   "utf8_bytes": 7,
+   "refusal": "flag"
+  }
+ ],
+ "voice": [
+  {
+   "voice": "",
+   "refusal": null
+  },
+  {
+   "voice": "am_michael",
+   "refusal": null
+  },
+  {
+   "voice": "bf_emma",
+   "refusal": null
+  },
+  {
+   "voice": "af_jessica",
+   "refusal": null
+  },
+  {
+   "voice": "Michael",
+   "refusal": "bad_voice"
+  },
+  {
+   "voice": "am-michael",
+   "refusal": "bad_voice"
+  },
+  {
+   "voice": "am_michael --nsfw",
+   "refusal": "bad_voice"
+  },
+  {
+   "voice": "a_b",
+   "refusal": "bad_voice"
+  },
+  {
+   "voice": "am_",
+   "refusal": "bad_voice"
+  },
+  {
+   "voice": "am_m1chael",
+   "refusal": "bad_voice"
+  },
+  {
+   "voice": "am_xxxxxxxxxxxxxxxxx",
+   "refusal": "bad_voice"
+  }
+ ],
+ "first_message": [
+  {
+   "name": "still-no-voice",
+   "who": "a calm release manager",
+   "animated": false,
+   "voice": "",
+   "first_message": "/profile-gen a calm release manager --output claude-md-ref --assets gitignored\nUse whichever image backend is already configured on this machine; if none is configured, say so and stop.\nDo not make an NSFW variant. Do not make a GIF. Do not record a voice.\nAsk nothing in a pop-up form: put the name and personality to me as plain text and wait for my reply.\nStay inside this folder and the skill's own directory.",
+   "utf8_bytes": 413,
+   "lines": 5
+  },
+  {
+   "name": "animated-no-voice",
+   "who": "a calm release manager",
+   "animated": true,
+   "voice": "",
+   "first_message": "/profile-gen a calm release manager --output claude-md-ref --assets gitignored --gif\nUse whichever image backend is already configured on this machine; if none is configured, say so and stop.\nDo not make an NSFW variant. Do not record a voice.\nAsk nothing in a pop-up form: put the name and personality to me as plain text and wait for my reply.\nStay inside this folder and the skill's own directory.",
+   "utf8_bytes": 400,
+   "lines": 5
+  },
+  {
+   "name": "still-with-a-voice",
+   "who": "a calm release manager",
+   "animated": false,
+   "voice": "am_michael",
+   "first_message": "/profile-gen a calm release manager --output claude-md-ref --assets gitignored --voice am_michael\nUse whichever image backend is already configured on this machine; if none is configured, say so and stop.\nDo not make an NSFW variant. Do not make a GIF.\nAsk nothing in a pop-up form: put the name and personality to me as plain text and wait for my reply.\nStay inside this folder and the skill's own directory.",
+   "utf8_bytes": 409,
+   "lines": 5
+  },
+  {
+   "name": "animated-with-a-voice",
+   "who": "a calm release manager",
+   "animated": true,
+   "voice": "bf_emma",
+   "first_message": "/profile-gen a calm release manager --output claude-md-ref --assets gitignored --gif --voice bf_emma\nUse whichever image backend is already configured on this machine; if none is configured, say so and stop.\nDo not make an NSFW variant.\nAsk nothing in a pop-up form: put the name and personality to me as plain text and wait for my reply.\nStay inside this folder and the skill's own directory.",
+   "utf8_bytes": 393,
+   "lines": 5
+  },
+  {
+   "name": "the-line-is-cleaned-first",
+   "who": "  a calm\trelease\nmanager ",
+   "animated": false,
+   "voice": "",
+   "first_message": "/profile-gen a calm release manager --output claude-md-ref --assets gitignored\nUse whichever image backend is already configured on this machine; if none is configured, say so and stop.\nDo not make an NSFW variant. Do not make a GIF. Do not record a voice.\nAsk nothing in a pop-up form: put the name and personality to me as plain text and wait for my reply.\nStay inside this folder and the skill's own directory.",
+   "utf8_bytes": 413,
+   "lines": 5
+  },
+  {
+   "name": "non-ascii",
+   "who": "une cheffe de projet posée, humour pince-sans-rire",
+   "animated": true,
+   "voice": "af_jessica",
+   "first_message": "/profile-gen une cheffe de projet posée, humour pince-sans-rire --output claude-md-ref --assets gitignored --gif --voice af_jessica\nUse whichever image backend is already configured on this machine; if none is configured, say so and stop.\nDo not make an NSFW variant.\nAsk nothing in a pop-up form: put the name and personality to me as plain text and wait for my reply.\nStay inside this folder and the skill's own directory.",
+   "utf8_bytes": 425,
+   "lines": 5
+  },
+  {
+   "name": "the-longest-line",
+   "who": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "animated": true,
+   "voice": "am_xxxxxxxxxxxxxxxx",
+   "first_message": "/profile-gen 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 --output claude-md-ref --assets gitignored --gif --voice am_xxxxxxxxxxxxxxxx\nUse whichever image backend is already configured on this machine; if none is configured, say so and stop.\nDo not make an NSFW variant.\nAsk nothing in a pop-up form: put the name and personality to me as plain text and wait for my reply.\nStay inside this folder and the skill's own directory.",
+   "utf8_bytes": 583,
+   "lines": 5
+  }
+ ],
+ "sealed": {
+  "_rules": "Sealed with session-vectors.json's epoch-0 key and ck key, direction 0 (desktop to phone), counter 1200 (no other file uses it). The launch that follows Add is frames-v4's sealed and signed frame and is not repeated here.",
+  "inputs": {
+   "desktop_id": "dsk_5f3c9a0e1b7d2468",
+   "phone_id": "ph_a1b2c3d4e5f60718",
+   "session_key_epoch0": "fd29e2fccfc9b572152a029f7daa4d30428fe4cd7e04a08aa4a2ad96e5dc2e52",
+   "ck_key": "92437d33c0840b762b12fb611f649fa9eb368478d7480db5965c5c69eea3e8cf"
+  },
+  "boxes": [
+   {
+    "name": "caps",
+    "id": "01JCF0ENVELOPE000000000001",
+    "from": "dsk_5f3c9a0e1b7d2468",
+    "to": "ph_a1b2c3d4e5f60718",
+    "class": "state",
+    "push": "none",
+    "ck": "ZLlV0_-3SYMctwpoRcSPDA",
+    "ck_name": "caps",
+    "plaintext": "{\"t\":\"caps\",\"caps\":[\"interrupt\",\"list_dir\",\"paperclip_chat\",\"profile_gen\",\"resume\",\"run_options\",\"usage_refresh\"]}",
+    "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+    "nonce": "0000000000000000000004b0",
+    "ct": "AAAAAAAAAAAAAASwtg7H2b+yOEOPOQrSHswQw1k64ny1rMnusjYcm4/dNa90TMOX7JfvLiiIzZ7qi/vWAJluIs+XAfi37IauvviZO/UE3uQNGFmeRqeF2BkRz+Q4p13MFHMXxk//SlbUJXb2Kwmu71Zav9LpExvx5CX/Rc/hReWNNL5R/qdkORuohk+syg=="
+   }
+  ]
+ },
+ "blindness": {
+  "relay_visible": [
+   "id",
+   "from",
+   "to",
+   "class",
+   "push",
+   "ck",
+   "ct"
+  ],
+  "planted": [
+   "profile_gen",
+   "usage_refresh",
+   "paperclip_chat"
+  ]
+ }
+}

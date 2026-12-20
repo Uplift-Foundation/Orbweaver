@@ -64,18 +64,56 @@ namespace Orbweaver
         // The launch's optional account names one this desktop does not list.
         internal const string UnknownAccount = "unknown_account";
 
-        internal static readonly string[] OkCodes = [Watching, Unwatched, Typed, Launched];
+        // CB-434 (frames-v17): resume. already_running is an ok code carrying
+        // the session id. unknown_resume: no such session in this desk's index
+        // for that CLI and account, not in that folder, or (phone) outside the
+        // browse scope. resume_unsupported: the installed CLI cannot resume by
+        // id, with this desk's own sentence as `why`. resume_started is not
+        // here: a phone never receives it (PeerLaunchCodes.ResumeStarted).
+        internal const string AlreadyRunning = "already_running",
+            UnknownResume = "unknown_resume", ResumeUnsupported = "resume_unsupported";
+
+        // CB-447 (frames-v18): a message to a Paperclip agent that was not posted. `why` is required, the desk's
+        // own sentence, at most 140 characters.
+        internal const string SendFailed = "send_failed";
+        internal const int SendFailedWhyLimit = 140;
+
+        // CB-521 round 2 (frames-v21): a Muse message the desk could not confirm. The write may have landed, so
+        // the phone says only the why and offers no resend. `why` required, at most 140 characters.
+        internal const string SendUnconfirmed = "send_unconfirmed";
+
+        // CB-339 (frames-v11 errors_added.sealed_err_codes): the folder picker's four. forbidden_path is
+        // the one answer for everything outside the roots, whether or not the folder exists.
+        internal const string ForbiddenPath = "forbidden_path", UnknownPath = "unknown_path",
+            Unreadable = "unreadable", RateLimited = "rate_limited";
+
+        internal static readonly string[] OkCodes = [Watching, Unwatched, Typed, Launched, RunFrames.SetOk, AlreadyRunning, InterruptFrames.Ok, RefreshFrames.Ok, FileFrames.Same];
 
         internal static readonly string[] ErrCodes =
         [
             BadFrame, UnknownSession, NotAtPrompt, Untypeable, TypingFailed, BadInput, BadSignature, Expired, Replayed,
             UnknownCli, UnknownCwd, BadModel, UnsupportedPersona, UnknownParent, UnsupportedParent, NoTerminal,
-            LaunchFailed, NoSession, UnknownImage, UnknownAccount,
+            LaunchFailed, NoSession, UnknownImage, UnknownAccount, ForbiddenPath, UnknownPath, Unreadable, RateLimited,
+            // CB-404 (frames-v13 set_run).
+            RunFrames.BadValue, RunFrames.Unavailable, RunFrames.SetFailed,
+            // CB-434 (frames-v17 resume).
+            UnknownResume, ResumeUnsupported,
+            // CB-447 (frames-v18).
+            SendFailed,
+            // CB-521 (frames-v21).
+            SendUnconfirmed,
+            // CB-505 (frames-v19).
+            InterruptFrames.NotGenerating,
+            // CB-363 (frames-v24 file_request).
+            FileFrames.Busy, FileFrames.NotFound, FileFrames.TooLarge, FileFrames.NotOpenable, FileFrames.Changed,
         ];
 
-        // Only these four carry the desktop's own sentence; every other code's
+        // Only these carry the desktop's own sentence; every other code's
         // copy is the phone's (frames-v4 err.rules).
-        internal static readonly string[] CodesWithWhy = [NotAtPrompt, TypingFailed, NoTerminal, LaunchFailed];
+        // frames-v13 adds two: a set the desk cannot make here, and one the CLI refused.
+        internal static readonly string[] CodesWithWhy =
+            [NotAtPrompt, TypingFailed, NoTerminal, LaunchFailed, RunFrames.Unavailable, RunFrames.SetFailed, ResumeUnsupported, SendFailed, SendUnconfirmed, InterruptFrames.NotGenerating, FileFrames.NotOpenable,
+             EndFrames.NotEndable, EndFrames.HostingDaemon, EndFrames.EndFailed];
 
         internal static string Ok(string reference, string code, string sessionId, long? total = null)
         {
@@ -83,6 +121,10 @@ namespace Orbweaver
             if (total is { } n) j.Num("total", n);
             return j.ToString();
         }
+
+        // CB-505: frames-v19's `ok refreshing`, the one ok with no session_id (the request names none).
+        internal static string OkWithoutSession(string reference, string code) =>
+            new CanonicalJson().Str("t", "ok").Str("ref", reference).Str("code", code).ToString();
 
         internal static string Err(string reference, string code, string? sessionId = null, string? why = null)
         {
@@ -105,17 +147,23 @@ namespace Orbweaver
 
     internal sealed record LaunchRequest(string Ref, LaunchFields Fields, string Sig) : RelayRequest(Ref);
 
+    // CB-339: a phone asking for a folder's subfolders. Path is null when the shape was wrong
+    // (frames-v11 list_dir.rules), because the contract's order is rate limit FIRST and shape second:
+    // a flood of malformed frames must cost the desk one counter, so the handler, not the parser,
+    // answers bad_frame.
+    internal sealed record ListDirRequest(string Ref, string? Path, bool Hidden) : RelayRequest(Ref);
+
     // A v4 type whose shape is wrong: answered `err bad_frame`, and nothing
     // else happens. SessionId when the frame named one, so the reply can too.
     internal sealed record BadFrameRequest(string Ref, string? SessionId) : RelayRequest(Ref);
 
     internal sealed record LaunchFields(
         string Cwd, string Cli, string Persona, string Model, string ParentSessionId,
-        string FirstMessage, string Nonce, long ExpiresAt, string Account = "");
+        string FirstMessage, string Nonce, long ExpiresAt, string Account = "", string ResumeSessionId = "");
 
     internal static class RelayRequests
     {
-        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image"];
+        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "chat_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage", LaunchQuestionFrames.AnswerFrame, FileFrames.RequestType, EndFrames.Type];
 
         // Null when the plaintext is not a v4 request at all (an answer, or a
         // type this desktop does not know) — those keep their existing paths.
@@ -145,6 +193,53 @@ namespace Orbweaver
                     return PersonaFrames.IsHash(Str(f, "hash"))
                         ? new PersonaImageRequest(reference, Str(f, "hash")!)
                         : new BadFrameRequest(reference, null);
+                // CB-521 (frames-v21): the same rule for a chat picture's hash.
+                case "chat_image":
+                    return PersonaFrames.IsHash(Str(f, "hash"))
+                        ? new ChatImageRequest(reference, Str(f, "hash")!)
+                        : new BadFrameRequest(reference, null);
+                // CB-339: `path` a string within the cap and free of control characters, `hidden`
+                // absent or a boolean (false is read as absent, though no sender writes it).
+                case "list_dir":
+                    var hidden = false;
+                    var shapeOk = true;
+                    if (f.TryGetProperty("hidden", out var h))
+                    {
+                        if (h.ValueKind is JsonValueKind.True or JsonValueKind.False) hidden = h.ValueKind == JsonValueKind.True;
+                        else shapeOk = false;
+                    }
+                    var path = Str(f, "path");
+                    return new ListDirRequest(reference, shapeOk && path is not null && BrowseRules.PathShapeOk(path) ? path : null, hidden);
+                // CB-404 (frames-v13 set_run.rules): every shape fault is bad_frame,
+                // carrying the session_id only when it was a non-empty string. The
+                // value must be an ID, which is what keeps a newline or a quote away
+                // from a typed route.
+                case "set_run":
+                    if (string.IsNullOrEmpty(sid)) return new BadFrameRequest(reference, null);
+                    var field = Str(f, "field");
+                    var value = Str(f, "value");
+                    return RunFrames.FieldOk(field) && RunFrames.IdOk(value)
+                        ? new SetRunRequest(reference, sid, field!, value!)
+                        : new BadFrameRequest(reference, sid);
+                // CB-434 (frames-v17): a phone listing this desk's past sessions.
+                case "list_sessions":
+                    return SessionFrames.Parse(f, reference);
+                // CB-505 (frames-v19): a missing, non-string or empty session_id is bad_frame, and that
+                // bad_frame never carries a session_id (the only shape there is to break is the id itself).
+                // refresh_usage has no field beyond `t`, so there is no shape to refuse.
+                case "interrupt":
+                    return string.IsNullOrEmpty(sid) ? new BadFrameRequest(reference, null) : new InterruptRequest(reference, sid);
+                case "refresh_usage":
+                    return new RefreshUsageRequest(reference);
+                // CB-516 (frames-v23): the phone's answer to a launch_question.
+                case LaunchQuestionFrames.AnswerFrame:
+                    return LaunchQuestionFrames.Parse(f, reference);
+                // CB-363 (frames-v24): a phone asking for a batch of a linked file's bytes.
+                case FileFrames.RequestType:
+                    return FileFrames.Parse(f, reference);
+                // CB-437 (frames-v26): a phone ending one of this desk's sessions, signed.
+                case EndFrames.Type:
+                    return EndFrames.Parse(f, reference);
                 default:
                     return ParseLaunch(f, reference);
             }
@@ -166,12 +261,21 @@ namespace Orbweaver
                 if (a.ValueKind != JsonValueKind.String) return new BadFrameRequest(reference, null);
                 account = a.GetString()!;
             }
+            // CB-434 (frames-v17): resume_session_id is additive too; when present
+            // it must be a string of the id shape ("" is a new chat).
+            var resume = "";
+            if (f.TryGetProperty("resume_session_id", out var r))
+            {
+                if (r.ValueKind != JsonValueKind.String) return new BadFrameRequest(reference, null);
+                resume = r.GetString()!;
+                if (resume.Length > 0 && !PastSessions.IsSafeId(resume)) return new BadFrameRequest(reference, null);
+            }
             if (Str(f, "cwd") is not { } cwd || Str(f, "cli") is not { } cli || Str(f, "persona") is not { } persona
                 || Str(f, "model") is not { } model || Str(f, "first_message") is not { } message
                 || Str(f, "nonce") is not { } nonce || Str(f, "sig") is not { } sig
                 || !f.TryGetProperty("expires_at", out var e) || e.ValueKind != JsonValueKind.Number || !e.TryGetInt64(out var expires))
                 return new BadFrameRequest(reference, null);
-            return new LaunchRequest(reference, new LaunchFields(cwd, cli, persona, model, parent, message, nonce, expires, account), sig);
+            return new LaunchRequest(reference, new LaunchFields(cwd, cli, persona, model, parent, message, nonce, expires, account, resume), sig);
         }
 
         private static string? Str(JsonElement e, string name) =>

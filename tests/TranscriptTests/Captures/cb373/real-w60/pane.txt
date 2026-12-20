@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.337
+▝▜██████▀  Opus 5.5 with xhigh effort · Claude Team
+ ▝▝   ▝▝   /private/tmp/cb373.SXIyNb · /rc
+
+
+❯ Call the AskUserQuestion tool exactly once with one
+  single-select question 'Which color?' and three options,
+  each with a label and a description: Red, Green, Blue.
+  Use no other tool. Do not answer it yourself.
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────
+ ☐ Color
+
+Which color?
+
+❯ 1. Red
+     A warm, bold color associated with energy and urgency.
+  2. Green
+     A natural, calming color associated with growth and
+     balance.
+  3. Blue
+     A cool, steady color associated with trust and calm.
+  4. Type something.
+────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

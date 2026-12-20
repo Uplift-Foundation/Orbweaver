@@ -39,6 +39,16 @@ namespace Orbweaver
         private RemoteMirrorClient? _client;
         private RemoteMirrorServer? _server;
 
+        // CB-357. The answering half is two seams rather than a type of this
+        // file's own: this desk's facts for `launch-info`, and the receiving
+        // server's decision for `launch`. The asking half is the client the
+        // window talks to; replies and dropped links are routed to it here.
+        private PeerLaunchInfoSource? _launchInfo;
+        private Func<string, JsonElement, Task<PeerLaunchResult>>? _launchHandler;
+        private PeerLaunchClient? _launchClient;
+        private PeerBrowseServer? _browse;
+        private PeerPastSessionsServer? _past;
+
         internal PeerMirrorHost(OpenClawIdentitySeams? openClawIdentity = null)
         {
             _openClawIdentity = openClawIdentity ?? new OpenClawIdentitySeams(
@@ -46,12 +56,61 @@ namespace Orbweaver
             _link = new PeerLink(new PeerLink.Seams(
                 Deliver: DeliverAsync,
                 KnownPeer: PeerIdentity.PeerFor,
-                OwnCertificate: PeerIdentity.Certificate));
+                Own: PeerIdentity.OwnIdentity));
             _link.PeerDisconnected += OpenClawSessions.ForgetPeerProfileVoices;
+            _link.PeerDisconnected += machine => LaunchClient?.OnDisconnected(machine);
+            _link.PeerDisconnected += machine => _launchDisconnected?.Invoke(machine);
             _link.PeerConnected += _ => OpenClawSessions.RequestPeerProfileVoices();
         }
 
         internal PeerLink Link => _link;
+
+        private Func<string, JsonElement, Task<PeerLaunchResult>>? _trustHandler;
+
+        // CB-437: this desk's answer to `end`. Null is a desk that does not
+        // answer one at all: it stays silent, exactly as an older Buddy does,
+        // and its roster writes no `end`, so no peer offers the item for it.
+        private Func<string, JsonElement, Task<PeerEndResult>>? _endHandler;
+
+        private Func<string, JsonElement, Task<PeerEndResult>>? EndHandler
+        {
+            get { lock (_gate) return _endHandler; }
+        }
+
+        internal bool EndOffered => EndHandler is not null;
+        private Action<string>? _launchDisconnected;
+
+        internal PeerLaunchClient? LaunchClient
+        {
+            get { lock (_gate) return _launchClient; }
+        }
+
+        // Wires CB-357 in. Any argument may be null: a desk with no handler
+        // answers a `launch` as switched off, and one with no info source
+        // stays silent to `launch-info-get`, which an asker reads as an older
+        // peer.
+        internal void ServeLaunch(
+            PeerLaunchInfoSource? info,
+            Func<string, JsonElement, Task<PeerLaunchResult>>? handler,
+            PeerLaunchClient? client,
+            PeerBrowseServer? browse = null,
+            Func<string, JsonElement, Task<PeerLaunchResult>>? trustHandler = null,
+            Action<string>? onDisconnected = null,
+            PeerPastSessionsServer? past = null,
+            Func<string, JsonElement, Task<PeerEndResult>>? endHandler = null)
+        {
+            lock (_gate)
+            {
+                _endHandler = endHandler;
+                _past = past;
+                _trustHandler = trustHandler;
+                _launchDisconnected = onDisconnected;
+                _browse = browse;
+                _launchInfo = info;
+                _launchHandler = handler;
+                _launchClient = client;
+            }
+        }
 
         // The client a panel talks to, when the link is what is carrying the
         // mirror. Null until Serve has built one.
@@ -109,7 +168,12 @@ namespace Orbweaver
                 var seams = RemoteMirrorServer.AllAccountSeams(
                     accounts, SendFrameAsync, localSessions);
 
-                _server = new RemoteMirrorServer(label, seams with { PeerAllowed = MayAsk });
+                // CB-568: with the real terminal's key seams, or a teammate's card and a background subagent's
+                // (CB-566) are refused key-unwired from every linked machine.
+                _server = new RemoteMirrorServer(label, seams with { PeerAllowed = MayAsk, EndOffered = () => EndOffered })
+                {
+                    AskKeySeams = AskKeyAnswerSeams.Real(),
+                };
             }
         }
 
@@ -175,6 +239,53 @@ namespace Orbweaver
                 return;
             }
 
+            switch (message.Type)
+            {
+                // Both answers leave the link's in-order queue (CB-322): a
+                // launch waits up to 30 s for the session to check in, and an
+                // info answer locates CLIs and tmux on disk. Awaited here they
+                // would hold every other message from this peer — roster,
+                // transcript windows, chat input — behind them.
+                case PeerProtocol.LaunchInfoGet:
+                    if (MayAsk(machine)) _ = Task.Run(() => AnswerLaunchInfoAsync(machine, message));
+                    return;
+
+                case PeerProtocol.Launch:
+                    if (MayAsk(machine)) _ = Task.Run(() => AnswerLaunchAsync(machine, message));
+                    return;
+
+                // CB-397: the signed answer to a trust question. Off the
+                // link's queue for the same reason: it can wait 30 s for a
+                // check-in. Answered as a launch-result on the same id.
+                case PeerProtocol.LaunchTrust:
+                    if (MayAsk(machine)) _ = Task.Run(() => AnswerLaunchAsync(machine, message, trust: true));
+                    return;
+
+                case PeerProtocol.ListDirGet:
+                    if (MayAsk(machine)) _ = Task.Run(() => AnswerListDirAsync(machine, message));
+                    return;
+
+                // CB-434: reads every transcript head in a window, so off the queue too.
+                case PeerProtocol.PastSessionsGet:
+                    if (MayAsk(machine)) _ = Task.Run(() => AnswerPastSessionsAsync(machine, message));
+                    return;
+
+                // CB-437: ending can wait out a daemon stop and a 10 s pid
+                // poll, so off the queue too. No handler: silence, as an older
+                // Buddy gives, which the asker reads as no_answer.
+                case PeerProtocol.End:
+                    if (MayAsk(machine) && EndHandler is { } end) _ = Task.Run(() => AnswerEndAsync(machine, message, end));
+                    return;
+
+                case PeerProtocol.LaunchInfo:
+                case PeerProtocol.LaunchResult:
+                case PeerProtocol.EndResult:
+                case PeerProtocol.ListDir:
+                case PeerProtocol.PastSessions:
+                    if (MayAsk(machine)) LaunchClient?.OnReply(machine, message);
+                    return;
+            }
+
             var text = message.Body?.ValueKind == JsonValueKind.String
                 ? message.Body.Value.GetString()
                 : null;
@@ -211,24 +322,194 @@ namespace Orbweaver
                     else MirrorLog.Say("peer-dropped", $"t={frame.Type} no client bound");
                     break;
 
+                // CB-408: a request that can run for seconds (a roster build, a
+                // pane read for PROMPT, a typed INPUT) leaves the link's
+                // in-order queue, or one slow serve held every frame behind it
+                // past the asker's 10 s wait. Replies above stay inline, and so
+                // do the transfer and watch frames, whose order matters.
+                //
+                // INPUT and ANSWER type into a pane, so they keep their order
+                // among themselves on one lane; they just no longer wait for
+                // anything else. Replies on the wire stay whole because every
+                // write goes through PeerLink.SendAsync's per-connection lock.
                 default:
-                    if (server is not null) await server.HandleAsync(machine, frame).ConfigureAwait(false);
-                    else MirrorLog.Say("peer-dropped", $"t={frame.Type} no server bound");
+                    if (server is null) MirrorLog.Say("peer-dropped", $"t={frame.Type} no server bound");
+                    else if (frame.Type is MirrorProtocol.Hello or MirrorProtocol.Prompt)
+                        _ = Task.Run(() => ServeOffQueueAsync(server, machine, frame));
+                    // CB-521: a read of a Muse chat can wait on the far desk's gateway (a cold first read, an older
+                    // page asked of Muse), so it leaves the queue like the requests above: left inline it would hold
+                    // every frame behind it past the asker's wait, the later ones of this peer included.
+                    else if (frame.Type == MirrorProtocol.Fetch && RemoteMirrorServer.IsMuseRoute(frame.Text("n")))
+                        _ = Task.Run(() => ServeOffQueueAsync(server, machine, frame));
+                    else if (frame.Type is MirrorProtocol.Input or MirrorProtocol.Answer)
+                    {
+                        lock (_gate)
+                            _typingLane = _typingLane.ContinueWith(
+                                _ => ServeOffQueueAsync(server, machine, frame),
+                                TaskScheduler.Default).Unwrap();
+                    }
+                    else await server.HandleAsync(machine, frame).ConfigureAwait(false);
                     break;
+            }
+        }
+
+        // Serial lane for the requests that type into a pane (CB-408).
+        private Task _typingLane = Task.CompletedTask;
+
+        // Nothing may escape: this runs unobserved, off the queue, and the
+        // queue's own catch no longer sees it.
+        private static async Task ServeOffQueueAsync(
+            RemoteMirrorServer server, string machine, MirrorProtocol.MirrorFrame frame)
+        {
+            try
+            {
+                await server.HandleAsync(machine, frame).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                MirrorLog.Say("peer-serve-failed", $"from={machine} t={frame.Type} {e.GetType().Name}: {e.Message}");
+            }
+        }
+
+        private async Task AnswerLaunchInfoAsync(string machine, PeerProtocol.PeerMessage message)
+        {
+            PeerLaunchInfoSource? source;
+            lock (_gate) source = _launchInfo;
+
+            if (source is null) return;
+
+            // Nothing may escape: this runs unobserved, off the queue.
+            try
+            {
+                await _link.SendAsync(machine, PeerProtocol.Message(PeerProtocol.LaunchInfo, message.Id,
+                    body: PeerLaunchWire.EncodeInfo(source.Build()))).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                MirrorLog.Say("peer-launch-info-failed", $"from={machine} {e.GetType().Name}");
+            }
+        }
+
+        private async Task AnswerListDirAsync(string machine, PeerProtocol.PeerMessage message)
+        {
+            PeerBrowseServer? server;
+            lock (_gate) server = _browse;
+
+            // No server wired is an older desk's silence: the asker times out.
+            if (server is null) return;
+
+            try
+            {
+                var result = await server.HandleAsync(message.Body ?? default).ConfigureAwait(false);
+                await _link.SendAsync(machine, PeerProtocol.Message(PeerProtocol.ListDir, message.Id,
+                    body: PeerLaunchWire.EncodeDir(result))).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                MirrorLog.Say("peer-list-dir-failed", $"from={machine} {e.GetType().Name}");
+            }
+        }
+
+        private async Task AnswerPastSessionsAsync(string machine, PeerProtocol.PeerMessage message)
+        {
+            PeerPastSessionsServer? server;
+            lock (_gate) server = _past;
+
+            // No server wired is an older desk's silence, as for list-dir.
+            if (server is null) return;
+
+            try
+            {
+                var body = server.Handle(message.Body ?? default, out var result);
+                // Codes and counts only: titles and folders never reach the log.
+                MirrorLog.Say("peer-past-sessions", $"from={machine} {result.Code} rows={result.Rows.Count}");
+                await _link.SendAsync(machine, PeerProtocol.Message(PeerProtocol.PastSessions, message.Id, body: body))
+                    .ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                MirrorLog.Say("peer-past-sessions-failed", $"from={machine} {e.GetType().Name}");
+            }
+        }
+
+        private async Task AnswerLaunchAsync(string machine, PeerProtocol.PeerMessage message, bool trust = false)
+        {
+            Func<string, JsonElement, Task<PeerLaunchResult>>? handler;
+            lock (_gate) handler = trust ? _trustHandler : _launchHandler;
+
+            PeerLaunchResult result;
+
+            if (handler is null)
+                result = new PeerLaunchResult(false, PeerLaunchCodes.PeerLaunchOff, null, null);
+            else
+                try
+                {
+                    result = await handler(machine, message.Body ?? default).ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    // A throwing handler must still answer: the asker is
+                    // waiting up to 45 s on this id.
+                    MirrorLog.Say("peer-launch-failed", $"from={machine} {e.GetType().Name}");
+                    result = new PeerLaunchResult(false, RelayReplies.LaunchFailed, null, null);
+                }
+
+            try
+            {
+                await _link.SendAsync(machine, PeerProtocol.Message(PeerProtocol.LaunchResult, message.Id,
+                    body: PeerLaunchWire.EncodeResult(result))).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                MirrorLog.Say("peer-launch-reply-failed", $"from={machine} {e.GetType().Name}");
+            }
+        }
+
+        private async Task AnswerEndAsync(string machine, PeerProtocol.PeerMessage message,
+            Func<string, JsonElement, Task<PeerEndResult>> handler)
+        {
+            PeerEndResult result;
+            try
+            {
+                result = await handler(machine, message.Body ?? default).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                // A throwing handler must still answer: the asker is waiting
+                // up to 30 s on this id.
+                MirrorLog.Say("peer-end-failed", $"from={machine} {e.GetType().Name}");
+                result = PeerEndResult.Fail(PeerEndCodes.EndFailed, PeerEndServer.EndFailedWhy);
+            }
+
+            try
+            {
+                await _link.SendAsync(machine, PeerProtocol.Message(PeerProtocol.EndResult, message.Id,
+                    body: PeerEndWire.EncodeResult(result))).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                MirrorLog.Say("peer-end-reply-failed", $"from={machine} {e.GetType().Name}");
             }
         }
 
         // --- who may ask -------------------------------------------------------------
 
-        // The PeerAllowed seam. Over this transport the question is already
-        // answered by the time a message arrives: nothing reaches DeliverAsync
-        // that did not complete a TLS handshake presenting a certificate we
-        // pinned when somebody typed a pairing code.
+        // The PeerAllowed seam. Over this transport the question is mostly
+        // answered by the time a message arrives: a connection we dialled
+        // checked the far certificate against its pin before it was adopted.
         //
-        // So this is a connection check rather than a name check — which is the
-        // whole difference between a guard and a boundary, and the reason the
-        // hard-coded prefix test was worth replacing rather than porting.
-        internal bool MayAsk(string machine) => _link.IsConnected(machine);
+        // An inbound one did not. Its TLS handshake accepts any certificate,
+        // and the pin is judged only when its hello arrives — until then it is
+        // listed as connected under an "(inbound …)" name. Reading this as
+        // "connected means pinned" was CB-344: anything that completed TLS
+        // could ask. PeerLink now discards a stranger's frames before they get
+        // here, and this refuses the unnamed entry as well, so the one
+        // assumption is not the whole defence.
+        //
+        // Otherwise it stays a connection check rather than a name check —
+        // the difference between a guard and a boundary.
+        internal bool MayAsk(string machine) =>
+            !PeerLink.IsUnnamed(machine) && _link.IsConnected(machine);
 
         public void Dispose() => _link.Dispose();
     }

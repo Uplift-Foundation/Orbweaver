@@ -398,6 +398,51 @@ public class SettingsRoundTripTests
         Assert.Equal("green", orbColors!["idle"]!.GetValue<string>());
     }
 
+    // CB-577: orbColors.changedAt is stamped by OrbColors.Set, round-trips through disk, and absent, negative or not a
+    // number all read as 0 (never stamped) without costing the rest of the file.
+    [Fact]
+    public void OrbColorsChangedAt_RoundTripsThroughDiskAndAbsentOrBadReadsAsZero()
+    {
+        var dir = NewSettingsDir();
+        PointSettingsAt(dir);
+        var settingsPath = Path.Combine(dir, "settings.json");
+
+        OrbweaverSettings.OrbColorsChangedAt = 1794100000;
+        OrbweaverSettings.GeneratingColor = "#AF5FD7";
+        OrbweaverSettings.FlushPendingSave();
+        var orbColors = (JsonNode.Parse(File.ReadAllText(settingsPath)) as JsonObject)!["orbColors"] as JsonObject;
+        Assert.Equal(1794100000, orbColors!["changedAt"]!.GetValue<long>());
+
+        PointSettingsAt(dir);
+        Assert.Equal(1794100000, OrbweaverSettings.OrbColorsChangedAt);
+        Assert.Equal("#AF5FD7", OrbweaverSettings.GeneratingColor);
+
+        foreach (var bad in new[] { "\"soon\"", "-5", "null", "true" })
+        {
+            File.WriteAllText(settingsPath, "{\"orbColors\":{\"generating\":\"#AF5FD7\",\"changedAt\":" + bad + "}}");
+            PointSettingsAt(dir);
+            Assert.Equal(0, OrbweaverSettings.OrbColorsChangedAt);
+            Assert.Equal("#AF5FD7", OrbweaverSettings.GeneratingColor);   // the rest of the file survives
+        }
+
+        File.WriteAllText(settingsPath, "{\"orbColors\":{\"idle\":\"#111111\"}}");   // the key absent: an older file
+        PointSettingsAt(dir);
+        Assert.Equal(0, OrbweaverSettings.OrbColorsChangedAt);
+    }
+
+    // A file never stamped keeps the bytes it had: changedAt is written only once it is non-zero.
+    [Fact]
+    public void AnUnstampedOrbColorsBlockWritesNoChangedAtKey()
+    {
+        var dir = NewSettingsDir();
+        PointSettingsAt(dir);
+        OrbweaverSettings.IdleColor = "#111111";
+        OrbweaverSettings.FlushPendingSave();
+
+        var orbColors = (JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "settings.json"))) as JsonObject)!["orbColors"] as JsonObject;
+        Assert.False(orbColors!.ContainsKey("changedAt"));
+    }
+
     // The three Remote Control settings, round-tripped together.
     //
     // The specific hazard this guards is the one KnownKeys exists for: a key

@@ -21,7 +21,7 @@ namespace Orbweaver
     // the UI thread — RelayClient loads it on its own task.
     internal sealed class RelayIdentity
     {
-        internal const string FileName = "relay-identity.json";
+        internal const string FileName = SecretFiles.RelayIdentity;
 
         internal sealed record Phone(
             string PhoneId,
@@ -31,7 +31,19 @@ namespace Orbweaver
             DateTimeOffset PairedAt,
             ushort SendEpoch,
             bool SendExhausted,
-            (ushort Epoch, ulong Counter)? Received);
+            (ushort Epoch, ulong Counter)? Received,
+            // CB-323 watch-key addendum: the phone's watch key as its last
+            // accepted key.add left it (null when none, or after a key.remove),
+            // and the `at` of the last add or remove applied — which orders the
+            // next one even after the key itself is gone.
+            byte[]? WatchPublic = null,
+            long? WatchAt = null,
+            // CB-358: the phone's last accepted prefs frame, null until it
+            // sends one. Kept here because the phone resends its choice only
+            // when it is running to see this desktop come back, and a
+            // suspended iPhone is not: without the file, every restart would
+            // put a "team leads only" phone back on a push per member.
+            AlertPrefs? Alerts = null);
 
         private sealed class StoredPhone
         {
@@ -44,6 +56,19 @@ namespace Orbweaver
             [JsonPropertyName("send_exhausted")] public bool SendExhausted { get; set; }
             [JsonPropertyName("recv_epoch")] public ushort? ReceiveEpoch { get; set; }
             [JsonPropertyName("recv_counter")] public ulong? ReceiveCounter { get; set; }
+            // CB-323: absent from the file until a key.add is accepted.
+            [JsonPropertyName("watch_pub")] public string? WatchPublic { get; set; }
+            [JsonPropertyName("watch_at")] public long? WatchAt { get; set; }
+            // CB-358: absent from the file until a prefs frame is accepted.
+            [JsonPropertyName("done_alerts")] public string? DoneAlerts { get; set; }
+            [JsonPropertyName("amber_members")] public bool? AmberMembers { get; set; }
+            // CB-428: absent until a prefs frame carrying broke_alerts is accepted (absent reads false).
+            [JsonPropertyName("broke_alerts")] public bool? BrokeAlerts { get; set; }
+            // CB-447: absent until a prefs frame carrying either key is accepted (absent reads false).
+            [JsonPropertyName("paperclip_personas")] public bool? PaperclipPersonas { get; set; }
+            [JsonPropertyName("paperclip_unreachable")] public bool? PaperclipUnreachable { get; set; }
+            // CB-521 (frames-v21): absent until a prefs frame is accepted (absent reads false).
+            [JsonPropertyName("muse_rows")] public bool? MuseRows { get; set; }
         }
 
         private sealed class Stored
@@ -252,6 +277,25 @@ namespace Orbweaver
             }
         }
 
+        // CB-358. False if the phone is gone or the file could not be
+        // written: the choice then holds for this process only.
+        internal bool SaveAlerts(string phoneId, AlertPrefs prefs)
+        {
+            lock (_gate)
+            {
+                EnsureLoaded();
+                var p = _stored.Phones.FirstOrDefault(x => x.PhoneId == phoneId);
+                if (p is null) return false;
+                p.DoneAlerts = prefs.DoneAlertsName;
+                p.AmberMembers = prefs.AmberMembers;
+                p.BrokeAlerts = prefs.BrokeAlerts;
+                p.PaperclipPersonas = prefs.PaperclipPersonas;
+                p.PaperclipUnreachable = prefs.PaperclipUnreachable;
+                p.MuseRows = prefs.MuseRows;
+                return Save();
+            }
+        }
+
         internal void SaveReceive(string phoneId, ushort epoch, ulong counter)
         {
             lock (_gate)
@@ -262,6 +306,31 @@ namespace Orbweaver
                 p.ReceiveEpoch = epoch;
                 p.ReceiveCounter = counter;
                 Save();
+            }
+        }
+
+        // CB-323: the phone's accepted watch key, or null — none accepted, or
+        // no such phone (one unpaired while its answer was in flight).
+        internal byte[]? WatchPublicOf(string phoneId) => PhoneById(phoneId)?.WatchPublic;
+
+        // CB-323: what an accepted key.add or key.remove leaves for the phone.
+        // Persisted before the caller replies key.ok; on a failed write the
+        // record is put back as it was and false comes back, so nothing is
+        // confirmed to the phone that a restart would forget. False too for a
+        // phone that is not (or no longer) paired.
+        internal bool SaveWatchKey(string phoneId, byte[]? watchPublic, long at)
+        {
+            lock (_gate)
+            {
+                EnsureLoaded();
+                var p = _stored.Phones.FirstOrDefault(x => x.PhoneId == phoneId);
+                if (p is null) return false;
+                var (oldPub, oldAt) = (p.WatchPublic, p.WatchAt);
+                p.WatchPublic = watchPublic is null ? null : RelayCrypto.Hex(watchPublic);
+                p.WatchAt = at;
+                if (Save()) return true;
+                (p.WatchPublic, p.WatchAt) = (oldPub, oldAt);
+                return false;
             }
         }
 
@@ -302,7 +371,12 @@ namespace Orbweaver
             p.PairedAt, p.SendEpoch, p.SendExhausted,
             // Both or nothing: a hand-edited file with only one half has no
             // position anyone can trust, so it reads as none.
-            p.ReceiveEpoch is { } e && p.ReceiveCounter is { } c ? (e, c) : null);
+            p.ReceiveEpoch is { } e && p.ReceiveCounter is { } c ? (e, c) : null,
+            // A watch key that does not parse as a point is no key: every
+            // watch-signed answer is then bad_signature, which fails closed.
+            RelayCrypto.FromHex(p.WatchPublic) is { } w && RelayCrypto.IsValidPublicKey(w) ? w : null,
+            p.WatchAt,
+            AlertPrefs.FromStored(p.DoneAlerts, p.AmberMembers, p.BrokeAlerts, p.PaperclipPersonas, p.PaperclipUnreachable, p.MuseRows));
 
         private void EnsureLoaded()
         {
@@ -392,11 +466,7 @@ namespace Orbweaver
             try
             {
                 Directory.CreateDirectory(_directory);
-                var temp = FilePath + ".tmp";
-                File.WriteAllText(temp, JsonSerializer.Serialize(_stored, Json));
-                if (!OperatingSystem.IsWindows())
-                    File.SetUnixFileMode(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                File.Move(temp, FilePath, overwrite: true);
+                OwnerOnlyFile.WriteAllText(FilePath, JsonSerializer.Serialize(_stored, Json));
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

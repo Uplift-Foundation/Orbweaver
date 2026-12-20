@@ -35,6 +35,9 @@ internal static class TestBootstrap
 
         Environment.SetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR", scratch);
 
+        // CB-556: nothing here may touch a real ~/.zshenv (tools/headless-path.sh).
+        Environment.SetEnvironmentVariable("ORBWEAVER_ZSHENV", Path.Combine(scratch, "zshenv-guard"));
+
         // Where LocalPersona's walk up from a session's directory stops. The
         // scratch projects these tests build live under the temp directory,
         // which on Windows is inside the developer's home, so an unbounded walk
@@ -56,6 +59,19 @@ internal static class TestBootstrap
         // before any static constructor can run.
         Environment.SetEnvironmentVariable("ORBWEAVER_NO_CREDENTIAL_STORE", "1");
 
+        // CB-466: no suite ever sends the anonymous install ping.
+        Environment.SetEnvironmentVariable("ORBWEAVER_INSTALL_PING", "0");
+
+        // The floor under CrashLog.Directory (CB-285). Every ClaudeCloudChatSession
+        // writes its decisions to cloud-chat.log there unless a test hands it its
+        // own Log, and this assembly builds sessions that do not — so, left unset,
+        // a run wrote into the developer's real ~/Library/Logs/Orbweaver. Only
+        // IntegrationTests pointed it at scratch before; see its TestBootstrap for
+        // why one assembly-wide directory rather than one per class.
+        Environment.SetEnvironmentVariable(
+            "ORBWEAVER_LOG_DIR",
+            Path.Combine(Path.GetTempPath(), "cb-uiscreenshots-log-" + Guid.NewGuid()));
+
         // Where StatusDirectory.Path() puts settings-errors.log — left unset,
         // every suite run appends failure traces to the developer's real
         // $TMPDIR/orbweaver/settings-errors.log (CB-17).
@@ -73,11 +89,21 @@ internal static class TestBootstrap
         // written yet, may reach a real speech engine or chime process — see
         // TextToSpeech.SilenceForTests and ChimePlayer.SilenceForTests.
         TextToSpeech.SilenceForTests = true;
+        // CB-404: no run-controls probe (claude -p, codex app-server) ever starts in a suite.
+        RunSourcesLive.ProbesOffForTests = true;
         ChimePlayer.SilenceForTests = true;
 
         // CB-302: no capture reads the developer's real mouse — see CursorProbe
         // and the same line in tests/UiTests/TestBootstrap.cs.
         CursorProbe.Read = () => null;
+
+        // CB-284: no test in this assembly opens a real browser. A link in a
+        // chat bubble opens through ChatLinks.Open on a click, and a
+        // synthesized click is exactly what these tests make; tests that want
+        // to see what would have opened swap in a recorder and put this back.
+        ChatLinks.Open = _ => false;
+        ChatLinks.OpenFile = _ => false;
+        ChatLinks.RevealFile = _ => false;
 
         OrbweaverSettings.ReloadForTests();
     }

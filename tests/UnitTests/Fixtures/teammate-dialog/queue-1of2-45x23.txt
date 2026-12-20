@@ -1,0 +1,19 @@
+  recommend not running the script until
+  you've checked it.
+
+─────────────────────────────────────────────
+ Bash command · from the tina agent   1 of 2
+ Create par-one.txt in project directory
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch
+  /private/tmp/cb568/dlg/proj/par-one.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and switch to auto mode · auto
+      mode handles these prompts for you
+   3. No
+
+ tab to amend · esc to cancel

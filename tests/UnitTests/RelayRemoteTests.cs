@@ -146,6 +146,8 @@ public class RelayRemoteTests
         public readonly List<(string Phone, string Session, JsonElement Body)> Windows = [];
         public void Reply(string phoneId, string? sessionId, string plaintext) { lock (this) Replies.Add((phoneId, sessionId, J(plaintext))); }
         public void Window(string phoneId, string sessionId, string plaintext) { lock (this) Windows.Add((phoneId, sessionId, J(plaintext))); }
+        public readonly List<(string Phone, string Session, string Plain)> Runs = [];
+        public void Run(string phoneId, string sessionId, string plaintext) { lock (this) Runs.Add((phoneId, sessionId, plaintext)); }
         public readonly List<(string Phone, string Hash, JsonElement Body)> Images = [];
         public bool ImagesDeliver = true;
         public Action? OnImage;
@@ -179,18 +181,33 @@ public class RelayRemoteTests
 
         public List<NewChatAccounts.Choice> AccountChoices = [new("Default", null), new("~/.claude-uplift", ".claude-uplift"), new("~/.codex-b", ".codex-b")];
         public string? Designated;
+        public string Home = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "cb397-home"));
+        // CB-397: what the launched pane shows; null means no trust seams at all.
+        public string? PaneShows;
+        public readonly List<string> PaneClosed = [];
+        // CB-516: the pane's current screen (over PaneShows), the keys pressed, and a question the phone never answers.
+        public Func<string>? PaneNow;
+        public readonly List<string> Presses = [];
+        public Action<string>? OnPress;
+        public bool QuestionTimesOut;
         public Func<SessionStatus, string, Task<string?>> Summarizer = (_, reply) => Task.FromResult<string?>("summary of " + reply);
 
         public World(bool windows = false, string? binary = "/bin/claude", (string?, string?)? place = null, int? pid = 42,
-            bool accounts = true, bool summarizes = true)
+            bool accounts = true, bool summarizes = true, string? paneShows = null, IRunControls? run = null)
         {
+            PaneShows = paneShows;
             Windows = windows;
             Binary = binary;
             MacPlace = place ?? ("%1", null);
             WindowsPid = pid;
             Remote = new RelayRemote(new RelayRemote.Seams(
                 () => Now,
-                d => { Delays.Add(d); Now += d; OnLaunchDelay?.Invoke(); return Task.CompletedTask; },
+                d =>
+                {
+                    // CB-516: the question's wait is a clock nobody advances unless the test says the phone never answered.
+                    if (d == LaunchQuestionFrames.Wait) return QuestionTimesOut ? Task.CompletedTask : new TaskCompletionSource().Task;
+                    Delays.Add(d); Now += d; OnLaunchDelay?.Invoke(); return Task.CompletedTask;
+                },
                 s => new TranscriptWatcher.Seams(
                     () => s.TranscriptPath.Length == 0 ? null : s.TranscriptPath,
                     p => Files.TryGetValue(p, out var l) && l is not null ? new TranscriptWatcher.Stamp(p, l.Count, DateTime.UnixEpoch) : null,
@@ -202,13 +219,19 @@ public class RelayRemoteTests
                     _ => DirExists,
                     () => "/bin/zsh",
                     (command, cwd) => { MacStarts.Add((command, cwd)); return MacPlace; },
-                    psi => { WindowsStarts.Add(psi); return WindowsPid; }),
+                    psi => { WindowsStarts.Add(psi); return WindowsPid; },
+                    () => Home,
+                    PaneShows is null ? null : new LaunchRunner.TrustSeams(
+                        _ => Task.FromResult<string?>(PaneNow?.Invoke() ?? PaneShows),
+                        (_, key, _) => { Presses.Add(key); OnPress?.Invoke(key); return Task.FromResult((true, (string?)null)); },
+                        pane => { PaneClosed.Add(pane); return Task.CompletedTask; })),
                 Log.Add)
             {
                 Images = h => Bundles.GetValueOrDefault(h),
                 Accounts = accounts ? new RelayRemote.AccountSeams(_ => AccountChoices, _ => Designated) : null,
                 Summarize = summarizes ? (s, reply) => Summarizer(s, reply) : null,
                 Settle = () => Task.CompletedTask,
+                RunControls = run,
             }, Sent, Nonces);
         }
 
@@ -270,6 +293,29 @@ public class RelayRemoteTests
         Assert.Empty(w.Sent.Windows);
     }
 
+    // CB-546: RelayRemote hands the phone's session id to the input, so the messaging
+    // fallback's log names it even though a real status carries neither id nor title.
+    [Fact]
+    public async Task An_input_over_the_messaging_socket_logs_the_phones_session_id()
+    {
+        var w = new World();
+        var relayLog = new List<string>();
+        var delivered = new List<string>();
+        var input = new RelayInput(new RelayInput.Seams(_ => TerminalTyping.Route.None, _ => Task.FromResult<string?>(null),
+            (_, _) => Task.FromResult(true), _ => Task.CompletedTask, null, _ => true,
+            (_, t) => { delivered.Add(t); return Task.FromResult(new DeliveryReceipt(DeliveryResult.Accepted, null)); }, relayLog.Add));
+        var remote = new RelayRemote(new RelayRemote.Seams(() => w.Now, _ => Task.CompletedTask,
+            s => new TranscriptWatcher.Seams(() => null, _ => null, _ => null),
+            input, new RelayRemote.LaunchSeams(false, _ => null, _ => true, () => "", (_, _) => (null, null), _ => null),
+            w.Log.Add), w.Sent, w.Nonces);
+        remote.OnStatuses([("866649fe-real", new SessionStatus { Source = SessionSource.ClaudeCode, State = "idle", Cwd = "/w" })]);
+
+        await remote.HandleAsync("ph", [], new InputRequest("r", "866649fe-real", "go"));
+
+        Assert.Equal(["go"], delivered);
+        Assert.Equal(["input n=866649fe-real -> ok via=message"], relayLog);
+    }
+
     [Fact]
     public async Task A_page_sends_windows_and_changes_no_subscription()
     {
@@ -294,6 +340,84 @@ public class RelayRemoteTests
         Assert.Equal(4, w.Sent.Replies.Count);
         Assert.All(w.Sent.Replies, r => Assert.Equal(("unknown_session", (string?)null), (r.Body.GetProperty("code").GetString(), r.Session)));
         Assert.Empty(w.Desk.Typed);
+    }
+
+    // CB-422 (frames-v15 desktop_answers): a Paperclip row the desk draws is
+    // answered, not told it is gone, and nothing about it reaches a terminal.
+    private static SessionStatus Agent(string state = "idle") => new() { Source = SessionSource.Paperclip, State = state, Title = "Atlas" };
+
+    [Fact]
+    public async Task A_paperclip_row_watches_to_nothing_unwatches_and_refuses_typing_and_run_changes()
+    {
+        var w = new World(run: new FakeRun());
+        w.Sessions(("paperclip:a", Agent()));
+
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r1", "paperclip:a", null));
+        await w.Remote.HandleAsync("ph", [], new UnwatchRequest("r2", "paperclip:a"));
+        await w.Remote.HandleAsync("ph", [], new InputRequest("r3", "paperclip:a", "go"));
+        await w.Remote.HandleAsync("ph", [], new SetRunRequest("r4", "paperclip:a", "model", "sonnet"));
+
+        var r = w.Sent.Replies;
+        Assert.Equal(["watching", "unwatched", "untypeable", "unavailable"], Codes(w));
+        Assert.Equal(0, r[0].Body.GetProperty("total").GetInt32());
+        Assert.False(r[2].Body.TryGetProperty("why", out _));   // frames-v4: untypeable carries no why
+        Assert.Equal(RelayRemote.NoRunControlsWhy, r[3].Body.GetProperty("why").GetString());
+        // Every reply travels under the row's own ck, since the request named a row the desk has.
+        Assert.All(r, x => Assert.Equal("paperclip:a", x.Session));
+        // Nothing to read, nothing sent, no subscription, nothing typed.
+        Assert.Empty(w.Sent.Windows);
+        Assert.Empty(w.Sent.Runs);
+        Assert.Equal(0, w.Remote.WatchCount);
+        Assert.False(w.Remote.IsWatching("ph", "paperclip:a"));
+        Assert.Empty(w.Desk.Typed);
+    }
+
+    // The negative control: the same four requests against an id the desk does
+    // not have, and against a row that is not Paperclip's, answer as before.
+    [Fact]
+    public async Task The_paperclip_answers_apply_to_paperclip_rows_only()
+    {
+        var w = new World();
+        w.Sessions(("paperclip:a", Agent()), ("oc", new SessionStatus { Source = SessionSource.OpenClaw }));
+        Assert.True(w.Remote.Listed("paperclip:a"));
+        Assert.False(w.Remote.Listed("paperclip:gone"));
+        Assert.False(w.Remote.Listed("oc"));
+        Assert.Null(w.Remote.Local("paperclip:a"));      // Listed() is not Local(): no terminal, no transcript
+
+        foreach (var id in new[] { "paperclip:gone", "oc" })
+        {
+            await w.Remote.HandleAsync("ph", [], new WatchRequest("r", id, null));
+            await w.Remote.HandleAsync("ph", [], new InputRequest("r", id, "go"));
+            await w.Remote.HandleAsync("ph", [], new SetRunRequest("r", id, "model", "sonnet"));
+        }
+        Assert.All(Codes(w), c => Assert.Equal("unknown_session", c));
+        // watch and input name no ck for an id the desk does not have; set_run always does (frames-v13).
+        Assert.Equal([null, null, "paperclip:gone", null, null, "oc"], w.Sent.Replies.Select(x => x.Session));
+    }
+
+    // A claude launch under a paperclip parent is refused for what it is. The
+    // controls: no parent still launches, a claude parent still launches, an id
+    // nobody has is still unknown_parent.
+    [Fact]
+    public async Task A_launch_under_a_paperclip_parent_is_unsupported_parent_and_starts_nothing()
+    {
+        var w = new World();
+        w.Sessions(("paperclip:a", Agent()), ("lead", Status()));
+
+        await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, parent: "paperclip:a"));
+        Assert.Equal(["unsupported_parent"], Codes(w));
+        Assert.Empty(w.MacStarts);
+
+        var unknown = new World();
+        unknown.Sessions(("lead", Status()));
+        await unknown.Remote.HandleAsync("ph", PhoneKey.Public, Launch(unknown, parent: "paperclip:gone"));
+        Assert.Equal(["unknown_parent"], Codes(unknown));
+
+        var ok = new World();
+        ok.Sessions(("old", Status()), ("lead", Status()));
+        ChecksIn(ok, "new", Status(cwd: "/w/"));
+        await ok.Remote.HandleAsync("ph", PhoneKey.Public, Launch(ok, parent: "lead"));
+        Assert.Equal(["launched", "typed"], Codes(ok));
     }
 
     [Fact]
@@ -437,8 +561,8 @@ public class RelayRemoteTests
         Assert.Equal(["launched", "typed"], Codes(w));
         Assert.All(w.Sent.Replies, r => Assert.Equal(("new", "L"), (r.Session, r.Body.GetProperty("ref").GetString())));
         var (command, cwd) = w.MacStarts.Single();
-        Assert.Equal("/w", cwd);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--model", "opus", "--parent-session-id", "lead"]), command);
+        Assert.Equal(w.Home, cwd);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--model", "opus", "--parent-session-id", "lead"], null, "/w"), command);
         Assert.Equal(["first"], w.Desk.Typed);
         Assert.Empty(w.WindowsStarts);
     }
@@ -453,7 +577,7 @@ public class RelayRemoteTests
         await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cli: "codex", message: "-n fix & ship"));
         Assert.Equal(["launched", "typed"], Codes(w));
         Assert.Empty(w.Desk.Typed);
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--", "-n fix & ship"]), w.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", ["--", "-n fix & ship"], null, "/w"), w.MacStarts.Single().Command);
     }
 
     [Fact]
@@ -465,6 +589,154 @@ public class RelayRemoteTests
         Assert.Equal(["launched", "typed"], Codes(w));
         Assert.Equal(["C:\\g\\grok.exe", "--", "say % & hi"], w.WindowsStarts.Single().ArgumentList);
     }
+
+    // CB-397: the phone keeps today's rule that first-run dialogs are desk-only, and a
+    // launch that lands on a trust prompt now says so instead of "never checked in".
+    // The pane is left open for the desk, nothing is pressed, and the contract's arrays
+    // are exactly what they were.
+    [Fact]
+    public async Task A_phone_launch_that_lands_on_a_trust_prompt_says_so_and_leaves_the_pane()
+    {
+        var screen = TrustScreens.OnNo;
+        var w = new World(paneShows: screen);
+        await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cwd: TrustScreens.Folder, message: ""));
+
+        var reply = w.Sent.Replies.Single().Body;
+        Assert.Equal("launch_failed", reply.GetProperty("code").GetString());
+        Assert.Equal("Claude Code is asking whether to trust that folder. Answer it on the desk.", reply.GetProperty("why").GetString());
+        Assert.Empty(w.PaneClosed);
+        Assert.DoesNotContain("trust_needed", RelayReplies.ErrCodes);
+        Assert.DoesNotContain("trust_needed", RelayReplies.CodesWithWhy);
+    }
+
+    // ---- CB-516 (frames-v23): the imports question goes to the phone that asked ----------------
+
+    private static string ImportsNo => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ScreenReadFixtures", "tmux-claude-importdialog.txt"));
+    private static string ImportsYes => ImportsNo
+        .Replace("❯ No, disable external imports", "  No, disable external imports")
+        .Replace("  Yes, allow external imports", "❯ Yes, allow external imports");
+
+    private static async Task WaitForReplies(World w, int n)
+    {
+        for (var i = 0; i < 400 && w.Sent.Replies.Count < n; i++) await Task.Delay(5);
+        Assert.True(w.Sent.Replies.Count >= n, "the desk never sent reply " + n);
+    }
+
+    // Both ends in one process: the real launch path against a stand-in phone that answers the frame it was sent.
+    private static async Task<World> ImportsLaunch(bool yes, bool asks = true)
+    {
+        var shown = asks ? ImportsNo : Prompt;
+        var w = new World(paneShows: shown);
+        w.PaneNow = () => shown;
+        w.OnPress = key =>
+        {
+            if (key == "Down") shown = ImportsYes;
+            if (key == "Enter") { shown = Prompt; w.Sessions(("old", Status()), ("new", Status(cwd: TrustScreens.Folder))); }
+        };
+        w.Sessions(("old", Status()));
+        if (!asks) ChecksIn(w, "new", Status(cwd: TrustScreens.Folder));
+        var launch = w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cwd: TrustScreens.Folder, message: ""));
+        if (asks)
+        {
+            await WaitForReplies(w, 1);
+            var q = w.Sent.Replies.Single();
+            Assert.Equal(("ph", null), (q.Phone, q.Session));
+            Assert.Equal("launch_question", q.Body.GetProperty("t").GetString());
+            Assert.Equal("L", q.Body.GetProperty("ref").GetString());
+            Assert.Equal("Allow external CLAUDE.md file imports?", q.Body.GetProperty("dialog").GetString());
+            await w.Remote.HandleAsync("ph", [], new LaunchAnswerRequest("A1", "L", yes));
+        }
+        await launch;
+        return w;
+    }
+
+    [Fact]
+    public async Task Yes_from_the_phone_presses_down_and_enter_and_the_launch_gets_its_orb()
+    {
+        var w = await ImportsLaunch(yes: true);
+        Assert.Equal(["Down", "Enter"], w.Presses);
+        Assert.Equal("launch_question", w.Sent.Replies[0].Body.GetProperty("t").GetString());
+        Assert.Equal("launched", w.Sent.Replies[1].Body.GetProperty("code").GetString());
+        Assert.Equal("new", w.Sent.Replies[1].Body.GetProperty("session_id").GetString());
+        Assert.Empty(w.PaneClosed);
+    }
+
+    [Fact]
+    public async Task No_from_the_phone_presses_enter_only_and_the_session_starts_without_the_imports()
+    {
+        var w = await ImportsLaunch(yes: false);
+        Assert.Equal(["Enter"], w.Presses);
+        Assert.Equal("launched", w.Sent.Replies.Last().Body.GetProperty("code").GetString());
+    }
+
+    // The negative control: no dialog on the pane, no question and no key.
+    [Fact]
+    public async Task An_idle_pane_relays_no_question()
+    {
+        var w = await ImportsLaunch(yes: true, asks: false);
+        Assert.Equal(["launched"], Codes(w));
+        Assert.Empty(w.Presses);
+    }
+
+    [Fact]
+    public async Task A_phone_that_never_answers_gets_the_desk_fallback_and_the_pane_is_closed()
+    {
+        var w = new World(paneShows: ImportsNo) { QuestionTimesOut = true };
+        await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cwd: TrustScreens.Folder, message: ""));
+
+        Assert.Equal("launch_question", w.Sent.Replies[0].Body.GetProperty("t").GetString());
+        var err = w.Sent.Replies[1].Body;
+        Assert.Equal("launch_failed", err.GetProperty("code").GetString());
+        Assert.Equal(LaunchQuestionFrames.UnreachedWhy, err.GetProperty("why").GetString());
+        Assert.Contains("Open that folder once on the desk", err.GetProperty("why").GetString());
+        Assert.Equal(["%1"], w.PaneClosed);
+        Assert.Empty(w.Presses);
+    }
+
+    [Fact]
+    public async Task An_answer_nothing_waits_on_or_from_another_phone_is_refused_and_presses_nothing()
+    {
+        var w = new World(paneShows: ImportsNo);
+        await w.Remote.HandleAsync("ph", [], new LaunchAnswerRequest("A1", "L", true));
+        Assert.Equal(["bad_input"], Codes(w));
+
+        var other = new World(paneShows: ImportsNo);
+        var launch = other.Remote.HandleAsync("ph", PhoneKey.Public, Launch(other, cwd: TrustScreens.Folder, message: ""));
+        await WaitForReplies(other, 1);
+        await other.Remote.HandleAsync("intruder", [], new LaunchAnswerRequest("A2", "L", true));
+        Assert.Equal(("intruder", "bad_input"), (other.Sent.Replies.Last().Phone, other.Sent.Replies.Last().Body.GetProperty("code").GetString()));
+        Assert.Empty(other.Presses);
+        Assert.False(launch.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"yes\"}", true)]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"no\"}", false)]
+    public void The_answer_frame_reads_yes_and_no(string frame, bool yes) =>
+        Assert.Equal(new LaunchAnswerRequest("R", "L", yes), LaunchQuestionFrames.Parse(J(frame), "R"));
+
+    [Theory]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"maybe\"}")]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":\"L\"}")]
+    [InlineData("{\"t\":\"launch_answer\",\"answer\":\"yes\"}")]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":\"\",\"answer\":\"yes\"}")]
+    [InlineData("{\"t\":\"launch_answer\",\"launch\":7,\"answer\":\"yes\"}")]
+    public void A_malformed_answer_frame_is_bad_frame(string frame) =>
+        Assert.IsType<BadFrameRequest>(LaunchQuestionFrames.Parse(J(frame), "R"));
+
+    // The phone's frame as the relay reads it: through the one parser every request goes through.
+    [Fact]
+    public void The_relay_parser_routes_launch_answer_to_the_question_reader()
+    {
+        Assert.Equal(new LaunchAnswerRequest("R", "L", false),
+            RelayRequests.Parse(J("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"no\"}"), "R"));
+        Assert.IsType<BadFrameRequest>(RelayRequests.Parse(J("{\"t\":\"launch_answer\",\"launch\":\"L\",\"answer\":\"y\"}"), "R"));
+    }
+
+    [Fact]
+    public void The_question_frame_is_canonical() =>
+        Assert.Equal("{\"t\":\"launch_question\",\"ref\":\"L\",\"dialog\":\"Allow external CLAUDE.md file imports?\",\"yes\":\"Yes, allow external imports\",\"no\":\"No, disable external imports\"}",
+            LaunchQuestionFrames.Frame("L", "Allow external CLAUDE.md file imports?"));
 
     [Fact]
     public async Task A_windows_prompt_launch_of_a_script_shim_is_refused_and_starts_nothing()
@@ -813,7 +1085,7 @@ public class RelayRemoteTests
         await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w));
 
         Assert.Equal(["launched", "typed"], Codes(w));
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", []), w.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], null, "/w"), w.MacStarts.Single().Command);
         Assert.DoesNotContain("CLAUDE_CONFIG_DIR", w.MacStarts.Single().Command);
     }
 
@@ -825,8 +1097,10 @@ public class RelayRemoteTests
         await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, account: ".claude-uplift"));
 
         Assert.Equal(["launched", "typed"], Codes(w));
-        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, ".claude-uplift")), w.MacStarts.Single().Command);
+        Assert.Equal(NewChatCommand.LaunchLine("/bin/zsh", "/bin/claude", [], (NewChatCli.ClaudeCode, Path.Combine(w.Home, ".claude-uplift")), "/w"), w.MacStarts.Single().Command);
+        Assert.True(Path.IsPathRooted(Path.Combine(w.Home, ".claude-uplift")));
         Assert.Contains("env CLAUDE_CONFIG_DIR=", w.MacStarts.Single().Command);
+        Assert.Contains(Path.Combine(w.Home, ".claude-uplift"), w.MacStarts.Single().Command);
     }
 
     [Fact]
@@ -859,8 +1133,10 @@ public class RelayRemoteTests
     }
 
     [Fact]
-    public async Task A_windows_claude_account_is_set_inside_the_consoles_own_command_line()
+    public async Task A_windows_claude_account_is_set_on_the_consoles_own_environment()
     {
+        // CB-474: carried on the process, never through the cmd line, which
+        // conhost hands to cmd with its quotes taken off.
         var w = new World(windows: true);
         w.Binary = "C:\\bin\\claude.exe";
         ChecksIn(w, "new", Status(cwd: "C:\\w"));
@@ -868,16 +1144,33 @@ public class RelayRemoteTests
 
         Assert.Equal(["launched", "typed"], Codes(w));
         var start = w.WindowsStarts.Single();
-        Assert.Equal(["cmd.exe", "/k", "set \"CLAUDE_CONFIG_DIR=.claude-uplift\" && \"C:\\bin\\claude.exe\""], start.ArgumentList);
+        Assert.Equal(["cmd.exe", "/k", "C:\\bin\\claude.exe"], start.ArgumentList);
+        Assert.False(start.UseShellExecute);
+        Assert.Equal(Path.Combine(w.Home, ".claude-uplift"), start.Environment["CLAUDE_CONFIG_DIR"]);
+        Assert.Empty(start.Arguments);
     }
 
     [Fact]
-    public async Task A_windows_account_that_cmd_would_read_as_syntax_is_refused_not_started()
+    public async Task A_windows_account_folder_cmd_would_read_as_syntax_now_starts_intact()
     {
+        // CB-474: the folder no longer meets cmd, so & in it is just a character.
         var w = new World(windows: true);
         w.Binary = "C:\\bin\\claude.exe";
         w.AccountChoices.Add(new("odd", ".a&b"));
+        ChecksIn(w, "new", Status(cwd: "C:\\w"));
         await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cwd: "C:\\w", account: ".a&b"));
+
+        Assert.Equal(["launched", "typed"], Codes(w));
+        Assert.Equal(Path.Combine(w.Home, ".a&b"), w.WindowsStarts.Single().Environment["CLAUDE_CONFIG_DIR"]);
+    }
+
+    [Fact]
+    public async Task A_windows_named_launch_whose_exe_cmd_would_read_as_syntax_is_refused_not_started()
+    {
+        // The exe still rides the cmd /k line, so CmdSafe still guards it.
+        var w = new World(windows: true);
+        w.Binary = "C:\\b&in\\claude.exe";
+        await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cwd: "C:\\w", account: ".claude-uplift"));
 
         Assert.Equal(["launch_failed"], Codes(w));
         Assert.Empty(w.WindowsStarts);
@@ -944,5 +1237,290 @@ public class RelayRemoteTests
     {
         var w = new World();
         Assert.Empty(w.Remote.Watchers("nope"));
+    }
+
+    // ---- CB-404: frames-v13 set_run and run ------------------------------------------
+
+    private sealed class FakeRun : IRunControls
+    {
+        public RunState? State = Run("opus");
+        public RunSetResult Result = RunSetResult.Sent;
+        public bool Throws, Running;
+        public readonly List<(string Field, string Value)> Sets = [];
+        public int Reads;
+        public Action? OnRead;
+
+        public RunState? Read(SessionStatus status)
+        {
+            Reads++;
+            OnRead?.Invoke();
+            if (Throws) throw new IOException("busy");
+            return State;
+        }
+
+        public bool IsRunning(SessionStatus status) => Running;
+
+        public Task<RunSetResult> SetAsync(SessionStatus status, string field, string value)
+        {
+            Sets.Add((field, value));
+            return Task.FromResult(Result);
+        }
+    }
+
+    private static RunState Run(string model, string? off = null, string? pending = null) => new(
+        new RunFieldState(model, pending, [new("opus", "Opus"), new("sonnet", "Sonnet")], off, null),
+        new RunFieldState("high", null, [new("low", "low"), new("high", "high")], null, null),
+        false);
+
+    private static void Ticks(World w, int n)
+    {
+        for (var i = 0; i < n; i++) w.Remote.Tick(w.Now);
+    }
+
+    [Fact]
+    public async Task Set_run_reaches_the_host_and_answers_ok_set_then_sends_the_state()
+    {
+        var run = new FakeRun();
+        var w = new World(run: run);
+        w.Files["/t"] = Lines(1);
+        w.Sessions(("s1", Watched("/t")));
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r0", "s1", null));
+        run.State = Run("opus", pending: "sonnet");
+
+        await w.Remote.HandleAsync("ph", [], new SetRunRequest("r1", "s1", "model", "sonnet"));
+
+        Assert.Equal(("model", "sonnet"), run.Sets.Single());
+        var ok = w.Sent.Replies.Last();
+        Assert.Equal(("s1", "ok", "set", "s1"), (ok.Session, ok.Body.GetProperty("t").GetString(),
+            ok.Body.GetProperty("code").GetString(), ok.Body.GetProperty("session_id").GetString()));
+        // The pending frame follows the answer at once, not a tick later.
+        Assert.Equal("sonnet", J(w.Sent.Runs.Last().Plain).GetProperty("model").GetProperty("pending").GetString());
+    }
+
+    [Theory]
+    [InlineData(1, "bad_value", null)]
+    [InlineData(2, "unavailable", "no bridge")]
+    [InlineData(3, "set_failed", "Model 'x' not found")]
+    public async Task A_route_that_refuses_answers_its_code_and_why_under_the_session_ck(int kind, string code, string? why)
+    {
+        var run = new FakeRun { Result = new RunSetResult((RunSetKind)kind, why) };
+        var w = new World(run: run);
+        w.Sessions(("s1", Status()));
+
+        await w.Remote.HandleAsync("ph", [], new SetRunRequest("r1", "s1", "effort", "high"));
+
+        var (_, session, err) = w.Sent.Replies.Single();
+        Assert.Equal(("s1", "err", code), (session, err.GetProperty("t").GetString(), err.GetProperty("code").GetString()));
+        Assert.Equal(why, err.TryGetProperty("why", out var y) ? y.GetString() : null);
+        Assert.Empty(w.Sent.Runs);
+    }
+
+    [Fact]
+    public async Task Unknown_session_then_off_then_running_then_bad_value_are_answered_before_the_route()
+    {
+        var run = new FakeRun();
+        var w = new World(run: run);
+        w.Sessions(("s1", Status()));
+
+        await w.Remote.HandleAsync("ph", [], new SetRunRequest("a", "nope", "model", "opus"));
+        run.State = Run("opus", off: "no terminal");
+        await w.Remote.HandleAsync("ph", [], new SetRunRequest("b", "s1", "model", "sonnet"));
+        run.State = Run("opus");
+        run.Running = true;
+        await w.Remote.HandleAsync("ph", [], new SetRunRequest("c", "s1", "model", "sonnet"));
+        run.Running = false;
+        await w.Remote.HandleAsync("ph", [], new SetRunRequest("d", "s1", "model", "haiku"));
+
+        Assert.Equal(["unknown_session", "unavailable", "unavailable", "bad_value"],
+            w.Sent.Replies.Select(r => r.Body.GetProperty("code").GetString()).ToArray());
+        Assert.Equal(("nope", "no terminal", RunFrames.BusyWhy), (w.Sent.Replies[0].Session,
+            w.Sent.Replies[1].Body.GetProperty("why").GetString(), w.Sent.Replies[2].Body.GetProperty("why").GetString()));
+        Assert.Empty(run.Sets);
+    }
+
+    [Fact]
+    public async Task A_pending_change_does_not_block_the_next()
+    {
+        var run = new FakeRun { State = Run("opus", pending: "sonnet") };
+        var w = new World(run: run);
+        w.Sessions(("s1", Status()));
+
+        await w.Remote.HandleAsync("ph", [], new SetRunRequest("r", "s1", "effort", "low"));
+
+        Assert.Equal("set", w.Sent.Replies.Single().Body.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Set_run_on_a_desk_with_no_run_controls_is_unavailable_with_a_why()
+    {
+        var w = new World();
+        w.Sessions(("s1", Status()));
+        await w.Remote.HandleAsync("ph", [], new SetRunRequest("r", "s1", "model", "opus"));
+
+        var err = w.Sent.Replies.Single().Body;
+        Assert.Equal(("unavailable", RelayRemote.NoRunControlsWhy),
+            (err.GetProperty("code").GetString(), err.GetProperty("why").GetString()));
+        w.Remote.SendRunStates();
+        Assert.Empty(w.Sent.Runs);
+
+        // A host that offers nothing for the session answers the same.
+        var none = new World(run: new FakeRun { State = null });
+        none.Sessions(("s1", Status()));
+        await none.Remote.HandleAsync("ph", [], new SetRunRequest("r", "s1", "model", "opus"));
+        Assert.Equal("unavailable", none.Sent.Replies.Single().Body.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task A_subscribing_watch_gets_the_run_frame_right_after_ok_watching_and_a_page_does_not()
+    {
+        var run = new FakeRun();
+        var w = new World(run: run);
+        w.Files["/t"] = Lines(3);
+        w.Sessions(("s1", Watched("/t")));
+
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r0", "s1", null));
+        Assert.Single(w.Sent.Runs);
+        // Again on a re-watch, though the bytes did not change.
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r1", "s1", null));
+        Assert.Equal(2, w.Sent.Runs.Count);
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r2", "s1", 2));
+        Assert.Equal(2, w.Sent.Runs.Count);
+    }
+
+    [Fact]
+    public async Task Run_frames_go_to_watchers_only_when_their_bytes_change()
+    {
+        var run = new FakeRun();
+        var w = new World(run: run);
+        w.Files["/t"] = Lines(1);
+        w.Files["/u"] = Lines(1);
+        w.Sessions(("s1", Watched("/t")), ("s2", Watched("/u")));
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r0", "s1", null));
+        await w.Remote.HandleAsync("ph2", [], new WatchRequest("r1", "s1", null));
+        Assert.Equal(2, w.Sent.Runs.Count);                          // one each, after ok watching
+        var reads = run.Reads;
+
+        Ticks(w, RelayRemote.RunEveryTicks - 1);
+        Assert.Equal(reads, run.Reads);                              // not at the window cadence
+        Ticks(w, 1);
+        Assert.Equal(reads + 1, run.Reads);                          // one read for two watchers; s2 unwatched
+        Assert.Equal(2, w.Sent.Runs.Count);                          // unchanged: nothing
+
+        run.State = Run("sonnet");
+        Ticks(w, RelayRemote.RunEveryTicks);
+        Assert.Equal(4, w.Sent.Runs.Count);
+        Assert.All(w.Sent.Runs, r => Assert.Equal("s1", r.Session));
+        Assert.Equal("sonnet", J(w.Sent.Runs.Last().Plain).GetProperty("model").GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task An_unwatch_stops_run_frames_and_a_reconnect_starts_them_afresh()
+    {
+        var run = new FakeRun();
+        var w = new World(run: run);
+        w.Files["/t"] = Lines(1);
+        w.Sessions(("s1", Watched("/t")));
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r0", "s1", null));
+        await w.Remote.HandleAsync("ph", [], new UnwatchRequest("r1", "s1"));
+        run.State = Run("sonnet");
+        w.Remote.SendRunStates();
+        Assert.Single(w.Sent.Runs);
+
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r2", "s1", null));
+        w.Remote.Disconnected();
+        w.Remote.SendRunStates();
+        Assert.Equal(2, w.Sent.Runs.Count);
+    }
+
+    [Fact]
+    public async Task A_host_that_throws_or_offers_nothing_sends_no_frame_and_logs_only_the_kind()
+    {
+        var run = new FakeRun { Throws = true };
+        var w = new World(run: run);
+        w.Files["/t"] = Lines(1);
+        w.Sessions(("s1", Watched("/t")));
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r0", "s1", null));
+
+        Assert.Empty(w.Sent.Runs);
+        Assert.Contains("run s1: IOException", w.Log);
+
+        run.Throws = false;
+        run.State = null;
+        w.Remote.SendRunStates();
+        Assert.Empty(w.Sent.Runs);
+    }
+
+    [Fact]
+    public async Task A_session_or_watch_that_goes_while_the_host_is_read_is_not_sent_to()
+    {
+        var run = new FakeRun();
+        var w = new World(run: run);
+        w.Files["/t"] = Lines(1);
+        w.Files["/u"] = Lines(1);
+        w.Sessions(("s1", Watched("/t")), ("s2", Watched("/u")));
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r0", "s1", null));
+        await w.Remote.HandleAsync("ph", [], new WatchRequest("r1", "s2", null));
+        var sent = w.Sent.Runs.Count;
+        var reads = run.Reads;
+
+        // The read is not under the lock: while s1 is being read, both sessions leave
+        // the roster, which ends both watches. Neither is sent a frame.
+        run.State = Run("sonnet");
+        run.OnRead = () => w.Sessions();
+        w.Remote.SendRunStates();
+
+        Assert.Equal(sent, w.Sent.Runs.Count);
+        Assert.Equal(reads + 1, run.Reads);
+    }
+
+    // ---- CB-525: what a launch leaves in the log --------------------------------------------------
+
+    [Theory]
+    [InlineData("", "default")]
+    [InlineData("default", "default")]
+    [InlineData(".claude-uplift", "named")]
+    public async Task A_windows_console_that_will_not_start_logs_the_request_shape_the_code_and_the_why(string account, string kind)
+    {
+        var w = new World(windows: true, pid: null);
+        await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cwd: "C:\\secret-folder-cb525", message: "secret message cb525", account: account));
+
+        Assert.Contains($"launch L cli=claude account={kind} resume=no", w.Log);
+        Assert.Contains("err L launch_failed why=\"Couldn't open a console for Claude Code.\"", w.Log);
+        Assert.DoesNotContain(w.Log, l => l.Contains("secret-folder-cb525") || l.Contains("secret message cb525"));
+    }
+
+    [Fact]
+    public async Task A_why_is_logged_on_one_line_and_cut()
+    {
+        var w = new World(place: (null, "tmux said:\r\n  no   \"server\"\n" + new string('y', 400)));
+        await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w));
+
+        var line = w.Log.Single(l => l.StartsWith("err L launch_failed"));
+        Assert.DoesNotContain('\n', line);
+        Assert.StartsWith("err L launch_failed why=\"tmux said: no 'server' yyyy", line);
+        Assert.EndsWith("…\"", line);
+        Assert.True(line.Length < 260);
+    }
+
+    [Fact]
+    public async Task A_successful_launch_logs_the_shape_and_no_folder_or_message()
+    {
+        var w = new World();
+        ChecksIn(w, "new", Status(cwd: "/secret-folder-cb525"));
+        await w.Remote.HandleAsync("ph", PhoneKey.Public, Launch(w, cwd: "/secret-folder-cb525", message: "secret message cb525"));
+
+        Assert.Contains("launch L cli=claude account=default resume=no", w.Log);
+        Assert.Contains("ok L launched", w.Log);
+        Assert.DoesNotContain(w.Log, l => l.Contains("secret-folder-cb525") || l.Contains("secret message cb525"));
+    }
+
+    [Fact]
+    public async Task A_refused_run_setting_logs_its_why_too()
+    {
+        // RunErr is the other err writer, and takes the same why.
+        var w = new World();
+        w.Sessions(("s1", Status()));
+        await w.Remote.HandleAsync("ph", [], new SetRunRequest("r", "s1", "model", "opus"));
+        Assert.Contains($"err r unavailable why=\"{RelayRemote.NoRunControlsWhy}\"", w.Log);
     }
 }

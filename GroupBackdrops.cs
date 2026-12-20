@@ -77,6 +77,11 @@ namespace Orbweaver
         // arrangement's own units before it reaches GroupOutline.
         internal const double PaddingDip = 10;
 
+        // CB-332: a group of one orb is a 10 DIP ring around a 36 DIP disc, which
+        // is hard to land a press on. Its hit area reaches this far from the disc
+        // instead; what is drawn stays at PaddingDip.
+        internal const double SoleHitPaddingDip = 24;
+
         // Slack around the silhouette's bounding box, so a stroke (twice as wide
         // when highlighted) is never clipped by the window edge.
         internal const double EdgeDip = 4;
@@ -183,6 +188,20 @@ namespace Orbweaver
 
         internal static CaptionState? CaptionOf(string groupId) =>
             Active.TryGetValue(groupId, out var w) ? w.Caption : null;
+
+        // The caption's own window, shown or not, for a test to click and type into.
+        internal static Window? CaptionWindowFor(string groupId) =>
+            Active.TryGetValue(groupId, out var w) ? w.CaptionWindowAny : null;
+
+        // CB-536: the native half of an inline rename (a regular activation policy
+        // and the keyboard focus a click-through window never had). `true` as the
+        // edit begins, `false` as it ends. Headless tests replace it, since the
+        // activation calls talk to the window server.
+        // The second bool is, as an edit ends, whether this edit promoted the app and
+        // so should hand the policy back; AppIsRegularForTests answers "was the app
+        // already regular" at the start.
+        internal static Action<Window, bool, bool>? CaptionActivationForTests;
+        internal static Func<bool>? AppIsRegularForTests;
 
         internal static BackdropState? StateOf(string groupId) =>
             Active.TryGetValue(groupId, out var w) ? w.State : null;
@@ -315,6 +334,11 @@ namespace Orbweaver
         internal static Point[] OutlineOf(string groupId) =>
             Active.TryGetValue(groupId, out var w) ? w.Outline() : Array.Empty<Point>();
 
+        // The polygon that catches a press on a group's backdrop, in screen units:
+        // the silhouette, or for a group of one orb the wider CB-332 hit area.
+        internal static Point[] HitAreaOf(string groupId) =>
+            Active.TryGetValue(groupId, out var w) ? w.HitArea() : Array.Empty<Point>();
+
         // What a group's window is drawing this frame — mid-morph, the in-between
         // polygon rather than the target OutlineOf gives. For tests.
         internal static Point[] DisplayedOf(string groupId) =>
@@ -351,13 +375,17 @@ namespace Orbweaver
 
         // The caption text for a group, read from the table on every Refresh so a
         // rename shows up on the next one without anything being told.
-        private static string CaptionFor(string groupId)
+        // CB-281: a nameless group's number counts hand-made groups only. Auto
+        // groups sort first in the table, so counting them shifted a manual
+        // group's caption ("Group 1" to "Group 3") just because auto-grouping
+        // was on; and an auto group is always named for its value.
+        internal static string CaptionFor(string groupId)
         {
             var groups = OrbweaverSettings.OrbGroupList();
             var ordinal = 0;
             foreach (var g in groups)
             {
-                if (!OrbGroups.IsPredefined(g.Id)) ordinal++;
+                if (!OrbGroups.IsPredefined(g.Id) && !OrbAutoGroups.IsAuto(g.Id)) ordinal++;
                 if (g.Id == groupId) return GroupCaption.TextFor(g.Name, ordinal);
             }
 
@@ -448,7 +476,8 @@ namespace Orbweaver
             if (Parked.Count < MaxParked) Parked.Push(w);
         }
 
-        private static (Color Stroke, Color Fill) StyleFor(BackdropSpec spec) => GroupStyle.Resolve(spec.Style, Globals());
+        private static (Color Stroke, Color Fill) StyleFor(BackdropSpec spec) =>
+            GroupStyle.Resolve(spec.Style, Globals(), OrbweaverSettings.RandomColourFor(OrbweaverSettings.OrbGroupFor(spec.GroupId)));
 
         private static (Color Stroke, Color Fill) GlobalStyle() => GroupStyle.Resolve(null, Globals());
 
@@ -603,6 +632,7 @@ namespace Orbweaver
             private string _groupId = "";
             private List<(double X, double Y, double R)>? _discs;
             private Point[] _local = Array.Empty<Point>();
+            private Point[] _hit = Array.Empty<Point>();   // window-local; empty = the drawn outline is the hit area (CB-332)
             private (double X, double Y, double R)[] _localDiscs = Array.Empty<(double, double, double)>();   // the group's own
             private (double X, double Y, double R)[] _holes = Array.Empty<(double, double, double)>();       // plus other orbs reaching in
             private double _scale = 1;
@@ -733,13 +763,13 @@ namespace Orbweaver
 
                 var outline = GroupOutline.Silhouette(shape, discs, PaddingDip * scale, curve);
                 var outlineBounds = GroupOutline.Bounds(outline);
+                var hitAbsolute = HitOutline(shape, discs, scale, curve);
 
                 // The box is the outline's alone, plus room for the highlight's breathing.
                 // The caption is a window of its own (see CaptionWindow), because a
                 // Windows window region clips what it draws as well as what it hits,
                 // and the caption lies outside the silhouette.
-                var box = BoxFor(outlineBounds, scale);
-
+                var box = BoxFor(hitAbsolute.Length >= 3 ? outlineBounds.Union(GroupOutline.Bounds(hitAbsolute)) : outlineBounds, scale);
 
                 // A backdrop is never bigger than what it surrounds can need, and a
                 // window past Skia's render-target limit aborts the whole app on its
@@ -789,6 +819,19 @@ namespace Orbweaver
 
             private Point[] CurrentDisplayed() => Absolute(_local);
 
+            // The polygon that catches the pointer: wider than the drawn one for a
+            // group of one orb (CB-332), the drawn one otherwise.
+            private Point[] HitLocal => _hit.Length >= 3 ? _hit : _local;
+
+            internal Point[] HitArea() => Absolute(HitLocal);
+
+            // Absolute; empty unless the group is one orb.
+            private static Point[] HitOutline(
+                string shape, List<(double X, double Y, double R)> discs, double scale, GroupOutline.PlacedCurve? curve) =>
+                discs.Count == 1
+                    ? GroupOutline.Silhouette(shape, discs, SoleHitPaddingDip * scale, curve)
+                    : Array.Empty<Point>();
+
             // Sizes and places the window around `box` and re-derives everything
             // that is relative to its top-left; then draws `outline` in it.
             private void Place(Point[] outline, Rect box)
@@ -815,6 +858,11 @@ namespace Orbweaver
                 _local = new Point[outline.Length];
                 for (var i = 0; i < outline.Length; i++)
                     _local[i] = new Point(outline[i].X - _origin.X, outline[i].Y - _origin.Y);
+
+                var hit = HitOutline(_drawnShape, _discs!, _scale, _curve);
+                _hit = new Point[hit.Length];
+                for (var i = 0; i < hit.Length; i++)
+                    _hit[i] = new Point(hit[i].X - _origin.X, hit[i].Y - _origin.Y);
 
                 var scale = _scale;
                 var geometry = new StreamGeometry();
@@ -975,6 +1023,7 @@ namespace Orbweaver
                 }
 
                 _captionWindow ??= new CaptionWindow();
+                _captionWindow.GroupId = _groupId;
                 _captionWindow.SetText(text);
                 _captionWindow.SetColour(_captionColour);
                 var size = _captionWindow.TextSize;
@@ -983,6 +1032,8 @@ namespace Orbweaver
                 _captionWindow.Place(_captionRect, scale);
                 _captionWindow.EnsureShown();
             }
+
+            internal Window? CaptionWindowAny => _captionWindow;
 
             internal Window? CaptionWindowIfShown => _captionWindow is { IsShown: true } w ? w : null;
 
@@ -1010,6 +1061,14 @@ namespace Orbweaver
                 _captionWindow?.Park();
                 _morph = null;
                 _finalOutline = null;
+
+                // A parked window forgets what it was fitted to as well. Mid-morph the
+                // discs are the target while the drawn polygon is an in-between frame,
+                // and Fit's translation shortcut trusts the two to agree: a window reused
+                // for discs that are a whole-pixel translation of the old ones (the same
+                // group coming back after ParkAll, d = 0) would keep drawing the stale
+                // frame, and snap would measure against it (CB-341).
+                _discs = null;
 
                 // A window that comes back later starts its highlight, and its breath,
                 // from scratch rather than from wherever the last one left off.
@@ -1039,7 +1098,7 @@ namespace Orbweaver
                 var local = new Point(cursor.X - _origin.X, cursor.Y - _origin.Y);
                 var bounds = new Rect(0, 0, Width * _scale, Height * _scale);
 
-                if (BackdropHitTest.ShouldCatch(local, bounds, _local, _holes, false, Catching) is not { } now) return null;
+                if (BackdropHitTest.ShouldCatch(local, bounds, HitLocal, _holes, false, Catching) is not { } now) return null;
                 Catching = now;
                 return now;
             }
@@ -1053,7 +1112,7 @@ namespace Orbweaver
                 // reaching us, but the poll can be a tick behind the cursor.
                 var p = e.GetPosition(this);
                 var px = new Point(p.X * _scale, p.Y * _scale);
-                if (!BackdropHitTest.InsideSilhouette(px, new Rect(0, 0, Width * _scale, Height * _scale), _local)) return;
+                if (!BackdropHitTest.InsideSilhouette(px, new Rect(0, 0, Width * _scale, Height * _scale), HitLocal)) return;
 
                 BackdropPressed?.Invoke(_groupId, e, this);
             }
@@ -1088,23 +1147,37 @@ namespace Orbweaver
             [ExcludeFromCodeCoverage]
             private void ApplyRegionNow() =>
                 BackdropNative.SetPolygonRegion(
-                    this, BackdropGeometry.PaddedRegionPoints(BackdropGeometry.RegionPolygon(_local, _regionBreathes = Breathes), default, 1, BackdropGeometry.RegionPad(_scale)),
+                    this, BackdropGeometry.PaddedRegionPoints(BackdropGeometry.RegionPolygon(HitLocal, _regionBreathes = Breathes), default, 1, BackdropGeometry.RegionPad(_scale)),
                     BackdropGeometry.RegionHoles(_holes, 1));
         }
 
         // CB-282's caption, in a window of its own beside its backdrop: transparent,
-        // click-through from its first Show, at the backdrop's level so it sits
-        // behind the orbs. Separate because the backdrop's native region is the
-        // silhouette, and on Windows a region clips drawing as well as hits — a
-        // caption above the outline, in the backdrop's own window, was never drawn.
-        // Pooled with its backdrop (one per backdrop window, hidden not closed).
+        // at the backdrop's level so it sits behind the orbs. Separate because the
+        // backdrop's native region is the silhouette, and on Windows a region clips
+        // drawing as well as hits — a caption above the outline, in the backdrop's
+        // own window, was never drawn. Pooled with its backdrop (one per backdrop
+        // window, hidden not closed).
+        //
+        // CB-536: a click on the text turns it into a box that renames the group.
+        // The window is the text's own rect, so a click beside it never lands here.
+        // Enter or a lost focus saves, Escape cancels, a blank or unchanged name
+        // writes nothing (GroupCaption.ResolveEdit), and either way the text comes
+        // back. Refreshes that land mid-edit leave the box and its text alone.
         private sealed class CaptionWindow : Window
         {
             private readonly TextBlock _text;
             private readonly SolidColorBrush _brush = new(Colors.White);
+            private TextBox? _box;
+            private bool _editing;
+            private bool _promoted;
+            private string _original = "";
+            private Rect _textRect;   // where the text alone sits, screen units
+            private double _scale = 1;
 
             internal bool IsShown { get; private set; }
-            internal bool ClickThrough => true;
+            internal bool ClickThrough => false;
+            internal bool Editing => _editing;
+            internal string GroupId { get; set; } = "";
             internal Size TextSize { get; private set; }
 
             public CaptionWindow()
@@ -1114,18 +1187,102 @@ namespace Orbweaver
                 TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
                 Topmost = false; // see BackdropWindow: Avalonia rewrites the level on assignment
                 ShowInTaskbar = false;
-                ShowActivated = false;
+                ShowActivated = false; // showing it takes no focus; only a click does
                 CanResize = false;
                 SizeToContent = SizeToContent.Manual;
 
-                _text = new TextBlock { FontSize = GroupCaption.FontSizeDip, Foreground = _brush, IsHitTestVisible = false };
+                _text = new TextBlock
+                {
+                    FontSize = GroupCaption.FontSizeDip, Foreground = _brush, Background = Brushes.Transparent,
+                    Cursor = new Cursor(StandardCursorType.Ibeam),
+                };
                 Content = _text;
 
+                PointerPressed += OnCaptionPressed;
+                // Clicking into another app: Avalonia does not reliably raise LostFocus
+                // on the box when its window deactivates. The _editing guard keeps the
+                // two to one commit.
+                Deactivated += (_, _) => EndEdit(CaptionEditEnd.Blur);
                 Opened += (_, _) => OnOpenedNative();
+            }
+
+            private void OnCaptionPressed(object? sender, PointerPressedEventArgs e)
+            {
+                // The press is the caption's: it never reaches BackdropPressed, which
+                // is the backdrop window's own event and starts a group drag.
+                e.Handled = true;
+                if (_editing || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+                BeginEdit();
+            }
+
+            private void BeginEdit()
+            {
+                _editing = true;
+                _original = _text.Text ?? "";
+                _box = new TextBox
+                {
+                    Text = _original,
+                    FontSize = GroupCaption.FontSizeDip,
+                    Foreground = _brush,
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = _brush,
+                    Padding = new Thickness(4, 0),
+                    MinHeight = 0,
+                    VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                    TextAlignment = TextAlignment.Center,
+                };
+                _box.KeyDown += OnBoxKeyDown;
+                _box.LostFocus += (_, _) => EndEdit(CaptionEditEnd.Blur);
+                Content = _box;
+                ApplyPlace();
+                // Settings, New Chat and the update notice make the app regular while
+                // open, so ending an edit demotes it only if this edit promoted it.
+                _promoted = !(GroupBackdrops.AppIsRegularForTests ?? MacOSActivation.IsRegular)();
+                (GroupBackdrops.CaptionActivationForTests ?? ActivateNative)(this, true, _promoted);
+                _box.Focus();
+                _box.SelectAll();
+            }
+
+            private void OnBoxKeyDown(object? sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Enter) { e.Handled = true; EndEdit(CaptionEditEnd.Enter); }
+                else if (e.Key == Key.Escape) { e.Handled = true; EndEdit(CaptionEditEnd.Escape); }
+            }
+
+            // The one place an edit ends. Enter's commit moves focus off the box, which
+            // raises the blur that would commit again; the flag makes that a no-op.
+            private void EndEdit(CaptionEditEnd end)
+            {
+                if (!_editing) return;
+                _editing = false;
+                var typed = _box?.Text;
+                var name = GroupCaption.ResolveEdit(_original, typed, end);
+                if (name is not null)
+                {
+                    OrbweaverSettings.RenameOrbGroup(GroupId, name);
+                    SetText(name);
+
+                    // The window is the text's own size, so a longer name needs a wider
+                    // one now, about the same centre and bottom; nothing refits it until
+                    // the next backdrop Fit.
+                    var w = TextSize.Width * _scale;
+                    var h = TextSize.Height * _scale;
+                    _textRect = new Rect(_textRect.Center.X - w / 2, _textRect.Bottom - h, w, h);
+                }
+
+                Content = _text;
+                _box = null;
+                ApplyPlace();
+                var demote = _promoted;
+                _promoted = false;
+                (GroupBackdrops.CaptionActivationForTests ?? ActivateNative)(this, false, demote);
             }
 
             internal void SetText(string text)
             {
+                // A refresh mid-edit must not overwrite what is being typed.
+                if (_editing) return;
                 _text.Text = text;
                 _text.Measure(Size.Infinity);
                 TextSize = _text.DesiredSize;
@@ -1136,12 +1293,28 @@ namespace Orbweaver
                 if (_brush.Color != colour) _brush.Color = colour;
             }
 
-            // `rect` is in screen units; the window is its size in DIP.
+            // `rect` is in screen units; the window is its size in DIP. While editing
+            // the window is wider than the text, about the same centre and bottom.
             internal void Place(Rect rect, double scale)
             {
-                Width = rect.Width / scale;
-                Height = rect.Height / scale;
-                Position = new PixelPoint((int)Math.Floor(rect.X), (int)Math.Floor(rect.Y));
+                _textRect = rect;
+                _scale = scale;
+                ApplyPlace();
+            }
+
+            private void ApplyPlace()
+            {
+                var r = _textRect;
+                if (_editing)
+                {
+                    var w = Math.Max(r.Width, GroupCaption.EditMinWidthDip * _scale);
+                    var h = Math.Max(r.Height, (GroupCaption.FontSizeDip + 10) * _scale);
+                    r = new Rect(r.Center.X - w / 2, r.Bottom - h, w, h);
+                }
+
+                Width = r.Width / _scale;
+                Height = r.Height / _scale;
+                Position = new PixelPoint((int)Math.Floor(r.X), (int)Math.Floor(r.Y));
             }
 
             internal void EnsureShown()
@@ -1154,8 +1327,20 @@ namespace Orbweaver
             internal void Park()
             {
                 if (!IsShown) return;
+                if (_editing) EndEdit(CaptionEditEnd.Escape);
                 IsShown = false;
                 Hide();
+            }
+
+            [ExcludeFromCodeCoverage]
+            private static void ActivateNative(Window window, bool begin, bool demote)
+            {
+                if (begin)
+                {
+                    MacOSActivation.SetRegular();
+                    window.Activate();
+                }
+                else if (demote) MacOSActivation.SetAccessory();
             }
 
             [ExcludeFromCodeCoverage]
@@ -1163,7 +1348,6 @@ namespace Orbweaver
             {
                 this.ShowOnAllSpaces();
                 BackdropNative.SetLevelBelowOrbs(this);
-                BackdropNative.MakeClickThrough(this);
             }
         }
     }

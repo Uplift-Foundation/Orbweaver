@@ -121,18 +121,67 @@ public class CodexAppServerTests : IDisposable
             CodexBinary.Locate(home, "", NoSystemInstalls, CodexBinary.WindowsExtensions));
     }
 
-    // The empty extension leads, so a real extensionless binary still wins on a
-    // Windows machine that has one.
+    // CB-548: npm writes an extensionless `codex` shell shim beside `codex.cmd`
+    // (and a standalone install may hold a `codex.exe` beside one). Windows
+    // cannot start the shim, so Process.Start throws and the usage read answers
+    // nothing. An executable form has to win over the bare name, at every
+    // candidate position.
+    private string[] ShimPositions(string name) => new[]
+    {
+        Path.Combine("home", ".local", "bin", name),
+        Path.Combine("home", ".codex", "packages", "standalone", "current", "bin", name),
+        Path.Combine("elsewhere", name)
+    };
+
+    private string? LocateAt(int position) => CodexBinary.Locate(
+        Path.Combine(_root, "home"),
+        Path.Combine(_root, "elsewhere"),
+        NoSystemInstalls,
+        CodexBinary.WindowsExtensions);
+
+    [Theory]
+    [InlineData(0, ".cmd")]
+    [InlineData(1, ".cmd")]
+    [InlineData(2, ".cmd")]
+    [InlineData(0, ".exe")]
+    [InlineData(1, ".exe")]
+    [InlineData(2, ".exe")]
+    public void AnExecutableFormBeatsTheBareShimUnderTheWindowsList(int position, string extension)
+    {
+        var shim = ShimPositions("codex")[position];
+        Touch(shim);
+        var expected = Touch(shim + extension);
+
+        Assert.Equal(expected, LocateAt(position));
+    }
+
+    // The same directory holding all three: .exe leads .cmd leads .bat.
     [Fact]
-    public void AnExtensionlessBinaryStillWinsUnderTheWindowsList()
+    public void ExeLeadsCmdLeadsBatLeadsTheBareShim()
+    {
+        var bare = ShimPositions("codex")[0];
+        Touch(bare);
+        var bat = Touch(bare + ".bat");
+        Assert.Equal(bat, LocateAt(0));
+        var cmd = Touch(bare + ".cmd");
+        Assert.Equal(cmd, LocateAt(0));
+        var exe = Touch(bare + ".exe");
+        Assert.Equal(exe, LocateAt(0));
+    }
+
+    // Negative control: a directory holding only the bare name still resolves
+    // to it on a platform whose list is the bare name alone, and on Windows
+    // when nothing else exists.
+    [Fact]
+    public void AloneTheBareNameStillResolves()
     {
         var home = Path.Combine(_root, "home");
         var bare = Touch("home", ".local", "bin", "codex");
-        Touch("home", ".local", "bin", "codex.cmd");
 
         Assert.Equal(
-            bare,
-            CodexBinary.Locate(home, "", NoSystemInstalls, CodexBinary.WindowsExtensions));
+            bare, CodexBinary.Locate(home, "", NoSystemInstalls, CodexBinary.UnixExtensions));
+        Assert.Equal(
+            bare, CodexBinary.Locate(home, "", NoSystemInstalls, CodexBinary.WindowsExtensions));
     }
 
     [Fact]
@@ -159,6 +208,34 @@ public class CodexAppServerTests : IDisposable
     {"id":1,"result":{"userAgent":"codex_cli_rs/0.151.0"}}
     {"id":2,"result":{"rateLimits":{"limitId":"codex","limitName":null,"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1788391232},"secondary":{"usedPercent":38,"windowDurationMins":10080,"resetsAt":1788807866},"credits":{"hasCredits":false,"unlimited":false,"balance":null},"individualLimit":null,"spendControlReached":false,"planType":"team","rateLimitReachedType":"workspace_owner_credits_depleted"},"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1788391232}}}}}
     """;
+
+    // CB-548: the codex-cli 0.167.0 answer shape, `ordinaryUsageAllowed:false`
+    // and a `rateLimitsByLimitId` map beside `rateLimits`. Hand-built from the
+    // ticket's description of the PC's answer; replaced by the capture once
+    // the PC has produced one.
+    private const string Stream0167 = """
+    {"id":1,"result":{"userAgent":"codex_cli_rs/0.167.0"}}
+    {"id":2,"result":{"rateLimits":{"limitId":"codex","limitName":null,"primary":{"usedPercent":41,"windowDurationMins":300,"resetsAt":1788391232},"secondary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":1788807866},"credits":{"hasCredits":false,"unlimited":false,"balance":null},"planType":"plus","ordinaryUsageAllowed":false},"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":41,"windowDurationMins":300,"resetsAt":1788391232},"secondary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":1788807866}}}}}
+    """;
+
+    [Fact]
+    public void The0167AnswerBecomesTwoRings()
+    {
+        var usage = CodexUsageParse.FromRateLimits(
+            CodexAppServerUsage.ResultFrom(Stream0167), "/h/.codex", "codex",
+            DateTimeOffset.Parse("2026-12-09T06:00:00Z"));
+
+        Assert.True(usage!.Available);
+        Assert.Equal(41.0, usage.Session!.Percent);
+        Assert.Equal(12.0, usage.Weekly!.Percent);
+    }
+
+    // Negative control: an error response is not a reading.
+    [Fact]
+    public void An0167ErrorAnswerIsNotAReading()
+    {
+        Assert.Null(CodexAppServerUsage.ResultFrom("{\"id\":2,\"error\":{\"code\":-32601}}"));
+    }
 
     [Fact]
     public void TheAnswerIsPickedOutOfAStreamCarryingOtherRows()

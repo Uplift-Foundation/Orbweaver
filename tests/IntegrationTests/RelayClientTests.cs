@@ -38,11 +38,17 @@ public class RelayClientTests : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
-        if (_client is not null) await _client.StopAsync();
-        _client?.Dispose();
-        await _stub.DisposeAsync();
+        try { if (_client is not null) await StopBounded(_client); }   // bounded: a hang here names itself (CB-337)
+        finally
+        {
+            _client?.Dispose();
+            await _stub.DisposeAsync();
+        }
         try { Directory.Delete(_dir, recursive: true); } catch { }
     }
+
+    internal static Task StopBounded(RelayClient client) =>
+        RelayStub.Bounded("RelayClient.StopAsync", TimeSpan.FromSeconds(10), ct => client.StopAsync().WaitAsync(ct));
 
     private RelayIdentity Identity() => new(_dir, _store);
 
@@ -74,10 +80,11 @@ public class RelayClientTests : IAsyncLifetime
     // of the crypto to open what the desktop sends it.
     private sealed record Phone(string Id, KeyPair IdKey, KeyPair KaKey);
 
-    private static Phone PairInto(RelayIdentity identity)
+    private Phone PairInto(RelayIdentity identity)
     {
         var phone = new Phone("ph_00000000000000c1", GenerateKeyPair(), GenerateKeyPair());
         identity.AddPhone(phone.Id, "Test iPhone", phone.IdKey.Public, phone.KaKey.Public);
+        _stub.LinkPhone(phone.Id);
         return phone;
     }
 
@@ -94,13 +101,23 @@ public class RelayClientTests : IAsyncLifetime
 
     private static bool IsEnvelope(JsonElement e) => e.TryGetProperty("v", out _);
 
+    // The error reply specifically: a status, amber or resent envelope may reach
+    // the stub first, so a bare Next(IsEnvelope) is not necessarily the refusal.
+    private Task<JsonElement> NextError(Phone phone, RelayIdentity identity) =>
+        _stub.Next(e => IsEnvelope(e) && OpenAsPhone(e, phone, identity).TryGetProperty("code", out _));
+
     [Fact]
     public async Task Registers_with_a_signed_challenge_connects_and_is_welcomed()
     {
         var identity = Identity();
         var client = Client(identity);
         var states = new List<RelayClient.Status>();
-        client.StateChanged += () => { lock (states) states.Add(client.State); };
+        // The pump is held behind this gate for the first state, so the list
+        // can only be read correctly after the pump has delivered all three:
+        // the assert below waits for that rather than for State.
+        using var gate = new ManualResetEventSlim();
+        client.StateChanged += _ => gate.Wait(TimeSpan.FromSeconds(10));
+        client.StateChanged += s => { lock (states) states.Add(s); };
         client.Start();
         client.Start();                                            // idempotent
 
@@ -108,7 +125,13 @@ public class RelayClientTests : IAsyncLifetime
         Assert.Equal(("token-1", "dsk_stub000000000001", "mac", "9.9.9", 2),
             (hello.GetProperty("token").GetString(), hello.GetProperty("device_id").GetString(),
              hello.GetProperty("platform").GetString(), hello.GetProperty("app_version").GetString(), hello.GetProperty("proto").GetInt32()));
+        // The welcome is applied on the pump too, so with the pump held the
+        // client cannot reach Connected: the hello having arrived shows the
+        // client is past Registering while nothing has been recorded.
+        try { lock (states) Assert.Empty(states); }                // the pump is behind, by construction
+        finally { gate.Set(); }
         await Until(() => client.State == RelayClient.Status.Connected);
+        await Until(() => { lock (states) return states.Count >= 3; });
         Assert.Equal(Hex(identity.Keys().Identity.Public), _stub.LastIdPub);
         Assert.Equal("dsk_stub000000000001", identity.DeviceId);
         lock (states) Assert.Equal([RelayClient.Status.Registering, RelayClient.Status.Connecting, RelayClient.Status.Connected], states);
@@ -325,7 +348,7 @@ public class RelayClientTests : IAsyncLifetime
 
         // Signed by some other key: refused, sealed, to this phone, nothing pressed.
         await SendAnswer(GenerateKeyPair());
-        var refusal = await _stub.Next(IsEnvelope);
+        var refusal = await NextError(phone, identity);
         Assert.Equal("none", refusal.GetProperty("push").GetString());
         Assert.Equal(("err", "bad_signature"), (OpenAsPhone(refusal, phone, identity).GetProperty("t").GetString(), OpenAsPhone(refusal, phone, identity).GetProperty("code").GetString()));
         lock (keys) Assert.Empty(keys);
@@ -343,6 +366,257 @@ public class RelayClientTests : IAsyncLifetime
         var resolved = OpenAsPhone(resolve, phone, identity);
         Assert.Equal(("resolved", "phone:" + phone.Id), (resolved.GetProperty("t").GetString(), resolved.GetProperty("by").GetString()));
         lock (keys) Assert.Equal(["1"], keys);
+    }
+
+    // CB-323 watch-key addendum over a real socket: the phone publishes its
+    // watch key with a sealed key.add and gets a sealed key.ok; a watch-signed
+    // "always" is refused (rule 1w) and nothing is pressed; a watch-signed
+    // approve presses once and resolves as the phone's.
+    [Fact]
+    public async Task A_watch_key_added_over_the_socket_lets_a_watch_signed_approve_press_and_refuses_its_always()
+    {
+        var identity = Identity();
+        identity.Keys();
+        var phone = PairInto(identity);
+        var screen = "────────────────────────────────────────\n Bash command\n   dotnet test\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for commands that start with dotnet test\n   3. No\n";
+        var keys = new List<string>();
+        var seams = new PromptPipeline.Seams(
+            _ => Task.FromResult<string?>(screen),
+            (_, k) => { lock (keys) keys.Add(k); screen = "> \n"; return Task.FromResult(true); },
+            (_, _) => Task.FromResult(true),
+            () => DateTimeOffset.UtcNow, _ => Task.CompletedTask, _ => { });
+        var client = Client(identity, prompts: seams);
+        client.Start();
+        await _stub.NextT("hello");
+        await Until(() => client.State == RelayClient.Status.Connected);
+        await client.OnStatuses([("s1", new SessionStatus { State = "waiting", Source = SessionSource.ClaudeCode, Title = "proj" })]);
+        var amber = await _stub.Next(IsEnvelope);
+        var prompt = OpenAsPhone(amber, phone, identity);
+        var rid = prompt.GetProperty("request_id").GetString()!;
+        var exp = prompt.GetProperty("expires_at").GetInt64();
+        var desktopId = amber.GetProperty("from").GetString()!;
+        var basis = SessionBase(SharedSecret(phone.KaKey, identity.Keys().Agreement.Public), desktopId, phone.Id);
+        ulong counter = 0;
+        Task SendSealed(string cls, string body)
+        {
+            var ct = Seal(EpochKey(basis, 0), Nonce(PhoneToDesktop, 0, counter++), Encoding.UTF8.GetBytes(body), Aad(phone.Id, desktopId, cls));
+            return _stub.Send(JsonSerializer.Serialize(new { v = 2, id = "w" + counter, from = phone.Id, to = desktopId, ts = 0, @class = cls, push = "none", ck = "", ct }));
+        }
+
+        var watch = GenerateKeyPair();
+        var addSig = Sign(phone.IdKey, RelayWatchKey.Message(RelayWatchKey.Body("add", "watch", Hex(watch.Public), phone.Id, 1794111700)));
+        await SendSealed("pair", JsonSerializer.Serialize(new { t = "key.add", kind = "watch", pub = Hex(watch.Public), at = 1794111700L, sig = Base64Url(addSig) }));
+        var ok = await _stub.Next(e => IsEnvelope(e) && e.GetProperty("class").GetString() == "pair");
+        Assert.Equal("""{"t":"key.ok","op":"add","kind":"watch","at":1794111700}""", OpenAsPhone(ok, phone, identity).GetRawText());
+        Assert.Equal(Hex(watch.Public), Hex(identity.WatchPublicOf(phone.Id)!));
+
+        Task SendWatchAnswer(string action, string scope)
+        {
+            var nonce = Base64Url(RandomNumberGenerator.GetBytes(16));
+            var sig = Base64Url(Sign(watch, AnswerSigning.Message(AnswerSigning.Body(rid, "s1", action, scope, nonce, exp))));
+            return SendSealed("action", JsonSerializer.Serialize(new
+            {
+                t = "answer", request_id = rid, session_id = "s1", action, scope, note = "", nonce,
+                expires_at = exp, screen_hash = prompt.GetProperty("screen_hash").GetString(), sig, key = "watch",
+            }));
+        }
+
+        await SendWatchAnswer("always", "dotnet test");
+        var refusal = OpenAsPhone(await NextError(phone, identity), phone, identity);
+        Assert.Equal(("err", "forbidden_option"), (refusal.GetProperty("t").GetString(), refusal.GetProperty("code").GetString()));
+        lock (keys) Assert.Empty(keys);
+
+        await SendWatchAnswer("approve", "");
+        var resolve = await _stub.Next(e => IsEnvelope(e) && e.GetProperty("push").GetString() == "resolve");
+        Assert.Equal(("resolved", "phone:" + phone.Id), (OpenAsPhone(resolve, phone, identity).GetProperty("t").GetString(), OpenAsPhone(resolve, phone, identity).GetProperty("by").GetString()));
+        lock (keys) Assert.Equal(["1"], keys);
+    }
+
+    // CB-323: an AskUserQuestion form over a real socket. It goes to the phone
+    // as a question with its own choices (it used to go nowhere, and the phone
+    // froze on a session waiting on nothing), "Type something." is refused
+    // without a key, and the phone's choice presses its digit once and resolves.
+    [Fact]
+    public async Task A_question_goes_out_as_a_question_and_a_phones_choice_presses_its_digit()
+    {
+        var identity = Identity();
+        identity.Keys();
+        var phone = PairInto(identity);
+        var screen = PaneFixtures.MacColourQuestion;
+        var keys = new List<string>();
+        var seams = new PromptPipeline.Seams(
+            _ => Task.FromResult<string?>(screen),
+            (_, k) => { lock (keys) keys.Add(k); screen = "> \n"; return Task.FromResult(true); },
+            (_, _) => Task.FromResult(true),
+            () => DateTimeOffset.UtcNow, _ => Task.CompletedTask, _ => { });
+        var client = Client(identity, prompts: seams);
+        client.Start();
+        await _stub.NextT("hello");
+        await Until(() => client.State == RelayClient.Status.Connected);
+
+        await client.OnStatuses([("s1", new SessionStatus { State = "waiting", Source = SessionSource.ClaudeCode, Title = "proj" })]);
+        var amber = await _stub.Next(IsEnvelope);
+        Assert.Equal("amber", amber.GetProperty("push").GetString());
+        var prompt = OpenAsPhone(amber, phone, identity);
+        Assert.Equal("question", prompt.GetProperty("kind").GetString());
+        Assert.Equal(["1", "2", "3"], prompt.GetProperty("options").EnumerateArray().Select(o => o.GetProperty("key").GetString()));
+        var rid = prompt.GetProperty("request_id").GetString()!;
+        var exp = prompt.GetProperty("expires_at").GetInt64();
+        var desktopId = amber.GetProperty("from").GetString()!;
+        var basis = SessionBase(SharedSecret(phone.KaKey, identity.Keys().Agreement.Public), desktopId, phone.Id);
+        ulong counter = 0;
+        Task SendAnswer(string action)
+        {
+            var nonce = Base64Url(RandomNumberGenerator.GetBytes(16));
+            var sig = Base64Url(Sign(phone.IdKey, AnswerSigning.Message(AnswerSigning.Body(rid, "s1", action, "", nonce, exp))));
+            var answer = JsonSerializer.Serialize(new
+            {
+                t = "answer", request_id = rid, session_id = "s1", action, scope = "", note = "", nonce,
+                expires_at = exp, screen_hash = prompt.GetProperty("screen_hash").GetString(), sig,
+            });
+            var ct = Seal(EpochKey(basis, 0), Nonce(PhoneToDesktop, 0, counter++), Encoding.UTF8.GetBytes(answer), Aad(phone.Id, desktopId, "action"));
+            return _stub.Send(JsonSerializer.Serialize(new { v = 2, id = "q" + counter, from = phone.Id, to = desktopId, ts = 0, @class = "action", push = "none", ck = "", ct }));
+        }
+
+        await SendAnswer("option:4");
+        Assert.Equal("forbidden_option", OpenAsPhone(await NextError(phone, identity), phone, identity).GetProperty("code").GetString());
+        lock (keys) Assert.Empty(keys);
+
+        await SendAnswer("option:3");
+        var resolve = await _stub.Next(e => IsEnvelope(e) && e.GetProperty("push").GetString() == "resolve");
+        Assert.Equal("phone:" + phone.Id, OpenAsPhone(resolve, phone, identity).GetProperty("by").GetString());
+        lock (keys) Assert.Equal(["3"], keys);
+    }
+
+    // CB-400: `/mobile`'s overlay over a real socket. It goes out as a question
+    // with one Close; a Close that arrives after the screen has gone back to the
+    // prompt is stale_prompt with no key (Esc there would open the rewind picker),
+    // and a Close while the overlay is up presses Escape once and resolves.
+    [Fact]
+    public async Task An_overlay_goes_out_as_a_Close_question_and_a_stale_close_presses_nothing()
+    {
+        var identity = Identity();
+        identity.Keys();
+        var phone = PairInto(identity);
+        var screen = PaneFixtures.MobileOverlay80x50;
+        var keys = new List<string>();
+        var seams = new PromptPipeline.Seams(
+            _ => Task.FromResult<string?>(screen),
+            (_, k) => { lock (keys) keys.Add(k); screen = PaneFixtures.MobileAfterEsc; return Task.FromResult(true); },
+            (_, _) => Task.FromResult(true),
+            () => DateTimeOffset.UtcNow, _ => Task.CompletedTask, _ => { });
+        var client = Client(identity, prompts: seams);
+        client.Start();
+        await _stub.NextT("hello");
+        await Until(() => client.State == RelayClient.Status.Connected);
+
+        await client.OnStatuses([("s1", new SessionStatus { State = "waiting", Source = SessionSource.ClaudeCode, Title = "proj" })]);
+        var amber = await _stub.Next(IsEnvelope);
+        // Quiet: an ordinary action frame, push none and no e, so the relay queues it
+        // and the app shows it without ever raising a notification.
+        Assert.Equal(("action", "none"), (amber.GetProperty("class").GetString(), amber.GetProperty("push").GetString()));
+        Assert.False(amber.TryGetProperty("e", out var sealedPush) && sealedPush.ValueKind == JsonValueKind.String);
+        var prompt = OpenAsPhone(amber, phone, identity);
+        Assert.Equal("question", prompt.GetProperty("kind").GetString());
+        var option = Assert.Single(prompt.GetProperty("options").EnumerateArray());
+        Assert.Equal(("Escape", "Close"), (option.GetProperty("key").GetString(), option.GetProperty("label").GetString()));
+        Assert.Contains("Scan the QR code", prompt.GetProperty("preview").GetString());
+        var rid = prompt.GetProperty("request_id").GetString()!;
+        var exp = prompt.GetProperty("expires_at").GetInt64();
+        var desktopId = amber.GetProperty("from").GetString()!;
+        var basis = SessionBase(SharedSecret(phone.KaKey, identity.Keys().Agreement.Public), desktopId, phone.Id);
+        ulong counter = 0;
+        Task SendAnswer(string action)
+        {
+            var nonce = Base64Url(RandomNumberGenerator.GetBytes(16));
+            var sig = Base64Url(Sign(phone.IdKey, AnswerSigning.Message(AnswerSigning.Body(rid, "s1", action, "", nonce, exp))));
+            var answer = JsonSerializer.Serialize(new
+            {
+                t = "answer", request_id = rid, session_id = "s1", action, scope = "", note = "", nonce,
+                expires_at = exp, screen_hash = prompt.GetProperty("screen_hash").GetString(), sig,
+            });
+            var ct = Seal(EpochKey(basis, 0), Nonce(PhoneToDesktop, 0, counter++), Encoding.UTF8.GetBytes(answer), Aad(phone.Id, desktopId, "action"));
+            return _stub.Send(JsonSerializer.Serialize(new { v = 2, id = "o" + counter, from = phone.Id, to = desktopId, ts = 0, @class = "action", push = "none", ck = "", ct }));
+        }
+
+        screen = PaneFixtures.MobileAfterEsc;
+        await SendAnswer("option:Escape");
+        Assert.Equal("stale_prompt", OpenAsPhone(await NextError(phone, identity), phone, identity).GetProperty("code").GetString());
+        lock (keys) Assert.Empty(keys);
+
+        screen = PaneFixtures.MobileOverlay80x50;
+        await SendAnswer("option:Escape");
+        var resolve = await _stub.Next(e => IsEnvelope(e) && OpenAsPhone(e, phone, identity).TryGetProperty("t", out var t) && t.GetString() == "resolved");
+        Assert.Equal(("none", "phone:" + phone.Id), (resolve.GetProperty("push").GetString(), OpenAsPhone(resolve, phone, identity).GetProperty("by").GetString()));
+        lock (keys) Assert.Equal(["Escape"], keys);
+    }
+
+    // CB-400: a quiet overlay prompt has no push to carry a copy, so it rides CB-401's
+    // replay: a phone that comes online is sent every pending prompt, the overlay included,
+    // to it alone and after its roster, with the same request id and push none.
+    private async Task<(RelayClient Client, Phone A, Phone B, RelayIdentity Identity)> TwoPhonesWithPending(string screen)
+    {
+        var identity = Identity();
+        identity.Keys();
+        var a = PairInto(identity);
+        var b = new Phone("ph_00000000000000c2", GenerateKeyPair(), GenerateKeyPair());
+        identity.AddPhone(b.Id, "Second iPhone", b.IdKey.Public, b.KaKey.Public);
+        _stub.LinkPhone(b.Id);
+        var seams = new PromptPipeline.Seams(
+            _ => Task.FromResult<string?>(screen),
+            (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true),
+            () => DateTimeOffset.UtcNow, _ => Task.CompletedTask, _ => { });
+        var client = Client(identity, prompts: seams);
+        client.Start();
+        await _stub.NextT("hello");
+        await Until(() => client.State == RelayClient.Status.Connected);
+        await client.OnStatuses([("s1", new SessionStatus { State = "waiting", Source = SessionSource.ClaudeCode, Title = "proj" })]);
+        // One prompt envelope per paired phone, sent whether or not it is online.
+        await _stub.Next(IsEnvelope);
+        await _stub.Next(IsEnvelope);
+        return (client, a, b, identity);
+    }
+
+    private Task Presence(Phone phone, bool online) =>
+        _stub.Send(JsonSerializer.Serialize(new { t = "presence", device_id = phone.Id, online, last_seen = 1 }));
+
+    [Fact]
+    public async Task A_phone_coming_online_is_sent_the_overlay_prompt_alone_and_quietly_after_its_roster()
+    {
+        var (_, a, b, identity) = await TwoPhonesWithPending(PaneFixtures.MobileOverlay80x50);
+
+        await Presence(a, online: true);
+        var roster = await _stub.Next(IsEnvelope);
+        Assert.Equal((a.Id, "roster"), (roster.GetProperty("to").GetString(), OpenAsPhone(roster, a, identity).GetProperty("t").GetString()));
+        var resent = await _stub.Next(IsEnvelope);
+        Assert.Equal((a.Id, "action", "none"), (resent.GetProperty("to").GetString(), resent.GetProperty("class").GetString(), resent.GetProperty("push").GetString()));
+        Assert.False(resent.TryGetProperty("e", out var sealedPush) && sealedPush.ValueKind == JsonValueKind.String);
+        var body = OpenAsPhone(resent, a, identity);
+        Assert.Equal(("prompt", "question"), (body.GetProperty("t").GetString(), body.GetProperty("kind").GetString()));
+        Assert.Equal(body.GetProperty("request_id").GetString(), resent.GetProperty("id").GetString());
+
+        // The next frames are the second phone's own presence: nothing went to it before.
+        await Presence(b, online: true);
+        var rosterB = await _stub.Next(IsEnvelope);
+        Assert.Equal((b.Id, "roster"), (rosterB.GetProperty("to").GetString(), OpenAsPhone(rosterB, b, identity).GetProperty("t").GetString()));
+        var resentB = await _stub.Next(IsEnvelope);
+        Assert.Equal((b.Id, "none"), (resentB.GetProperty("to").GetString(), resentB.GetProperty("push").GetString()));
+        Assert.Equal(resent.GetProperty("id").GetString(), resentB.GetProperty("id").GetString());   // same request id
+    }
+
+    [Fact]
+    public async Task A_phone_already_online_or_going_offline_is_sent_nothing()
+    {
+        var (_, a, b, identity) = await TwoPhonesWithPending(PaneFixtures.MobileOverlay80x50);
+
+        await Presence(a, online: true);
+        await _stub.Next(IsEnvelope);     // roster
+        await _stub.Next(IsEnvelope);     // the resent prompt
+        await Presence(a, online: true);  // already online
+        await Presence(a, online: false); // going offline
+        await Presence(b, online: true);
+        var next = await _stub.Next(IsEnvelope);
+        Assert.Equal((b.Id, "roster"), (next.GetProperty("to").GetString(), OpenAsPhone(next, b, identity).GetProperty("t").GetString()));
     }
 
     // CB-316: the v4 round trip through a real socket — a sealed watch from the
@@ -574,7 +848,7 @@ public class RelayClientTests : IAsyncLifetime
         Assert.Equal(1, _stub.Connections);
 
         await Ask("img-2", PersonaFrames.Request(new string('e', 64)));
-        var refusal = OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity);
+        var refusal = OpenAsPhone(await NextError(phone, identity), phone, identity);
         Assert.Equal("""{"t":"err","ref":"img-2","code":"unknown_image"}""", refusal.GetRawText());
         Assert.Equal(RelayClient.Status.Connected, client.State);
     }
@@ -704,6 +978,67 @@ public class RelayClientTests : IAsyncLifetime
         Assert.Equal("prompt", OpenAsPhone(amber, phone, identity).GetProperty("t").GetString());
     }
 
+    // CB-401: a prompt sent in the instant before a phone reconnects reached
+    // nobody, and the desk's own welcome never repeats it. The phone coming
+    // online gets its roster, then the same prompt again — same request_id,
+    // same plaintext — and quietly: no amber push, no e.
+    [Fact]
+    public async Task A_phone_coming_online_after_a_prompt_was_minted_receives_it_again_without_a_push()
+    {
+        var identity = Identity();
+        identity.Keys();
+        var phone = PairInto(identity);
+        var screen = "────────────────────────────────────────\n Bash command\n   dotnet test\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
+        var client = Client(identity, prompts: new PromptPipeline.Seams(
+            _ => Task.FromResult<string?>(screen), (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true),
+            () => DateTimeOffset.UtcNow, _ => Task.CompletedTask, _ => { }));
+        client.Start();
+        await _stub.NextT("hello");
+        await Until(() => client.State == RelayClient.Status.Connected);
+
+        await client.OnStatuses([("s1", new SessionStatus { State = "waiting", Source = SessionSource.ClaudeCode, Title = "proj" })]);
+        var amber = await _stub.Next(e => IsEnvelope(e) && e.GetProperty("push").GetString() == "amber");
+        var original = OpenAsPhone(amber, phone, identity).GetRawText();
+
+        await _stub.Send(JsonSerializer.Serialize(new { t = "presence", device_id = phone.Id, online = true, last_seen = 1 }));
+        var roster = await _stub.Next(e => IsEnvelope(e) && e.GetProperty("class").GetString() == "state");
+        Assert.Equal("roster", OpenAsPhone(roster, phone, identity).GetProperty("t").GetString());
+        var again = await _stub.Next(e => IsEnvelope(e) && e.GetProperty("class").GetString() == "action");
+        Assert.Equal(amber.GetProperty("id").GetString(), again.GetProperty("id").GetString());
+        Assert.Equal("none", again.GetProperty("push").GetString());
+        Assert.False(again.TryGetProperty("e", out _));
+        Assert.Equal(original, OpenAsPhone(again, phone, identity).GetRawText());
+    }
+
+    // CB-401: the replay is for the phone that came online, not for every phone.
+    [Fact]
+    public async Task A_phone_coming_online_does_not_replay_the_prompt_to_another_phone()
+    {
+        var identity = Identity();
+        identity.Keys();
+        var phone = PairInto(identity);
+        var other = new Phone("ph_00000000000000c2", GenerateKeyPair(), GenerateKeyPair());
+        identity.AddPhone(other.Id, "Other iPhone", other.IdKey.Public, other.KaKey.Public);
+        _stub.LinkPhone(other.Id);
+        var screen = "────────────────────────────────────────\n Bash command\n   dotnet test\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
+        var client = Client(identity, prompts: new PromptPipeline.Seams(
+            _ => Task.FromResult<string?>(screen), (_, _) => Task.FromResult(true), (_, _) => Task.FromResult(true),
+            () => DateTimeOffset.UtcNow, _ => Task.CompletedTask, _ => { }));
+        client.Start();
+        await _stub.NextT("hello");
+        await Until(() => client.State == RelayClient.Status.Connected);
+        await client.OnStatuses([("s1", new SessionStatus { State = "waiting", Source = SessionSource.ClaudeCode, Title = "proj" })]);
+        await _stub.Next(e => IsEnvelope(e) && e.GetProperty("push").GetString() == "amber" && e.GetProperty("to").GetString() == phone.Id);
+        await _stub.Next(e => IsEnvelope(e) && e.GetProperty("push").GetString() == "amber" && e.GetProperty("to").GetString() == other.Id);
+
+        await _stub.Send(JsonSerializer.Serialize(new { t = "presence", device_id = phone.Id, online = true, last_seen = 1 }));
+        var replay = await _stub.Next(e => IsEnvelope(e) && e.GetProperty("class").GetString() == "action");
+        Assert.Equal(phone.Id, replay.GetProperty("to").GetString());
+        // Nothing for `other` follows: Next would return it, so only the deadline ends this.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _stub.Next(
+            e => IsEnvelope(e) && e.GetProperty("to").GetString() == other.Id, seconds: 1));
+    }
+
     // Gate (a): the notification extension's /v1/ack reaches the desktop as a
     // control envelope with a plaintext ct; the client raises it with the
     // request id and the phone's at_ms.
@@ -750,13 +1085,23 @@ public class RelayClientTests : IAsyncLifetime
         await _stub.NextT("hello");
         await Until(() => client.State == RelayClient.Status.Connected);
 
+        // Events run on the client's own pump, never on the read loop, so
+        // IsOnline can be true before PhonesChanged has run. Hold the pump
+        // behind a gate so that ordering is the one this test always sees.
+        using var gate = new ManualResetEventSlim();
+        client.PhonesChanged += () => gate.Wait(TimeSpan.FromSeconds(10));
         var changed = 0;
         client.PhonesChanged += () => Interlocked.Increment(ref changed);
-        await _stub.Send(JsonSerializer.Serialize(new { t = "presence", device_id = phone.Id, online = true, last_seen = 1794111792 }));
-        var roster = OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity);
-        Assert.Equal(("roster", "s1"), (roster.GetProperty("t").GetString(), roster.GetProperty("sessions")[0].GetProperty("session_id").GetString()));
-        await Until(() => client.IsOnline(phone.Id));
-        Assert.True(changed > 0);
+        try
+        {
+            await _stub.Send(JsonSerializer.Serialize(new { t = "presence", device_id = phone.Id, online = true, last_seen = 1794111792 }));
+            var roster = OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity);
+            Assert.Equal(("roster", "s1"), (roster.GetProperty("t").GetString(), roster.GetProperty("sessions")[0].GetProperty("session_id").GetString()));
+            await Until(() => client.IsOnline(phone.Id));
+            Assert.Equal(0, Volatile.Read(ref changed));          // the pump is behind, by construction
+        }
+        finally { gate.Set(); }
+        await Until(() => Volatile.Read(ref changed) > 0);
 
         client.OnScanned([new RelaySession("s1", "claude", "proj", "/c", "generating", null, null)]);
         var delta = OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity);
@@ -886,7 +1231,7 @@ public class RelayClientTests : IAsyncLifetime
         await Until(() => _client.State == RelayClient.Status.Connected);
         _client.Remove(phone.Id);
         await waiting.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        await _client.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await StopBounded(_client);
         Assert.Equal([phone.Id], identity.PendingUnlinks);                               // still owed, for the next run
     }
 
@@ -918,7 +1263,12 @@ public class RelayClientTests : IAsyncLifetime
         for (var i = 0; i < 30; i++)
             seqs.Add(OpenAsPhone(await _stub.Next(IsEnvelope), phone, identity).GetProperty("seq").GetInt64());
         Assert.Equal(Enumerable.Range(2, 30).Select(i => (long)i), seqs);
-        Assert.DoesNotContain(waits, w => w < TimeSpan.FromMinutes(1));
+        // CB-323: the burst also changes the activity snapshot, and its 2 s
+        // debounce asks for exactly one wait — the burst's first change defers,
+        // the other 29 ride that deferral. Pacing 30 frames past a burst of 10
+        // would ask for about twenty, so at most one short wait still says
+        // pacing was off.
+        Assert.True(waits.Count(w => w < TimeSpan.FromMinutes(1)) <= 1, string.Join(", ", waits));
     }
 
     // CB-314 #11244: in the two-process end to end, the probe's PairRequested
@@ -964,6 +1314,120 @@ public class RelayClientTests : IAsyncLifetime
         await Until(() => notes.Contains("resync for ph_nobody ignored: not an online paired phone (not paired)"));
     }
 
+    // CB-337 (R4): the next hang has to fail naming the await it was stuck in.
+    [Fact]
+    public async Task A_bounded_await_that_never_completes_fails_naming_itself()
+    {
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() =>
+            RelayStub.Bounded("a stuck thing", TimeSpan.FromMilliseconds(100), ct => Task.Delay(Timeout.Infinite, ct)));
+        Assert.Contains("a stuck thing", ex.Message);
+        await RelayStub.Bounded("a quick thing", TimeSpan.FromSeconds(10), _ => Task.CompletedTask);   // control: an await that completes is untouched
+    }
+
+    // CB-337 (R4): a reply stuck inside a session used to end that session in
+    // Handle's catch, and the test failed later at a bare timeout that never
+    // mentioned the stub. It is now recorded and rethrown, named, on dispose.
+    [Fact]
+    public async Task A_reply_stuck_inside_a_session_surfaces_naming_the_await()
+    {
+        await using var stub = new RelayStub { IoDeadline = TimeSpan.FromMilliseconds(200) };
+        stub.BeforeReply = ct => Task.Delay(Timeout.Infinite, ct);
+        lock (stub.ValidTokens) stub.ValidTokens.Add("tok");
+        using var bare = new ClientWebSocket();
+        await bare.ConnectAsync(new Uri($"ws://127.0.0.1:{stub.Base.Port}/v1/socket"), CancellationToken.None);
+        await bare.SendAsync(Encoding.UTF8.GetBytes("""{"t":"hello","token":"tok"}"""), WebSocketMessageType.Text, true, CancellationToken.None);
+        await Until(() => !stub.Faults.IsEmpty);
+        var ex = await Assert.ThrowsAsync<TimeoutException>(async () => await stub.DisposeAsync());
+        Assert.Contains("reply welcome", ex.Message);
+    }
+
+    // CB-337: pins the event's signature. A handler that runs late is handed
+    // the state that was raised, not whatever State has become by then. The
+    // welcome is applied on the event pump itself, so only changes made by the
+    // run loop can overtake a held pump; a refused token makes it change State
+    // twice more (Registering, then Connecting again) while the first event is
+    // still being held, so a handler that read State late would see Connecting
+    // for all of them.
+    [Fact]
+    public async Task StateChanged_carries_the_state_that_was_raised_even_when_the_pump_is_behind()
+    {
+        var identity = Identity();
+        identity.Keys();
+        identity.SetRegistration("dsk_stub000000000001", "stale");   // refused, re-registered, reconnected
+        var client = Client(identity);
+        var states = new List<RelayClient.Status>();
+        using var gate = new ManualResetEventSlim();
+        client.StateChanged += _ => gate.Wait(TimeSpan.FromSeconds(10));
+        client.StateChanged += s => { lock (states) states.Add(s); };
+        try
+        {
+            client.Start();
+            Assert.Equal("stale", (await _stub.NextT("hello")).GetProperty("token").GetString());
+            Assert.Equal("token-1", (await _stub.NextT("hello")).GetProperty("token").GetString());   // Connecting again; Registering still queued
+            lock (states) Assert.Empty(states);
+        }
+        finally { gate.Set(); }
+        await Until(() => { lock (states) return states.Count >= 4; });
+        lock (states) Assert.Equal(
+            [RelayClient.Status.Connecting, RelayClient.Status.Registering, RelayClient.Status.Connecting, RelayClient.Status.Connected], states);
+    }
+
+    // CB-337: a socket accepted while the desktop's hello is in flight used to
+    // take the desktop's welcome, because the stub answered on its newest
+    // socket instead of the one the hello came in on.
+    [Fact]
+    public async Task A_second_socket_that_never_says_hello_does_not_take_the_welcome()
+    {
+        var release = new TaskCompletionSource();
+        var options = new RelayClient.Options(_stub.Base, "mac", "9.9.9", "Test Mac")
+        {
+            PingInterval = TimeSpan.FromMinutes(5), Silence = TimeSpan.FromMinutes(5),
+            MinBackoff = TimeSpan.FromMilliseconds(20), MaxBackoff = TimeSpan.FromMilliseconds(100),
+        };
+        _client = new RelayClient(Identity(), options, new HeldHello(new WebSocketRelayTransport(), release.Task));
+        _client.Start();
+        // Open for the whole test: closing it early would clear the old stub's
+        // idea of the newest socket and hide the bug this pins.
+        using var other = new ClientWebSocket();
+        try
+        {
+            await Until(() => Volatile.Read(ref _stub.Connections) == 1);   // the desktop's socket, its hello held back
+            await other.ConnectAsync(new Uri($"ws://127.0.0.1:{_stub.Base.Port}/v1/socket"), CancellationToken.None);
+            await Until(() => Volatile.Read(ref _stub.Connections) == 2);   // a second socket, newest now
+        }
+        finally { release.TrySetResult(); }
+        await _stub.NextT("hello");
+        await Until(() => _client.State == RelayClient.Status.Connected);
+    }
+
+    // CB-337: frames a test sends go to the desktop that said hello, however
+    // many sockets have been accepted since.
+    [Fact]
+    public async Task Frames_the_test_sends_go_to_the_desktop_that_said_hello()
+    {
+        var client = Client(Identity());
+        client.Start();
+        await _stub.NextT("hello");
+        await Until(() => client.State == RelayClient.Status.Connected);
+        using var other = new ClientWebSocket();
+        await other.ConnectAsync(new Uri($"ws://127.0.0.1:{_stub.Base.Port}/v1/socket"), CancellationToken.None);
+        await Until(() => Volatile.Read(ref _stub.Connections) == 2);
+        await _stub.Send("""{"t":"ping"}""");
+        await _stub.NextT("pong");
+    }
+
+    private sealed class HeldHello(IRelayTransport inner, Task release) : IRelayTransport
+    {
+        public async Task<IRelaySocket> ConnectAsync(Uri uri, CancellationToken token) => new Held(await inner.ConnectAsync(uri, token), release);
+
+        private sealed class Held(IRelaySocket inner, Task release) : IRelaySocket
+        {
+            public async Task SendAsync(string frame, CancellationToken token) { await release.WaitAsync(token); await inner.SendAsync(frame, token); }
+            public Task<string?> ReceiveAsync(CancellationToken token) => inner.ReceiveAsync(token);
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task A_handler_that_throws_does_not_end_later_events()
     {
@@ -972,7 +1436,7 @@ public class RelayClientTests : IAsyncLifetime
         // One handler that throws on its first call and counts after that:
         // the pump has to survive the throw for the later calls to happen.
         var calls = 0;
-        client.StateChanged += () =>
+        client.StateChanged += _ =>
         {
             if (Interlocked.Increment(ref calls) == 1) throw new InvalidOperationException("a handler bug");
         };
@@ -1048,6 +1512,182 @@ public class RelayClientTests : IAsyncLifetime
         await _stub.CloseConnection();
         await _stub.NextT("hello");
         Assert.True(_stub.Connections >= 3);
+    }
+
+    [Fact]
+    public async Task A_close_against_a_peer_that_never_answers_gives_up_within_its_bound()
+    {
+        var returned = WebSocketRelayTransport.CloseBounded(ct => Task.Delay(Timeout.Infinite, ct), TimeSpan.FromMilliseconds(100));
+        await returned.WaitAsync(TimeSpan.FromSeconds(10));   // a hang fails here, not at the host
+    }
+
+    [Fact]
+    public async Task A_close_that_ignores_its_token_still_gives_up_within_its_bound()
+    {
+        // CB-336: the token is not a bound when the close never looks at it.
+        var returned = WebSocketRelayTransport.CloseBounded(_ => new TaskCompletionSource().Task, TimeSpan.FromMilliseconds(100));
+        await returned.WaitAsync(TimeSpan.FromSeconds(10));   // a hang fails here, not at the host
+    }
+
+    private sealed class SendIgnoresToken(IRelayTransport inner) : IRelayTransport
+    {
+        public async Task<IRelaySocket> ConnectAsync(Uri uri, CancellationToken token) => new Socket(await inner.ConnectAsync(uri, token));
+
+        private sealed class Socket(IRelaySocket inner) : IRelaySocket
+        {
+            public Task SendAsync(string frame, CancellationToken token) => new TaskCompletionSource().Task;   // never completes, never looks at token
+            public Task<string?> ReceiveAsync(CancellationToken token) => inner.ReceiveAsync(token);
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Stopping_a_client_whose_writer_is_stuck_in_a_send_returns_within_its_bound()
+    {
+        // CB-336: the connection's wind-down waited on the writer with no bound.
+        var options = new RelayClient.Options(_stub.Base, "mac", "9.9.9", "Test Mac")
+        {
+            PingInterval = TimeSpan.FromMinutes(5),
+            Silence = TimeSpan.FromMinutes(5),
+            MinBackoff = TimeSpan.FromMilliseconds(20),
+            MaxBackoff = TimeSpan.FromMilliseconds(100),
+            WinddownTimeout = TimeSpan.FromMilliseconds(200),
+        };
+        _client = new RelayClient(Identity(), options, new SendIgnoresToken(new WebSocketRelayTransport()));
+        _client.Start();
+        await Until(() => _stub.Connections >= 1);
+        await _client.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));   // a hang fails here, not at the host
+    }
+
+    private sealed class SendFailsWhenReleased(IRelayTransport inner, TaskCompletionSource send) : IRelayTransport
+    {
+        public async Task<IRelaySocket> ConnectAsync(Uri uri, CancellationToken token) => new Socket(await inner.ConnectAsync(uri, token), send);
+
+        private sealed class Socket(IRelaySocket inner, TaskCompletionSource send) : IRelaySocket
+        {
+            public Task SendAsync(string frame, CancellationToken token) => send.Task;   // ignores the token
+            public Task<string?> ReceiveAsync(CancellationToken token) => inner.ReceiveAsync(token);
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task An_abandoned_writer_that_faults_with_ObjectDisposed_raises_no_unobserved_exception()
+    {
+        // CB-336: after the wind-down gives up on a stuck send, the socket is
+        // disposed and the send may fault with ObjectDisposedException. That
+        // fault belongs to a task nobody awaits any more; it must be filtered,
+        // not left to surface as an unobserved task exception.
+        var send = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unobserved = new List<Exception>();
+        void OnUnobserved(object? s, UnobservedTaskExceptionEventArgs e) { lock (unobserved) unobserved.AddRange(e.Exception.Flatten().InnerExceptions); }
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            var options = new RelayClient.Options(_stub.Base, "mac", "9.9.9", "Test Mac")
+            {
+                PingInterval = TimeSpan.FromMinutes(5),
+                Silence = TimeSpan.FromMinutes(5),
+                MinBackoff = TimeSpan.FromMilliseconds(20),
+                MaxBackoff = TimeSpan.FromMilliseconds(100),
+                WinddownTimeout = TimeSpan.FromMilliseconds(200),
+            };
+            _client = new RelayClient(Identity(), options, new SendFailsWhenReleased(new WebSocketRelayTransport(), send));
+            _client.Start();
+            await Until(() => _stub.Connections >= 1);
+            await _client.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));   // wind-down timed out and moved on
+
+            send.SetException(new ObjectDisposedException("ws"));            // the stuck send faults after the timeout
+            await Task.Delay(100);
+            for (var i = 0; i < 3; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
+            lock (unobserved) Assert.DoesNotContain(unobserved, e => e is ObjectDisposedException { ObjectName: "ws" });   // ours; other tests' stubs may report their own
+        }
+        finally { TaskScheduler.UnobservedTaskException -= OnUnobserved; }
+    }
+
+    [Fact]
+    public async Task A_close_that_fails_is_given_up_quietly()
+    {
+        await WebSocketRelayTransport.CloseBounded(_ => throw new WebSocketException("gone"), TimeSpan.FromSeconds(10));
+        await WebSocketRelayTransport.CloseBounded(_ => throw new ObjectDisposedException("ws"), TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task A_close_cancelled_by_someone_else_is_not_swallowed()
+    {
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            WebSocketRelayTransport.CloseBounded(_ => throw new OperationCanceledException(), TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task A_listener_close_that_never_returns_fails_naming_itself()
+    {
+        using var release = new ManualResetEventSlim();
+        var stub = new RelayStub { IoDeadline = TimeSpan.FromMilliseconds(200), BeforeListenerClose = () => release.Wait(TimeSpan.FromSeconds(30)) };
+        try
+        {
+            var ex = await Assert.ThrowsAsync<TimeoutException>(async () => await stub.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Contains("the listener's Close", ex.Message);
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task A_socket_dispose_that_never_returns_gives_up_within_its_bound()
+    {
+        // CB-378: ClientWebSocket.Dispose is synchronous.
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            await WebSocketRelayTransport.DisposeBounded(() => release.Wait(TimeSpan.FromSeconds(30)), TimeSpan.FromMilliseconds(100))
+                .WaitAsync(TimeSpan.FromSeconds(10));   // a hang fails here, not at the host
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task Disposing_a_client_whose_stop_never_finishes_throws_naming_it_within_its_bound()
+    {
+        // CB-378: Dispose's StopAsync wait. A send that ignores its token and a
+        // wind-down longer than the dispose bound keep StopAsync pending.
+        var options = new RelayClient.Options(_stub.Base, "mac", "9.9.9", "Test Mac")
+        {
+            PingInterval = TimeSpan.FromMinutes(5),
+            Silence = TimeSpan.FromMinutes(5),
+            WinddownTimeout = TimeSpan.FromSeconds(30),
+            DisposeTimeout = TimeSpan.FromMilliseconds(200),
+        };
+        var client = new RelayClient(Identity(), options, new SendIgnoresToken(new WebSocketRelayTransport()));
+        client.Start();
+        await Until(() => _stub.Connections >= 1);
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => Task.Run(client.Dispose).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Contains("RelayClient.Dispose", ex.Message);
+    }
+
+    [Fact]
+    public async Task A_stub_abort_that_never_returns_fails_naming_it()
+    {
+        // CB-378: the stub's synchronous Abort calls.
+        using var release = new ManualResetEventSlim();
+        var stub = new RelayStub { IoDeadline = TimeSpan.FromMilliseconds(200) };
+        try
+        {
+            // A valid token and the welcome read back: the stub only addresses a
+            // session after the welcome, so DropConnection has a session to abort
+            // and the gate is certain to be reached, on any platform.
+            lock (stub.ValidTokens) stub.ValidTokens.Add("tok");
+            using var bare = new ClientWebSocket();
+            await bare.ConnectAsync(new Uri($"ws://127.0.0.1:{stub.Base.Port}/v1/socket"), CancellationToken.None);
+            await bare.SendAsync(Encoding.UTF8.GetBytes("""{"t":"hello","token":"tok"}"""), WebSocketMessageType.Text, true, CancellationToken.None);
+            var buffer = new byte[4096];
+            using var read = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var welcome = await bare.ReceiveAsync(buffer, read.Token);
+            Assert.Contains("welcome", Encoding.UTF8.GetString(buffer, 0, welcome.Count));
+            stub.BeforeAbort = () => release.Wait(TimeSpan.FromSeconds(30));
+            var ex = await Assert.ThrowsAsync<TimeoutException>(() => stub.DropConnection().WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Contains("DropConnection's abort", ex.Message);
+        }
+        finally { release.Set(); stub.BeforeAbort = null; try { await stub.DisposeAsync(); } catch (TimeoutException) { } }
     }
 
     [Fact]
@@ -1238,7 +1878,7 @@ public class RelayClientHttpTests : IDisposable
         client.Start();
         await backingOff.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal("unreachable in this test", client.LastError);
-        await client.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await RelayClientTests.StopBounded(client);
         Assert.Equal(RelayClient.Status.Off, client.State);
         client.Dispose();
     }

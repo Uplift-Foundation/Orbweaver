@@ -39,11 +39,22 @@ namespace Orbweaver
             // A WebSocket connect has no timeout of its own, so one that hangs
             // (a SYN into the void) would stall the loop with nothing logged.
             internal TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(20);
+            // CB-336: how long a finished connection waits for its writer and
+            // pinger to wind down before moving on. They end on cancellation,
+            // but a send that never observes its token must not hold the
+            // reconnect loop, StopAsync or Dispose.
+            internal TimeSpan WinddownTimeout { get; init; } = TimeSpan.FromSeconds(5);
+            // CB-378: how long Dispose blocks its caller for StopAsync, and
+            // how long a socket's synchronous ClientWebSocket.Dispose may take.
+            internal TimeSpan DisposeTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
             // On in every real build. Off only for tools/relay-probe's burst
             // test of the relay's own limiter (--no-pacer).
             internal bool PaceFrames { get; init; } = true;
             internal TimeSpan MaxBackoff { get; init; } = TimeSpan.FromSeconds(60);
+
+            // CB-323: the gate's activity log (ORBWEAVER_ACTIVITY_LOG), or none.
+            internal RelayActivityLog? ActivityLog { get; init; } = RelayActivityLog.From(Environment.GetEnvironmentVariable);
 
             internal Uri SocketUri => new UriBuilder(Base)
             {
@@ -93,6 +104,8 @@ namespace Orbweaver
         private CancellationTokenSource? _connection;
         private Task? _loop;
         private bool _unauthorized;
+        // Counts connections that have ended; guarded by _gate (CB-347).
+        private int _connectionEpoch;
 
         // One registration at a time. The relay invalidates a device's old
         // token the moment the same identity key registers again, so two
@@ -101,13 +114,16 @@ namespace Orbweaver
         // dead token. Measured on the installed app: the first offer failed
         // 401 and the socket was refused, until a retry.
         private readonly SemaphoreSlim _registering = new(1, 1);
+        private readonly Func<IReadOnlyList<PaperclipAgent>> _paperclipAgents;
         private string? _refusedCode;
 
         internal RelayClient(RelayIdentity identity, Options options, IRelayTransport transport,
             HttpMessageHandler? http = null, Func<DateTimeOffset>? now = null,
             Func<TimeSpan, CancellationToken, Task>? delay = null, PromptPipeline.Seams? promptSeams = null,
-            RelayRemote.Seams? remoteSeams = null)
+            RelayRemote.Seams? remoteSeams = null, Func<IPaperclipActions?>? paperclipActions = null,
+            Func<IReadOnlyList<PaperclipAgent>>? paperclipAgents = null, Func<string, DateTimeOffset, bool>? ownWake = null)
         {
+            _paperclipAgents = paperclipAgents ?? PaperclipSessions.Snapshot;
             _identity = identity;
             _options = options;
             _transport = transport;
@@ -116,11 +132,25 @@ namespace Orbweaver
             _now = now ?? (() => DateTimeOffset.UtcNow);
             _eventPump = Task.Run(PumpEventsAsync);
             _link = new RelayLink(identity, new RelaySessionBook(), _now,
-                options.Platform, options.AppVersion, options.RelayHost) { Machine = options.DesktopName };
+                options.Platform, options.AppVersion, options.RelayHost)
+            {
+                Machine = options.DesktopName,
+                // CB-323: one boot per process, so a restarted app's seq 1 is
+                // taken by the relay rather than refused as stale.
+                Activity = new RelayActivity.Tracker(RelayActivity.NewBoot()),
+            };
 
             // Raised inside RelayLink, under the lock: anything that reaches
             // outside this class is deferred until the lock is released.
-            _link.WelcomeReceived += () => Defer(() => { SetStatus(Status.Connected); PhonesChanged(); });
+            // The Connected this welcome means belongs to the connection it
+            // arrived on (CB-347): by the time the pump runs it that socket may
+            // have dropped and the run loop moved on, and a stale Connected
+            // would then outlive the connection until the next loop.
+            _link.WelcomeReceived += () =>
+            {
+                var epoch = _connectionEpoch;
+                Defer(() => { SetStatus(Status.Connected, epoch); PhonesChanged(); });
+            };
             // Both arrive only from the read loop, under the lock, while a
             // connection is current — so _connection is set.
             _link.Unauthorized += () => { _unauthorized = true; _connection!.Cancel(); };
@@ -136,10 +166,34 @@ namespace Orbweaver
             // so it runs off the event pump (fire and forget, serialized inside
             // the pipeline) and never under the lock.
             Prompts = new PromptPipeline(promptSeams ?? DefaultPromptSeams(_now), this, options.DesktopName);
+            // CB-323: the activity frame's oldest amber names its minted prompt.
+            // CB-428: the answerable Paperclip prompts, beside it.
+            Paperclip = new PaperclipPrompts(this, _now, options.DesktopName, paperclipActions ?? (() => PaperclipSessions.Actions), Prompts.Nonces,
+                line => MirrorLog.Say("relay", line));
+            _link.OwnWake = ownWake ?? ((sid, now) => PaperclipPrompts.OwnWake(sid, now, PaperclipSessions.Wakes()));
+            _link.ActivityPrompts = sid => Prompts.ActivityFor(sid) ?? Paperclip.ActivityFor(sid);
+            _link.ActivityDue += at => Defer(() => _ = FlushActivityLaterAsync(at));
+            if (options.ActivityLog is { } activityLog)
+            {
+                _link.ActivityReplied += (reference, _, code) => activityLog.Reply(reference, code, _now());
+                activityLog.Failed += line => MirrorLog.Say("relay", line);
+            }
             // Every pending prompt goes out again on each welcome (see
             // ResendPendingAsync for why every one, not only the unsent).
-            _link.WelcomeReceived += () => Defer(() => _ = Prompts.ResendPendingAsync());
-            _link.AnswerReceived += (phone, idPub, answer) => Defer(() => _ = Prompts.OnAnswerAsync(phone, idPub, answer));
+            _link.WelcomeReceived += () => Defer(() => { _ = Prompts.ResendPendingAsync(); _ = Paperclip.ResendPendingAsync(); });
+            // CB-401: a phone that came online or resynced gets the prompts
+            // still pending, after its roster (see ResendPendingToAsync).
+            _link.PhoneNeedsPrompts += phone => Defer(() => { _ = Prompts.ResendPendingToAsync(phone); _ = Paperclip.ResendPendingToAsync(phone); });
+            // CB-323: with the phone's accepted watch key, read now, under the lock,
+            // so the gate judges the answer against the key as of its arrival.
+            _link.AnswerReceived += (phone, idPub, answer) =>
+            {
+                var watch = _identity.WatchPublicOf(phone);
+                // CB-428: a Paperclip session's prompt is answered through Paperclip, never by a key press.
+                Defer(() => _ = answer.SessionId.StartsWith(PaperclipScan.KeyPrefix, StringComparison.Ordinal)
+                    ? Paperclip.OnAnswerAsync(phone, idPub, answer, watch)
+                    : Prompts.OnAnswerAsync(phone, idPub, answer, watch));
+            };
 
             // CB-316: watch / unwatch / input / launch, carried out off the
             // event pump like an answer, never under the lock. Launches share
@@ -162,6 +216,8 @@ namespace Orbweaver
 
         internal PromptPipeline Prompts { get; }
 
+        internal PaperclipPrompts Paperclip { get; }
+
         internal RelayRemote Remote { get; }
 
         // A request's own failure is logged and costs that request only.
@@ -181,6 +237,15 @@ namespace Orbweaver
 
             public bool ImageWindow(string phoneId, string hash, string plaintext) =>
                 client.Dispatch(() => client._link.SendImageWindow(phoneId, hash, plaintext));
+
+            public bool ChatImageWindow(string phoneId, string hash, string plaintext) =>
+                client.Dispatch(() => client._link.SendChatImageWindow(phoneId, hash, plaintext));
+
+            public bool FileWindow(string phoneId, string reference, string plaintext) =>
+                client.Dispatch(() => client._link.SendFileWindow(phoneId, reference, plaintext));
+
+            public void Run(string phoneId, string sessionId, string plaintext) =>
+                client.Dispatch(() => client._link.SendRun(phoneId, sessionId, plaintext));
         }
 
         // The real desk: the session's own transcript and parser, the
@@ -188,8 +253,19 @@ namespace Orbweaver
         // fresh CLI locate New Chat uses, tmux on the Mac and conhost on
         // Windows. Excluded: each is one line into something that runs real
         // processes; RelayRemote, RelayInput and LaunchGate are tested.
+        private static void RelayLog(string line) => MirrorLog.Say("relay", line);
+
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
-        internal static RelayRemote.Seams DefaultRemoteSeams(Func<DateTimeOffset> now) => new(
+        internal static RelayRemote.Seams DefaultRemoteSeams(Func<DateTimeOffset> now)
+        {
+            // CB-546: the same registry lookup and messenger the peer mirror wires.
+            var messenger = new SessionMessenger(SessionMessenger.Live(ClaudeConfigRoots.All()));
+            var fromName = SessionMessenger.FromName("phone");
+            return DefaultRemoteSeams(now, messenger, fromName);
+        }
+
+        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
+        private static RelayRemote.Seams DefaultRemoteSeams(Func<DateTimeOffset> now, SessionMessenger messenger, string fromName) => new(
             now,
             Task.Delay,
             TranscriptWatcher.For,
@@ -198,36 +274,119 @@ namespace Orbweaver
                 status => ScreenReaders.For(status)?.ReadAsync(status) ?? Task.FromResult<string?>(null),
                 TerminalFocuser.SendTextAndSubmit,
                 Task.Delay,
-                TerminalFocuser.TmuxPaneHolds)),
-            new RelayRemote.LaunchSeams(
-                OperatingSystem.IsWindows(),
-                cli => NewChatLauncher.LocateFresh(LaunchGate.CliFor(cli)),
-                Directory.Exists,
-                () => Environment.GetEnvironmentVariable("SHELL") is { Length: > 0 } sh ? sh : "/bin/zsh",
-                TerminalLauncher.PlaceForPhone,
-                TerminalLauncher.StartConsole),
-            line => MirrorLog.Say("relay", line))
+                TerminalFocuser.TmuxPaneHolds,
+                status => RemoteMirrorServer.RegistryEntryFor(status) is { } entry && SessionRegistry.Speaks(entry),
+                async (status, text) => RemoteMirrorServer.RegistryEntryFor(status) is { } entry
+                    ? await messenger.DeliverAsync(entry.SessionId, fromName, text, CancellationToken.None).ConfigureAwait(false)
+                    : new DeliveryReceipt(DeliveryResult.NoRegistryEntry, null),
+                RelayLog,
+                PaneProbe.Real,
+                // CB-554 reopened: the record, read when the phone's message arrives.
+                (status, sessionId) => sessionId is { Length: > 0 } id ? SessionPark.RecordStatus(status.SessionPid, id) : null)),
+            LaunchRunner.DefaultLaunchSeams(RelayLog),
+            RelayLog)
         {
             // CB-321: pictures are answered only from a finished bundle.
-            Images = hash => PersonaImageStore.Shared.ById(hash),
+            Images = hash => PersonaImageStore.Find(hash, PersonaImageStore.Shared, PersonaImageStore.Accounts, PersonaImageStore.Muse),
             Accounts = new RelayRemote.AccountSeams(RelayAccounts.Choices, OrbweaverSettings.PhoneLaunchProfileFor),
             Summarize = RelayAccounts.Summarize,
             Settle = () => Task.Delay(500),
+            Browse = DefaultBrowseSeams(),
+            // CB-404: the same host the panel and the mirror use.
+            RunControls = RunControlsLive.Shared,
+            // CB-434: list and resume past sessions, under the phone's own account rule.
+            Past = PastSessionsRemote.ForThisDesk(new RelayRemote.AccountSeams(RelayAccounts.Choices, OrbweaverSettings.PhoneLaunchProfileFor)),
+            Resume = LaunchRunner.DefaultResumeSeams(),
+            // CB-447: a phone's watch and input on a Paperclip row, while the desk is connected to Paperclip.
+            Paperclip = PaperclipPhoneThreads.Live,
+            // CB-521 round 2: a phone's watch and input on a Muse row, through the desktop's own Muse session.
+            Muse = MuseRemoteThreads.Live,
+            // CB-552: one store for Muse's pictures and a CLI session's; a CLI path picture the store has let go is
+            // made again from its path.
+            ChatImages = RelayCliPictures.Shared.ByHash,
+            CliPictures = RelayCliPictures.Shared,
+            // CB-505 (frames-v19): Escape through the same press the prompt answers use, and a usage read made
+            // due through whichever side owns the pump.
+            Interrupt = new RelayRemote.InterruptSeams(
+                TerminalFocuser.RouteFor,
+                async (status, key, approved) =>
+                {
+                    var (pressed, before) = await TerminalFocuser.CaptureAndPress(status, key, approved).ConfigureAwait(false);
+                    return new RelayRemote.InterruptPress(pressed, before);
+                },
+                TerminalFocuser.TmuxPaneHolds,
+                // CB-512: the transcript says the turn ended (an interrupt no hook reported), asked at the moment of the press.
+                TranscriptInterrupt.EndedSinceHook),
+            // CB-437 (frames-v26): the one End core the orb menu and the peer link end through, over the headless
+            // snapshot so it works on a desk whose UI thread never started.
+            End = async sid => RelayRemote.ReportOf(await SessionEnder.Shared.EndAsync(sid).ConfigureAwait(false)),
+            Refresh = // Usage on, and a pump to make due: with neither, `unavailable` is the truthful answer rather than an
+            // ok the phone then waits 30 s on.
+            new RelayRemote.UsageRefreshSeams(() => AccountOrbs.AnyEnabled() && RelayService.CurrentUsagePump is not null, RelayService.MakeUsageDue),
         };
+
+        // CB-339: the real folder picker seam: the real disk, the settings as they are on each
+        // request, and a read that gives up before the phone's own 10 s timeout does.
+        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
+        private static RelayRemote.BrowseSeams DefaultBrowseSeams()
+        {
+            var fs = new BrowseFileSystem();
+            return new RelayRemote.BrowseSeams(fs, () => BrowseSettingsSource.Current(fs), TimeSpan.FromSeconds(8));
+        }
 
         // CB-316: the account readings the usage orbs just drew. Projected,
         // compared with what was last sent, and sent only when a number a phone
         // would draw changed — or once per account that crossed 80%, with the
-        // limit push. Called on the UI thread after each poll.
+        // limit push. Called after each poll: on the UI thread from the orbs,
+        // or on a pool thread from HeadlessUsage before the unlock (CB-391) —
+        // the tracker is under _gate and sends go through Dispatch, so either
+        // is safe.
         internal void OnUsage(IReadOnlyList<RelayUsage.Account> accounts)
         {
             IReadOnlyList<RelayUsageTracker.Send> sends;
-            lock (_gate) sends = _usage.Next(accounts);
+            MirrorLog.Say("relay", RelayUsage.LogLine(accounts));
+            lock (_gate)
+            {
+                sends = _usage.Next(accounts);
+                _usageFrames += sends.Count;
+                _lastUsageCallSent = sends.Count > 0;
+            }
             foreach (var send in sends)
                 Dispatch(() => _link.SendUsage(send.Plaintext, send.Crossing));
         }
 
+        // CB-505 (frames-v19 usage_resend): a usage read finished and its readings were applied, so OnUsage just ran
+        // for THIS read. The phones whose accepted refresh_usage the read serves are sent the frame as it stands,
+        // EVEN WHEN its shape did not move; a phone that did not ask still gets one only on a change. If the
+        // readings did change, that OnUsage already sent every online phone the frame, the asker included.
+        //
+        // "Did it send" is the last OnUsage call's own answer and nothing older. A counter compared across reads
+        // was wrong: a look change (frames-v12 sends at once, with no read) moves it, and the next unchanged read
+        // then looked as if it had sent, leaving the asker to wait out its 30 s.
+        internal void OnUsageRead()
+        {
+            var phones = Remote.TakeRefreshServed();
+            string? latest;
+            lock (_gate) latest = phones.Count > 0 && !_lastUsageCallSent ? _usage.Latest : null;
+            if (latest is null) return;
+            Interlocked.Increment(ref _usageResends);
+            Dispatch(() => _link.SendUsageTo(phones, latest));
+        }
+
+        private bool _lastUsageCallSent;
+        private int _usageResends;
+
+        // How many resends to asking phones have been queued, as UsageFramesSent counts the tracker's.
+        internal int UsageResends => Volatile.Read(ref _usageResends);
+
         private readonly RelayUsageTracker _usage = new();
+        private int _usageFrames;
+
+        // The usage frame a phone coming online would be sent, and how many
+        // the tracker has let through: how CB-391's tests tell one frame from
+        // a duplicate across the unlock handover without a live socket.
+        internal string? LatestUsageFrame { get { lock (_gate) return _usage.Latest; } }
+        internal int UsageFramesSent { get { lock (_gate) return _usageFrames; } }
 
         // The relay's answer to each amber (request id, pushed / push_throttled /
         // push_no_token, APNs ms): gate (a) timing, and the proof a repeat on
@@ -247,7 +406,11 @@ namespace Orbweaver
             // Only the routes that write without focus; Terminal.app and
             // anything else get "Open on desk".
             TerminalFocuser.CanPressSilently,
-            TerminalFocuser.CaptureAndPress);
+            TerminalFocuser.CaptureAndPress,
+            // CB-560: set by startup before the relay starts; null in a test and on a
+            // machine whose ask directory could not be made private.
+            AskRequests.Shared,
+            AskKeyAnswerSeams.Real());
 
         // The whole scan, for the prompt watcher; the roster gets its
         // projection through OnScanned.
@@ -255,11 +418,23 @@ namespace Orbweaver
         internal Task OnStatuses(IReadOnlyList<(string SessionId, SessionStatus Status)> snapshot)
         {
             Remote.OnStatuses(snapshot);
-            return _identity.Phones.Count == 0 ? Task.CompletedTask : Prompts.OnScannedAsync(snapshot);
+            if (_identity.Phones.Count == 0) return Task.CompletedTask;
+            // CB-428: the Paperclip needs of the same moment, minted only for agents the phones hold as rows.
+            var roster = snapshot.Where(s => s.Status.Source == SessionSource.Paperclip).Select(s => s.SessionId).Where(id => { lock (_gate) return _link.HasRow(id); }).ToHashSet(StringComparer.Ordinal);
+            return Task.WhenAll(Prompts.OnScannedAsync(snapshot), Paperclip.OnPolledAsync(_paperclipAgents(), roster));
         }
 
         bool IPromptSender.Prompt(string requestId, string sessionId, string prompt, string? pushPlaintext) =>
             Dispatch(() => _link.SendPrompt(requestId, sessionId, prompt, pushPlaintext));
+
+        bool IPromptSender.PromptQuiet(string requestId, string sessionId, string prompt) =>
+            Dispatch(() => _link.SendPrompt(requestId, sessionId, prompt, null, quiet: true));
+
+        void IPromptSender.ResolvedQuiet(string requestId, string sessionId, string by) =>
+            Dispatch(() => _link.SendResolved(requestId, sessionId, by, null, quiet: true));
+
+        bool IPromptSender.PromptTo(string phoneId, string requestId, string sessionId, string prompt) =>
+            Dispatch(() => _link.SendPromptTo(phoneId, requestId, sessionId, prompt));
 
         // CB-321 addendum 2: the persona an amber for this session speaks as,
         // read off the link's book under the lock like everything else there.
@@ -271,12 +446,16 @@ namespace Orbweaver
         void IPromptSender.Refusal(string phoneId, string requestId, string sessionId, string code) =>
             Dispatch(() => _link.SendRefusal(phoneId, requestId, sessionId, code));
 
+        void IPromptSender.RefusalWhy(string phoneId, string requestId, string sessionId, string code, string why) =>
+            Dispatch(() => _link.SendRefusal(phoneId, requestId, sessionId, code, why));
+
         // ---- what the UI sees ------------------------------------------------
 
-        internal Status State { get; private set; } = Status.Off;
+        private Status _state = Status.Off;
+        internal Status State { get { lock (_gate) return _state; } private set { lock (_gate) _state = value; } }
         internal string? LastError { get; private set; }
 
-        internal event Action StateChanged = delegate { };
+        internal event Action<Status> StateChanged = delegate { };
         internal event Action PhonesChanged = delegate { };
         public event Action<RelayLink.PairRequest> PairRequested = delegate { };
 
@@ -320,11 +499,15 @@ namespace Orbweaver
 
         public void Dispose()
         {
-            StopAsync().GetAwaiter().GetResult();
+            // CB-378: the one synchronous wait on the loop. Past its bound the
+            // rest still disposes, and the timeout then names this wait.
+            var stopped = StopAsync().Wait(_options.DisposeTimeout);
             _http.Dispose();
             _registering.Dispose();
             _events.Writer.TryComplete();
             _eventPump.Wait(TimeSpan.FromSeconds(5));
+            if (!stopped)
+                throw new TimeoutException($"RelayClient.Dispose: StopAsync did not complete in {_options.DisposeTimeout.TotalSeconds:0.##} s");
         }
 
         private async Task RunAsync(CancellationToken stop)
@@ -430,11 +613,15 @@ namespace Orbweaver
                     _link.Disconnected();
                     _outbox = null;
                     _connection = null;
+                    _connectionEpoch++;
                 }
                 Remote.Disconnected();
                 outbox.Writer.TryComplete();
                 connection.Cancel();
-                await Task.WhenAll(Quietly(writer), Quietly(pinger)).ConfigureAwait(false);
+                // CB-336: bounded; a writer stuck in a send that ignores its
+                // token is left to finish (or fault) on its own.
+                try { await Task.WhenAll(Quietly(writer), Quietly(pinger)).WaitAsync(_options.WinddownTimeout).ConfigureAwait(false); }
+                catch (TimeoutException) { MirrorLog.Say("relay", "writer did not wind down in time; moving on"); }
                 RunDeferred();
                 Raise(() => PhonesChanged());
             }
@@ -443,7 +630,7 @@ namespace Orbweaver
         private static async Task Quietly(Task t)
         {
             try { await t.ConfigureAwait(false); }
-            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or ChannelClosedException) { }
+            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or ChannelClosedException or ObjectDisposedException) { }
         }
 
         // One writer per connection, in order, paced under the relay's frame
@@ -454,7 +641,15 @@ namespace Orbweaver
             {
                 var wait = _options.PaceFrames ? pacer.Reserve(_now()) : TimeSpan.Zero;
                 if (wait > TimeSpan.Zero) await _delay(wait, token).ConfigureAwait(false);
+                // CB-388: stamped before the send, written after it. The line is
+                // still only logged once the send completed (CB-323: sent, not
+                // queued), but a reply can be received and logged while the
+                // writer is still inside SendAsync, so a stamp taken afterwards
+                // would put the frame later than its own reply.
+                var sentAt = _now();
                 await socket.SendAsync(frame, token).ConfigureAwait(false);
+                // CB-323: logged as sent once it is, not when it was queued.
+                if (_options.ActivityLog is { } log && RelayActivityLog.IsActivityFrame(frame)) log.Sent(frame, sentAt);
             }
         }
 
@@ -484,6 +679,21 @@ namespace Orbweaver
             Dispatch(() => _link.Retry(key));
         }
 
+        // CB-323: a debounced activity frame, sent when its interval ends with
+        // the snapshot as it is then. Raised only while connected, so the run
+        // exists; a stop or a lost socket meanwhile sends nothing (the link
+        // checks it is welcomed, and the next welcome sends a snapshot anyway).
+        private async Task FlushActivityLaterAsync(DateTimeOffset at)
+        {
+            var wait = at - _now();
+            if (wait > TimeSpan.Zero)
+            {
+                try { await _delay(wait, _run!.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
+            }
+            Dispatch(() => _link.FlushActivity());
+        }
+
         // ---- the scan and the UI -------------------------------------------------
 
         internal void OnScanned(IReadOnlyList<RelaySession> rows) => Dispatch(() => _link.OnScan(rows));
@@ -496,6 +706,12 @@ namespace Orbweaver
 
         // The accounts a launch may name, from each scan; the link sends it only when it changed.
         internal void OnAccounts(string plaintext) => Dispatch(() => _link.SendAccounts(plaintext));
+
+        // CB-339: the caps frame, from each scan; the link sends it only when its bytes changed.
+        internal void OnCaps(string plaintext) => Dispatch(() => _link.SendCaps(plaintext));
+
+        // CB-577: the orb_colors frame, from each scan; the link sends it only when its bytes changed.
+        internal void OnOrbColors(string plaintext) => Dispatch(() => _link.SendOrbColors(plaintext));
 
         // A session finished: its summary, to the phones watching it. Off the event pump, because
         // the summariser is a model call; a failure costs that summary only.
@@ -584,9 +800,22 @@ namespace Orbweaver
 
         private void SetStatus(Status status)
         {
-            if (State == status) return;
-            State = status;
-            Raise(() => StateChanged());
+            lock (_gate)
+            {
+                if (_state == status) return;
+                _state = status;
+                Raise(() => StateChanged(status));
+            }
+        }
+
+        // A status that belongs to one connection: dropped if that connection
+        // has ended since. Checked and written under one hold of the lock.
+        private void SetStatus(Status status, int epoch)
+        {
+            lock (_gate)
+            {
+                if (_connectionEpoch == epoch) SetStatus(status);
+            }
         }
 
         // ---- registration (§2.1) -------------------------------------------------
@@ -709,6 +938,33 @@ namespace Orbweaver
     {
         internal const int MaxFrame = 64 * 1024;
 
+        // How long a best-effort close may take before it is given up on
+        // (CB-378): a peer that never answers must not hold the reconnect
+        // loop or a dispose. Cancelling the close aborts the socket.
+        internal static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
+
+        // A close that fails, or times out, is given up quietly: it is
+        // best-effort, and the socket is disposed next either way.
+        internal static async Task CloseBounded(Func<CancellationToken, Task> close, TimeSpan timeout)
+        {
+            using var cts = new CancellationTokenSource(timeout);
+            // CB-336: the token alone is a bound only if the close observes it;
+            // WaitAsync makes the bound hold for one that does not.
+            try { await close(cts.Token).WaitAsync(timeout).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or TimeoutException
+                                       || (ex is OperationCanceledException && cts.IsCancellationRequested)) { }
+        }
+
+        // CB-378: ClientWebSocket.Dispose is synchronous and can wait on a
+        // connection that never lets go. Off this thread under a deadline; one
+        // that trips is given up on quietly, like a close, the socket being
+        // abandoned either way.
+        internal static async Task DisposeBounded(Action dispose, TimeSpan timeout)
+        {
+            try { await Task.Run(dispose).WaitAsync(timeout).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is TimeoutException or WebSocketException or ObjectDisposedException) { }
+        }
+
         public async Task<IRelaySocket> ConnectAsync(Uri uri, CancellationToken token)
         {
             var ws = new ClientWebSocket();
@@ -751,14 +1007,8 @@ namespace Orbweaver
                 }
             }
 
-            // The catch is for a socket that died between the state check and
-            // the close — a race no test can schedule, so it is excluded.
-            [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
-            private async Task CloseQuietly(WebSocketCloseStatus status)
-            {
-                try { await ws.CloseOutputAsync(status, null, CancellationToken.None).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException) { }
-            }
+            private Task CloseQuietly(WebSocketCloseStatus status) =>
+                CloseBounded(ct => ws.CloseOutputAsync(status, null, ct), CloseTimeout);
 
             public async ValueTask DisposeAsync()
             {
@@ -766,7 +1016,7 @@ namespace Orbweaver
                 // Close completes the handshake instead of leaving it an EOF.
                 if (ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
                     await CloseQuietly(WebSocketCloseStatus.NormalClosure).ConfigureAwait(false);
-                ws.Dispose();
+                await DisposeBounded(ws.Dispose, CloseTimeout).ConfigureAwait(false);
             }
         }
     }

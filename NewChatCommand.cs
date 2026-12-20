@@ -23,7 +23,12 @@ namespace Orbweaver
     {
         Launched,
         NotFound,
-        SpawnFailed
+        SpawnFailed,
+
+        // CB-361: the CLI is installed but this launch can't be made — its
+        // version has no resume flag, the session's folder is gone, or the id
+        // is not one this app will put on a command line. Nothing was started.
+        Unsupported
     }
 
     // Outcome plus the message the dialog shows inline. Message is always
@@ -79,6 +84,37 @@ namespace Orbweaver
         // pinned For, which is how an assignment ended up after it.
         internal static string ExecLine(NewChatCli cli, string binaryPath, string? configDir = null) =>
             "exec " + For(cli, binaryPath, configDir);
+
+        // CB-361: the same line with arguments after the binary, each one
+        // shell-quoted — the CB-232 `env VAR=dir` form kept intact, so a resume
+        // under a named account is exactly a new chat's line plus its args.
+        internal static string ExecLine(NewChatCli cli, string binaryPath, string? configDir, IReadOnlyList<string> args) =>
+            ExecLine(cli, binaryPath, configDir) + string.Concat(args.Select(a => " " + TerminalScripts.ShellQuote(a)));
+
+        // CB-361: the arguments that resume one past session by id, in each
+        // CLI's own spelling, read off its --help: `claude --resume <id>`,
+        // `codex resume <SESSION_ID>` (a subcommand; with no id it opens a
+        // picker instead), `grok --resume <id>`. All three keep the id, so the
+        // orb that comes back is the one that was there before.
+        //
+        // Null for an id that is not plain letters, digits and dashes. Every
+        // id these CLIs write is a UUID; anything else came from somewhere it
+        // should not have, and would otherwise reach a shell or a cmd /k line.
+        internal static IReadOnlyList<string>? ResumeArgs(NewChatCli cli, string id, string firstMessage = "")
+        {
+            if (!PastSessions.IsSafeId(id)) return null;
+            List<string> args = cli == NewChatCli.Codex ? ["resume", id] : ["--resume", id];
+            // CB-434: a phone's first message on a resume. Codex and Grok take it
+            // as the prompt after `--` (frames-v4's rule, so a message starting
+            // with '-' is a prompt and never a flag); Claude's is typed after
+            // check-in, as a new chat's is.
+            if (firstMessage.Length > 0 && PromptAsArgument(cli))
+            {
+                args.Add("--");
+                args.Add(firstMessage);
+            }
+            return args;
+        }
 
         // The general Windows launch shape: wt.exe when it's installed
         // (`-d <cwd> cmd.exe /k <exe> [args...]`, which gives the CLI an
@@ -141,15 +177,42 @@ namespace Orbweaver
         // arguments, each shell-quoted, run by the user's login shell so a
         // tmux server this app started (with launchd's bare PATH) still finds
         // node for Codex and whatever else the user's profile puts on PATH.
-        internal static string LaunchLine(string shell, string binaryPath, IReadOnlyList<string> args, (NewChatCli Cli, string ConfigDir)? account = null)
+        internal static string LaunchLine(string shell, string binaryPath, IReadOnlyList<string> args, (NewChatCli Cli, string ConfigDir)? account = null, string? cwd = null)
         {
             // An account is the CLI's own profile variable in front of the binary, the same
             // `env VAR=dir binary` the New Chat dialog runs (For above).
             var head = account is { } a
                 ? "env " + NewChatAccountHome.For(a.Cli).EnvVar + "=" + TerminalScripts.ShellQuote(a.ConfigDir) + " " + TerminalScripts.ShellQuote(binaryPath)
                 : TerminalScripts.ShellQuote(binaryPath);
-            var inner = "exec " + head + string.Concat(args.Select(w => " " + TerminalScripts.ShellQuote(w)));
-            return TerminalScripts.ShellQuote(shell) + " -lc " + TerminalScripts.ShellQuote(inner);
+            var inner = (cwd is not null && ReadsRcFile(shell) ? EnterFolder(shell, cwd) : "") + "exec " + head + string.Concat(args.Select(w => " " + TerminalScripts.ShellQuote(w)));
+            return TerminalScripts.ShellQuote(shell) + (ReadsRcFile(shell) ? " -lic " : " -lc ") + TerminalScripts.ShellQuote(inner);
+        }
+
+        // CB-550: the folder is entered INSIDE the rc-reading shell, after it has read its rc
+        // file, never before. A shell started in a project folder reads .zshrc there, and
+        // oh-my-zsh's dotenv plugin stops on a `.env` there with "Source it? [y/N/a/e]",
+        // reading the terminal itself (not stdin), so the pane sat on that question with no
+        // error anywhere. zsh: `builtin cd -q` because zoxide's `cd` replacement fell through
+        // to "no match found" on the plain form, and -q skips chpwd hooks (dotenv is one).
+        // bash has neither problem and no -q. Measured on the mini.
+        internal static string EnterFolder(string shell, string cwd) =>
+            (shell.Substring(shell.LastIndexOf('/') + 1) == "zsh" ? "builtin cd -q -- " : "cd -- ")
+            + TerminalScripts.ShellQuote(cwd) + " || exit 1; ";
+
+        // Where tmux and the outer `sh -c` start such a launch: the home folder, so the rc
+        // file is read outside the project. A shell that does not read rc keeps the folder.
+        internal static string StartFolder(string shell, string cwd, string home) => ReadsRcFile(shell) ? home : cwd;
+
+        // CB-518: a terminal's shell is interactive, so it reads .zshrc / .bashrc, where
+        // many people put tools on PATH (the Grok CLI, say). `-lc` is a login shell that
+        // is not interactive and never reads them, so a phone's session lacked those tools.
+        // `-lic` reads them. Only zsh and bash: any other shell (fish, sh) keeps `-lc`.
+        // An rc file's own output goes to the pane, not to the command, which `exec`
+        // starts after the file has been read.
+        internal static bool ReadsRcFile(string shell)
+        {
+            var name = shell.Substring(shell.LastIndexOf('/') + 1);
+            return name is "zsh" or "bash";
         }
 
         // CB-316: a phone's launch on Windows, in a console window conhost
@@ -170,9 +233,16 @@ namespace Orbweaver
         // line to CreateProcess untouched, and ArgumentList quotes each word the
         // way the CLI's own argv parser reads it back. The window then closes
         // when the CLI exits (accepted, PM).
+        //
+        // CB-525: UseShellExecute is false. TerminalLauncher.StartConsole scrubs the start's
+        // environment (CB-413), reading Environment, and .NET refuses a shell-execute start
+        // once that block exists, so the true this builder used to carry made every
+        // default-account launch throw before conhost started. conhost is a console-subsystem
+        // child of a GUI parent, so CreateProcess gives it a fresh console window on the
+        // parent's desktop either way, exactly as ConsoleStartInfoForAccount already runs.
         internal static ProcessStartInfo ConsoleStartInfo(string exe, string cwd, IReadOnlyList<string> args, bool viaCmd = true)
         {
-            var start = new ProcessStartInfo("conhost.exe") { UseShellExecute = true, WorkingDirectory = cwd };
+            var start = new ProcessStartInfo("conhost.exe") { UseShellExecute = false, WorkingDirectory = cwd };
             if (viaCmd)
             {
                 start.ArgumentList.Add("cmd.exe");
@@ -183,29 +253,37 @@ namespace Orbweaver
             return start;
         }
 
-        // A phone's launch under a named account on Windows. conhost cannot be handed an
-        // environment through ShellExecute, so the variable is set where the CLI starts:
-        // inside the cmd /k line for Claude (every part checked to carry nothing cmd would read
-        // as syntax), or on the process itself for Codex and Grok, which have no cmd to set it
-        // in. Null when a value is not safe to carry that way.
+        // A launch under a named account on Windows (phone, or the desktop machine picker).
+        // The account's folder is set on the process's own environment, never inside the cmd
+        // line: conhost hands cmd its command line with the quotes taken off, so CB-432's
+        // `set "VAR=dir" && "exe"` reached cmd as `set VAR=dir && exe`, and the variable ended
+        // in a trailing space. Claude Code read that as a different, empty folder and started
+        // signed out (CB-474, measured on the Windows PC). The environment carries any path,
+        // spaces included, and is inherited conhost -> cmd -> CLI unchanged.
+        //
+        // UseShellExecute is false because ShellExecute ignores Environment. The window is
+        // still conhost's own (CB-316's reason for naming conhost): conhost is what owns the
+        // console either way. Since CB-525 the default-account builder is false too.
+        // viaCmd keeps Claude's `cmd /k`, exactly as the default-account launch does, so the
+        // window behaves the same either way (stays open when the CLI exits). cmd still
+        // re-parses the exe and args, so those stay held to CmdSafe; the folder never meets
+        // cmd now, so it only has to be a folder a Windows path can name (not empty, no quote,
+        // no line break or NUL) — % & ( ) and spaces arrive intact. Null when a value is not
+        // safe to carry.
         internal static ProcessStartInfo? ConsoleStartInfoForAccount(NewChatCli cli, string exe, string cwd, IReadOnlyList<string> args, string configDir, bool viaCmd = true)
         {
-            var variable = NewChatAccountHome.For(cli).EnvVar;
+            if (configDir.Length == 0 || configDir.IndexOfAny(['"', '\r', '\n', '\0']) >= 0) return null;
+            if (viaCmd && (!CmdSafe(exe) || args.Any(a => !CmdSafe(a)))) return null;
+            var start = new ProcessStartInfo("conhost.exe") { UseShellExecute = false, WorkingDirectory = cwd };
             if (viaCmd)
             {
-                if (!CmdSafe(configDir) || !CmdSafe(exe) || args.Any(a => !CmdSafe(a))) return null;
-                var line = $"set \"{variable}={configDir}\" && \"{exe}\"" + string.Concat(args.Select(a => " " + a));
-                var start = new ProcessStartInfo("conhost.exe") { UseShellExecute = true, WorkingDirectory = cwd };
                 start.ArgumentList.Add("cmd.exe");
                 start.ArgumentList.Add("/k");
-                start.ArgumentList.Add(line);
-                return start;
             }
-            var direct = new ProcessStartInfo("conhost.exe") { UseShellExecute = false, WorkingDirectory = cwd };
-            direct.ArgumentList.Add(exe);
-            foreach (var arg in args) direct.ArgumentList.Add(arg);
-            direct.Environment[variable] = configDir;
-            return direct;
+            start.ArgumentList.Add(exe);
+            foreach (var arg in args) start.ArgumentList.Add(arg);
+            start.Environment[NewChatAccountHome.For(cli).EnvVar] = configDir;
+            return start;
         }
 
         // A path or word safe to put inside one cmd command line: no quote, percent, caret,
@@ -217,9 +295,12 @@ namespace Orbweaver
         {
             if (string.IsNullOrEmpty(exe)) return null;
 
+            // CB-525: false, never ShellExecute. TerminalLauncher.StartWindowsProcess scrubs the
+            // start's environment, which .NET refuses on a shell-execute start, so true made
+            // wt and the cmd fallback both throw and every default-account New Chat fail.
             var start = new ProcessStartInfo(useWindowsTerminal ? "wt.exe" : "cmd.exe")
             {
-                UseShellExecute = true,
+                UseShellExecute = false,
                 WorkingDirectory = cwd
             };
 
@@ -246,12 +327,12 @@ namespace Orbweaver
         // just the CLI, in the chosen folder.
         //
         // configDir null reproduces the general builder's output byte for
-        // byte. Set, the start info additionally switches to
-        // UseShellExecute = false and carries the CLI's own account variable
-        // (NewChatAccountHome — CLAUDE_CONFIG_DIR, CODEX_HOME or GROK_HOME) on
-        // Environment — true, wt.exe/cmd.exe's shared default, launches
-        // through ShellExecuteEx and ignores ProcessStartInfo.Environment
-        // entirely, so the variable would silently never leave this process.
+        // byte. Set, the start info additionally carries the CLI's own account
+        // variable (NewChatAccountHome — CLAUDE_CONFIG_DIR, CODEX_HOME or
+        // GROK_HOME) on Environment — which only a UseShellExecute = false start
+        // honours (ShellExecuteEx ignores ProcessStartInfo.Environment entirely,
+        // so the variable would silently never leave this process). The general
+        // builder is false for every launch since CB-525.
         //
         // **Measured on the `windows` box (192.168.1.24), 26 Sep 2026,
         // confirmed rather than assumed:** a scheduled task run in the
@@ -274,14 +355,17 @@ namespace Orbweaver
         // launch keeps exactly the same wt-first-then-cmd.exe preference an
         // unprofiled one already has — no separate routing decision was
         // needed here after all.
+        //
+        // extraArgs (CB-361) is the resume verb and id, handed to the general
+        // builder as separate argv words; null is a new chat, unchanged.
         internal static ProcessStartInfo? WindowsProcessStartInfo(
-            NewChatCli cli, string? binaryPath, string cwd, bool useWindowsTerminal, string? configDir = null)
+            NewChatCli cli, string? binaryPath, string cwd, bool useWindowsTerminal, string? configDir = null,
+            IReadOnlyList<string>? extraArgs = null)
         {
-            var start = GeneralWindowsStartInfo(binaryPath, cwd, extraArgs: null, useWindowsTerminal);
+            var start = GeneralWindowsStartInfo(binaryPath, cwd, extraArgs, useWindowsTerminal);
 
             if (start is not null && configDir is not null)
             {
-                start.UseShellExecute = false;
                 start.Environment[NewChatAccountHome.For(cli).EnvVar] = configDir;
             }
 

@@ -34,11 +34,24 @@ public class OrbFlyoutScreenshots
         ScreenshotHelper.Capture(flyout, "orb-flyout-constructs-headless-with-no-exception.png");
     }
 
+    // CB-570: the eye-slash Hide button on the arc, in both wordings of its
+    // caption (the caption itself shows only on hover, so the lead case
+    // captures the button with the team-wording tip set).
     [AvaloniaFact]
-    public void DefaultConstructionShowsThreeButtonsOnTheArc()
+    public void HideButtonSitsAtTheEndOfTheArcWithEveryOptionalButtonOn()
     {
         var flyout = new OrbFlyout();
-        ScreenshotHelper.Capture(flyout, "orb-flyout-default-construction-three-buttons.png");
+        flyout.SetMicVisible(true);
+        flyout.SetChatVisible(true);
+        flyout.SetHideTip(true);
+        ScreenshotHelper.Capture(flyout, "orb-flyout-hide-button-all-six.png");
+    }
+
+    [AvaloniaFact]
+    public void DefaultConstructionShowsFourButtonsOnTheArc()
+    {
+        var flyout = new OrbFlyout();
+        ScreenshotHelper.Capture(flyout, "orb-flyout-default-construction-four-buttons.png");
     }
 
     [AvaloniaFact]

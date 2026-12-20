@@ -62,8 +62,10 @@ namespace Orbweaver
         public const string Input = "INPUT";       // client → server: type this into that session
         public const string Resend = "RESEND";     // client → server: that piece failed its hash
         public const string Avatar = "AVATAR";     // client → server: a persona picture, by its id (CB-216)
+        public const string Media = "MEDIA";       // client → server: a Muse picture or clip bundle, by its id (CB-521)
         public const string Prompt = "PROMPT";     // client → server: what is that session waiting on? (CB-307 item 3)
         public const string Answer = "ANSWER";     // client → server: take this option of it (CB-307 item 3)
+        public const string ReadFile = "FILE";       // client → server: the bytes of one file a chat linked to (CB-363)
         public const string Ok = "OK";             // server → client: done
         public const string Err = "ERR";           // server → client: couldn't
 
@@ -108,7 +110,20 @@ namespace Orbweaver
 
         public const string ErrReplyOff = "reply-off";
         public const string ErrBadHash = "bad-hash";
+
+        // CB-521: a Muse send the far desktop did not make, or could not confirm. The far desktop's
+        // own sentence rides as the detail; the near side words its panel from the desktop's constants.
+        public const string ErrMuseSendOff = "muse-send-off";
+        public const string ErrMuseRefused = "muse-refused";
+        public const string ErrMuseUnconfirmed = "muse-unconfirmed";
         public const string ErrUnsupported = "unsupported";
+
+        // Never on the wire: made here when a request got no reply at all (nothing came back
+        // within the timeout, the relay could not be reached, or an OK carried a payload that
+        // is not what was asked for). It says nothing about what the far side can do, so it is
+        // never read as ErrUnsupported, which a session treats as final (CB-407, and
+        // CB-406, where it took a form off the MacBook's panel for good).
+        public const string ErrNoReply = "no-reply";
 
         // The far session's own registry entry is gone — CB-105's messaging
         // path found no ~/.claude/sessions file for it at all, which almost
@@ -491,6 +506,10 @@ namespace Orbweaver
             private int _of = -1;
             private string? _whole;
 
+            // The verified bytes held so far, for a progress bar (CB-363). A
+            // piece offered twice counts once, since it replaces itself.
+            public long Received { get; private set; }
+
             public AssemblyResult Offer(MirrorFrame frame)
             {
                 var seq = (int)frame.Num("seq", -1);
@@ -511,7 +530,10 @@ namespace Orbweaver
                 if (!frame.PayloadVerified)
                     return new AssemblyResult(AssemblyState.BadChunk, null, seq, "chunk failed its hash");
 
-                _pieces[seq] = frame.Payload ?? Array.Empty<byte>();
+                var bytes = frame.Payload ?? Array.Empty<byte>();
+                if (_pieces.TryGetValue(seq, out var before)) Received -= before.Length;
+                _pieces[seq] = bytes;
+                Received += bytes.Length;
 
                 if (_pieces.Count < _of)
                     return new AssemblyResult(AssemblyState.Incomplete, null, -1, null);
@@ -659,7 +681,70 @@ namespace Orbweaver
             // which is the whole of how a peer learns it has cleared. An older
             // Buddy reading this ignores the member and draws the orb at full
             // brightness, which still beats the no-orb it got before.
-            [property: JsonPropertyName("parked")] bool? Parked = null);
+            [property: JsonPropertyName("parked")] bool? Parked = null,
+
+            // CB-404: the session's model and effort as the far Buddy's
+            // RunControlsHost reads them (MirrorRun). Its presence is how a near
+            // Buddy knows the far one understands the `run` INPUT flag. Null for
+            // a session that has no run controls there, and then omitted, so an
+            // ordinary roster keeps its CB-216 hash.
+            [property: JsonPropertyName("run")] PeerRun? Run = null,
+
+            // CB-521: set only on a Muse orb. Trailing and optional like every member since
+            // Status, so an ordinary entry serialises exactly as before and keeps its CB-216 hash.
+            [property: JsonPropertyName("muse")] PeerMuse? Muse = null,
+
+            // CB-437: this desk can end this session for a paired peer, at
+            // PeerEndContract's version (1). Written only where this desk's own
+            // SessionPresence.CanEndSession holds, and omitted otherwise, so an
+            // older desk (which never writes it) gets no End item on its orbs
+            // and is never sent a request it would ignore. Trailing and
+            // optional like every member since Status. It does change the bytes,
+            // and so the CB-216 hash, of an entry for an endable session: once,
+            // when a desk first runs this build. A version the near desk does
+            // not know (anything but 1 today) hides the item rather than sending
+            // a body that desk may refuse.
+            [property: JsonPropertyName("end")] int? End = null,
+
+            // CB-556: a code (never free text) saying this session has a problem
+            // the near desk should word itself; today only "tmux_unreachable",
+            // set when the session was started with no tmux on its PATH so a
+            // teammate it spawns will fail (TmuxReach). Trailing and optional
+            // like every member since Status, and omitted when null, so an
+            // ordinary entry keeps its CB-216 hash; PeerProtocol.Version stays 1
+            // as it did for End. A near desk ignores a code it does not know.
+            [property: JsonPropertyName("warn")] string? Warn = null);
+
+        // CB-521: what a near Buddy needs to draw another desktop's Muse orb: whether it is a
+        // chat, a scheduled task or a heartbeat; the orb's first hover line (which carries "sign-in
+        // expired" when it is dimmed); whether that desktop's send switch is on; and which clip it
+        // is playing when that is not the one its state implies. Nothing here is a credential.
+        public sealed record PeerMuse(
+            [property: JsonPropertyName("kind")] string Kind,
+            [property: JsonPropertyName("detail")] string? Detail = null,
+            [property: JsonPropertyName("send")] bool? Send = null,
+            [property: JsonPropertyName("clip")] string? Clip = null,
+            [property: JsonPropertyName("tint")] string? Tint = null,
+            // A task's schedule as numbers, worded against the near clock (2.14): Unix seconds of the next
+            // and last run, Muse's word for the last run's status (40 bytes) and its summary (200 bytes).
+            // Omitted when null, so a chat entry's bytes do not change, and changing only when a run
+            // happens or the schedule is edited, so the roster hash does not move with the clock.
+            [property: JsonPropertyName("nextRun")] long? NextRun = null,
+            [property: JsonPropertyName("lastRun")] long? LastRun = null,
+            [property: JsonPropertyName("lastStatus")] string? LastStatus = null,
+            [property: JsonPropertyName("lastSummary")] string? LastSummary = null,
+            // The animated clips this agent has, by state (idle, working, waking), each an id MEDIA serves a
+            // bundle of still frames for. Sorted by key so the roster bytes are canonical. Absent when the
+            // clips are not ready or do not fit, and the persona's still stands.
+            [property: JsonPropertyName("clips")] IReadOnlyDictionary<string, string>? Clips = null);
+
+        public const string MuseKindChat = "chat";
+        public const string MuseKindCron = "cron";
+        public const string MuseKindHeartbeat = "heartbeat";
+
+        // CB-521: the asker says it can draw Muse entries. An older Buddy never sends it and is
+        // offered today's roster byte for byte, so its roster hash does not move.
+        public const string MuseField = "mu";
 
         // The portable part of LocalPersona.Persona. Avatar is the already
         // bounded image bytes, never AvatarPath: the latter has meaning only
@@ -696,6 +781,9 @@ namespace Orbweaver
         public const string CliClaudeCode = "claude";
         public const string CliCodex = "codex";
         public const string CliGrok = "grok";
+        public const string CliPaperclip = "paperclip";
+        // CB-521 round 2: a Muse (muse.ai) agent row. Provisional until the contract names it.
+        public const string CliMuse = "muse";
 
         private static readonly JsonSerializerOptions RosterJson = new()
         {
@@ -813,6 +901,8 @@ namespace Orbweaver
         {
             SessionSource.Codex => CliCodex,
             SessionSource.Grok => CliGrok,
+            SessionSource.Paperclip => CliPaperclip,
+            SessionSource.Muse => CliMuse,
             _ => CliClaudeCode
         };
 
@@ -854,7 +944,144 @@ namespace Orbweaver
             [property: JsonPropertyName("r")] string Role,
             [property: JsonPropertyName("t")] string Text,
             [property: JsonPropertyName("u")] string? Uuid = null,
-            [property: JsonPropertyName("a")] long At = 0);
+            [property: JsonPropertyName("a")] long At = 0,
+            [property: JsonPropertyName("k")] MirrorRelay? Relay = null,
+            [property: JsonPropertyName("c")] MirrorCompaction? Compaction = null,
+            // CB-521: the id (hash:length, the AvatarIdOf form) of the picture a Muse turn carries, which the
+            // near side fetches with MEDIA. Omitted when null, so every other turn is byte for byte as before.
+            [property: JsonPropertyName("i")] string? Picture = null,
+            // CB-552: the parser made this as a picture turn (ChatTurn.IsPicture), so its text is the picture's file
+            // name, drawn as a caption, and a picture that never arrives draws no row at all, exactly as the local
+            // panel does. Sent only as true and omitted otherwise, so every other turn is byte for byte as before; a
+            // near Buddy that predates it ignores the key and draws the file name as the turn's text.
+            [property: JsonPropertyName("p")] bool? IsPicture = null);
+
+        // CB-356: a CompactionNote, with short names like the rest of the frame.
+        // A new key rather than a new relay kind on purpose: MirrorRelay.ToRelayed
+        // reads an unknown kind as Peer, so an older receiver would label a
+        // compaction "From another session". With "c", an older receiver ignores
+        // the key and draws Text, which is the note's Line, as a system line.
+        // Omitted when null, so every other frame is byte for byte what it was.
+        public sealed record MirrorCompaction(
+            [property: JsonPropertyName("g")] string? Trigger,
+            [property: JsonPropertyName("b")] long? PreTokens,
+            [property: JsonPropertyName("o")] long? PostTokens,
+            [property: JsonPropertyName("m")] long? DurationMs,
+            [property: JsonPropertyName("s")] string? Summary,
+            [property: JsonPropertyName("h")] bool HasBoundary)
+        {
+            public static MirrorCompaction From(CompactionNote n) =>
+                new(n.Trigger, n.PreTokens, n.PostTokens, n.DurationMs, n.Summary, n.HasBoundary);
+
+            // A count the sender could not have produced (negative) is dropped
+            // the way the parser drops one, so the far side cannot put a number
+            // on screen this side's own parser would refuse.
+            public CompactionNote ToNote() =>
+                new(Trigger,
+                    PreTokens is >= 0 ? PreTokens : null,
+                    PostTokens is >= 0 ? PostTokens : null,
+                    DurationMs is >= 0 ? DurationMs : null,
+                    Summary ?? "",
+                    HasBoundary);
+        }
+
+        // CB-330: the fields of a RelayedMessage, with short names like the rest
+        // of the frame. Optional on MirrorTurn and omitted when null, so a frame
+        // without a relay is byte for byte what it was; a receiver that predates
+        // it ignores the unknown "k" and draws the turn's Text as a system line.
+        public sealed record MirrorRelay(
+            [property: JsonPropertyName("d")] int Kind,
+            [property: JsonPropertyName("n")] string? Name,
+            [property: JsonPropertyName("c")] string? Color,
+            [property: JsonPropertyName("y")] string Type,
+            [property: JsonPropertyName("v")] string Verb,
+            [property: JsonPropertyName("p")] string Preview,
+            [property: JsonPropertyName("f")] string FullText)
+        {
+            public static MirrorRelay From(RelayedMessage r) =>
+                new((int)r.Kind, r.Name, r.Color, r.PayloadType, r.Verb, r.Preview, r.FullText);
+
+            // A Kind this build does not know is read as Peer, the plainer row.
+            public RelayedMessage ToRelayed() =>
+                new(Kind == (int)RelayKind.Teammate ? RelayKind.Teammate : RelayKind.Peer,
+                    Name, Color, Type ?? "", Verb ?? "", Preview ?? "", FullText ?? "");
+        }
+
+        // One mirrored turn as the turn(s) this side draws, keyed for dedupe.
+        // Key is the row's uuid for its first turn and uuid#n for the n-th turn
+        // of the same row in the same frame: one transcript row can map to
+        // several turns (a row with several tags does), and keying by uuid alone
+        // would keep the first and drop the rest.
+        public sealed record MirroredRow(string? Key, ChatTurn Turn, string? Picture = null);
+
+        public static List<MirroredRow> AdoptTurns(IEnumerable<MirrorTurn> turns)
+        {
+            var result = new List<MirroredRow>();
+            var perUuid = new Dictionary<string, int>(StringComparer.Ordinal);
+
+            void Add(string? uuid, ChatTurn turn, string? picture = null)
+            {
+                var key = uuid;
+                if (uuid is not null)
+                {
+                    perUuid.TryGetValue(uuid, out var n);
+                    perUuid[uuid] = n + 1;
+                    if (n > 0) key = uuid + "#" + n;
+                }
+
+                result.Add(new MirroredRow(key, turn, picture));
+            }
+
+            foreach (var t in turns)
+            {
+                var at = t.At > 0
+                    ? DateTimeOffset.FromUnixTimeSeconds(t.At).ToLocalTime()
+                    : DateTimeOffset.Now;
+
+                // CB-356: Text is rebuilt from the note rather than trusted, so the
+                // row's line and its fields cannot disagree.
+                if (t.Compaction is { } compaction)
+                {
+                    var note = compaction.ToNote();
+                    Add(t.Uuid, new ChatTurn
+                    {
+                        Role = ChatRole.System, Text = note.Line, IsComplete = true, At = at, Compaction = note
+                    });
+                    continue;
+                }
+
+                if (t.Relay is { } frame)
+                {
+                    var relay = frame.ToRelayed();
+                    Add(t.Uuid, new ChatTurn
+                    {
+                        Role = ChatRole.System, Text = t.Text, IsComplete = true, At = at, Relay = relay
+                    });
+                    continue;
+                }
+
+                // An older Orbweaver on the far side sends the raw wrapper as a
+                // user turn. Compact it here so the row looks the same whichever
+                // end is newer.
+                var role = RoleOf(t.Role);
+                if (role == ChatRole.User && RelayedMessage.Classify(t.Text) is { } old)
+                {
+                    foreach (var relay in old.Relays)
+                        Add(t.Uuid, new ChatTurn
+                        {
+                            Role = ChatRole.System, Text = relay.Line, IsComplete = true, At = at, Relay = relay
+                        });
+
+                    if (old.OwnText is not null)
+                        Add(t.Uuid, new ChatTurn { Role = ChatRole.User, Text = old.OwnText, IsComplete = true, At = at });
+                    continue;
+                }
+
+                Add(t.Uuid, new ChatTurn { Role = role, Text = t.Text, IsComplete = true, At = at, IsPicture = t.IsPicture == true }, t.Picture);
+            }
+
+            return result;
+        }
 
         private static readonly JsonSerializerOptions TurnJson = new()
         {
@@ -880,7 +1107,21 @@ namespace Orbweaver
         //
         // Goes through CliChatFormat so it is the same Map a local panel uses —
         // that is what keeps the two from drifting.
-        public static List<MirrorTurn> TurnsFrom(IEnumerable<string> lines, string cli)
+        //
+        // CB-552: pictureId, when given, names the picture a mapped turn carries (an image path in a reply, or a
+        // Read result's inline bytes) as an id MEDIA will serve, or null for none. The parse stays pure: the
+        // caller owns the disk, the scope gate and the store. Without it every frame is byte for byte as before.
+        public static List<MirrorTurn> TurnsFrom(
+            IEnumerable<string> lines, string cli, Func<ChatTurn, string?>? pictureId = null) =>
+            MirroredTurnsFrom(lines, cli, pictureId).Select(t => t.Turn).ToList();
+
+        // One turn as it goes on the wire, with whether the parser made it as a picture turn (ChatTurn.IsPicture).
+        // That marker does not cross the link; the server keeps it beside the turn because the window's sizing and
+        // the store's bound both need it, and neither may infer it from the text, which is the picture's file name.
+        internal readonly record struct SentTurn(MirrorTurn Turn, bool IsPicture);
+
+        internal static List<SentTurn> MirroredTurnsFrom(
+            IEnumerable<string> lines, string cli, Func<ChatTurn, string?>? pictureId = null)
         {
             var source = string.Equals(cli, CliGrok, StringComparison.OrdinalIgnoreCase)
                 ? SessionSource.Grok
@@ -890,8 +1131,18 @@ namespace Orbweaver
 
             var mapped = CliChatFormat.For(source).Map(SelectInterestingRows(lines, cli));
 
-            return mapped
-                .Select(r => new MirrorTurn(
+            var turns = new List<SentTurn>(mapped.Count);
+            foreach (var r in mapped)
+            {
+                var picture = pictureId?.Invoke(r.Turn);
+
+                // CB-552: a picture turn with no id (outside the scope a click would be served from, gone, not a
+                // picture, or a server that offers none) has nothing to show on the near side but its caption, and
+                // the caption repeats a path the reply's own text already carries as a link. Dropped whole, never sent
+                // caption-only.
+                if (picture is null && r.Turn.IsPicture) continue;
+
+                turns.Add(new SentTurn(new MirrorTurn(
                     r.Turn.Role switch
                     {
                         ChatRole.User => "u",
@@ -900,8 +1151,14 @@ namespace Orbweaver
                     },
                     r.Turn.Text,
                     r.Uuid,
-                    r.Turn.At.ToUnixTimeSeconds()))
-                .ToList();
+                    r.Turn.At.ToUnixTimeSeconds(),
+                    r.Turn.Relay is { } relay ? MirrorRelay.From(relay) : null,
+                    r.Turn.Compaction is { } note ? MirrorCompaction.From(note) : null,
+                    picture,
+                    r.Turn.IsPicture ? true : null), r.Turn.IsPicture));
+            }
+
+            return turns;
         }
 
         public static ChatRole RoleOf(string role) => role switch
@@ -952,6 +1209,85 @@ namespace Orbweaver
             fields is not null && fields.TryGetValue(PromptsField, out var v) && v == "1";
         public const string FingerprintField = "fp";
 
+        // --- a file a chat linked to (CB-363) ----------------------------------
+        //
+        // A FILE request carries the session's route in `n` (base64, like every
+        // other request that names a session) and the path as the frame's
+        // PAYLOAD, not as a field: `p` is the payload's own key in this grammar,
+        // so a path sent as a free-text `p=` would be read as an unhashed
+        // payload and nulled. As the payload it is UTF-8, hash-checked, and
+        // still spells `p=<b64 path>` on the wire.
+        //
+        // `have=<mtimeMs>-<size>` is optional: the near side's newest cached
+        // copy. A far side whose file still has that stamp answers a bare
+        // `OK same=1` and sends nothing else.
+        //
+        // The answer is an ordinary CHUNK transfer in PictureChunkBytes pieces,
+        // every piece carrying `sz` (bytes), `mt` (mtime, Unix ms) and `x`
+        // ("1" when the file has an executable bit), so a near side reports
+        // progress from the first piece. A refusal is ERR with one of the
+        // codes below — underscored, the spelling the ticket and the phone's
+        // list_dir already use; BuildFrame only refuses `;` and `=`.
+
+        // Set to "1" on a HELLO reply by a Buddy that serves FILE. Missing is
+        // "no", the same rule as PromptsField, so a near side never sends a
+        // request an older far side would leave to time out.
+        public const string FilesField = "rf";
+        public const string HaveField = "have";
+        public const string SameField = "same";
+        public const string SizeField = "sz";
+        public const string MtimeField = "mt";
+        public const string ExecField = "x";
+
+        public const string ErrRateLimited = "rate_limited";
+        public const string ErrBadFrame = "bad_frame";
+        public const string ErrBusy = "busy";
+        public const string ErrForbiddenPath = "forbidden_path";
+        public const string ErrNotFound = "not_found";
+        public const string ErrTooLarge = "too_large";
+        public const string ErrUnreadable = "unreadable";
+
+        // Never on the wire: what the near side says when the far side could
+        // not be reached or never answered, as distinct from a refusal.
+        public const string ErrUnreachable = "unreachable";
+
+        // The largest file served. 50 MB is the ticket's proposal: a PDF or a
+        // screenshot clears it many times over, and a far side never holds
+        // more than one of these per peer (ErrBusy).
+        public const long MaxFileBytes = 50L * 1024 * 1024;
+
+        // How long the far side's disk half of one FILE may take before it
+        // answers unreadable and frees the peer's slot; see
+        // RemoteMirrorServer.FileDeadline for why a read can block for good.
+        //
+        // **It must stay below FetchTimeoutSeconds**, and a unit case pins
+        // that. Nothing is sent until the disk half is done, and the near side
+        // gives up after FetchTimeoutSeconds of silence, so a deadline at or
+        // above it can never be seen: the user is told `unreachable` while the
+        // far side is still reading, and a retry meets `busy`. It was 60 and
+        // was exactly that. 15 is still far beyond an honest 50 MB local read.
+        public const int FileReadDeadlineSeconds = 15;
+
+        // Whether a HELLO reply's fields say the far Buddy serves FILE.
+        public static bool SaysItServesFiles(IReadOnlyDictionary<string, string>? fields) =>
+            fields is not null && fields.TryGetValue(FilesField, out var v) && v == "1";
+
+        // The `have` stamp for a file of this mtime and size, and back.
+        public static string FileStamp(long mtimeMs, long size) => $"{mtimeMs}-{size}";
+
+        public static (long MtimeMs, long Size)? ParseFileStamp(string? stamp)
+        {
+            if (stamp is null || stamp.Length < 3) return null;
+            var dash = stamp.IndexOf('-', 1);
+            if (dash < 0) return null;
+            return long.TryParse(stamp.AsSpan(0, dash), System.Globalization.NumberStyles.AllowLeadingSign,
+                       System.Globalization.CultureInfo.InvariantCulture, out var mt)
+                   && long.TryParse(stamp.AsSpan(dash + 1), System.Globalization.NumberStyles.None,
+                       System.Globalization.CultureInfo.InvariantCulture, out var sz)
+                ? (mt, sz)
+                : null;
+        }
+
         // Bounds on what a PROMPT answer carries, so a screen full of
         // something odd cannot become a large frame or a panel of buttons.
         public const int MaxPromptOptions = 12;
@@ -979,7 +1315,18 @@ namespace Orbweaver
             [property: JsonPropertyName("review")] IReadOnlyList<WireReviewItem>? Review = null,
             [property: JsonPropertyName("submitKey")] string? SubmitAnswersKey = null,
             [property: JsonPropertyName("cancelKey")] string? CancelKey = null,
-            [property: JsonPropertyName("cursor")] string? CursorKey = null);
+            [property: JsonPropertyName("cursor")] string? CursorKey = null,
+            // CB-400: the rows of a screen that is not a question (the /mobile
+            // overlay), so the near panel can draw what the far terminal shows.
+            // Optional both ways: an older peer ignores the property and still
+            // gets a working Close button, and a frame without it decodes as null.
+            [property: JsonPropertyName("body")] IReadOnlyList<string>? Body = null,
+            // CB-429: the dialog is a plan approval ("ready to execute"), and the plan the
+            // far transcript's pending ExitPlanMode carries, or null when it has none to
+            // give. Optional both ways, like Body: an older peer ignores them and shows
+            // the options alone; a frame without them decodes as no plan approval.
+            [property: JsonPropertyName("planApproval")] bool PlanApproval = false,
+            [property: JsonPropertyName("plan")] string? Plan = null);
 
         public sealed record WireReviewItem(
             [property: JsonPropertyName("q")] string Question,
@@ -995,18 +1342,84 @@ namespace Orbweaver
 
         // What a screen offers, read the one way both sides agree on: a form if
         // it is one, otherwise a plain dialog, otherwise nothing.
-        public static WirePrompt? PromptFromScreen(string? screen)
+        // call: the transcript's pending AskUserQuestion (CB-327), which supplies a
+        // form's words where the screen could not, or null for the screen alone.
+        internal static WirePrompt? PromptFromScreen(string? screen, AskFormTranscript.Call? call = null)
         {
             if (string.IsNullOrWhiteSpace(screen)) return null;
 
-            if (ChatTranscript.ParseAskForm(screen) is { } form) return Bounded(form);
+            if (AskFormTranscript.ReadForm(screen, call) is { } form) return Bounded(form);
 
-            return ChatTranscript.ParseDialog(screen) is { } dialog
-                ? Bounded(new AskForm(dialog, Array.Empty<AskTab>(), -1, null, null))
+            // The transcript says this screen is an AskUserQuestion (a call is pending and
+            // the form footer is drawn) and neither form reader could place it. The screen's
+            // own numbered reading is then the wrong thing to serve: it glues each label to
+            // its description row and keeps one row of a wrapped title, and it looks
+            // plausible (CB-407). Nothing is offered, and the person is sent to the terminal.
+            // An overlay is not that: it has no numbered rows to glue, and reads as its own.
+            var dialog = ChatTranscript.ParseDialog(screen);
+            if (call is not null && dialog?.Body is null && AskFormTranscript.HasFormFooter(screen)) return null;
+
+            return dialog is not null
+                ? Bounded(new AskForm(dialog, Array.Empty<AskTab>(), -1, null, null)) is var bounded
+                    ? bounded with { PlanApproval = AskFormTranscript.IsPlanApproval(dialog.Title) }
+                    : null
                 : null;
         }
 
-        private static WirePrompt Bounded(AskForm form)
+        // CB-429: the plan-approval prompt, with the plan the far transcript holds for it
+        // (null when it holds none: the card then says so rather than showing nothing).
+        internal static WirePrompt? WithPlan(WirePrompt? prompt, string? transcriptPath) =>
+            prompt is { PlanApproval: true }
+                ? prompt with { Plan = BoundedPlan(PlanOf(transcriptPath)) }
+                : prompt;
+
+        private static string? PlanOf(string? transcriptPath) =>
+            !string.IsNullOrEmpty(transcriptPath) && File.Exists(transcriptPath)
+                ? AskFormTranscript.PendingPlan(TranscriptReader.TailLines(transcriptPath))
+                : null;
+
+        // CB-560: the prompt of a request the hook reported, on the same wire a screen-read
+        // one uses. No frame changes: `fp` is the request's step hash, which the far side
+        // only stores and echoes in ANSWER, and an approval is a plain dialog (options, no
+        // tabs, no cursor), so a build that predates the hook reads it as it reads any other.
+        internal static string CutNote(int hidden) =>
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"\n[cut: {hidden:N0} more characters not shown]");
+
+        // "Yes, and don't ask again for ..." in either apostrophe: the options that grant beyond this one call.
+        internal static bool IsStandingGrant(string label) =>
+            label.Replace('\u2019', '\'').Contains("don't ask again", StringComparison.OrdinalIgnoreCase);
+
+        internal static WirePrompt PromptFromRequest(AskRequest request)
+        {
+            var shown = AskPromptView.Display(request);
+
+            // A peer must never see a cut version of what it is about to grant or run as if it
+            // were whole. An approval's option whose label the wire would clip (a "don't ask
+            // again" carries the exact rule granted for good) is left out, so the peer is
+            // offered the options it can read in full and the rest stay at the terminal, and
+            // a title the wire would clip says so in its last line rather than ending mid-command.
+            if (request.Kind == AskRequest.PermissionKind)
+                shown = shown with { Options = shown.Options.Where(o => o.Label.Length <= MaxPromptText).ToList() };
+            if (shown.Title.Length > MaxPromptTitle)
+            {
+                // A peer that cannot see the whole request must not be able to grant anything for good
+                // on it, however short the grant's own label is.
+                shown = shown with { Options = shown.Options.Where(o => !IsStandingGrant(o.Label)).ToList() };
+                // The note says how much is missing, so it is sized for the largest count first.
+                var keep = MaxPromptTitle - CutNote(shown.Title.Length).Length;
+                shown = shown with { Title = shown.Title[..keep] + CutNote(shown.Title.Length - keep) };
+            }
+
+            var form = request.Form is { } f
+                ? f with { Prompt = shown }
+                : new AskForm(shown, Array.Empty<AskTab>(), -1, null, null);
+            var wire = Bounded(form, request.StepHash);
+            return request.Kind == AskRequest.PermissionKind && request.Plan is not null
+                ? wire with { PlanApproval = true, Plan = BoundedPlan(request.Plan) }
+                : wire;
+        }
+
+        private static WirePrompt Bounded(AskForm form, string? fingerprint = null)
         {
             var title = Clip(form.Prompt.Title, MaxPromptTitle);
             var options = form.Prompt.Options.Take(MaxPromptOptions)
@@ -1019,10 +1432,51 @@ namespace Orbweaver
 
             string? Known(string? key) => options.Any(o => o.Key == key) ? key : null;
 
-            return new WirePrompt(title, options, PromptFingerprint(title, options, form.CurrentTab, ticked, wireTabs),
+            return new WirePrompt(title, options, fingerprint ?? PromptFingerprint(title, options, form.CurrentTab, ticked, wireTabs),
                 wireTabs, form.CurrentTab, Known(form.FreeTextKey), Known(form.ChatAboutKey),
                 form.MultiSelect, ticked, form.HasSubmitRow, review,
-                Known(form.SubmitAnswersKey), Known(form.CancelKey), Known(form.CursorKey));
+                Known(form.SubmitAnswersKey), Known(form.CancelKey), Known(form.CursorKey),
+                BoundedBody(form.Prompt.Body));
+        }
+
+        // CB-400: an overlay's rows, held to what a peer will accept — at most MaxBodyLines
+        // of MaxBodyChars each, the same bounds OverlayScreen.Read applies, so a hostile or
+        // buggy far side cannot make this side draw an unbounded block. Null stays null: no
+        // body is how an ordinary dialog says it is not an overlay.
+        public const int MaxBodyLines = 60;
+        public const int MaxBodyChars = 200;
+
+        // What the last row says when the body was cut, at rows or at columns, so a reader is
+        // never shown a screen that looks whole and is not. The reader (OverlayScreen.CutMarker)
+        // uses the same text, and a test pins that. The marker rides one row beyond MaxBodyLines,
+        // so a cut body is at most MaxBodyLines + 1 rows. A body already inside both bounds, a
+        // marked one included, passes unchanged, so cutting at the reader, the encoder and the
+        // decoder says it once.
+        public const string BodyCutMarker = "… (more in the terminal)";
+
+        private static IReadOnlyList<string>? BoundedBody(IReadOnlyList<string>? body)
+        {
+            if (body is null) return null;
+
+            var marked = body.Count > 0 && body[^1] == BodyCutMarker;
+            var content = marked ? body.Take(body.Count - 1).ToList() : body;
+            var cut = marked || content.Count > MaxBodyLines || content.Any(l => l.Length > MaxBodyChars);
+            if (!cut) return body.ToList();
+
+            var rows = content.Take(MaxBodyLines).Select(l => Clip(l, MaxBodyChars)).ToList();
+            rows.Add(BodyCutMarker);
+            return rows;
+        }
+
+        // CB-429: a plan is prose of any length; held to what a frame and a panel can carry,
+        // at both ends, and cut visibly rather than silently.
+        public const int MaxPlanChars = 20000;
+        public const string PlanCutMarker = "\n… (plan cut; the rest is in the terminal)";
+
+        internal static string? BoundedPlan(string? plan)
+        {
+            if (string.IsNullOrWhiteSpace(plan)) return null;
+            return plan.Length <= MaxPlanChars + PlanCutMarker.Length ? plan : plan[..MaxPlanChars] + PlanCutMarker;
         }
 
         private static string Clip(string text, int max) => text.Length <= max ? text : text[..max];
@@ -1055,7 +1509,11 @@ namespace Orbweaver
             try
             {
                 var prompt = JsonSerializer.Deserialize<WirePrompt>(bytes);
-                return prompt is { Title: not null, Options: not null, Fingerprint: not null } ? prompt : null;
+                // The body is bounded on the way in as well as out (CB-400): this side
+                // draws it, and the far side is not trusted to have kept to the limits.
+                return prompt is { Title: not null, Options: not null, Fingerprint: not null }
+                    ? prompt with { Body = BoundedBody(prompt.Body), Plan = BoundedPlan(prompt.Plan) }
+                    : null;
             }
             catch (JsonException)
             {

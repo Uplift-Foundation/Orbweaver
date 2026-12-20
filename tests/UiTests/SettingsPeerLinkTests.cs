@@ -186,8 +186,61 @@ public class SettingsPeerLinkTests : IDisposable
             new PeerSessions.Listed("mac-mini", Paired: true, Connected: false, Seen: false));
 
         Assert.Contains(
-            "not on this network",
+            "not reachable",
             AllText(Assert.IsAssignableFrom<Control>(row)));
+    }
+
+    // CB-551: the locked-keychain mini answered TCP and failed TLS, and its row
+    // said it was on another network.
+    [AvaloniaFact]
+    public void APairedMachineThatAnsweredButCouldNotFinishSaysSo()
+    {
+        var row = WithLink(true).PeerRow(
+            new PeerSessions.Listed("mac-mini", Paired: true, Connected: false, Seen: false,
+                LastDial: PeerLink.DialOutcome.HandshakeFailed));
+
+        var text = AllText(Assert.IsAssignableFrom<Control>(row));
+
+        Assert.Contains("can't complete connection", text);
+        Assert.DoesNotContain("not on this network", text);
+    }
+
+    // CB-551: the add-by-address row's two boxes and button took the row's
+    // width, and its label wrapped one or two letters per line down the side.
+    // The label now has a line of its own; laid out at the settings window's
+    // own width it must be wider than a few letters and taller than one line
+    // must not be.
+    [AvaloniaFact]
+    public void TheAddByAddressLabelGetsALineOfItsOwn()
+    {
+        var row = SettingsWindow.StackedRow("Add a machine by address",
+            WithLink(true).AddByAddress(), "Some help.");
+
+        row.Measure(new Avalonia.Size(560, double.PositiveInfinity));
+        row.Arrange(new Avalonia.Rect(0, 0, 560, row.DesiredSize.Height));
+
+        var label = Descendants<TextBlock>(row).First(t => t.Text == "Add a machine by address");
+        var boxes = Descendants<TextBox>(row).ToList();
+
+        // One line: as tall as a single letter in the same font, however wide
+        // the headless font draws it.
+        var one = new TextBlock { Text = "A", FontSize = label.FontSize };
+        one.Measure(Avalonia.Size.Infinity);
+
+        Assert.Equal(one.DesiredSize.Height, label.Bounds.Height, 1);
+        Assert.Equal(2, boxes.Count);
+        Assert.Equal(1, Grid.GetRow((Control)boxes[0].Parent!));
+        Assert.Equal(0, Grid.GetRow(label));
+    }
+
+    [AvaloniaFact]
+    public void AStackedRowWithoutHelpIsTwoLines()
+    {
+        var row = Assert.IsAssignableFrom<Grid>(
+            SettingsWindow.StackedRow("Label", new Button { Content = "x" }));
+
+        Assert.Equal(2, row.RowDefinitions.Count);
+        Assert.Equal(2, row.Children.Count);
     }
 
     [AvaloniaFact]

@@ -11,7 +11,10 @@ namespace Orbweaver
     // (PROMPT) and answered there (ANSWER); this side only draws what came back
     // and says which option was chosen. Nothing here types into a terminal or
     // reads a screen, and nothing ever presses Escape: on some of these screens
-    // Escape does something other than cancel.
+    // Escape does something other than cancel. The one exception is an overlay's
+    // Close (CB-400, the /mobile QR screen): this side still sends only the key
+    // `Escape` and the fingerprint it was shown, and the far side presses it only
+    // after re-reading its own screen and finding that very overlay (FormAnswer).
     //
     // **Asked only while it can matter.** The panel is open, a live view is
     // agreed, and the far roster says the session is `waiting` — checked on open,
@@ -57,9 +60,10 @@ namespace Orbweaver
         // AlreadyAnswered is the far side saying nothing is waiting any more
         // (ErrNoPrompt): the form is gone, which is what answering it does, so a
         // late second click on it is not a failure and is never reported as one.
-        internal enum AnswerKind { Done, Changed, AlreadyAnswered, Refused, Unsupported, Failed }
+        internal enum AnswerKind { Done, Changed, AlreadyAnswered, Refused, Unsupported, Failed, NoReply }
 
-        internal sealed record AnswerReply(AnswerKind Kind, ChatPrompt? Prompt = null, string? Fingerprint = null);
+        // Why: the far side's own sentence for a refusal it had words for, shown as it is (CB-568).
+        internal sealed record AnswerReply(AnswerKind Kind, ChatPrompt? Prompt = null, string? Fingerprint = null, string? Why = null);
 
         // How often an unchanged waiting form is re-read.
         internal static readonly TimeSpan PollEvery = TimeSpan.FromSeconds(3);
@@ -107,6 +111,34 @@ namespace Orbweaver
         private string? _promptFingerprint;
         private bool _promptsUnsupported;
         private bool _polling;
+
+        // CB-414: how often and how long the far screen is read after a panel-sent
+        // slash command, as LocalCliChatSession does. A menu such as /exit's
+        // "Background work is running" never sets `waiting` on the roster, so
+        // nothing else would ask. While the card from that read is up, the
+        // ordinary poll keeps it (Waiting) and drops it when the screen is back at
+        // its prompt.
+        internal const int SlashWatchReads = 8;
+        internal static readonly TimeSpan SlashWatchEvery = TimeSpan.FromMilliseconds(500);
+        private bool _slashDialog;
+
+        internal async Task WatchForDialogAfterSlashAsync()
+        {
+            for (var i = 0; i < SlashWatchReads; i++)
+            {
+                await Delay(SlashWatchEvery, CancellationToken.None).ConfigureAwait(true);
+                if (_disposed || !_panelOpen || !_mirroring || _promptsUnsupported) return;
+                if (Waiting()) return;
+
+                var reply = await SafeAsk(CancellationToken.None).ConfigureAwait(true);
+                if (reply is not { Kind: PromptReplyKind.Prompt, Prompt: not null }) continue;
+
+                _slashDialog = true;
+                ApplyReply(reply);
+                EnsurePromptPolling();
+                return;
+            }
+        }
         private CancellationTokenSource? _pollCts;
         private TaskCompletionSource? _wake;
 
@@ -114,7 +146,7 @@ namespace Orbweaver
         // above can be driven with the seams alone.
         internal void AssumeMirroringForTests() => _mirroring = true;
 
-        private bool Waiting() => (WaitingNow ?? RosterSaysWaiting)();
+        private bool Waiting() => _slashDialog || (WaitingNow ?? RosterSaysWaiting)();
 
         // What the far roster says this session is doing, for the log line that
         // explains why a form was not asked for. Null when it says nothing.
@@ -273,11 +305,14 @@ namespace Orbweaver
 
             // The same form again is not a change, so a 3-second re-read does not
             // restart the panel's arming clock or close a half-typed text box.
-            if (_promptFingerprint is not null && _promptFingerprint == fingerprint && Prompt is not null) return;
+            if (_promptFingerprint is not null && _promptFingerprint == fingerprint && Prompt is not null
+                && Prompt.Plan == prompt.Plan) return;
 
             // The terminal is on another machine, so the "answer elsewhere" link
             // must not dismiss the panel: its answer is a note saying where.
             _promptFingerprint = fingerprint;
+            if (prompt.PlanApproval && prompt.Plan is null)
+                prompt = prompt with { PlanNote = $"Plan not available here; read it on {FarMachine}" };
             Prompt = prompt.ElsewhereLabel is null
                 ? prompt with { ElsewhereLabel = $"Answer on {FarMachine}" }
                 : prompt;
@@ -286,6 +321,7 @@ namespace Orbweaver
 
         private void ClearPrompt()
         {
+            _slashDialog = false;
             if (Prompt is null && _promptFingerprint is null) return;
 
             Prompt = null;
@@ -388,9 +424,22 @@ namespace Orbweaver
                     Note($"{FarName} can't take an answer from here. Answer it in its terminal.");
                     break;
 
+                case AnswerKind.NoReply:
+                    // Nothing came back, so the key may or may not have been pressed. The form
+                    // is not offered again until the far screen has been read: the answered
+                    // fingerprint is kept, so a read of that same form straight away (before
+                    // the far side has redrawn) is held back as after any answer, and the next
+                    // read decides: a different screen shows as it is, the same form after
+                    // the settle window comes back with live buttons. Not final.
+                    Note($"Didn't hear back from {FarName}, so I'm checking whether that went through.");
+                    _wake?.TrySetResult();
+                    EnsurePromptPolling();
+                    break;
+
                 default:
                     _answeredFingerprint = null;
-                    Note($"Couldn't answer that on {FarName}.");
+                    // The far side's sentence when it had one, word for word as its own panel and the phone say it.
+                    Note(reply.Why ?? $"Couldn't answer that on {FarName}.");
                     _wake?.TrySetResult();
                     EnsurePromptPolling();
                     break;
@@ -402,6 +451,12 @@ namespace Orbweaver
         // The client this panel's prompts travel on: the link's, unless a test
         // hands one over, so a test of the transport needs no process-wide state.
         internal Func<RemoteMirrorClient?>? ClientSeam { get; set; }
+
+        // Whether the peer link is on. Settings are process-wide, so a test that flips the real setting races every
+        // test that reloads settings; a test sets this instead and leaves the setting alone.
+        internal Func<bool>? PeerLinkOnSeam { get; set; }
+
+        private bool PeerLinkOn => PeerLinkOnSeam is { } seam ? seam() : OrbweaverSettings.PeerLinkEnabled;
 
         private RemoteMirrorClient? Link() =>
             ClientSeam is { } seam ? seam() : RemoteControlSessions.MirrorClientFor(_account);
@@ -427,13 +482,13 @@ namespace Orbweaver
             // Three different acts, each its own call: the explicit Submit button
             // moves a multi-select on with its ticks kept, typed text goes into
             // the free-text row, and anything else is a digit read off the screen.
-            var code = key == AskFormView.CommitKey
-                ? await client.CommitPromptAsync(_remoteName, fingerprint).ConfigureAwait(true)
+            var (code, why) = key == AskFormView.CommitKey
+                ? (await client.CommitPromptAsync(_remoteName, fingerprint).ConfigureAwait(true), null)
                 : text is not null
-                    ? await client.AnswerFreeTextAsync(_remoteName, key, fingerprint, text).ConfigureAwait(true)
-                    : await client.AnswerPromptAsync(_remoteName, key, fingerprint).ConfigureAwait(true);
+                    ? (await client.AnswerFreeTextAsync(_remoteName, key, fingerprint, text).ConfigureAwait(true), null)
+                    : await client.AnswerPromptDetailedAsync(_remoteName, key, fingerprint).ConfigureAwait(true);
             var kind = MapAnswerCode(code);
-            if (kind != AnswerKind.Changed) return new AnswerReply(kind);
+            if (kind != AnswerKind.Changed) return new AnswerReply(kind, Why: why);
 
             // The screen moved on before the key was pressed, so nothing was.
             // Read what is there now, so the user answers that.
@@ -478,6 +533,9 @@ namespace Orbweaver
 
             MirrorProtocol.ErrUnsupported or MirrorProtocol.ErrNoPane or MirrorProtocol.ErrReplyOff =>
                 AnswerKind.Unsupported,
+
+            // No reply at all: the answer may have landed. Not a refusal and not final.
+            MirrorProtocol.ErrNoReply => AnswerKind.NoReply,
 
             _ => AnswerKind.Failed,
         };

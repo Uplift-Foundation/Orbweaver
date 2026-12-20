@@ -25,6 +25,23 @@ namespace Orbweaver
     // reasoning, moved with the code it explains.
     internal static class TerminalScripts
     {
+        // Measured on tmux 3.6a (other versions not checked): tmux sanitises
+        // -F / display -p output for a client whose locale is not UTF-8. A TAB
+        // becomes "_" and "café" becomes "caf_". The installed app on the mini
+        // had no LANG or LC_* (measured), so every client listing the app
+        // parsed on tabs found no client (CB-335). `-u` tells tmux the
+        // terminal is UTF-8 whatever the environment says; it is a
+        // long-standing global client flag, and unlike injecting LC_CTYPE it
+        // does not leak into a server or panes the app starts.
+        //
+        // Keyed on the executable's file name so the generic TryRun helpers,
+        // which also run ps, id and osascript, can apply it without every call
+        // site having to remember. It goes first: -u is a global flag and must
+        // precede -S and the command. "tmux.exe" would not match; nothing in
+        // the repo runs tmux that way (it is a Unix tool, run directly or in WSL).
+        internal static string[] TmuxProcessArgs(string exe, string[] args) =>
+            Path.GetFileName(exe) == "tmux" ? ["-u", .. args] : args;
+
         // The tmux argument list, with the socket pinned when the status file
         // recorded one.
         //
@@ -40,6 +57,11 @@ namespace Orbweaver
             args.CopyTo(full, 2);
             return full;
         }
+
+        // CB-397: closes the one pane a launch started. The pane id is tmux's
+        // own ("%12"); nothing else is ever passed.
+        internal static string[] TmuxKillPaneArgs(string pane, string? socket = null) =>
+            TmuxArgs(socket, "kill-pane", "-t", pane);
 
         // One argument, safe to hand to `sh -c`.
         //
@@ -410,7 +432,7 @@ namespace Orbweaver
             args.Add("-P");
             args.Add("-F");
             args.Add("#{pane_id}");
-            args.Add(ShellCommandLine(cwd, command));
+            args.Add(AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command)));
 
             return TmuxArgs(socket, args.ToArray());
         }
@@ -426,22 +448,117 @@ namespace Orbweaver
         // this at all.
         // CB-316: where a phone's launch goes on a Mac with no attached tmux
         // client — a detached session named orbweaver, created the first time
-        // and given a new window by every later launch, so a person can
-        // `tmux attach -t orbweaver` and find every phone-started session in
-        // one place. -P -F '#{pane_id}' as the other builders, so the caller
-        // learns the pane either way.
+        // and given a new window by every later launch.
+        //
+        // CB-514: on the desk's OWN tmux server, `-L orbweaver`, never the default one.
+        // A tmux server keeps the security session of whoever started it, and a claude in
+        // its panes inherits that. The default server on the MacBook was an ssh login's
+        // (started Nov 23, launchd parent, SSH_CONNECTION in its environment), so a launch
+        // that joined it ran claude with no access to the login keychain and it printed
+        // "Not logged in" with the keychain unlocked. Measured: `claude auth status`
+        // loggedIn false there and true in a server started from the GUI session, same
+        // machine, same config dir. A named socket makes the has-session / new-session
+        // decision independent of whatever default server exists. A person attaches with
+        // `tmux -L orbweaver attach -t orbweaver`.
+        //
+        // -P -F '#{socket_path}|#{pane_id}': the pane id is only unique within one server,
+        // so the caller learns the socket too and every later look, key and close is aimed
+        // there (DeskTmuxPane).
         internal const string DetachedSession = "orbweaver";
+
+        // The desk's socket name for `-L`. The path tmux makes of it is read back from the
+        // server (#{socket_path}), not guessed, since TMUX_TMPDIR moves it.
+        internal const string DesktopSocketName = "orbweaver";
+
+        internal const string DetachedFormat = "#{socket_path}|#{pane_id}";
+
+        // CB-554: the size the desk's detached session is created at. Without -x/-y a
+        // detached tmux server makes its window 80x24, and a session that is later
+        // tiled into (or split) ends up with panes too short for Claude Code to draw
+        // its prompt box (it needs PaneGeometry.MinPromptRows), which the typing
+        // gate then cannot read. A client that attaches resizes the window to its own
+        // terminal, so this only sets the floor for a session nobody is attached to.
+        internal const string DetachedColumns = "200";
+        internal const string DetachedRows = "50";
+
+        // CB-514: the server is created with no user config (`-f /dev/null`, which only a
+        // creating call reads). A user's ~/.tmux.conf can carry a session-restore plugin
+        // (tmux-resurrect / continuum with restore on): measured on the MacBook, a new server
+        // started with that config recreated the user's saved sessions, one second after the
+        // server started, and its auto-save could write the desk server's state over the
+        // user's saved layout. Sessions on the desk's server use stock tmux keys.
+        // CB-529: no config also means stock tmux's `mouse off`, so the creating call sets
+        // `mouse on` itself (chained after new-session, which still prints the -P -F line).
 
         // The one launch failure that is no_terminal rather than launch_failed.
         internal const string NoTmuxWhy = "tmux is not installed";
 
+        // Is the desk's session already on the desk's server? Exit status only.
+        internal static string[] TmuxDetachedHasSessionArgs() =>
+            ["-L", DesktopSocketName, "has-session", "-t", "=" + DetachedSession];
+
         internal static string[] TmuxDetachedArgs(bool sessionExists, string cwd, string command) =>
-            sessionExists
-                ? TmuxNewWindowArgs(null, DetachedSession, cwd, command)
-                : ["new-session", "-d", "-s", DetachedSession, "-c", cwd, "-P", "-F", "#{pane_id}", ShellCommandLine(cwd, command)];
+            ["-L", DesktopSocketName, .. sessionExists
+                ? TmuxNewWindowArgs(null, DetachedSession, cwd, command, DetachedFormat)
+                : ["-f", "/dev/null", "new-session", "-d", "-s", DetachedSession, "-x", DetachedColumns, "-y", DetachedRows, "-c", cwd, "-P", "-F", DetachedFormat, AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command)), ";", "set-option", "-g", "mouse", "on"]];
+
+        // CB-521: where a macOS New Chat (and resume) goes, now with three answers.
+        //
+        // With no tmux client attached the chat used to be `exec claude` bare in an
+        // iTerm/Terminal window. Claude Code then picks its iterm2 teammate backend, which
+        // types a long launch command into a new pane; the command is truncated and an
+        // agent-team spawn silently never starts. Inside tmux it uses the tmux backend,
+        // which does not. So no client no longer means no tmux: the chat starts on the desk's
+        // own `-L orbweaver` server (the one a phone's launch already uses) and the terminal
+        // app is opened attached to it. A bare terminal is left for the one case with no
+        // tmux at all, which is today's behaviour unchanged.
+        internal enum NewChatRoute { OwnTmuxWindow, DeskServerAttached, BareTerminal }
+
+        internal static NewChatRoute NewChatRouteFor(bool tmuxInstalled, bool clientAttached) =>
+            !tmuxInstalled ? NewChatRoute.BareTerminal
+            : clientAttached ? NewChatRoute.OwnTmuxWindow
+            : NewChatRoute.DeskServerAttached;
+
+        // The order PlaceNewChat tries things in, with each attempt passed in so every
+        // fall-through is a test rather than a trip to a machine. Own window (attached
+        // client only) -> the desk's server with a terminal attached -> a bare terminal.
+        // A chat running on the desk's server whose attaching terminal fails to open is
+        // (null, false): it must read as a failed click, never as started, and must not
+        // also open a second, bare copy.
+        internal static (string? Pane, bool? TerminalLaunched) ResolveNewChat(
+            NewChatRoute route, Func<string?> ownWindow, Func<string?> deskServer,
+            Func<string, bool> attachTerminal, Func<bool> bareTerminal)
+        {
+            if (route == NewChatRoute.OwnTmuxWindow && ownWindow() is { } own) return (own, null);
+
+            if (route != NewChatRoute.BareTerminal && deskServer() is { } desk)
+                return attachTerminal(desk) ? (desk, null) : (null, false);
+
+            return (null, bareTerminal());
+        }
+
+        // The command a terminal window runs to show the desk's window `deskPane` (a
+        // DeskTmuxPane spelling, or a plain "%N"). The window is selected first so the attach
+        // lands on the new chat even when the desk's session already holds other windows.
+        // `unset TMUX` first (the terminal's shell may be inside another tmux), and the
+        // `=session` target is mandatory, as TmuxAttachCommand explains.
+        internal static string DeskAttachCommand(string tmuxBinary, string deskPane)
+        {
+            // `-L <name>`, not TmuxArgs' socket slot, which is `-S <path>`.
+            string Tmux(params string[] args)
+            {
+                var line = ShellQuote(tmuxBinary) + " " + ShellQuote("-L") + " " + ShellQuote(DesktopSocketName);
+                foreach (var arg in args) line += " " + ShellQuote(arg);
+                return line;
+            }
+
+            var (_, id) = DeskTmuxPane.Split(deskPane);
+            return Tmux("select-window", "-t", id) + " >/dev/null 2>&1; unset TMUX; exec "
+                + Tmux("attach", "-t", "=" + DetachedSession);
+        }
 
         internal static string[] TmuxNewWindowArgs(
-            string? socket, string session, string? cwd, string command)
+            string? socket, string session, string? cwd, string command, string format = "#{pane_id}")
         {
             var args = new List<string> { "new-window", "-t", session + ":" };
 
@@ -453,8 +570,8 @@ namespace Orbweaver
 
             args.Add("-P");
             args.Add("-F");
-            args.Add("#{pane_id}");
-            args.Add(ShellCommandLine(cwd, command));
+            args.Add(format);
+            args.Add(AgentEnvironment.WrapPaneCommand(ShellCommandLine(cwd, command)));
 
             return TmuxArgs(socket, args.ToArray());
         }
@@ -555,6 +672,8 @@ namespace Orbweaver
             // and a deferred Select/Prepend puts a compiler-generated state
             // machine on the line, which reads in a coverage report as a branch
             // nothing took while the line itself is plainly executed.
+            // No -u here (CB-335): this line runs inside a terminal, which has its
+            // own locale, and the attach is interactive rather than parsed.
             var parts = new List<string> { ShellQuote(tmuxBinary) };
             foreach (var arg in TmuxArgs(socket, "attach", "-t", "=" + session))
             {

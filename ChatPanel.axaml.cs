@@ -2,6 +2,7 @@ using System;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
@@ -71,6 +72,13 @@ namespace Orbweaver
         // generation check is what lets an in-flight loop notice it is stale
         // and unsubscribe rather than assuming it is still the only one.
         private int _scrollSettleGeneration;
+
+        // CB-552 (qa-win F-A1): whether the view is following the newest turn. Set whenever the panel scrolls itself to
+        // the end; afterwards only a scroll that moved the offset without the content or the viewport changing (the
+        // user's own) decides it, by where that scroll left the view. While it is set, content that grows (a picture
+        // resolved off disk or fetched from another machine after the settle loop below has stopped) scrolls the panel
+        // to the end again, so a chat opened at its newest turn stays there as its pictures land.
+        private bool _followBottom;
 
         // The panel that dismiss-on-deactivate still applies to, if there is
         // one. Every caller that used to say "the panel" and mean the singleton
@@ -160,6 +168,20 @@ namespace Orbweaver
 
         private readonly ObservableCollection<TurnView> _turns = new();
 
+        // CB-286's reveal gate, and the scale of the screen Reposition last
+        // placed this panel on — what the gate waits for RenderScaling to
+        // match. NaN until a Reposition has run, which the gate reads as
+        // "nothing to compare".
+        private readonly ChatPanelReveal _reveal;
+        private double _targetScale = double.NaN;
+
+        // False from Bind until the panel has been laid out at its final size.
+        internal bool IsRevealed => Chrome.Opacity > 0;
+
+        // The width each row was last told it has, read by the CB-286 tests to
+        // see whether a freshly bound transcript was laid out for the new size.
+        internal IReadOnlyList<double> TurnAvailableWidths => _turns.Select(t => t.AvailableWidth).ToList();
+
         // Pictures pasted since the last send, waiting to go out with
         // whatever gets typed next. Not part of a session's own draft store
         // below — a paste is only ever meant for the message being composed
@@ -236,12 +258,22 @@ namespace Orbweaver
 
         public ChatPanel()
         {
+            _relayHost.Avatar = ResolveRelayAvatar;
+            _relayHost.OrdinalOf = RelayOrdinal;
             InitializeComponent();
 
             // Drawn rather than typed — see SymbolMarks. The same gear the
             // background-job badge wears, which is the whole point of this
             // button's mark.
             AttachMark.Data = StreamGeometry.Parse(SymbolMarks.Gear);
+
+            // The overlay body is drawn in the transcript's own mono face (CB-400);
+            // set here because the family is an internal static the XAML can't name.
+            PromptBody.FontFamily = MonoFamily;
+
+            // The sideways scroll bar floats over the card's last row; give the row room under
+            // it, but only while the body can actually scroll sideways.
+            PromptBodyScroll.ScrollChanged += (_, _) => FitPromptBodyBar();
             HeartChipMark.Data = StreamGeometry.Parse(SymbolMarks.Heart);
             RunOptionsChip.PointerPressed += RunOptionsChip_PointerPressed;
 
@@ -381,6 +413,11 @@ namespace Orbweaver
             // Getting there first is the whole point.
             Input.AddHandler(KeyDownEvent, OnInputKeyDown, RoutingStrategies.Tunnel);
             Input.TextChanged += (_, _) => UpdateSlashSuggestions();
+            // The property's own change notification, not TextChanged: that one can
+            // be raised after the fact, so an edit made before Enter could land
+            // after the send had already recorded the count and look like one made
+            // during it, and the box would never clear.
+            Input.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) _inputEdits++; };
 
             // On the window rather than on Input, and ahead of it: a selection
             // in a bubble has to be copyable no matter which control the
@@ -401,6 +438,14 @@ namespace Orbweaver
             // was left at. Done here rather than in Bind because it is about
             // the window, not about which session is in it.
             ApplyTextScale();
+
+            _reveal = new ChatPanelReveal(
+                settled: () => ChatPanelReveal.IsSettled(
+                    new Size(Width, Height), Bounds.Size, RenderScaling, _targetScale),
+                hide: () => Chrome.Opacity = 0,
+                reveal: () => Chrome.Opacity = 1,
+                nextFrame: cb => RequestAnimationFrame(_ => cb()),
+                startDeadline: cb => DispatcherTimer.RunOnce(cb, TimeSpan.FromMilliseconds(400)));
 
             Opened += (_, _) =>
             {
@@ -505,12 +550,24 @@ namespace Orbweaver
                 _ = LoadOlderAsync();
             };
 
+            // CB-552: keep a panel that was showing its newest turn there while rows above it grow.
+            Scroll.ScrollChanged += (_, e) =>
+            {
+                if (e.ExtentDelta.Y > 0 || e.ViewportDelta.Y != 0)
+                {
+                    if (_followBottom && !IsPinnedToBottom) Scroll.ScrollToEnd();
+                    return;
+                }
+                if (e.OffsetDelta.Y != 0) _followBottom = IsPinnedToBottom;
+            };
+
             // Whatever closes this window, the registry stops holding it. On
             // the event rather than beside the one Close() call, because a
             // stale entry is not a visible bug — it is Transient or PanelFor
             // handing out a panel whose window is gone, which shows up later
             // and somewhere else.
-            Closed += (_, _) => { Panels.Remove(this); AudioMute.Changed -= ApplyMuted; };
+            MuseSessions.Changed += OnMuseChanged;
+            Closed += (_, _) => { Panels.Remove(this); AudioMute.Changed -= ApplyMuted; MuseSessions.Changed -= OnMuseChanged; };
 
             // Every open panel mirrors the one global flag, so the tray, the
             // hotkey and a click on any panel's button all leave every header
@@ -692,11 +749,29 @@ namespace Orbweaver
         // a green orb are the same green.
         private static readonly IBrush ConnectedFill = new SolidColorBrush(Color.Parse("#E000AF5F"));
 
-        private void Unbind()
+        // Shared by Unbind and HideNow: both keep the composer text as the
+        // conversation's draft. CB-387: a send still in flight whose text is
+        // still what the box holds has put that text into the draft. Mark it, so
+        // the reply can take it back out if the send goes (CB-35: a failed send
+        // keeps it).
+        private void StoreDraftAndMarkSends()
         {
             if (_session is null) return;
 
             Drafts[_session.SessionId] = Input.Text ?? "";
+
+            foreach (var flight in _sendsInFlight)
+            {
+                if (flight.Session == _session && flight.EditsAtSend == _inputEdits)
+                    flight.AbandonedDraft = Input.Text ?? "";
+            }
+        }
+
+        private void Unbind()
+        {
+            if (_session is null) return;
+
+            StoreDraftAndMarkSends();
 
             // Not carried to Drafts with the text: a picture pasted for one
             // conversation attached to whichever session happens to be open
@@ -704,10 +779,16 @@ namespace Orbweaver
             _pendingImages.Clear();
             Attachments.IsVisible = false;
 
+            // CB-330: what the reader opened belongs to this conversation's rows; a
+            // panel reused for the next one starts them all closed again.
+            _relayHost.Choices.Clear();
+            _relayHost.CompactionChoices.Clear();
+
             _session.TurnAdded -= OnTurnAdded;
             _session.TurnUpdated -= OnTurnUpdated;
             _session.StateChanged -= OnStateChanged;
             if (_session is OpenClawChatSession gatewayChat) gatewayChat.TurnsRemoved -= OnTurnsRemoved;
+            (_session as IRemoteChatPictures)?.PicturesHidden();
 
             if (_session is IRemoteChatBacklog previous)
             {
@@ -725,6 +806,7 @@ namespace Orbweaver
             // conversation is open next — a refusal from one cloud session
             // taking the box away from an unrelated one.
             if (_session is IRemoteChatReadOnly wasReadOnly) wasReadOnly.ReadOnlyChanged -= OnReadOnlyChanged;
+            if (_session is IRemoteChatComposerChanges wasHinted) wasHinted.ComposerHintChanged -= OnComposerHintChanged;
             if (_session is IRemoteChatInterrupt wasInterruptible) wasInterruptible.InterruptChanged -= OnInterruptChanged;
             if (_session is IRemoteChatRunOptions wasRunnable) wasRunnable.RunOptionsChanged -= OnRunOptionsChanged;
 
@@ -737,7 +819,7 @@ namespace Orbweaver
             // It does not stop a turn: closing a window should not cancel work
             // somebody asked for. Concrete type, following the RemoteControl
             // precedent below — one caller does not earn an interface.
-            if (_session is ClaudeCloudChatSession previousCloud) previousCloud.PanelClosed();
+            if (_session is IRemoteChatPanelLifetime previousLife) previousLife.PanelClosed();
 
             if (_session is IRemoteChatMachine wasNamed) wasNamed.MachineChanged -= OnMachineChanged;
 
@@ -820,12 +902,17 @@ namespace Orbweaver
             // Whatever this agent's panel was last dragged to. Before the
             // transcript is built and before Reposition(), because the height
             // decides whether the panel goes above or below the orb.
+            _targetScale = double.NaN;
+            _reveal.Begin();
             ApplySavedSize(orb);
 
             session.TurnAdded += OnTurnAdded;
             session.TurnUpdated += OnTurnUpdated;
             if (session is OpenClawChatSession gateway) gateway.TurnsRemoved += OnTurnsRemoved;
             session.StateChanged += OnStateChanged;
+
+            // CB-552: a CLI session's path pictures are read off disk only while a panel shows them.
+            (session as IRemoteChatPictures)?.PicturesShown();
 
             if (session is RemoteControlChatSession remote)
             {
@@ -870,6 +957,7 @@ namespace Orbweaver
             // the roster's schedule rather than the panel's. Both are re-read by
             // ApplyComposerAffordances below for the initial state.
             if (session is IRemoteChatReadOnly readOnlyNow) readOnlyNow.ReadOnlyChanged += OnReadOnlyChanged;
+            if (session is IRemoteChatComposerChanges hinted) hinted.ComposerHintChanged += OnComposerHintChanged;
             if (session is IRemoteChatInterrupt interruptible) interruptible.InterruptChanged += OnInterruptChanged;
             if (session is IRemoteChatRunOptions runnable) runnable.RunOptionsChanged += OnRunOptionsChanged;
             ApplyRunOptions(session);
@@ -883,7 +971,7 @@ namespace Orbweaver
 
             // Somebody is looking, which is what licenses the one transcript read
             // the session makes when a turn finishes (busy to idle on the roster).
-            if (session is ClaudeCloudChatSession cloud) cloud.PanelOpened();
+            if (session is IRemoteChatPanelLifetime life) life.PanelOpened();
 
             // "Nova — wtvamp" is built as name plus place, so it splits back
             // into the two lines the header now has. A name with no place (an
@@ -915,13 +1003,14 @@ namespace Orbweaver
 
             ApplyHeartbeat(orb.IsHeartbeat);
 
-            _defaultBubble = orb.AccentColor;
+            // CB-521: a Muse agent's agent bubbles take its own chat theme colour.
+            _defaultBubble = MuseTint.For(session.SessionId) ?? orb.AccentColor;
 
             ApplyAvatar(session.SessionId);
             OnStateChanged(session.State);
 
             _turns.Clear();
-            foreach (var turn in session.History) _turns.Add(new TurnView(turn, _defaultBubble, _soleSpeaker, Adopt, _textScale, AskingKey()));
+            foreach (var turn in session.History) AddTurnView(turn);
 
             HideSlashSuggestions();
 
@@ -939,6 +1028,7 @@ namespace Orbweaver
             Reposition();
 
             if (!IsVisible) Show();
+            _reveal.Start();
 
             // Show() then Activate(): an accessory app can be activated
             // programmatically or by a click on one of its windows, and this one
@@ -1027,14 +1117,14 @@ namespace Orbweaver
             // link to nothing sitting beside it.
             _readOnlyUrl = readOnly ? (session as IRemoteChatReadOnly)?.ReplyUrl : null;
             ReadOnlyLink.IsVisible = _readOnlyUrl is not null;
-            ReadOnlyLink.Text = _readOnlyUrl is null ? "" : "Open in your browser";
+            ReadOnlyLink.Text = _readOnlyUrl is null ? "" : ReplyLabelFor(session);
 
             // A live session has the same address and needs the same way to it
             // (CB-199 hid the link along with the box). One link at a time: this
             // one while the composer is up, ReadOnlyLink's while it is not.
             _sessionUrl = SessionLinkUrl(session);
             SessionLink.IsVisible = _sessionUrl is not null;
-            SessionLink.Text = _sessionUrl is null ? "" : "Open in your browser";
+            SessionLink.Text = _sessionUrl is null ? "" : ReplyLabelFor(session);
 
             ApplyStop(session);
             ApplyInbound(session);
@@ -1060,6 +1150,9 @@ namespace Orbweaver
         // by the session currently bound: Unbind takes both subscriptions off.
         private void OnReadOnlyChanged() => ApplyComposerAffordances(_session);
 
+        // The remote session's hint followed a roster change (CB-379): same redraw.
+        private void OnComposerHintChanged() => ApplyComposerAffordances(_session);
+
         private void OnInterruptChanged() => ApplyStop(_session);
 
         // --- CB-270 Stage 4: run controls --------------------------------------
@@ -1081,10 +1174,10 @@ namespace Orbweaver
                 return;
             }
 
-            RunOptionsChipText.Text = options.ChipText;
+            RunOptionsChipText.Text = ChipTextFor(options);
             // The whole text in the tip as well, since a long model name can be cut
             // by the column's width.
-            ToolTip.SetTip(RunOptionsChip, options.ChipText + "\n" + OpenClawRunText.ChipTip);
+            ToolTip.SetTip(RunOptionsChip, RunOptionsChipText.Text + "\n" + (options.HasFast ? OpenClawRunText.ChipTip : RunText.ChipTip));
 
             if (_runFlyout is not null) _runFlyout.Content = BuildRunFlyout((IRemoteChatRunOptions)session!, options);
         }
@@ -1095,7 +1188,12 @@ namespace Orbweaver
         // would click without a pointer. Rebuilt from the options every time they
         // change; _runApplying holds the handlers off while it is being set.
         internal ComboBox? RunModelBox { get; private set; }
-        internal ComboBox? RunThinkingBox { get; private set; }
+        internal EffortDial? RunEffortDial { get; private set; }
+        internal Button? RunEffortDefault { get; private set; }
+        internal TextBlock? RunModelReason { get; private set; }
+        internal TextBlock? RunEffortReason { get; private set; }
+        internal TextBlock? RunDefaultWarning { get; private set; }
+        internal TextBlock? RunNote { get; private set; }
         internal ToggleSwitch? RunFastSwitch { get; private set; }
         internal Button? RunFastDefault { get; private set; }
         internal ComboBox? RunLimitBox { get; private set; }
@@ -1120,13 +1218,22 @@ namespace Orbweaver
             {
                 var panel = new StackPanel { Spacing = 8, MinWidth = 240 };
 
+                // CB-404: when the route also changes the default for new
+                // sessions, say so before anything is chosen.
+                RunDefaultWarning = null;
+                if (options.DefaultWarning is { } warning)
+                {
+                    RunDefaultWarning = new TextBlock { Text = warning, FontSize = 11, TextWrapping = TextWrapping.Wrap, Opacity = 0.8, MaxWidth = 260 };
+                    panel.Children.Add(RunDefaultWarning);
+                }
+
                 // Model. "Default" first when it can be reset, so it is the same
                 // gesture as choosing any other.
                 RunModelBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
                 if (options.CanResetToDefault) RunModelBox.Items.Add(new ComboBoxItem { Content = OpenClawRunText.DefaultLabel, Tag = null });
                 foreach (var m in options.Models) RunModelBox.Items.Add(new ComboBoxItem { Content = m.Label, Tag = m.Id });
-                RunModelBox.IsEnabled = !options.Locked;
-                if (options.Locked) ToolTip.SetTip(RunModelBox, OpenClawRunText.LockedModelTip);
+                var modelOff = options.ModelDisabledReason ?? (options.Locked ? OpenClawRunText.LockedModelTip : null);
+                RunModelBox.IsEnabled = modelOff is null;
                 // The handler before the selection, so setting the selection from
                 // the options is held off by _runApplying like any other.
                 RunModelBox.SelectionChanged += async (_, _) =>
@@ -1135,66 +1242,103 @@ namespace Orbweaver
                     await ChangeAsync(RunModelBox, () => run.SetModelAsync((string?)item.Tag));
                 };
                 RunModelBox.SelectedIndex = IndexOfTag(RunModelBox, options.ModelId);
-                panel.Children.Add(Labelled(OpenClawRunText.ModelLabel, RunModelBox));
+                RunModelReason = Reason(RunModelBox, modelOff);
+                panel.Children.Add(Labelled(Pending(OpenClawRunText.ModelLabel, options.ModelPending), RunModelBox, RunModelReason));
 
-                // Thinking: the model's own levels, id sent and label shown.
-                RunThinkingBox = null;
-                if (options.ThinkingChoices.Count > 0)
+                // Effort: the round dial over the model's own levels, id sent and
+                // label shown. Shown disabled with its reason rather than hidden
+                // whenever there is a reason; hidden only when there is neither a
+                // level nor a reason, which is a gateway model with no levels.
+                RunEffortDial = null;
+                RunEffortDefault = null;
+                RunEffortReason = null;
+                if (options.ThinkingChoices.Count > 0 || options.EffortDisabledReason is not null)
                 {
-                    RunThinkingBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+                    var choices = options.ThinkingChoices;
+                    var labels = choices.Select(c => c.Label).ToList();
+                    RunEffortDial = new EffortDial
+                    {
+                        Levels = labels,
+                        SelectedIndex = IndexOfId(choices, options.ThinkingId ?? DefaultChoiceId(options)),
+                        ConfirmedIndex = IndexOfId(choices, options.ConfirmedEffortId),
+                        IsPending = options.EffortPending,
+                        IsEnabled = options.EffortDisabledReason is null && choices.Count > 0,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                    };
+                    AutomationProperties.SetName(RunEffortDial, options.HasFast ? OpenClawRunText.ThinkingLabel : RunText.EffortLabel);
+                    var dial = RunEffortDial;
+                    dial.Committed += async (_, index) =>
+                    {
+                        if (_runApplying) return;
+                        await ChangeAsync(dial, () => run.SetThinkingAsync(choices[index].Id));
+                    };
+                    // One cause greying both controls is said once, under the
+                    // model; the dial still carries it as its tooltip.
+                    RunEffortReason = Reason(dial, options.EffortDisabledReason);
+                    if (RunEffortReason is not null && options.EffortDisabledReason == modelOff) RunEffortReason = null;
+
+                    Control body = dial;
                     if (options.CanResetToDefault)
                     {
-                        var label = options.ThinkingDefaultLabel is { } d
-                            ? $"{OpenClawRunText.DefaultLabel} ({d})"
-                            : OpenClawRunText.DefaultLabel;
-                        RunThinkingBox.Items.Add(new ComboBoxItem { Content = label, Tag = null });
+                        var label = options.ThinkingDefaultLabel is { } d ? $"{OpenClawRunText.DefaultLabel} ({d})" : OpenClawRunText.DefaultLabel;
+                        RunEffortDefault = new Button { Content = label, IsVisible = options.ThinkingId is not null, Padding = new Thickness(6, 1), HorizontalAlignment = HorizontalAlignment.Center };
+                        var reset = RunEffortDefault;
+                        reset.Click += async (_, _) => await ChangeAsync(reset, () => run.SetThinkingAsync(null));
+                        body = new StackPanel { Spacing = 4, Children = { dial, reset } };
                     }
 
-                    foreach (var t in options.ThinkingChoices) RunThinkingBox.Items.Add(new ComboBoxItem { Content = t.Label, Tag = t.Id });
-                    RunThinkingBox.SelectionChanged += async (_, _) =>
+                    panel.Children.Add(Labelled(
+                        Pending(options.HasFast ? OpenClawRunText.ThinkingLabel : RunText.EffortLabel, options.EffortPending),
+                        body, RunEffortReason));
+                }
+
+                RunFastSwitch = null;
+                RunFastDefault = null;
+                RunLimitBox = null;
+                if (options.HasFast)
+                {
+                    // Fast mode, with its own way back to the default.
+                    RunFastSwitch = new ToggleSwitch { IsChecked = options.Fast, OnContent = "", OffContent = "" };
+                    var fastSwitch = RunFastSwitch;
+                    fastSwitch.IsCheckedChanged += async (_, _) =>
                     {
-                        if (_runApplying || RunThinkingBox.SelectedItem is not ComboBoxItem item) return;
-                        await ChangeAsync(RunThinkingBox, () => run.SetThinkingAsync((string?)item.Tag));
+                        if (_runApplying) return;
+                        var on = fastSwitch.IsChecked == true;
+                        await ChangeAsync(fastSwitch, () => run.SetFastModeAsync(on));
                     };
-                    RunThinkingBox.SelectedIndex = IndexOfTag(RunThinkingBox, options.ThinkingId);
-                    panel.Children.Add(Labelled(OpenClawRunText.ThinkingLabel, RunThinkingBox));
+                    RunFastDefault = new Button
+                    {
+                        Content = OpenClawRunText.DefaultLabel,
+                        IsVisible = options.CanResetToDefault && options.FastIsSet,
+                        Padding = new Thickness(6, 1)
+                    };
+                    var fastDefault = RunFastDefault;
+                    fastDefault.Click += async (_, _) => await ChangeAsync(fastDefault, () => run.SetFastModeAsync(null));
+                    var fastRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                    fastRow.Children.Add(fastSwitch);
+                    fastRow.Children.Add(fastDefault);
+                    panel.Children.Add(Labelled(OpenClawRunText.FastLabel, fastRow));
                 }
 
-                // Fast mode, with its own way back to the default.
-                RunFastSwitch = new ToggleSwitch { IsChecked = options.Fast, OnContent = "", OffContent = "" };
-                RunFastSwitch.IsCheckedChanged += async (_, _) =>
+                if (options.HasTimeLimit)
                 {
-                    if (_runApplying) return;
-                    var on = RunFastSwitch.IsChecked == true;
-                    await ChangeAsync(RunFastSwitch, () => run.SetFastModeAsync(on));
-                };
-                RunFastDefault = new Button
-                {
-                    Content = OpenClawRunText.DefaultLabel,
-                    IsVisible = options.CanResetToDefault && options.FastIsSet,
-                    Padding = new Thickness(6, 1)
-                };
-                RunFastDefault.Click += async (_, _) => await ChangeAsync(RunFastDefault, () => run.SetFastModeAsync(null));
-                var fastRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                fastRow.Children.Add(RunFastSwitch);
-                fastRow.Children.Add(RunFastDefault);
-                panel.Children.Add(Labelled(OpenClawRunText.FastLabel, fastRow));
+                    // Time limit for the next sends: held on the session, never zero.
+                    RunLimitBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+                    var limit = RunLimitBox;
+                    limit.Items.Add(new ComboBoxItem { Content = OpenClawRunText.TimeLimitText(null), Tag = null });
+                    foreach (var minutes in OpenClawRunText.TimeLimitMinutes)
+                    {
+                        limit.Items.Add(new ComboBoxItem { Content = OpenClawRunText.TimeLimitText(minutes), Tag = minutes });
+                    }
 
-                // Time limit for the next sends: held on the session, never zero.
-                RunLimitBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-                RunLimitBox.Items.Add(new ComboBoxItem { Content = OpenClawRunText.TimeLimitText(null), Tag = null });
-                foreach (var minutes in OpenClawRunText.TimeLimitMinutes)
-                {
-                    RunLimitBox.Items.Add(new ComboBoxItem { Content = OpenClawRunText.TimeLimitText(minutes), Tag = minutes });
+                    limit.SelectionChanged += (_, _) =>
+                    {
+                        if (_runApplying || limit.SelectedItem is not ComboBoxItem item) return;
+                        run.TimeoutMinutes = (int?)item.Tag;
+                    };
+                    limit.SelectedIndex = IndexOfTag(limit, run.TimeoutMinutes);
+                    panel.Children.Add(Labelled(OpenClawRunText.TimeLimitLabel, limit));
                 }
-
-                RunLimitBox.SelectionChanged += (_, _) =>
-                {
-                    if (_runApplying || RunLimitBox.SelectedItem is not ComboBoxItem item) return;
-                    run.TimeoutMinutes = (int?)item.Tag;
-                };
-                RunLimitBox.SelectedIndex = IndexOfTag(RunLimitBox, run.TimeoutMinutes);
-                panel.Children.Add(Labelled(OpenClawRunText.TimeLimitLabel, RunLimitBox));
 
                 RunStatus = new TextBlock
                 {
@@ -1202,6 +1346,24 @@ namespace Orbweaver
                     Foreground = RecordingFill
                 };
                 panel.Children.Add(RunStatus);
+
+                // CB-404: a note on the last change that went but has something
+                // to say (typed because the bridge did not answer). Information,
+                // in the ordinary text colour, never the failure colour.
+                RunNote = null;
+                if (options.Note is { } note)
+                {
+                    RunNote = new TextBlock { Text = note, FontSize = 11, TextWrapping = TextWrapping.Wrap, Opacity = 0.8, MaxWidth = 260 };
+                    panel.Children.Add(RunNote);
+                }
+
+                // CB-404: a change a reading contradicted, or that never showed
+                // up, is said once the flyout opens, effort's after model's.
+                if ((options.EffortFailure ?? options.ModelFailure) is { } failed)
+                {
+                    RunStatus.Text = options.ModelFailure is { } m && options.EffortFailure is { } e ? m + "\n" + e : failed;
+                    RunStatus.IsVisible = true;
+                }
 
                 return panel;
             }
@@ -1222,13 +1384,46 @@ namespace Orbweaver
             return -1;
         }
 
-        private static Control Labelled(string label, Control control)
+        private static Control Labelled(string label, Control control, TextBlock? reason = null)
         {
             var row = new StackPanel { Spacing = 2 };
             row.Children.Add(new TextBlock { Text = label, FontSize = 10.5, Opacity = 0.7 });
             row.Children.Add(control);
+            if (reason is not null) row.Children.Add(reason);
             return row;
         }
+
+        // CB-404: a disabled control keeps its place, greyed, with the reason
+        // both as its tooltip and as a line under it — a tooltip alone is
+        // invisible on touch and in a screenshot. Null when it is enabled.
+        private static TextBlock? Reason(Control control, string? reason)
+        {
+            if (reason is null) return null;
+            ToolTip.SetTip(control, reason);
+            ToolTip.SetShowOnDisabled(control, true);
+            return new TextBlock { Text = reason, FontSize = 10.5, Opacity = 0.7, TextWrapping = TextWrapping.Wrap, MaxWidth = 260 };
+        }
+
+        private static string Pending(string label, bool pending) => pending ? $"{label} · {RunText.Applying}" : label;
+
+        // The chip, with "applying…" while a set is unconfirmed.
+        internal static string ChipTextFor(RemoteRunOptions options) =>
+            options.ModelPending || options.EffortPending ? $"{options.ChipText} · {RunText.Applying}" : options.ChipText;
+
+        private static int IndexOfId(IReadOnlyList<RemoteRunChoice> choices, string? id)
+        {
+            if (id is null) return -1;
+            for (var i = 0; i < choices.Count; i++)
+                if (string.Equals(choices[i].Id, id, StringComparison.OrdinalIgnoreCase)) return i;
+            return -1;
+        }
+
+        // With no level chosen, the dial points at the level the default is, when
+        // the gateway names it by one of the levels' labels.
+        private static string? DefaultChoiceId(RemoteRunOptions options) =>
+            options.ThinkingDefaultLabel is { } label
+                ? options.ThinkingChoices.FirstOrDefault(c => string.Equals(c.Label, label, StringComparison.OrdinalIgnoreCase))?.Id
+                : null;
 
         // One change: the control is held off while the request is out, and the
         // sentence the session returns, if any, goes in the status line. Success
@@ -1380,6 +1575,9 @@ namespace Orbweaver
         // has one and is not read-only. Pure so each arm is a unit case. A
         // session that is not IRemoteChatReadOnly has no address to offer, and a
         // read-only one gets its link from the read-only box instead.
+        internal static string ReplyLabelFor(IRemoteChatSession? session) =>
+            session is IRemoteChatReplyLabel { ReplyLabel: { Length: > 0 } label } ? label : "Open in your browser";
+
         internal static string? SessionLinkUrl(IRemoteChatSession? session) =>
             session is IRemoteChatReadOnly { IsReadOnly: false, ReplyUrl: { Length: > 0 } url } ? url : null;
 
@@ -1464,6 +1662,7 @@ namespace Orbweaver
 
             panel.ApplyBorrowedIdentity();
             panel.RefreshSoleSpeaker();
+            panel.ApplyTmuxWarning();
         }
 
         // Only the case that borrows from the orb. An agent with a portrait or
@@ -1558,12 +1757,33 @@ namespace Orbweaver
         // later — so this is re-run from ApplyTitle and from OnMachineChanged
         // rather than once at Bind. That is the same lesson ApplyTitle's own
         // comment records: the header used to keep whatever it was born with.
+        // CB-556: the warning block for a session that cannot find tmux, from
+        // the orb's own status (a remote orb carries the far desk's code and
+        // names that machine). Run at bind and on every status refresh, because
+        // the hook may write the key after the panel opened.
+        internal void ApplyTmuxWarning()
+        {
+            var status = _owner?.LastStatus
+                ?? SessionManager.Instance?.StatusFor(_session?.SessionId);
+            var code = status is null ? null : TmuxReach.CodeOf(status);
+
+            TmuxWarningBox.IsVisible = code is not null;
+            TmuxWarningText.Text = code is null
+                ? ""
+                : TmuxReach.PanelText(status!.Source == SessionSource.RemoteControl ? status.RemoteMachine : null);
+        }
+
+        internal bool TmuxWarningVisible => TmuxWarningBox.IsVisible;
+        internal string? TmuxWarningTextValue => TmuxWarningText.Text;
+
         private void ApplyMeta()
         {
             // The orb first, and SessionManager only where there is no orb
             // status to read — a panel can be bound before the session's first
             // hook write, and in that window the manager may already hold what
             // the orb has not been handed yet.
+            ApplyTmuxWarning();
+
             var status = _owner?.LastStatus
                 ?? SessionManager.Instance?.StatusFor(_session?.SessionId);
 
@@ -1713,6 +1933,16 @@ namespace Orbweaver
 
             return luminance > 0.55 ? DarkInk : LightInk;
         }
+
+        // CB-521: a Muse clip finished decoding, the avatar changed or the theme flipped. Redraws
+        // the header only when the face it would draw is not the one on screen, so a poll that
+        // changed nothing visible does not restart the animation.
+        private void OnMuseChanged() => Dispatcher.UIThread.Post(() =>
+        {
+            var id = _session?.SessionId;
+            if (id is null || !MuseTint.IsMuseChat(id)) return;
+            if (!ReferenceEquals(SessionIdentity.For(id).Avatar, _avatar)) ApplyAvatar(id);
+        });
 
         private void ApplyAvatar(string sessionId)
         {
@@ -2161,6 +2391,7 @@ namespace Orbweaver
             if (screen is null) return;
 
             var scale = screen.Scaling;
+            _targetScale = scale;
             var work = screen.WorkingArea;
 
             // Width and Height are the resize target (see the XAML comment),
@@ -2349,7 +2580,7 @@ namespace Orbweaver
 
         // Every rule that spans more than one bubble, applied to a block as
         // TurnView builds it.
-        private void Adopt(SelectableTextBlock block)
+        private void Adopt(SelectableTextBlock block, ChatTurn turn)
         {
             // Only one bubble may hold a selection at a time, so that the copy
             // gesture is never ambiguous about which of two highlighted
@@ -2366,6 +2597,168 @@ namespace Orbweaver
             // Target to whichever control opened it, which is the only thing
             // the two items need to know.
             block.ContextFlyout = _bubbleMenu;
+
+            AdoptLinks(block, turn);
+        }
+
+        // A pointing hand over a link, because it is the one thing in a bubble
+        // that does something when clicked and the I-beam says the opposite.
+        internal static readonly Cursor LinkCursor = new(StandardCursorType.Hand);
+
+        // Clicking, hovering and leaving a link in one line of a message
+        // (CB-284). Every bubble block passes through Adopt, read-only and room
+        // panels included, so links work in every mode with no mode check here.
+        //
+        // handledEventsToo throughout, because SelectableTextBlock marks its
+        // own pointer events handled while it runs a selection, and these have
+        // to see the same press and release it does. They never mark anything
+        // handled themselves: selection, the shared context menu and copy all
+        // keep working across a link exactly as they do across plain text.
+        //
+        // The press is read on the tunnel route, ahead of SelectableTextBlock's
+        // own handler, so it hit-tests the layout the person was looking at
+        // rather than the one the selection reset is about to throw away (see
+        // LinkUnder).
+        private void AdoptLinks(SelectableTextBlock block, ChatTurn turn)
+        {
+            var normalCursor = block.Cursor;
+            string? pressed = null;
+            string? hovered = null;
+
+            void Hover(string? url)
+            {
+                if (url == hovered) return;
+                hovered = url;
+                block.Cursor = url is null ? normalCursor : LinkCursor;
+
+                // The destination, not the label: [google.com](https://evil.example)
+                // has to be readable for what it is before anyone clicks it.
+                // A file link says where the file is as well (CB-363).
+                ToolTip.SetTip(block, TipFor(url));
+            }
+
+            block.AddHandler(
+                InputElement.PointerPressedEvent,
+                (_, e) =>
+                {
+                    pressed = e.GetCurrentPoint(block).Properties.IsLeftButtonPressed
+                        ? LinkUnder(block, e.GetPosition(block))
+                        : null;
+                },
+                RoutingStrategies.Tunnel,
+                handledEventsToo: true);
+
+            block.AddHandler(
+                InputElement.PointerReleasedEvent,
+                (_, e) =>
+                {
+                    var released = e.InitialPressMouseButton == MouseButton.Left
+                        ? LinkUnder(block, e.GetPosition(block))
+                        : null;
+
+                    // Read after SelectableTextBlock has finished with the
+                    // release, so a drag's selection is already in place.
+                    var hasSelection = !string.IsNullOrEmpty(block.SelectedText);
+
+                    if (ChatLinks.ShouldOpen(pressed, released, hasSelection)) OpenLink(released!, turn);
+                    pressed = null;
+                },
+                RoutingStrategies.Bubble,
+                handledEventsToo: true);
+
+            block.AddHandler(
+                InputElement.PointerMovedEvent,
+                (_, e) => Hover(LinkUnder(block, e.GetPosition(block))),
+                RoutingStrategies.Bubble,
+                handledEventsToo: true);
+
+            // Direct, not Bubble: PointerExited is raised on the element the
+            // pointer left and routes nowhere, so a bubble-only registration is
+            // never called and the hand and tooltip would outlive the pointer.
+            block.AddHandler(
+                InputElement.PointerExitedEvent,
+                (_, _) => Hover(null),
+                RoutingStrategies.Direct,
+                handledEventsToo: true);
+        }
+
+        // The tooltip for a link: the destination for a web address; for a
+        // file, its decoded path and the machine it is on (CB-363).
+        private string? TipFor(string? url)
+        {
+            if (url is null || FileLink.TryParse(url) is not { } link || _session is not IRemoteChatFiles files) return url;
+            return ChatFileLinkText.Tooltip(link.Path, files.FileHost, files.FileHostName);
+        }
+
+        // One click on a live link: a web address goes to the browser seam, a
+        // file to the orchestrator, whose progress and refusals land on the
+        // turn's own note row.
+        private void OpenLink(string url, ChatTurn turn)
+        {
+            if (!ChatLinks.IsFileUrl(url))
+            {
+                ChatLinks.Open(url);
+                return;
+            }
+
+            if (FileLinksFor() is not { } links || FileLink.TryParse(url) is not { } link) return;
+
+            _ = links.ClickAsync(link.Path, note => turn.FileNote = note);
+        }
+
+        // One orchestrator per bound session, so its in-flight guard is
+        // per session and a rebind starts clean.
+        private ChatFileLinks? _fileLinks;
+        private IRemoteChatFiles? _fileLinksFor;
+
+        private ChatFileLinks? FileLinksFor()
+        {
+            if (_session is not IRemoteChatFiles files) return null;
+
+            if (!ReferenceEquals(files, _fileLinksFor))
+            {
+                _fileLinks = new ChatFileLinks(files);
+                _fileLinksFor = files;
+            }
+
+            return _fileLinks;
+        }
+
+        // The destination of the link under a point in a block's own
+        // coordinates, or null.
+        //
+        // HitTestPoint answers with the nearest character even for a point
+        // past the end of a line or below the last one, so the point is then
+        // checked against that character's own box — which is what stops a
+        // click in the empty space after a link from opening it. Not
+        // IsInside: measured on Avalonia 12.1.1, it is false for every
+        // character on the second and later lines of a wrapped block, so a
+        // long URL would have been clickable on its first line only. The
+        // character is CharacterHit's first index rather than TextPosition,
+        // which adds the trailing length — so the right half of a link's last
+        // letter would otherwise read as the plain character after it.
+        internal static string? LinkUnder(SelectableTextBlock block, Point point)
+        {
+            if (block.Tag is not IReadOnlyList<ChatLinks.LinkRange> ranges) return null;
+
+            // A press resets the selection, which throws the text layout away
+            // and invalidates the block's measure; the replacement is not built
+            // until the next layout pass. That pass normally runs before the
+            // release is dispatched, but nothing promises it for a click fast
+            // enough to land both halves in one frame — so run it now rather
+            // than hit-test a layout that is zero wide.
+            if (!block.IsMeasureValid) block.UpdateLayout();
+
+            var layout = block.TextLayout;
+            var local = new Point(point.X - block.Padding.Left, point.Y - block.Padding.Top);
+            var index = layout.HitTestPoint(local).CharacterHit.FirstCharacterIndex;
+
+            foreach (var box in layout.HitTestTextRange(index, 1))
+            {
+                if (box.Contains(local)) return ChatLinks.UrlAt(ranges, index);
+            }
+
+            return null;
         }
 
         // Right-click on a message: copy what is selected, or the message
@@ -2707,6 +3100,12 @@ namespace Orbweaver
             PromptTitle.LineHeight = Math.Ceiling(PromptTitle.FontSize * 1.25);
             PromptOptions.FontSize = 11 * scale;
             PromptProgress.FontSize = 10 * scale;
+
+            // CB-400: the family is what makes columns line up, and the line height is
+            // PromptBodyLineHeight's call.
+            PromptBody.FontSize = 8 * scale;
+            ApplyPromptBodyLineHeight();
+            PromptBodyScroll.MaxHeight = 180 * scale;
             PromptFreeTextBox.FontSize = 11 * scale;
             PromptElsewhere.FontSize = 10.5 * scale;
 
@@ -2761,6 +3160,12 @@ namespace Orbweaver
             var text = (Input.Text ?? "").Trim();
             if ((text.Length == 0 && _pendingImages.Count == 0) || _session is null) return;
 
+            // Talking to an agent is attending to it, so its thread stops tugging
+            // for you. Opening this panel already says so; this is for the panel
+            // that was open before the agent started working, or reopened by a
+            // path that did not.
+            _owner?.AcknowledgeThread();
+
             // CB-35: no longer cleared here. It used to be — unconditionally,
             // before the send was even attempted — which is exactly the bug:
             // a session that cannot send at all (replying switched off, no
@@ -2809,31 +3214,90 @@ namespace Orbweaver
         // IRemoteChatFetchWait). Disabling the box for that instant would add
         // a visible flicker for no protection worth having, and would need
         // its own recovery path if the awaited call never completed.
+        // Counts every change to the composer's text, so a send can tell whether
+        // the person touched the box after pressing Enter (CB-376).
+        private int _inputEdits;
+
+        // For tests only: how many sends have run to the end of the decision below
+        // (a send that threw counts too), so a test can wait for "the reply has
+        // been handled" rather than guess when. Nothing in the app reads it, and
+        // nothing should come to.
+        internal int CompletedSendsForTests { get; private set; }
+
+        // The decision at the end of a send: the box is emptied only if the send
+        // went and the person has not written in it since. The reply to a send
+        // can arrive long after Enter (OpenClaw's waits for the gateway), and
+        // clearing unconditionally wiped whatever had been typed in the meantime:
+        // the next message, gone, and its Enter sent nothing. A counter rather
+        // than comparing the text, because sending "yes" and typing "yes" again
+        // while the first is in flight is an edit the text cannot show.
+        internal static bool ShouldClearComposerAfterSend(ChatSendOutcome outcome, bool editedSinceSend) =>
+            outcome == ChatSendOutcome.Sent && !editedSinceSend;
+
+        private sealed class SendInFlight
+        {
+            public required IRemoteChatSession Session { get; init; }
+            public int EditsAtSend { get; init; }
+
+            // Set by Unbind when the person left the conversation with the sent
+            // text still in the box: the draft that holds it.
+            public string? AbandonedDraft { get; set; }
+        }
+
+        private readonly List<SendInFlight> _sendsInFlight = new();
+
         private async Task SendAndClearOnSuccessAsync(
             IRemoteChatSession session, string text, List<string> images)
         {
-            // CB-306: a known command typed with a picture attached is refused,
-            // not run and not sent — a control request carries no image, and a
-            // command must never reach the model as prose. The note says why and
-            // the text stays for a retry without the picture. An unknown "/word"
-            // or a path with a picture is not a command and still sends below.
-            if (images.Count > 0 && session is IRemoteChatSlashRunner && IsKnownSlashCommand(text))
+            var editsAtSend = _inputEdits;
+            var flight = new SendInFlight { Session = session, EditsAtSend = editsAtSend };
+            _sendsInFlight.Add(flight);
+            try
             {
-                OnTurnAdded(new ChatTurn { Role = ChatRole.System, Text = SlashCommandAndPictureNote });
-                return;
+                // CB-306: a known command typed with a picture attached is refused,
+                // not run and not sent — a control request carries no image, and a
+                // command must never reach the model as prose. The note says why and
+                // the text stays for a retry without the picture. An unknown "/word"
+                // or a path with a picture is not a command and still sends below.
+                if (images.Count > 0 && session is IRemoteChatSlashRunner && IsKnownSlashCommand(text))
+                {
+                    OnTurnAdded(new ChatTurn { Role = ChatRole.System, Text = SlashCommandAndPictureNote });
+                    return;
+                }
+
+                // A line that names a command this session knows goes to the runner,
+                // which routes it — control request, pass-through, or a refusal note
+                // with nothing sent. Anything else (a path, an unknown word, ordinary
+                // prose) sends as before.
+                var outcome = images.Count == 0 && session is IRemoteChatSlashRunner runner && IsKnownSlashCommand(text)
+                    ? await runner.RunSlashAsync(text)
+                    : images.Count > 0 && session is IRemoteChatImages { CanSendImages: true } withImages
+                        ? await withImages.SendWithImagesAsync(text, images)
+                        : await session.SendAsync(text);
+
+                if (flight.AbandonedDraft is not null)
+                {
+                    // CB-387: the person switched away before the reply. The box is
+                    // another conversation's now; what is left to clear is the old
+                    // one's draft, and only while it is still the sent text.
+                    if (ShouldClearComposerAfterSend(outcome, false))
+                    {
+                        if (Drafts.GetValueOrDefault(session.SessionId) == flight.AbandonedDraft)
+                            Drafts[session.SessionId] = "";
+                        // Back in this conversation before the reply: the draft
+                        // was restored into the box, so clear it there too, but
+                        // only while it is still exactly the sent text.
+                        if (_session == session && Input.Text == flight.AbandonedDraft)
+                            Input.Text = "";
+                    }
+                }
+                else if (ShouldClearComposerAfterSend(outcome, _inputEdits != editsAtSend)) Input.Text = "";
             }
-
-            // A line that names a command this session knows goes to the runner,
-            // which routes it — control request, pass-through, or a refusal note
-            // with nothing sent. Anything else (a path, an unknown word, ordinary
-            // prose) sends as before.
-            var outcome = images.Count == 0 && session is IRemoteChatSlashRunner runner && IsKnownSlashCommand(text)
-                ? await runner.RunSlashAsync(text)
-                : images.Count > 0 && session is IRemoteChatImages { CanSendImages: true } withImages
-                    ? await withImages.SendWithImagesAsync(text, images)
-                    : await session.SendAsync(text);
-
-            if (outcome == ChatSendOutcome.Sent) Input.Text = "";
+            finally
+            {
+                _sendsInFlight.Remove(flight);
+                CompletedSendsForTests++;
+            }
         }
 
         // The button. Everything it decides beyond "am I already speaking" now
@@ -2926,6 +3390,114 @@ namespace Orbweaver
             }
         }
 
+        // CB-330. The one place a TurnView is built, so "Hidden" is one rule and
+        // not four. Null is a relayed turn the setting says not to draw.
+        private TurnView? NewTurnView(ChatTurn turn) =>
+            turn.Relay is not null && !RelayRow.IsShown(OrbweaverSettings.RelayedMessages)
+                ? null
+                : new TurnView(turn, _defaultBubble, _soleSpeaker, Adopt, _textScale, AskingKey(), _relayHost,
+                    filesLive: _session is IRemoteChatFiles);
+
+        private bool AddTurnView(ChatTurn turn)
+        {
+            if (NewTurnView(turn) is not { } view) return false;
+            _turns.Add(view);
+            return true;
+        }
+
+        // What every relayed row of this panel shares: where a reader's click is
+        // remembered, how the setting is read, and who a name resolves to. A
+        // field rather than a static so two panels keep their own clicks.
+        private readonly RelayHost _relayHost = new();
+
+        private sealed class RelayHost
+        {
+            // Keyed on (when, what): the transcript gives a relayed turn no id
+            // of its own, and RelayedMessage's value equality is what lets the
+            // choice survive a rebuild of the row or a re-map of the history.
+            public readonly Dictionary<(DateTimeOffset, RelayedMessage, int), bool> Choices = new();
+
+            // CB-356: the same for a compaction row. Never governed by the relay
+            // setting, so there is no default to ask: absent means collapsed.
+            public readonly Dictionary<(DateTimeOffset, CompactionNote), bool> CompactionChoices = new();
+
+            // How many turns before this one in the history are the same relay at
+            // the same time. Zero when the turn is not in the history (yet).
+            public Func<ChatTurn, int> OrdinalOf = _ => 0;
+            public Func<RelayedMessageDisplay> Display = () => OrbweaverSettings.RelayedMessages;
+            public Func<string, Bitmap?> Avatar = _ => null;
+        }
+
+        // Tests supply faces here: the default lookup reaches into SessionManager,
+        // which needs a live scan to have anything to find.
+        internal static Func<string, Bitmap?>? RelayAvatarForTests;
+
+        // CB-330: the setting changed under panels that are already open.
+        // Collapsed and Expanded only re-ask each row, so a row the reader
+        // opened by hand stays as they left it. Hidden removes the rows, and
+        // leaving Hidden rebuilds from history, because the turns that were
+        // never drawn have nothing to be re-asked.
+        internal static void ApplyRelayDisplay()
+        {
+            foreach (var panel in Panels) panel.ApplyRelayDisplayHere();
+        }
+
+        private void ApplyRelayDisplayHere()
+        {
+            var shown = RelayRow.IsShown(OrbweaverSettings.RelayedMessages);
+
+            if (!shown)
+            {
+                for (var i = _turns.Count - 1; i >= 0; i--)
+                {
+                    if (_turns[i].IsRelay) _turns.RemoveAt(i);
+                }
+                return;
+            }
+
+            if (_session is not null && _turns.Count(t => t.IsRelay) < _session.History.Count(t => t.Relay is not null))
+            {
+                _turns.Clear();
+                foreach (var turn in _session.History) AddTurnView(turn);
+                return;
+            }
+
+            foreach (var turn in _turns) turn.RelayDisplayChanged();
+        }
+
+        // The default face lookup: a live session this one leads whose agent
+        // name is the relayed name (or the persona it is an instance of) and
+        // that is the only one called that. The lead's own face never lands on a
+        // member's message because only sessions that *answer to* this one are
+        // considered (CB-288's lesson). First frame only, for SpeakerAvatar's
+        // reason: a scrolling list of rows is no place for a timer each.
+        private Bitmap? ResolveRelayAvatar(string name)
+        {
+            if (RelayAvatarForTests is { } seam) return seam(name);
+
+            var manager = SessionManager.Instance;
+            return manager is null ? null : FaceFor(name, _session?.SessionId, manager.AllStatuses);
+        }
+
+        // The lookup with the live session table passed in, so it can be driven
+        // without a SessionManager.
+        internal static Bitmap? FaceFor(
+            string name, string? leadSessionId, IEnumerable<KeyValuePair<string, SessionStatus>> statuses)
+        {
+            var id = RelayRow.MemberSessionId(name, leadSessionId, statuses);
+            var path = id is null ? null : LocalPersonas.For(id)?.AvatarPath;
+            return path is null || id is null
+                ? null
+                : OpenClawAvatars.ForFile(LocalPersonas.AvatarKey(id), path)?.Frames.FirstOrDefault();
+        }
+
+        private void Relay_PointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            e.Handled = true;
+
+            if ((sender as Control)?.DataContext is TurnView turn) turn.ToggleRelay();
+        }
+
         private void OnHistoryPrepended(int count)
         {
             if (_session is null) return;
@@ -2933,9 +3505,14 @@ namespace Orbweaver
             // Inserted at the front in order, rather than rebuilding the whole
             // list: rebuilding would discard every already-fetched picture and
             // start them downloading again.
+            //
+            // CB-330: positions are counted in rows actually drawn, not in
+            // history turns — under Hidden a relayed turn has no row, so the
+            // two stop being the same number.
+            var at = 0;
             for (var i = 0; i < count && i < _session.History.Count; i++)
             {
-                _turns.Insert(i, new TurnView(_session.History[i], _defaultBubble, _soleSpeaker, Adopt, _textScale, AskingKey()));
+                if (NewTurnView(_session.History[i]) is { } view) _turns.Insert(at++, view);
             }
         }
 
@@ -2944,7 +3521,7 @@ namespace Orbweaver
             if (_session is null) return;
 
             _turns.Clear();
-            foreach (var turn in _session.History) _turns.Add(new TurnView(turn, _defaultBubble, _soleSpeaker, Adopt, _textScale, AskingKey()));
+            foreach (var turn in _session.History) AddTurnView(turn);
 
             // Re-read rather than left at what Bind found.
             //
@@ -2965,7 +3542,9 @@ namespace Orbweaver
 
         private void OnTurnAdded(ChatTurn turn)
         {
-            _turns.Add(new TurnView(turn, _defaultBubble, _soleSpeaker, Adopt, _textScale, AskingKey()));
+            // CB-330: a relayed message under Hidden has no row, and arriving is
+            // not a reason to move the view either.
+            if (!AddTurnView(turn)) return;
 
             // Your own turn always brings the view with it; everything else
             // respects where you were reading.
@@ -2978,11 +3557,35 @@ namespace Orbweaver
             ScrollToEndIfPinned();
         }
 
+        private int RelayOrdinal(ChatTurn turn)
+        {
+            if (_session is null || turn.Relay is null) return 0;
+
+            var n = 0;
+            foreach (var earlier in _session.History)
+            {
+                if (ReferenceEquals(earlier, turn)) return n;
+                if (earlier.Relay is not null && earlier.At == turn.At && earlier.Relay.Equals(turn.Relay)) n++;
+            }
+
+            return 0;
+        }
+
         // CB-270: a run's live rows replaced by what history says at its end.
         // The rows that take their place arrive as ordinary TurnAdded.
-        private void OnTurnsRemoved(int from, int count)
+        //
+        // from is a history index, and under Hidden the rows are not one per
+        // history turn, so it is turned into a row position by counting the
+        // turns before it that were drawn (CB-330). The removed turns are gone
+        // from History by now and cannot be asked; the only session that raises
+        // this is the gateway's, whose turns are never relays, so each had a row.
+        internal void OnTurnsRemoved(int from, int count)
         {
-            for (var i = 0; i < count && from < _turns.Count; i++) _turns.RemoveAt(from);
+            var at = from;
+            if (_session is not null && !RelayRow.IsShown(OrbweaverSettings.RelayedMessages))
+                at = _session.History.Take(from).Count(t => t.Relay is null);
+
+            for (var i = 0; i < count && at < _turns.Count; i++) _turns.RemoveAt(at);
         }
 
         private void OnTurnUpdated(ChatTurn turn)
@@ -3169,7 +3772,12 @@ namespace Orbweaver
                 _promptArmed = false;
                 _pressedPromptOption = null;
                 HideFreeText();
+                HideLoginEntry();
                 PromptProgress.IsVisible = false;
+                PromptBody.Text = null;
+                PromptBodyCard.IsVisible = false;
+                PromptPlanCard.IsVisible = false;
+                _promptPlanOpen = false;
                 PromptBox.IsVisible = false;
                 PromptOptions.ItemsSource = null;
                 return;
@@ -3178,6 +3786,11 @@ namespace Orbweaver
             // The arming clock restarts whenever what is being asked changes, not
             // only when the box first appears: a new request replacing one under
             // the pointer is exactly the moment a click must not carry over.
+            // Not the body (CB-400): some overlays change while open (/resume's "1 minute
+            // ago", /usage's live figures), and a changed signature restarts the arming
+            // clock. The body is refreshed in place below; what is being asked is the
+            // title and the keys.
+            var body = prompt.Body is null ? null : string.Join("\n", prompt.Body);
             var signature = prompt.Title + "\n" + string.Join("\n",
                 prompt.Options.Select(o => o.Key + "|" + o.ApprovalId));
             if (signature != _promptSignature)
@@ -3195,6 +3808,11 @@ namespace Orbweaver
             _promptArmed = prompt.ArmedActivation;
 
             PromptTitle.Text = prompt.Title;
+            PromptBody.Text = body;
+            _promptBodyHasBlocks = body is not null && body.Any(IsBlockGlyph);
+            ApplyPromptBodyLineHeight();
+            PromptBodyCard.IsVisible = body is not null;
+            ApplyPromptPlan(prompt);
             PromptElsewhere.Text = prompt.ElsewhereLabel ?? "Answer in the terminal";
 
             // No options means the screen couldn't be read. The box still
@@ -3209,7 +3827,165 @@ namespace Orbweaver
             PromptOptions.ItemsSource = offered.Count > 0 ? offered : null;
             PromptOptions.IsVisible = offered.Count > 0;
 
+            ApplyLoginEntry(prompt);
+
             PromptBox.IsVisible = true;
+        }
+
+        // CB-429: collapsed unless the reader opened it; a new question closes it again.
+        private bool _promptPlanOpen;
+
+        private void ApplyPromptPlan(ChatPrompt prompt)
+        {
+            var text = prompt.Plan ?? prompt.PlanNote;
+            if (text is null)
+            {
+                PromptPlanCard.IsVisible = false;
+                _promptPlanOpen = false;
+                return;
+            }
+
+            if (PromptPlan.Text != text && prompt.Plan is not null) _promptPlanOpen = false;
+            PromptPlan.Text = text;
+            PromptPlanCard.IsVisible = true;
+            PromptPlanToggle.IsVisible = prompt.Plan is not null;
+            ShowPlanOpen();
+        }
+
+        private void ShowPlanOpen()
+        {
+            PromptPlanScroll.MaxHeight = _promptPlanOpen ? double.PositiveInfinity : 72;
+            PromptPlanToggle.Text = _promptPlanOpen ? "Show less" : "Show full plan";
+        }
+
+        private void PromptPlanToggle_PointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
+        {
+            _promptPlanOpen = !_promptPlanOpen;
+            ShowPlanOpen();
+            e.Handled = true;
+        }
+
+        // CB-412: the URL step of /login. The link is the sign-in URL as a control the
+        // existing link handler opens; the field takes the code the browser shows. Both
+        // follow the prompt, so a new screen (a wrong code arrives as an error prompt) removes
+        // them, and a field that was open is emptied whenever the prompt stops asking for it.
+        private string? _loginLinkUrl;
+        private IRemoteChatLoginCode? _loginCodeSession;
+
+        private void ApplyLoginEntry(ChatPrompt prompt)
+        {
+            _loginLinkUrl = prompt.Link;
+            PromptLoginLink.Text = prompt.Link;
+            PromptLoginLink.IsVisible = prompt.Link is not null;
+
+            if (prompt.CodeEntry && _session is IRemoteChatLoginCode codes)
+            {
+                _loginCodeSession = codes;
+                PromptLoginCode.IsVisible = true;
+                return;
+            }
+
+            // HideLoginEntry empties everything, including the link; a prompt with a link but no
+            // field (an unpressable route) still wants the link, so it is put back.
+            HideLoginEntry();
+            _loginLinkUrl = prompt.Link;
+            PromptLoginLink.IsVisible = prompt.Link is not null;
+        }
+
+        private void HideLoginEntry()
+        {
+            _loginLinkUrl = null;
+            _loginCodeSession = null;
+            PromptLoginLink.Text = null;
+            PromptLoginLink.IsVisible = false;
+            PromptLoginCode.IsVisible = false;
+            PromptLoginCodeBox.Text = "";
+            UpdateLoginCodeSend();
+        }
+
+        private void PromptLoginLink_PointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            e.Handled = true;
+            if (_loginLinkUrl is { } url) ChatLinks.Open(url);
+        }
+
+        // Send is live only for a code: a blank field must never reach the terminal.
+        private void PromptLoginCodeBox_TextChanged(object? sender, TextChangedEventArgs e) => UpdateLoginCodeSend();
+
+        private void UpdateLoginCodeSend() =>
+            PromptLoginCodeSend.IsEnabled = LoginAnswer.CodeAllowed((PromptLoginCodeBox.Text ?? "").Trim());
+
+        private void PromptLoginCodeBox_KeyDown(object? sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter) return;
+
+            e.Handled = true;
+            SubmitLoginCode();
+        }
+
+        private void PromptLoginCodeSend_PointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            e.Handled = true;
+            SubmitLoginCode();
+        }
+
+        // Internal: driven by the UI suite. The code lives in one local from the control to the
+        // call: the field is emptied before the send is awaited, and nothing here stores it.
+        internal void SubmitLoginCode()
+        {
+            var session = _loginCodeSession;
+            var code = (PromptLoginCodeBox.Text ?? "").Trim();
+
+            // Refused here rather than emptied and then refused downstream: a paste with a space
+            // or a newline in it would otherwise vanish with no word said. The field keeps it.
+            if (session is null || !LoginAnswer.CodeAllowed(code)) return;
+
+            PromptLoginCodeBox.Text = "";
+            UpdateLoginCodeSend();
+            _ = SendLoginCodeAsync(session, code);
+        }
+
+        internal const string LoginCodeFailedNote =
+            "Couldn't send the code. Paste it again, or finish in the terminal.";
+
+        // A faulted send says so in fixed words. The exception is never read: its message could
+        // carry the code, and the field is already empty, so silence would lose the paste unseen.
+        private async Task SendLoginCodeAsync(IRemoteChatLoginCode session, string code)
+        {
+            try
+            {
+                await session.SubmitLoginCodeAsync(code);
+            }
+            catch (Exception)
+            {
+                Dispatcher.UIThread.Post(() =>
+                    OnTurnAdded(new ChatTurn { Role = ChatRole.System, Text = LoginCodeFailedNote }));
+            }
+        }
+
+        // Whether the body on show is drawn with block glyphs (U+2580 to U+259F: the half
+        // blocks of a QR, the logo's blocks).
+        private bool _promptBodyHasBlocks;
+
+        internal static bool IsBlockGlyph(char c) => c is >= '\u2580' and <= '\u259F';
+
+        // A body with block glyphs keeps its line height equal to the font size, so a QR's
+        // half-block rows touch and its modules stay square. Any other body gets a little more:
+        // with the height pinned, a glyph the mono face lacks (a prompt arrow, a tick) comes from
+        // a fallback font with taller metrics, and on Windows it overran its row into the next.
+        internal static double PromptBodyLineHeightFor(double fontSize, bool hasBlocks) =>
+            hasBlocks ? fontSize : Math.Ceiling(fontSize * 1.25);
+
+        private void ApplyPromptBodyLineHeight() =>
+            PromptBody.LineHeight = PromptBodyLineHeightFor(PromptBody.FontSize, _promptBodyHasBlocks);
+
+        // The height of the floating horizontal bar, in DIPs.
+        internal const double PromptBodyBarRoom = 14;
+
+        private void FitPromptBodyBar()
+        {
+            var room = PromptBodyScroll.Extent.Width > PromptBodyScroll.Viewport.Width ? PromptBodyBarRoom : 0;
+            if (PromptBody.Margin.Bottom != room) PromptBody.Margin = new Thickness(0, 0, 0, room);
         }
 
         private void PromptOption_PointerPressed(object? sender, PointerPressedEventArgs e)
@@ -3405,6 +4181,7 @@ namespace Orbweaver
         private void ScrollToEndAfterLayout()
         {
             var generation = ++_scrollSettleGeneration;
+            _followBottom = true;
 
             Dispatcher.UIThread.Post(() =>
             {
@@ -3583,7 +4360,7 @@ namespace Orbweaver
 
         private void HideNow()
         {
-            if (_session is not null) Drafts[_session.SessionId] = Input.Text ?? "";
+            StoreDraftAndMarkSends();
 
             StopAvatarAnimation();
 
@@ -3598,6 +4375,8 @@ namespace Orbweaver
             // here is very unlikely to be waiting on the same dialog, and a
             // stale one would offer buttons that answer nothing.
             PromptBox.IsVisible = false;
+            PromptBody.Text = null;
+            PromptBodyCard.IsVisible = false;
             PromptOptions.ItemsSource = null;
 
             // Detached while hidden. The transient panel stays alive between
@@ -3607,9 +4386,19 @@ namespace Orbweaver
             // Bind rebuilds from History anyway, so there is nothing to keep.
             Unbind();
 
+            // Left at opacity 0 on purpose: the next Bind begins a new reveal
+            // anyway, and a panel that flashed visible while hiding would be
+            // the same defect from the other end.
+            _reveal.Cancel();
+            Chrome.Opacity = 0;
+
             _owner?.SetChatOpen(false);
             Hide();
         }
+
+        // The one source for the chat's monospace stack, so a test can
+        // measure the family the panel actually draws with.
+        internal static FontFamily MonoFamily => TurnView.Mono;
 
         // The row's own view. Exists so the template can bind colour, shape and
         // alignment per role without the transport's ChatTurn knowing what a
@@ -3619,7 +4408,8 @@ namespace Orbweaver
             private readonly ChatTurn _turn;
             private readonly Speaker? _soleSpeaker;
             private readonly Color? _defaultBubble;
-            private readonly Action<SelectableTextBlock> _adopt;
+            private readonly Action<SelectableTextBlock, ChatTurn> _adopt;
+            private readonly bool _filesLive;
             private readonly TextScale _scale;
 
             // soleSpeaker is who is talking when the transcript does not say.
@@ -3638,9 +4428,14 @@ namespace Orbweaver
             // it, to say a route was re-keyed (CB-277).
             private readonly string? _askingKey;
 
+            private readonly RelayHost? _relayHost;
+
             public TurnView(ChatTurn turn, Color? defaultBubble, Speaker? soleSpeaker,
-                Action<SelectableTextBlock> adopt, TextScale scale, string? askingKey = null)
+                Action<SelectableTextBlock, ChatTurn> adopt, TextScale scale, string? askingKey = null,
+                RelayHost? relayHost = null, bool filesLive = false)
             {
+                _filesLive = filesLive;
+                _relayHost = relayHost;
                 _askingKey = askingKey;
                 _turn = turn;
                 _defaultBubble = defaultBubble;
@@ -3657,6 +4452,24 @@ namespace Orbweaver
                     {
                         _body = null;
                         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Body)));
+                    }
+
+                    // CB-356: a live merge hands a boundary-only row its summary.
+                    // The cached line and body describe the old note.
+                    if (e.PropertyName == nameof(ChatTurn.Compaction))
+                    {
+                        _relayLine = null;
+                        _relayBody = null;
+                        _relayKey = null;
+                        foreach (var name in new[]
+                                 {
+                                     nameof(IsCompaction), nameof(IsCompactRow), nameof(CanExpand),
+                                     nameof(IsRelayExpanded), nameof(ChevronAngle),
+                                     nameof(RelayLine), nameof(RelayBody)
+                                 })
+                        {
+                            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(name));
+                        }
                     }
 
                     // CB-270: a tool line learns it failed only when the result
@@ -3708,6 +4521,12 @@ namespace Orbweaver
                             new System.ComponentModel.PropertyChangedEventArgs(nameof(ImageNoteDetail)));
                     }
 
+                    if (e.PropertyName == nameof(ChatTurn.FileNote))
+                    {
+                        PropertyChanged?.Invoke(this,
+                            new System.ComponentModel.PropertyChangedEventArgs(nameof(HasFileNote)));
+                    }
+
                     PropertyChanged?.Invoke(this, e);
                 };
 
@@ -3737,7 +4556,13 @@ namespace Orbweaver
             public ChatRole Role => _turn.Role;
             public string Text => _turn.Text;
 
-            public bool HasText => !string.IsNullOrWhiteSpace(_turn.Text);
+            // CB-552: a picture turn's text is its file name, drawn as the caption under the picture, never as a body.
+            public bool HasText => !_turn.IsPicture && !string.IsNullOrWhiteSpace(_turn.Text);
+
+            // Null on every other turn, so the caption block never holds a copy of a streaming reply's text.
+            public string? PictureCaption => _turn.IsPicture ? _turn.Text : null;
+
+            public bool HasPictureCaption => _turn.IsPicture && HasImage && !string.IsNullOrWhiteSpace(_turn.Text);
 
             // The rendered Markdown, rebuilt when the text changes.
             //
@@ -3748,9 +4573,14 @@ namespace Orbweaver
             // delta, and reparsing on read would reparse per layout pass too.
             private Control? _body;
 
-            public Control Body => _body ??= BuildBody();
+            // A relay draws its own row, so the bubble's body is left empty
+            // rather than built and thrown away (and so it cannot reset _blocks
+            // out from under the relay body's selectable runs).
+            public Control Body => _body ??= IsCompactRow ? new Border() : BuildBody();
 
-            private Control BuildBody()
+            private Control BuildBody() => BuildBodyOf(_turn.Text);
+
+            private Control BuildBodyOf(string text)
             {
                 // Thrown away with the body they belong to. A streaming turn
                 // rebuilds its body per delta (see the PropertyChanged hook
@@ -3761,13 +4591,13 @@ namespace Orbweaver
 
                 var stack = new StackPanel { Spacing = 4 };
 
-                foreach (var block in ChatMarkdown.Parse(_turn.Text))
+                foreach (var block in ChatMarkdown.Parse(text))
                     stack.Children.Add(BuildBlock(block));
 
                 // A turn whose text is only whitespace still needs something to
                 // hand back; HasText hides it either way.
                 if (stack.Children.Count == 0)
-                    stack.Children.Add(Line(_turn.Text));
+                    stack.Children.Add(Line(text));
 
                 return stack;
             }
@@ -3819,7 +4649,7 @@ namespace Orbweaver
                 // more than one bubble — that only one may hold a selection,
                 // and that they share a single context menu — and neither is a
                 // TurnView's to enforce from inside one row.
-                _adopt(block);
+                _adopt(block, _turn);
 
                 return block;
             }
@@ -3828,10 +4658,36 @@ namespace Orbweaver
             {
                 switch (block.Kind)
                 {
+                    case ChatMarkdown.MdKind.Table:
+                    {
+                        // Scrolled, not wrapped. A row wider than the bubble
+                        // that wraps puts every later column on the next line
+                        // and the grid is gone, which is the one thing a table
+                        // is for. Set after Selectable() returns rather than
+                        // passed in, so no other caller's wrapping changes.
+                        var table = Selectable(block.Text, Mono, Size - Points(1), CodeInk);
+                        table.TextWrapping = TextWrapping.NoWrap;
+
+                        return new Border
+                        {
+                            Background = CodeBackground,
+                            CornerRadius = new CornerRadius(4),
+                            Padding = new Thickness(6, 4),
+                            Margin = new Thickness(0, 1),
+                            Child = new ScrollViewer
+                            {
+                                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                                Content = table
+                            }
+                        };
+                    }
+
                     case ChatMarkdown.MdKind.Code:
                         // Wrapped rather than scrolled: the bubble is 244pt and
                         // a horizontal scrollbar per code block in a column of
-                        // them is worse than a wrapped line.
+                        // them is worse than a wrapped line. Tables are the
+                        // exception, above, because wrapping one destroys it.
                         return new Border
                         {
                             Background = CodeBackground,
@@ -3912,23 +4768,27 @@ namespace Orbweaver
                     return block;
                 }
 
+                // Where this line's links sit, for the panel's pointer handlers
+                // to hit-test against (CB-284; see ChatPanel.LinkUnder). On the
+                // block itself rather than in a side table, because a streaming
+                // reply rebuilds its blocks wholesale and the ranges have to go
+                // wherever the block goes. Left null on a line with no link, so
+                // the handlers' first question is answered without a lookup.
+                var links = ChatLinks.RangesOf(spans, _filesLive);
+                if (links.Count > 0) block.Tag = links;
+
                 foreach (var span in spans)
                 {
                     var run = new Run(span.Text);
 
-                    switch (span.Style)
+                    // See ChatLinks.StyleOf: what looks like a link is exactly
+                    // what opens one.
+                    switch (ChatLinks.StyleOf(span, _filesLive))
                     {
                         case ChatMarkdown.MdStyle.Bold:
-                            run.FontWeight = FontWeight.SemiBold;
-                            break;
-
                         case ChatMarkdown.MdStyle.Italic:
-                            run.FontStyle = FontStyle.Italic;
-                            break;
-
                         case ChatMarkdown.MdStyle.BoldItalic:
-                            run.FontWeight = FontWeight.SemiBold;
-                            run.FontStyle = FontStyle.Italic;
+                            Emphasize(run, span.Style);
                             break;
 
                         // Avalonia's Run has no background, so inline code is
@@ -3942,6 +4802,10 @@ namespace Orbweaver
                         case ChatMarkdown.MdStyle.Link:
                             run.Foreground = LinkInk;
                             run.TextDecorations = TextDecorations.Underline;
+
+                            // A link inside bold or italic is the same link,
+                            // drawn in that emphasis (CB-543).
+                            Emphasize(run, span.Emphasis);
                             break;
                     }
 
@@ -3949,6 +4813,15 @@ namespace Orbweaver
                 }
 
                 return block;
+            }
+
+            private static void Emphasize(Run run, ChatMarkdown.MdStyle style)
+            {
+                if (style is ChatMarkdown.MdStyle.Bold or ChatMarkdown.MdStyle.BoldItalic)
+                    run.FontWeight = FontWeight.SemiBold;
+
+                if (style is ChatMarkdown.MdStyle.Italic or ChatMarkdown.MdStyle.BoldItalic)
+                    run.FontStyle = FontStyle.Italic;
             }
 
             // An I-beam over text a person can drag across, because nothing else
@@ -3962,7 +4835,8 @@ namespace Orbweaver
             private static readonly IBrush SelectionFill =
                 new SolidColorBrush(Color.Parse("#59FFFFFF"));
 
-            private static readonly FontFamily Mono = new("Menlo,SF Mono,Consolas,monospace");
+            internal static readonly FontFamily Mono = new("Menlo,SF Mono,Consolas,monospace");
+
             private static readonly IBrush CodeBackground = new SolidColorBrush(Color.Parse("#33000000"));
             private static readonly IBrush CodeInk = new SolidColorBrush(Color.Parse("#FFD9A0"));
             private static readonly IBrush LinkInk = new SolidColorBrush(Color.Parse("#9FD0FF"));
@@ -3977,6 +4851,10 @@ namespace Orbweaver
             public string? ImageNote => _turn.ImageNote;
 
             public bool HasImageNote => !string.IsNullOrEmpty(_turn.ImageNote);
+
+            public string? FileNote => _turn.FileNote;
+
+            public bool HasFileNote => !string.IsNullOrEmpty(_turn.FileNote);
 
             public string? ImageNoteDetail => _turn.ImageNoteDetail;
 
@@ -4029,6 +4907,9 @@ namespace Orbweaver
                     _image = value;
                     PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Image)));
                     PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(HasImage)));
+                    // CB-552: a picture turn's row appears, with its caption, only once it has a picture.
+                    PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsBubble)));
+                    PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(HasPictureCaption)));
                 }
             }
 
@@ -4677,18 +5558,229 @@ namespace Orbweaver
             public void Rescaled()
             {
                 _body = null;
+                _relayLine = null;
+                _relayBody = null;
 
                 foreach (var name in new[]
                          {
                              nameof(Body), nameof(Size), nameof(SpeakerNameSize), nameof(TimeSize),
-                             nameof(ChipSize), nameof(ChipCorners), nameof(ChipTextSize)
+                             nameof(ChipSize), nameof(ChipCorners), nameof(ChipTextSize),
+                             nameof(RelayLine), nameof(RelayBody), nameof(RelayDotSize)
                          })
                 {
                     PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(name));
                 }
             }
 
-            public FontStyle Style => IsSystem ? FontStyle.Italic : FontStyle.Normal;
+            // ---- CB-330: a message a teammate or another session relayed ----
+            //
+            // A relayed turn is a System turn carrying a RelayedMessage. Role
+            // System is what makes everything that has never heard of relays
+            // degrade into a quiet line instead of a user bubble, and IsRelay is
+            // what lets this row draw something better than that line.
+
+            public bool IsRelay => _turn.Relay is not null;
+
+            // The bubble template is for everything that is not a relay; a relay
+            // draws its own row beside it (ChatPanel.axaml).
+            //
+            // CB-552: a picture turn whose picture never arrived (a file that is gone, too large, not a picture) draws
+            // no row at all rather than an empty bubble or a caption naming nothing. The path stays in the reply above.
+            public bool IsBubble => !IsCompactRow && !(_turn.IsPicture && !HasImage);
+
+            // CB-356: a Claude Code compaction, one row of the same family as a
+            // relay. Not governed by the relay setting: it is always shown and
+            // always starts collapsed.
+            public bool IsCompaction => _turn.Compaction is not null;
+
+            public bool IsCompactRow => IsRelay || IsCompaction;
+
+            private RelayedMessageDisplay RelaySetting => _relayHost?.Display() ?? RelayedMessageDisplay.Collapsed;
+
+            // Nothing to open for a row with no body — "shut down" says it all —
+            // so it has no chevron and a click does nothing.
+            public bool CanExpand => IsCompaction
+                ? _turn.Compaction!.HasSummary
+                : !string.IsNullOrWhiteSpace(_turn.Relay?.FullText);
+
+            // (when, what, which of the identical ones). Two idle notifications
+            // with the same text in the same second are equal as records, and one
+            // key would open both. The ordinal is how many equal turns precede this
+            // one in the history; it is stable across a re-map of the same history
+            // and is read once, since a turn never moves relative to those before it.
+            private (DateTimeOffset, RelayedMessage, int)? _relayKey;
+
+            private (DateTimeOffset, RelayedMessage, int)? RelayKey =>
+                _relayKey ??= _turn.Relay is { } relay
+                    ? (_turn.At, relay, _relayHost?.OrdinalOf(_turn) ?? 0)
+                    : null;
+
+            private bool? RelayChoice =>
+                _relayHost is not null && RelayKey is { } key && _relayHost.Choices.TryGetValue(key, out var chosen)
+                    ? chosen
+                    : null;
+
+            public bool IsRelayExpanded => CanExpand
+                && (IsCompaction ? CompactionChoice : RelayRow.IsExpanded(RelaySetting, RelayChoice));
+
+            // The key includes the note, so a live merge (which replaces it) drops a
+            // choice made before it. That loses nothing: a boundary-only row has no
+            // summary, cannot be expanded, and so has no choice to lose.
+            private bool CompactionChoice =>
+                _relayHost is not null && _turn.Compaction is { } note
+                && _relayHost.CompactionChoices.TryGetValue((_turn.At, note), out var chosen) && chosen;
+
+            public double ChevronAngle => IsRelayExpanded ? 90 : 0;
+
+            // The reader's click. Recorded against the row's key so it outlives
+            // this TurnView: the panel rebuilds its rows on a history replace and
+            // a click should not be forgotten by that.
+            public void ToggleRelay()
+            {
+                if (_turn.Compaction is { } note)
+                {
+                    if (!CanExpand || _relayHost is null) return;
+
+                    _relayHost.CompactionChoices[(_turn.At, note)] = !IsRelayExpanded;
+                    RelayDisplayChanged();
+                    return;
+                }
+
+                if (!CanExpand || _relayHost is null || RelayKey is not { } key) return;
+
+                _relayHost.Choices[key] = !IsRelayExpanded;
+                RelayDisplayChanged();
+            }
+
+            // Asked again after the choice or the setting moved.
+            public void RelayDisplayChanged()
+            {
+                _relayLine = null;
+                foreach (var name in new[]
+                         {
+                             nameof(IsRelayExpanded), nameof(ChevronAngle),
+                             nameof(RelayLine), nameof(RelayBody)
+                         })
+                {
+                    PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(name));
+                }
+            }
+
+            private static readonly IBrush RelayNeutralDot = new SolidColorBrush(Color.Parse("#66FFFFFF"));
+            private static readonly IBrush RelayDim = new SolidColorBrush(Color.Parse("#66FFFFFF"));
+
+            // The face when a live member resolves, else a dot in the colour the
+            // payload named, else a neutral one. The face is looked up lazily and
+            // once: a resolver that reaches into SessionManager has no business
+            // running per layout pass.
+            private Bitmap? _relayAvatar;
+            private bool _relayAvatarResolved;
+
+            public Bitmap? RelayAvatar
+            {
+                get
+                {
+                    if (_relayAvatarResolved) return _relayAvatar;
+                    _relayAvatarResolved = true;
+
+                    if (_relayHost is not null && _turn.Relay is { Kind: RelayKind.Teammate, Name: { Length: > 0 } name })
+                        _relayAvatar = _relayHost.Avatar(name);
+
+                    return _relayAvatar;
+                }
+            }
+
+            public bool HasRelayAvatar => RelayAvatar is not null;
+
+            public bool HasRelayDot => !IsCompaction && !HasRelayAvatar;
+
+            public IBrush RelayDot =>
+                RelayRow.DotColor(_turn.Relay?.Color) is { } c ? new SolidColorBrush(c) : RelayNeutralDot;
+
+            public double RelayDotSize => 8 * Scale;
+
+            // "Teammate", the name in bold, the verb — as runs of one TextBlock
+            // so the whole thing trims to a single line with an ellipsis, rather
+            // than three controls that each decide for themselves how to cut.
+            // Built here rather than bound for the same reason Body is.
+            private Control? _relayLine;
+
+            // Null for an ordinary turn: the relay row shares the bubble's template and
+            // is only hidden there, so this is bound for every row.
+            public Control? RelayLine => IsCompactRow ? _relayLine ??= BuildRelayLine() : null;
+
+            private Control BuildRelayLine()
+            {
+                if (_turn.Compaction is { } note) return BuildCompactionLine(note);
+
+                var relay = _turn.Relay!;
+                var text = new TextBlock
+                {
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    TextWrapping = TextWrapping.NoWrap,
+                    FontSize = 10.5 * Scale,
+                    Foreground = SystemInk,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+
+                if (relay.Kind == RelayKind.Teammate && !string.IsNullOrEmpty(relay.Name))
+                {
+                    text.Inlines!.Add(new Run("Teammate "));
+                    text.Inlines.Add(new Run("@" + relay.Name) { FontWeight = FontWeight.Bold });
+                    if (relay.Verb.Length > 0) text.Inlines.Add(new Run(" " + relay.Verb));
+                }
+                else
+                {
+                    text.Inlines!.Add(new Run(relay.Label));
+
+                    // Which session it came from: with two sessions messaging a
+                    // lead, rows that all say "From another session" cannot be told
+                    // apart. A plain run, like every other piece of this line.
+                    if (relay.Kind == RelayKind.Peer && !string.IsNullOrEmpty(relay.Name))
+                        text.Inlines.Add(new Run(" \u00B7 " + relay.Name));
+                }
+
+                // The dimmed preview is what the row says while it is closed; open,
+                // the body says it, and repeating it above itself is noise.
+                if (relay.Preview.Length > 0 && !IsRelayExpanded)
+                    text.Inlines.Add(new Run("  " + relay.Preview) { Foreground = RelayDim });
+
+                return text;
+            }
+
+            // The expanded text, as Markdown, built the first time it is opened
+            // and not before: a lead with a team can hold hundreds of these.
+            private Control? _relayBody;
+
+            public Control? RelayBody =>
+                IsRelayExpanded ? _relayBody ??= BuildRelayBody() : null;
+
+            private Control BuildRelayBody() =>
+                BuildBodyOf(_turn.Compaction is { } note ? note.Summary : _turn.Relay!.FullText);
+
+            // The label in the normal weight, then the detail dimmed, as runs of
+            // one TextBlock so it trims to one line like a relay's.
+            private Control BuildCompactionLine(CompactionNote note)
+            {
+                var text = new TextBlock
+                {
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    TextWrapping = TextWrapping.NoWrap,
+                    FontSize = 10.5 * Scale,
+                    Foreground = SystemInk,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+
+                text.Inlines!.Add(new Run(note.Label));
+                if (note.Detail.Length > 0)
+                    text.Inlines.Add(new Run("  " + note.Detail) { Foreground = RelayDim });
+
+                return text;
+            }
+
+            // A system note is italic because it is the app talking; an opened
+            // relay body is somebody's words, so it is upright (CB-330).
+            public FontStyle Style => IsSystem && !IsCompactRow ? FontStyle.Italic : FontStyle.Normal;
 
             public bool ShowTime => !IsSystem;
 

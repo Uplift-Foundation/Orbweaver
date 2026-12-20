@@ -29,6 +29,17 @@ namespace Orbweaver
         // Republish turns them into _snapshot.
         private static IReadOnlyList<Remote> _peerRows = Array.Empty<Remote>();
 
+        // CB-276: what each connected peer's roster listed on the last republish,
+        // before the viewer's OpenClaw cluster settings filter anything, so a
+        // setting never reads as "ended". Replaced whole alongside _peerRows.
+        // Declared first: static initialisers run in textual order, and the field
+        // below reads this one.
+        private static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> EmptyListedByPeer =
+            new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        private static IReadOnlyDictionary<string, IReadOnlySet<string>> _listedByPeer =
+            EmptyListedByPeer;
+
         // This machine's own sessions, for the mirror server to answer about.
         //
         // Named rather than written as a lambda where the server is built,
@@ -109,7 +120,14 @@ namespace Orbweaver
             string? LeadRoute = null, string? Agent = null, string? AgentColor = null,
             // CB-307: the far machine says nobody has spoken to this session
             // for a while. Drawn dimmed, never dropped.
-            bool Parked = false)
+            bool Parked = false,
+            // CB-521: set on another desktop's Muse orb: chat or task, why it is dimmed, whether that
+            // desktop lets sends through, and the clip it is playing.
+            MirrorProtocol.PeerMuse? Muse = null,
+            // CB-437: the roster's `end` capability, 0 when the far desk never wrote it.
+            int End = 0,
+            // CB-556: the roster's `warn` code, null when the far desk sent none.
+            string? Warn = null)
         {
             // CB-223: the key of this session's lead's own orb, when the far
             // machine said it is a team member and offered the lead too. Built
@@ -337,6 +355,7 @@ namespace Orbweaver
             {
                 _snapshot = Array.Empty<Remote>();
                 _peerRows = Array.Empty<Remote>();
+                _listedByPeer = EmptyListedByPeer;
 
                 // The memoised local-session scan, or one test's answer is
                 // still being served two seconds into the next one.
@@ -450,8 +469,52 @@ namespace Orbweaver
                     string.IsNullOrWhiteSpace(k.Entry.Lead) ? null : k.Entry.Lead,
                     string.IsNullOrWhiteSpace(k.Entry.Agent) ? null : k.Entry.Agent,
                     string.IsNullOrWhiteSpace(k.Entry.AgentColor) ? null : k.Entry.AgentColor,
-                    k.Entry.Parked == true))
+                    k.Entry.Parked == true,
+                    k.Entry.Muse,
+                    k.Entry.End ?? 0,
+                    k.Entry.Warn))
                 .ToList();
+
+        // CB-276: the session keys each peer's roster lists, as the keys the scan
+        // uses (rc:<account>:<route>), taken from RemotesFromRoster so the two can
+        // never disagree about what a key is. A peer that lists nothing has no
+        // entry at all, which is the point: an empty roster is a machine that is
+        // off, asleep or mid-reconnect as often as one with no sessions, and
+        // "cannot say" is the only honest reading of it. RemoteMirrorClient drops
+        // a peer's rows when it disconnects and replaces them whole per roster,
+        // so a peer that is present here was answering when the roster was read.
+        internal static IReadOnlyDictionary<string, IReadOnlySet<string>> ListedByPeerFromRoster(
+            string account,
+            IReadOnlyList<(string Peer, MirrorProtocol.MirrorRosterEntry Entry)> known,
+            DateTime now) =>
+            RemotesFromRoster(account, known, now)
+                .GroupBy(row => row.Ref, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(
+                    group => group.Key,
+                    group => (IReadOnlySet<string>)group.Select(row => row.Key)
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase),
+                    StringComparer.OrdinalIgnoreCase);
+
+        // The last roster's listing per peer; empty when remote control is off or
+        // no link is up. Each value is non-empty. See ListedByPeerFromRoster.
+        internal static IReadOnlyDictionary<string, IReadOnlySet<string>> ListedByPeer() =>
+            OrbweaverSettings.PeerLinkEnabled ? _listedByPeer : EmptyListedByPeer;
+
+        // Test seam, matching SetSnapshotForTests: RepublishFromLink is the only
+        // production writer and reads a live link.
+        // CB-402: stands up drawn rows that disagree with a client, without
+        // ResetForTests, which would also uninstall a mirror client another
+        // test class is using at the same moment.
+        internal static void SetPeerRowsForTests(IReadOnlyList<Remote> rows)
+        {
+            lock (Gate) { _peerRows = rows; _snapshot = OnePerSession(rows); }
+        }
+
+        internal static void SetListedByPeerForTests(
+            IReadOnlyDictionary<string, IReadOnlySet<string>> listed)
+        {
+            _listedByPeer = listed;
+        }
 
         // CB-306: the roster entries this machine's own settings let through.
         // An entry the far Buddy marked as a session OpenClaw spawned is judged
@@ -476,9 +539,18 @@ namespace Orbweaver
         // RemotesFromRoster, which is tested; this is the two lines that fetch
         // and store.
         [ExcludeFromCodeCoverage]
-        internal static void RepublishFromLink()
+        internal static void RepublishFromLink() => RepublishFrom(PeerSessions.Host?.Client);
+
+        // The republish itself, handed its client. Split out (CB-402) so a test
+        // can drive it with its own client instead of installing one on
+        // PeerSessions, which other test classes running in parallel also use.
+        internal static void RepublishFrom(RemoteMirrorClient? client)
         {
-            var client = PeerSessions.Host?.Client;
+
+            var listed = client is null
+                ? EmptyListedByPeer
+                : ListedByPeerFromRoster(
+                    OrbweaverSettings.DefaultRemoteControlProfileDir, client.Known(), Now());
 
             var rows = client is null
                 ? Array.Empty<Remote>()
@@ -492,10 +564,77 @@ namespace Orbweaver
                         OrbweaverSettings.OpenClawNativeMode),
                     Now());
 
-            lock (Gate) _peerRows = rows;
+            string? previous;
+            lock (Gate)
+            {
+                previous = _republishSignature;
+                _peerRows = rows;
+                _listedByPeer = listed;
+            }
+
+            var signature = KeySignature(rows);
+            if (signature != previous)
+            {
+                lock (Gate) _republishSignature = signature;
+                MirrorLog.Say("rc-republish", $"rows={rows.Count}");
+            }
 
             Republish();
         }
+
+        // CB-402: whether the rows the scan is drawing have fallen out of step
+        // with what the link's client knows now.
+        //
+        // The rows used to be rebuilt only when a roster reply changed
+        // something, so anything that left them stale stayed stale: every later
+        // reply from a steady peer said "nothing changed", and nothing asked
+        // again. A peer orb that dropped out of one roster and came straight
+        // back was seen to stay gone for six minutes that way, until the app was
+        // restarted, while the roster had it the whole time. How the rows got
+        // stale was never pinned down; this makes sure they cannot stay so.
+        //
+        // Keys only, deliberately. Seen is stamped at every rebuild and the
+        // lifetime rule reads it, so rebuilding on every tick would quietly
+        // exempt every peer orb from "Keep orbs for". A set that agrees is left
+        // exactly as it is.
+        internal static bool OutOfStep(IEnumerable<Remote> held, IEnumerable<Remote> fresh) =>
+            KeySignature(held) != KeySignature(fresh);
+
+        // Run once per dial tick, after the rosters have been asked for. Cheap:
+        // a few dozen rows, compared by key.
+        internal static void RepublishIfOutOfStep() => RepublishIfOutOfStep(PeerSessions.Host?.Client);
+
+        internal static void RepublishIfOutOfStep(RemoteMirrorClient? client)
+        {
+            if (client is null) return;
+
+            var fresh = RemotesFromRoster(
+                OrbweaverSettings.DefaultRemoteControlProfileDir,
+                ShownByOpenClawSettings(
+                    client.Known(),
+                    OrbweaverSettings.OpenClawEnabled,
+                    OpenClawSessions.OwnerIndexSnapshot().AgentWorkspaces.Values.ToList(),
+                    OrbweaverSettings.OpenClawHeartbeatMode, OrbweaverSettings.OpenClawCronMode,
+                    OrbweaverSettings.OpenClawNativeMode),
+                Now());
+
+            IReadOnlyList<Remote> held;
+            lock (Gate) held = _peerRows;
+
+            if (!OutOfStep(held, fresh)) return;
+
+            // Said every time, because it should never be said at all: a line
+            // here is the stale-rows path caught in the act.
+            MirrorLog.Say("rc-resync", $"held={held.Count} known={fresh.Count}");
+            RepublishFrom(client);
+        }
+
+        // CB-402: the rows' keys as one string, so a republish is logged when the
+        // set changed and not on every tick.
+        private static string? _republishSignature;
+
+        internal static string KeySignature(IEnumerable<Remote> rows) =>
+            string.Join("|", rows.Select(r => r.Key).Order(StringComparer.Ordinal));
 
         // The link's rows, one per session, as the list the scan reads.
         internal static void Republish()

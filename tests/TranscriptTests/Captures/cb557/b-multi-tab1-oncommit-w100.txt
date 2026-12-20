@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Opus 5.5 with xhigh effort · Claude Team
+ ▝▝   ▝▝   /private/tmp/cb557-scratch · /rc
+
+  ⎿  SessionStart:startup says: 👋 here. Most recently touched: body.md.
+
+❯ Call AskUserQuestion once with ONE multi-select question 'Which sizes?' header 'Sizes', options
+  Small, Medium, Large, Huge (short descriptions), multiSelect true. Nothing else.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Sizes
+
+  Which sizes?
+    1. [ ] Small
+           The smallest size
+    2. [✔] Medium
+           A mid-range size
+    3. [ ] Large
+           A bigger size
+    4. [ ] Huge
+           The largest size
+    5. [ ] Type something else
+  ❯    Submit
+
+  ↑/↓ to navigate · enter to confirm · esc to cancel
+────────────────────────────────────────────────────────────────────────────── CB-557 scratch form ─

@@ -46,6 +46,66 @@ namespace Orbweaver
         // connection per interval, which is nothing.
         internal static readonly TimeSpan ReconnectEvery = TimeSpan.FromSeconds(10);
 
+        // The one place the answering half is wired. The info source reads the
+        // switch on every answer, and PeerLaunchServer.Shared reads the same
+        // accessor on every launch, so flipping it needs no restart. Shared is
+        // process-wide on purpose: a server per link restart would hand a
+        // replayed nonce a fresh window.
+        internal static void ServeLaunchOn(PeerMirrorHost host, PeerLaunchClient? client) =>
+            host.ServeLaunch(
+                PeerLaunchInfoSource.ForThisDesk(
+                    () => OrbweaverSettings.PeerLaunchInboundEnabled,
+                    () => RemoteControlSessions.LocalSessions().Select(s => s.Status).ToList()),
+                PeerLaunchServer.Shared.HandleAsync,
+                client,
+                PeerBrowseServer.ForThisDesk(() => OrbweaverSettings.PeerLaunchInboundEnabled),
+                PeerLaunchServer.Shared.HandleTrustAsync,
+                machine => _ = PeerLaunchServer.Shared.OnDisconnectedAsync(machine),
+                PeerPastSessionsServer.ForThisDesk(() => OrbweaverSettings.PeerLaunchInboundEnabled),
+                // CB-437: no switch, by decision; PeerEndServer authenticates
+                // the paired peer and SessionEnder does the rest.
+                PeerEndServer.Shared.HandleAsync);
+
+        // What New Chat asks to start a session on another desktop: null until
+        // the link is running.
+        internal static IPeerLauncher? Launcher => Host?.LaunchClient;
+
+        // Paired machines, each marked online when the link is connected to it.
+        // A name the link has not named yet (an inbound "(inbound …)" entry) is
+        // not a machine anyone can pick.
+        internal static IReadOnlyList<PeerMachine> MachinesFrom(
+            IEnumerable<string> paired, Func<string, bool> connected) =>
+            paired.Where(name => !PeerLink.IsUnnamed(name))
+                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                .Select(name => new PeerMachine(name, connected(name)))
+                .ToList();
+
+        // The real seams: the link to send on, the pairing file for names and
+        // pins, the shared certificate to sign with. Excluded because each is
+        // one line into something that touches the keychain or a socket;
+        // MachinesFrom and PeerLaunchClient.SignerFor are what is tested.
+        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
+        // Internal so tools/peer-probe's launch verb signs exactly as New Chat does.
+        internal static PeerLaunchClient LaunchClientFor(PeerMirrorHost host) => new(new PeerLaunchClient.Seams(
+            host.Link.SendAsync,
+            () => MachinesFrom(PeerIdentity.Peers().Keys, host.Link.IsConnected),
+            PeerLaunchClient.SignerFor(
+                machine => PeerIdentity.PeerFor(machine)?.Pin,
+                message => PeerIdentity.SignAsync(message)),
+            () => DateTimeOffset.UtcNow)
+        {
+            TrustSign = PeerLaunchClient.TrustSignerFor(
+                machine => PeerIdentity.PeerFor(machine)?.Pin,
+                message => PeerIdentity.SignAsync(message)),
+            EndSign = PeerLaunchClient.EndSignerFor(
+                machine => PeerIdentity.PeerFor(machine)?.Pin,
+                message => PeerIdentity.SignAsync(message)),
+        });
+
+        // CB-437: what an orb's End asks to end a session on another desktop:
+        // null until the link is running.
+        internal static IPeerEnder? Ender => Host?.LaunchClient;
+
         // The running link's host, or — only in a test, only when no real one
         // is running — the stand-in UseClientForTests installed. The real host
         // always wins, so a test cannot shadow a live link.
@@ -149,6 +209,11 @@ namespace Orbweaver
                 _discovery = discovery = new PeerDiscovery();
             }
 
+            // The certificate load starts now, off every lock, so the first
+            // handshake finds it done and a stalled one says so in the log
+            // rather than in a frozen dial loop (CB-301).
+            PeerIdentity.Warm();
+
             // Both halves, before anything connects. A machine that is dialled
             // must be able to answer immediately, and a panel opened the moment
             // the app starts must find a client rather than a null.
@@ -162,6 +227,11 @@ namespace Orbweaver
             host.Serve(
                 () => PeerRosterDirs.Configured(),
                 RemoteControlSessions.LocalSessions);
+
+            // CB-357: both halves of "start a session on another desktop" in
+            // one call, so there is no moment where this desk answers info but
+            // not launches.
+            ServeLaunchOn(host, LaunchClientFor(host));
 
             // A roster landing is what puts an orb on screen and what tells an
             // open panel to look again. Both, in that order: the panel reads the
@@ -239,17 +309,50 @@ namespace Orbweaver
         // That is the same lesson CB-61 already paid for on the serve path, and
         // it arrived here because this code was written after that one and did
         // not copy it.
+        // One tick at a time (CB-301): a tick still running when the timer fires
+        // again is left to finish, and the new one is skipped and said so.
+        private static readonly SingleFlight DialTick = new();
+
         [ExcludeFromCodeCoverage]
         private static async Task DialAsync()
         {
             try
             {
-                await DialOnceAsync().ConfigureAwait(false);
+                if (!await DialTick.RunAsync(DialOnceAsync).ConfigureAwait(false))
+                    MirrorLog.SayOnce("peer-dial-tick-skipped", "previous tick still running");
             }
             catch (Exception ex)
             {
                 MirrorLog.Say("peer-dial-tick-threw", $"{ex.GetType().Name}: {ex.Message}");
             }
+        }
+
+        // Longer than ConnectAsync's own clock (CB-411), so the inner timeout
+        // fires first and explains itself; this outer one exists only for a
+        // dial that fails to come back at all.
+        internal static TimeSpan DialBound(TimeSpan dialTimeout) => dialTimeout + TimeSpan.FromSeconds(5);
+
+        // One dial, bounded from outside as well (CB-411): ConnectAsync has its
+        // own clock, but one dial that ever failed to come back would hold the
+        // SingleFlight tick, and with it every later dial. Never throws.
+        internal static async Task<bool> DialPeerAsync(string machine, Func<Task<bool>> connect, TimeSpan bound)
+        {
+            try
+            {
+                return await connect().WaitAsync(bound).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                MirrorLog.SayOnce($"peer-dial-abandoned:{machine}",
+                    $"to={machine} dial did not return within its bound; moving on");
+            }
+            catch (Exception ex)
+            {
+                MirrorLog.SayOnce($"peer-dial-failed:{machine}",
+                    $"to={machine} {ex.GetType().Name}: {ex.Message}");
+            }
+
+            return false;
         }
 
         [ExcludeFromCodeCoverage]
@@ -280,6 +383,9 @@ namespace Orbweaver
             var paired = PeerIdentity.Peers();
             var worth = WorthDialling(seen, paired, host.Link.IsConnected);
 
+            // CB-551: a machine not dialled this tick keeps no old reason.
+            host.Link.ForgetDialsExcept(worth.Select(p => p.Machine));
+
             // One line a tick, saying which of the three "nothing happened"
             // cases this is: nobody paired, nobody reachable, or everybody
             // already connected. Guessing between those from silence is what
@@ -302,20 +408,17 @@ namespace Orbweaver
 
             foreach (var peer in worth)
             {
-                try
-                {
-                    await host.Link
-                        .ConnectAsync(peer.Machine, peer.Address, peer.Port)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    MirrorLog.SayOnce($"peer-dial-failed:{peer.Machine}",
-                        $"to={peer.Machine} {ex.GetType().Name}: {ex.Message}");
-                }
+                await DialPeerAsync(
+                    peer.Machine,
+                    () => host.Link.ConnectAsync(peer.Machine, peer.Address, peer.Port),
+                    DialBound(host.Link.DialTimeout)).ConfigureAwait(false);
             }
 
             await AskWhatTheyHaveAsync(host).ConfigureAwait(false);
+
+            // CB-402: the drawn rows converge on what the client knows within
+            // one tick, even when no roster reply registered a change.
+            RemoteControlSessions.RepublishIfOutOfStep();
         }
 
         // Asks every connected machine what sessions it has.
@@ -380,7 +483,7 @@ namespace Orbweaver
         // that launchd started. Same directory, same idea, one file.
         //
         //     ssh mini
-        //     echo 123456 > "~/Library/Application Support/Orbweaver/pair-open"
+        //     echo ABCD-EFGH-JKLM-NPQR > "~/Library/Application Support/Orbweaver/pair-open"
         //
         // Then pair from the machine that does have a screen. The file is read
         // once and deleted, and the window it opens lapses on its own — so a
@@ -392,14 +495,14 @@ namespace Orbweaver
         //
         // Pure, and strict about it: this is the only place in the app where a
         // pairing window opens without a person having clicked anything, so what
-        // it accepts is the security of the headless path. Six digits, trimmed
-        // of the newline `echo` adds, and nothing else — a file holding a stray
+        // it accepts is the security of the headless path. A full code (CB-346),
+        // trimmed of the newline `echo` adds, and nothing else — a file holding a stray
         // shell error or a half-written line opens nothing.
         internal static string? CodeInFile(string? contents) =>
-            contents is not null
-            && contents.Trim() is { Length: 6 } code
-            && code.All(char.IsAsciiDigit)
-                ? code
+            contents?.Trim() is { } code
+            && !code.Any(char.IsWhiteSpace)
+            && PeerIdentity.IsPairingCode(code)
+                ? PeerIdentity.NormalizeCode(code)
                 : null;
 
         [ExcludeFromCodeCoverage]
@@ -440,7 +543,7 @@ namespace Orbweaver
 
             if (code is null)
             {
-                MirrorLog.Say("peer-pair-file-ignored", "not six digits");
+                MirrorLog.Say("peer-pair-file-ignored", "not a pairing code");
                 return;
             }
 
@@ -601,12 +704,19 @@ namespace Orbweaver
         // and not a socket read. A paired machine that has gone quiet still has
         // a row — it is the row that says the machine is off, which is a
         // different answer from having nothing to say about it.
-        internal sealed record Listed(string Machine, bool Paired, bool Connected, bool Seen);
+        //
+        // LastDial (CB-551) is how the most recent dial to the machine ended,
+        // so a row that is neither connected nor announcing can say whether
+        // anything answered rather than guessing it is off the network.
+        internal sealed record Listed(
+            string Machine, bool Paired, bool Connected, bool Seen,
+            PeerLink.DialOutcome LastDial = PeerLink.DialOutcome.None);
 
         internal static IReadOnlyList<Listed> Listing(
             IReadOnlyList<PeerDiscovery.Seen> seen,
             IEnumerable<string> paired,
-            Func<string, bool> connected)
+            Func<string, bool> connected,
+            Func<string, PeerLink.DialOutcome>? lastDial = null)
         {
             var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -621,7 +731,8 @@ namespace Orbweaver
 
             return names
                 .Select(name => new Listed(
-                    name, known.Contains(name), connected(name), announcing.Contains(name)))
+                    name, known.Contains(name), connected(name), announcing.Contains(name),
+                    lastDial?.Invoke(name) ?? PeerLink.DialOutcome.None))
                 .ToList();
         }
 
@@ -640,21 +751,35 @@ namespace Orbweaver
             return Listing(
                 discovery?.Peers() ?? Array.Empty<PeerDiscovery.Seen>(),
                 PeerIdentity.Peers().Keys,
-                machine => host?.Link.IsConnected(machine) ?? false);
+                machine => host?.Link.IsConnected(machine) ?? false,
+                machine => host?.Link.LastDial(machine) ?? PeerLink.DialOutcome.None);
         }
 
         // What one row says about itself.
         //
-        // Four states rather than two, because "paired and unreachable" and
+        // Six states rather than two, because "paired and unreachable" and
         // "here but not paired" are different problems with different next
         // steps, and collapsing them is the whole complaint about the transport
         // this replaces.
+        //
+        // CB-551: this used to say "not on this network" for any paired row
+        // that was not announcing, which it had never checked — the mini on
+        // the same LAN, answering TCP and failing TLS on a locked keychain,
+        // was reported as being somewhere else. Now the last dial decides: a
+        // handshake that failed outranks announcing, because "connecting…"
+        // forever on a machine that answers and refuses is the same lie the
+        // other way round; a dial nobody answered (or none at all, with no
+        // announcement) is "not reachable", which is all that is known. A
+        // certificate other than the paired one says so, because the fix for
+        // it is pairing again and nothing else.
         internal static string RowStatus(Listed row) =>
             row switch
             {
                 { Connected: true } => "Connected",
+                { Paired: true, LastDial: PeerLink.DialOutcome.PinChanged } => "Paired — identity changed, pair again",
+                { Paired: true, LastDial: PeerLink.DialOutcome.HandshakeFailed } => "Paired — can't complete connection",
                 { Paired: true, Seen: true } => "Paired — connecting…",
-                { Paired: true } => "Paired — not on this network",
+                { Paired: true } => "Paired — not reachable",
                 _ => "Found — not paired",
             };
 

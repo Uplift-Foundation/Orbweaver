@@ -23,7 +23,7 @@ public class PeerGreetingTests
         // The ordinary case: every reconnect after the first.
         Assert.Equal(
             PeerLink.Greeting.Trusted,
-            PeerLink.Judge(Known(OurPin), OurPin, openCode: null, offeredCode: null));
+            PeerLink.Judge(Known(OurPin), OurPin, openCode: null, offeredNonce: null));
     }
 
     [Fact]
@@ -31,7 +31,7 @@ public class PeerGreetingTests
     {
         Assert.Equal(
             PeerLink.Greeting.Trusted,
-            PeerLink.Judge(Known(OurPin), OurPin, openCode: "123456", offeredCode: null));
+            PeerLink.Judge(Known(OurPin), OurPin, openCode: "ABCDEFGHJKLMNPQR", offeredNonce: null));
     }
 
     [Fact]
@@ -39,7 +39,7 @@ public class PeerGreetingTests
     {
         Assert.Equal(
             PeerLink.Greeting.Paired,
-            PeerLink.Judge(null, TheirPin, openCode: "123456", offeredCode: "123456"));
+            PeerLink.Judge(null, TheirPin, openCode: "ABCDEFGHJKLMNPQR", offeredNonce: "n1"));
     }
 
     [Fact]
@@ -50,7 +50,7 @@ public class PeerGreetingTests
         // recovery. The code is the authority, and a person typed it.
         Assert.Equal(
             PeerLink.Greeting.Paired,
-            PeerLink.Judge(Known(OurPin), TheirPin, openCode: "123456", offeredCode: "123456"));
+            PeerLink.Judge(Known(OurPin), TheirPin, openCode: "ABCDEFGHJKLMNPQR", offeredNonce: "n1"));
     }
 
     [Fact]
@@ -61,15 +61,15 @@ public class PeerGreetingTests
         // certificate looks like.
         Assert.Equal(
             PeerLink.Greeting.Refused,
-            PeerLink.Judge(Known(OurPin), TheirPin, openCode: null, offeredCode: null));
+            PeerLink.Judge(Known(OurPin), TheirPin, openCode: null, offeredNonce: null));
     }
 
     [Fact]
-    public void AWrongCodeIsRefused()
+    public void AGreetingProposingNoPairingIsRefused()
     {
         Assert.Equal(
             PeerLink.Greeting.Refused,
-            PeerLink.Judge(null, TheirPin, openCode: "123456", offeredCode: "123457"));
+            PeerLink.Judge(null, TheirPin, openCode: "ABCDEFGHJKLMNPQR", offeredNonce: null));
     }
 
     [Fact]
@@ -77,7 +77,7 @@ public class PeerGreetingTests
     {
         Assert.Equal(
             PeerLink.Greeting.Refused,
-            PeerLink.Judge(null, TheirPin, openCode: null, offeredCode: "123456"));
+            PeerLink.Judge(null, TheirPin, openCode: null, offeredNonce: "n1"));
     }
 
     [Theory]
@@ -91,7 +91,7 @@ public class PeerGreetingTests
         // connections and then pin nothing.
         Assert.Equal(
             PeerLink.Greeting.Refused,
-            PeerLink.Judge(null, pin, openCode: "123456", offeredCode: "123456"));
+            PeerLink.Judge(null, pin, openCode: "ABCDEFGHJKLMNPQR", offeredNonce: "n1"));
     }
 
     // --- the pairing window --------------------------------------------------
@@ -99,7 +99,7 @@ public class PeerGreetingTests
     private static PeerLink Link() => new(new PeerLink.Seams(
         Deliver: (_, _) => Task.CompletedTask,
         KnownPeer: _ => null,
-        OwnCertificate: () => throw new InvalidOperationException("no socket in this test")));
+        Own: () => throw new InvalidOperationException("no socket in this test")));
 
     [Fact]
     public void AWindowIsShutUntilItIsOpened()
@@ -110,15 +110,16 @@ public class PeerGreetingTests
     }
 
     [Fact]
-    public void OpeningAWindowYieldsASixDigitCode()
+    public void OpeningAWindowYieldsASixteenSymbolCode()
     {
         using var link = Link();
 
         var code = link.OpenForPairing();
 
         Assert.True(link.PairingOpen);
-        Assert.Equal(6, code.Length);
-        Assert.All(code, c => Assert.InRange(c, '0', '9'));
+        Assert.Matches("^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$", code);
+        Assert.All(code.Replace("-", ""), c => Assert.Contains(c, PeerIdentity.CodeAlphabet));
+        Assert.Equal(16, code.Replace("-", "").Length);
     }
 
     [Fact]

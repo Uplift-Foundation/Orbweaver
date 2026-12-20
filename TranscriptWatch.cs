@@ -18,7 +18,16 @@ namespace Orbweaver
         internal const int BackfillLines = 200;
         private const string Ellipsis = "…";
 
-        internal readonly record struct WireLine(string Role, string Text, long At, bool Error, bool Cut);
+        // CB-356: Kind, Body and BodyCut are set only on a compaction line, so
+        // every other line, and every pinned vector, is byte for byte what it was.
+        internal readonly record struct WireLine(
+            string Role, string Text, long At, bool Error, bool Cut,
+            string? Kind = null, string? Body = null, bool BodyCut = false,
+            // CB-521 round 2 (frames-v21): the SHA-256 of the chat picture the desk will serve for this line, 64 lowercase
+            // hex, written only on a Muse line that has one, so every other line is byte for byte what it was.
+            string? Img = null);
+
+        internal const string CompactionKind = "compaction";
 
         internal static string RoleOf(ChatRole role) => role switch
         {
@@ -27,7 +36,21 @@ namespace Orbweaver
             _ => "system",
         };
 
-        internal static WireLine From(ChatTurn turn) => Line(RoleOf(turn.Role), turn.Text, turn.At.ToUnixTimeSeconds(), turn.IsError);
+        internal static WireLine From(ChatTurn turn)
+        {
+            var line = Line(RoleOf(turn.Role), turn.Text, turn.At.ToUnixTimeSeconds(), turn.IsError);
+            if (turn.Compaction is not { } note) return line;
+
+            // CB-356: text is the note's Line, so a phone that ignores kind shows
+            // a muted aside that reads correctly. The summary rides as body,
+            // under the same 8,000-byte cut as text: 76 of 77 real summaries are
+            // over it, and the full text is on the desktop. Spreading it over
+            // several lines would break "one line is one row of the parser's
+            // output", which paging and the diff both lean on.
+            if (!note.HasSummary) return line with { Kind = CompactionKind };
+            var (body, cut) = CutText(note.Summary);
+            return line with { Kind = CompactionKind, Body = body, BodyCut = cut };
+        }
 
         internal static WireLine Line(string role, string text, long at, bool error = false)
         {
@@ -39,11 +62,14 @@ namespace Orbweaver
         // a scalar boundary of at most 7,997 bytes, plus U+2026 (3 bytes).
         // Bytes, not chars: C# counts UTF-16 units and Swift grapheme
         // clusters, and the two disagree on exactly the text that matters.
-        internal static (string Text, bool Cut) CutText(string text)
+        internal static (string Text, bool Cut) CutText(string text) => CutText(text, MaxLineBytes);
+
+        // The same cut at another limit, which is how a Muse row's `detail` is held to 200 bytes (frames-v21).
+        internal static (string Text, bool Cut) CutText(string text, int maxBytes)
         {
             var bytes = Encoding.UTF8.GetBytes(text);
-            if (bytes.Length <= MaxLineBytes) return (text, false);
-            var keep = MaxLineBytes - Encoding.UTF8.GetByteCount(Ellipsis);
+            if (bytes.Length <= maxBytes) return (text, false);
+            var keep = maxBytes - Encoding.UTF8.GetByteCount(Ellipsis);
             // Back to a scalar boundary. A .NET string encodes to valid UTF-8,
             // so at most three continuation bytes precede a lead byte; no floor
             // is needed below 7,997.
@@ -51,9 +77,15 @@ namespace Orbweaver
             return (Encoding.UTF8.GetString(bytes, 0, keep) + Ellipsis, true);
         }
 
-        internal static string LineJson(WireLine l) =>
-            new CanonicalJson().Str("role", l.Role).Str("text", l.Text).Num("at", l.At)
-                .Flag("error", l.Error).Flag("cut", l.Cut).ToString();
+        internal static string LineJson(WireLine l)
+        {
+            var json = new CanonicalJson().Str("role", l.Role).Str("text", l.Text).Num("at", l.At)
+                .Flag("error", l.Error).Flag("cut", l.Cut);
+            if (l.Img is { } img) json = json.Str("img", img);
+            if (l.Kind is { } kind) json = json.Str("kind", kind);
+            if (l.Body is { } body) json = json.Str("body", body).Flag("body_cut", l.BodyCut);
+            return json.ToString();
+        }
 
         private static string Header(string sessionId, long fromLine, long total, bool live, bool reset) =>
             "{\"t\":\"window\",\"session_id\":" + CanonicalJson.Quote(sessionId)
@@ -109,6 +141,23 @@ namespace Orbweaver
         {
             var room = MaxWindowBytes - Encoding.UTF8.GetByteCount(Header(sessionId, long.MaxValue, total, live, reset)) - 2;
             if (Encoding.UTF8.GetByteCount(LineJson(line)) <= room) return line;
+
+            // CB-356: a compaction line's body goes before its text. The text is
+            // the row's one-line label, the body the part the desktop still has.
+            if (line.Body is { Length: > 0 } fullBody)
+            {
+                var body = line.BodyCut ? fullBody[..^1] : fullBody;
+                int blo = 0, bhi = body.Length - 1;
+                while (blo < bhi)
+                {
+                    var mid = (blo + bhi + 1) / 2;
+                    var candidate = line with { Body = Prefix(body, mid) + Ellipsis, BodyCut = true };
+                    if (Encoding.UTF8.GetByteCount(LineJson(candidate)) <= room) blo = mid; else bhi = mid - 1;
+                }
+                line = line with { Body = (blo == 0 ? "" : Prefix(body, blo)) + Ellipsis, BodyCut = true };
+                if (Encoding.UTF8.GetByteCount(LineJson(line)) <= room) return line;
+            }
+
             // A cut text always ends with the ellipsis CutText appended.
             var text = line.Cut ? line.Text[..^1] : line.Text;
             // At least one character always fits (a window's header is a few
@@ -185,7 +234,33 @@ namespace Orbweaver
         // The same row as far as the diff is concerned: role and text, exactly
         // frames-v4's window.diff_rule (Mobile #31). Not `at` (see Diff); and
         // cut follows from the text, so it needs no compare of its own.
-        internal static bool Same(WireLine a, WireLine b) => a.Role == b.Role && a.Text == b.Text;
+        //
+        // CB-356: kind and body too. A boundary line whose summary arrives in a
+        // later read keeps the same text, so without the body the phone would
+        // never be sent the summary. Both are null on every other line, so the
+        // rule there is unchanged.
+        //
+        // CB-552 (frames-v25): img too. A picture line's text is always empty, so a file that changed under the
+        // same path changes nothing else, and without the hash the phone would keep asking for the old picture.
+        // Null on every line without a picture, so the rule there is unchanged.
+        internal static bool Same(WireLine a, WireLine b) =>
+            a.Role == b.Role && a.Text == b.Text && a.Kind == b.Kind && a.Body == b.Body && a.Img == b.Img;
+
+        // CB-552 (frames-v25 desk.stable): the watcher's rule, every row compared. Diff above looks only at the
+        // first and last row sent, which was enough while rows were append-only and only the last could grow. A
+        // picture line is not: one appears mid-thread when its file becomes offerable, its hash changes when the
+        // file does, and it goes when the file does. So: a shrink or a changed first row is a reset backfill, as
+        // before; otherwise the tail runs from the first row that differs (a restate the phone replaces by index),
+        // or from the old count when rows were only appended; nothing differs and nothing is new, nothing. A
+        // restated last row, the Grok case Diff exists for, comes out exactly as it did.
+        internal static (Change Kind, int From) DiffRows(IReadOnlyList<WireLine> held, IReadOnlyList<WireLine> now)
+        {
+            if (now.Count < held.Count) return (Change.Reset, 0);
+            if (held.Count > 0 && !Same(held[0], now[0])) return (Change.Reset, 0);
+            for (var i = 1; i < held.Count; i++)
+                if (!Same(held[i], now[i])) return (Change.Restate, i);
+            return now.Count > held.Count ? (Change.Tail, held.Count) : (Change.None, 0);
+        }
 
         // Where the window a change produces starts: the previous count, or
         // one before it for a restated last row. Null for none and reset.

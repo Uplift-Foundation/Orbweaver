@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
 namespace Orbweaver
 {
     // This machine asking another machine's Buddy for what its sessions
@@ -267,6 +268,7 @@ namespace Orbweaver
                 {
                     ["pv"] = "1",
                     [MirrorProtocol.AvatarsByIdField] = "1",
+                    [MirrorProtocol.MuseField] = "1",
                 };
                 lock (_gate)
                 {
@@ -311,13 +313,18 @@ namespace Orbweaver
                     StringComparer.OrdinalIgnoreCase);
                 foreach (var entry in entries)
                 {
-                    if (entry.HasTranscript) offered[EntryKey(entry)] = entry;
+                    if (Shows(entry)) offered[EntryKey(entry)] = entry;
                 }
 
                 var changed = false;
+                List<string> heldBefore;
 
                 lock (_gate)
                 {
+                    heldBefore = _servedBy
+                        .Where(pair => string.Equals(pair.Value, peer, StringComparison.OrdinalIgnoreCase))
+                        .Select(pair => pair.Key).ToList();
+
                     // This reply is authoritative for this peer alone. A
                     // similarly named session may have been answered by a
                     // different connected machine, so it must not be removed
@@ -355,7 +362,12 @@ namespace Orbweaver
                     }
                 }
 
-                MirrorLog.Say("roster-all", $"from={peer} entries={entries.Count}");
+                // CB-402: entries is before Shows(), so `shown` is what this side
+                // actually holds for the peer, and added/dropped say which
+                // sessions moved. A steady roster adds nothing.
+                MirrorLog.Say("roster-all",
+                    $"from={peer} entries={entries.Count} shown={offered.Count}"
+                    + MirrorLog.RosterDelta(heldBefore, offered.Keys));
 
                 if (changed) RosterUpdated?.Invoke();
             }
@@ -441,7 +453,7 @@ namespace Orbweaver
                 {
                     foreach (var entry in entries)
                     {
-                        if (!entry.HasTranscript)
+                        if (!Shows(entry))
                         {
                             _answeredNo.Add(EntryKey(entry));
                             continue;
@@ -520,7 +532,81 @@ namespace Orbweaver
                 filled.Add(entry with { Persona = persona with { Avatar = bytes } });
             }
 
+            // CB-521: a Muse agent's animated clips, each a bundle of still frames fetched once by id.
+            foreach (var clipId in filled.SelectMany(e => e.Muse?.Clips?.Values ?? Enumerable.Empty<string>()).Distinct())
+                if (!PeerMuseClips.Has(clipId) && !await FetchMediaAsync(peer, clipId).ConfigureAwait(false)) all = false;
+
             return (filled, all);
+        }
+
+        // CB-521: the picture a far Muse turn carries, by its id, asked of the machine serving that chat. Kept
+        // in the same bounded cache as persona pictures, and only when the bytes are the ones the id names.
+        public Task<byte[]?> FetchMuseMediaAsync(string name, string id)
+        {
+            Task<byte[]?> fetch;
+            lock (_gate)
+            {
+                if (_pictures.Get(id) is { } held) return Task.FromResult<byte[]?>(held);
+                // The same picture asked for twice while the first ask is still out (a row's picture announced
+                // again, or a page that carries a picture a Replace already named) is one request, not two.
+                if (_mediaInFlight.TryGetValue(id, out var running)) return running;
+                fetch = _mediaInFlight[id] = FetchMuseMediaCoreAsync(name, id);
+            }
+
+            return fetch;
+        }
+
+        private readonly Dictionary<string, Task<byte[]?>> _mediaInFlight = new(StringComparer.Ordinal);
+
+        private async Task<byte[]?> FetchMuseMediaCoreAsync(string name, string id)
+        {
+            try
+            {
+                // Off the caller's lock and thread, so the in-flight entry is in place before the request goes out.
+                await Task.Yield();
+
+                var relay = RelayFor(name);
+                if (relay is null) return null;
+
+                var reply = await RequestAsync(
+                    relay, MirrorProtocol.Media,
+                    new Dictionary<string, string> { [MirrorProtocol.AvatarIdField] = id },
+                    payload: null, TimeSpan.FromSeconds(60))
+                    .ConfigureAwait(false);
+
+                if (!reply.Ok || !MirrorProtocol.AvatarMatches(id, reply.Payload))
+                {
+                    MirrorLog.Say("media-missed", $"n={name} id={id} ok={reply.Ok}");
+                    return null;
+                }
+
+                lock (_gate) _pictures.Add(id, reply.Payload!);
+                return reply.Payload;
+            }
+            finally
+            {
+                lock (_gate) _mediaInFlight.Remove(id);
+            }
+        }
+
+        // One clip bundle, by the id the roster named it with. Kept only when the bytes are the ones the id
+        // names, so a corrupt or substituted bundle is never shown.
+        private async Task<bool> FetchMediaAsync(string peer, string id)
+        {
+            var reply = await RequestAsync(
+                peer, MirrorProtocol.Media,
+                new Dictionary<string, string> { [MirrorProtocol.AvatarIdField] = id },
+                payload: null, TimeSpan.FromSeconds(60))
+                .ConfigureAwait(false);
+
+            if (!reply.Ok || !MirrorProtocol.AvatarMatches(id, reply.Payload))
+            {
+                MirrorLog.Say("media-missed", $"from={peer} id={id} ok={reply.Ok}");
+                return false;
+            }
+
+            PeerMuseClips.Add(id, reply.Payload!);
+            return true;
         }
 
         private async Task<byte[]?> FetchPictureAsync(string peer, string id)
@@ -551,12 +637,17 @@ namespace Orbweaver
             Window,
 
             // Appended since.
-            Delta
+            Delta,
+
+            // CB-521: rows already held, now carrying more (a Muse picture that resolved after its row was
+            // sent). They replace the rows at From.. in place, under the same generation, so nothing the
+            // panel holds is thrown away.
+            Replace
         }
 
         internal readonly record struct MirrorRows(
             string Name, MirrorDelivery Mode,
-            IReadOnlyList<MirrorProtocol.MirrorTurn> Turns, string Cli, long Gen);
+            IReadOnlyList<MirrorProtocol.MirrorTurn> Turns, string Cli, long Gen, long From = 0);
 
         // Verified rows, ready to be parsed by the same parsers a local panel
         // uses. Raised on a background thread; the chat session marshals.
@@ -651,6 +742,24 @@ namespace Orbweaver
             }
         }
 
+        // A roster entry is worth drawing when there is something to read or
+        // somewhere to type: a transcript, or a pane. A running session that
+        // has not been spoken to yet has only the pane.
+        // CB-521: a Muse orb has neither (its history is read through the far desktop's own
+        // gateway, not from a file or a pane), and is drawn all the same.
+        internal static bool Shows(MirrorProtocol.MirrorRosterEntry entry) =>
+            entry.HasTranscript || entry.HasPane
+            || string.Equals(entry.Cli, MirrorProtocol.CliMuse, StringComparison.OrdinalIgnoreCase);
+
+        internal static bool IsMuseRoute(string? name) => RemoteMirrorServer.IsMuseRoute(name);
+
+        // Narrow on purpose: only when the roster itself said there was no
+        // transcript. If it said there was one and the server cannot read it,
+        // that stays a failure, or a later watch would replay a whole existing
+        // file as one delta.
+        internal static bool OpensEmpty(bool rosterHasTranscript, bool ok, string? errCode) =>
+            !rosterHasTranscript && !ok && errCode == MirrorProtocol.ErrNoTranscript;
+
         private async Task<bool> OpenCoreAsync(string name)
         {
             try
@@ -667,11 +776,13 @@ namespace Orbweaver
         {
             string relay;
             string cli;
+            bool rosterHasTranscript;
 
             lock (_gate)
             {
                 var key = ExistingKey(name);
                 if (key is null || !_roster.TryGetValue(key, out var entry)) return false;
+                rosterHasTranscript = entry.HasTranscript;
                 if (!_servedBy.TryGetValue(key, out var found)) return false;
 
                 if (_feeds.TryGetValue(name, out var already) && already.Loading) return true;
@@ -697,6 +808,27 @@ namespace Orbweaver
                 if (_feeds.TryGetValue(name, out var feed)) feed.Loading = false;
             }
 
+            if (OpensEmpty(rosterHasTranscript, reply.Ok, reply.ErrCode))
+            {
+                // A session that is running but has not written its first
+                // message: Claude Code creates the transcript on the first
+                // turn. Nothing is wrong, so show an empty window and watch;
+                // the server's tick reads the file from the start once it
+                // appears, and that delta carries the same generation.
+                lock (_gate)
+                {
+                    if (_feeds.TryGetValue(name, out var feed)) { feed.BacklogFrom = 0; feed.Gen = 0; }
+                }
+
+                Deliver(new MirrorRows(name, MirrorDelivery.Window,
+                    new List<MirrorProtocol.MirrorTurn>(), cli, 0));
+
+                await RenewWatchAsync(name).ConfigureAwait(false);
+
+                Log("open", $"n={name} ok empty");
+                return true;
+            }
+
             if (!reply.Ok || reply.Payload is null)
             {
                 var why = reply.Reason ?? "the other machine didn't answer";
@@ -720,7 +852,7 @@ namespace Orbweaver
                 }
             }
 
-            Deliver(new MirrorRows(name, MirrorDelivery.Window, turns, cli, gen));
+            Deliver(new MirrorRows(name, MirrorDelivery.Window, turns, cli, gen, Num(reply.Fields, "wfrom")));
 
             await RenewWatchAsync(name).ConfigureAwait(false);
 
@@ -775,10 +907,36 @@ namespace Orbweaver
                 null, TimeSpan.FromSeconds(MirrorProtocol.FetchTimeoutSeconds))
                 .ConfigureAwait(false);
 
-            if (!reply.Ok || reply.Payload is null) return null;
+            // Every way an older page comes back empty-handed says why, so a chat that stops paging is not a
+            // mystery: the far desktop refused or did not answer, or the answer would not decode.
+            if (!reply.Ok || reply.Payload is null)
+            {
+                Log("older-failed", $"n={name} to={to} ok={reply.Ok} err={reply.ErrCode ?? "none"} unsent={reply.Unsent}");
+                return null;
+            }
 
             var turns = MirrorProtocol.DecodeTurns(reply.Payload);
-            if (turns is null) return null;
+            if (turns is null)
+            {
+                Log("older-failed", $"n={name} to={to} undecodable payload bytes={reply.Payload.Length}");
+                return null;
+            }
+
+            // CB-521: a Muse load that reached the start renumbers every row, so the far side answers
+            // with the whole chat under a new generation. Prepending that would show everything twice;
+            // the held rows are thrown away and the tail refetched, as for a replaced transcript.
+            if (IsMuseRoute(name))
+            {
+                var farGen = Num(reply.Fields, "gen");
+                bool renumbered;
+                lock (_gate) renumbered = _feeds.TryGetValue(name, out var held) && held.Gen != farGen;
+                if (renumbered)
+                {
+                    Log("older-renumbered", $"n={name} far-gen={farGen} reopening the tail");
+                    _ = OpenAsync(name);
+                    return null;
+                }
+            }
 
             lock (_gate)
             {
@@ -789,7 +947,11 @@ namespace Orbweaver
                     // which steps over it rather than reading it forever — see
                     // RemoteMirrorServer.ReadWindow.
                     var aligned = Num(reply.Fields, "wfrom", from);
-                    feed.BacklogFrom = aligned >= to ? 0 : aligned;
+                    // A Muse far side that says there is more beyond an empty answer has not reached the start: keep asking
+                    // from the same place rather than conclude, from a page with nothing in it, that there is nothing older.
+                    var moreBeyond = IsMuseRoute(name) && reply.Fields.TryGetValue("more", out var moreField) && moreField == "1";
+                    feed.BacklogFrom = aligned >= to ? (moreBeyond ? to : 0) : aligned;
+                    Log("older", $"n={name} asked-to={to} got={turns.Count} now-from={feed.BacklogFrom} more={moreBeyond}");
                 }
             }
 
@@ -858,8 +1020,11 @@ namespace Orbweaver
         // messaging socket also carries which channel was used and that
         // session's own agent status, which the composer hint and the
         // delivered-note both need to say something honest.
+        //
+        // CB-404: Kind is a refused run change's frames-v13 word (bad_value,
+        // unavailable, failed); null on everything else.
         internal readonly record struct InputOutcome(string? Error, string? Via, string? AgentStatus, string? Why = null,
-            string? Verdict = null);
+            string? Verdict = null, string? Kind = null);
 
         // Types a line into the far session's own terminal, or — since
         // CB-105 — hands it to that session's own messaging socket when
@@ -872,7 +1037,7 @@ namespace Orbweaver
         // exactly as it would locally. A delivered send has no such
         // guarantee — see MirrorProtocol's note on why there is no ack on
         // this wire at all.
-        public async Task<InputOutcome> SendInputDetailedAsync(string name, string text, bool slash = false)
+        public async Task<InputOutcome> SendInputDetailedAsync(string name, string text, bool slash = false, string? run = null)
         {
             string relay;
 
@@ -889,14 +1054,21 @@ namespace Orbweaver
 
             var reply = await RequestAsync(
                 relay, MirrorProtocol.Input,
-                SlashFields(name, slash),
+                SlashFields(name, slash, run),
                 System.Text.Encoding.UTF8.GetBytes(text),
                 TimeSpan.FromSeconds(MirrorProtocol.InputTimeoutSeconds))
                 .ConfigureAwait(false);
 
             if (!reply.Ok)
             {
-                var code = reply.ErrCode ?? MirrorProtocol.ErrUnsupported;
+                // No reply at all is ErrNoReply, not a refusal (CB-406):
+                // measured in CB-403's proof C, an INPUT the far side typed
+                // (22:05:22 "-> ok via=typed", the turn in its transcript) came
+                // back here as "unsupported" after the timeout, and the panel
+                // said the send had failed.
+                // A frame that never left is plainly not delivered: that stays a
+                // failure (unsupported, as before), never "may have been".
+                var code = reply.ErrCode ?? (reply.Unsent ? MirrorProtocol.ErrUnsupported : MirrorProtocol.ErrNoReply);
                 Log("input", $"n={name} -> err code={code}");
 
                 // CB-307 addendum: the far side's reason rides along as Why,
@@ -917,8 +1089,16 @@ namespace Orbweaver
                 reply.Fields is not null && reply.Fields.TryGetValue("why", out var why)
                     ? MirrorProtocol.Decode(why) : null,
                 reply.Fields is not null && reply.Fields.TryGetValue(MirrorProtocol.VerdictField, out var verdict)
-                    ? verdict : null);
+                    ? verdict : null,
+                reply.Fields is not null && reply.Fields.TryGetValue(MirrorRun.KindField, out var kind) ? kind : null);
         }
+
+        // CB-404: change a far session's model or effort. The near panel only
+        // offers this for an entry whose roster carried `run`, so an older far
+        // Buddy — which would type the value as prose — is never sent one.
+        internal async Task<RunSetResult> SetRunAsync(string name, RunField field, string value) =>
+            MirrorRun.ResultOf(await SendInputDetailedAsync(name, value, run: field == RunField.Effort
+                ? RunFrames.FieldEffort : RunFrames.FieldModel).ConfigureAwait(false));
 
         // --- answering a dialog (CB-307 addendum item 3) -----------------------
 
@@ -937,6 +1117,9 @@ namespace Orbweaver
             {
                 if (MirrorProtocol.SaysItAnswersPrompts(reply.Fields)) _speaksPrompts.Add(peer);
                 else _speaksPrompts.Remove(peer);
+
+                if (MirrorProtocol.SaysItServesFiles(reply.Fields)) _speaksFiles.Add(peer);
+                else _speaksFiles.Remove(peer);
             }
         }
 
@@ -949,6 +1132,89 @@ namespace Orbweaver
                 var key = ExistingKey(name);
                 return key is not null && _servedBy.TryGetValue(key, out var relay) && _speaksPrompts.Contains(relay);
             }
+        }
+
+        // --- a file a chat linked to (CB-363) ----------------------------------
+
+        private readonly HashSet<string> _speaksFiles = new(StringComparer.OrdinalIgnoreCase);
+
+        // Whether the machine serving this session said it serves FILE
+        // (MirrorProtocol.FilesField). False before its first HELLO reply, and
+        // false for a Buddy that predates it — the panel then says to update
+        // that machine rather than send a request nobody will answer.
+        public bool SpeaksFiles(string name)
+        {
+            lock (_gate)
+            {
+                var key = ExistingKey(name);
+                return key is not null && _servedBy.TryGetValue(key, out var relay) && _speaksFiles.Contains(relay);
+            }
+        }
+
+        // The machine serving this session, as the cache keys it. Null when
+        // nothing has offered the session yet.
+        public string? MachineFor(string name) => RelayFor(name);
+
+        // Fetches one file the far session's chat linked to.
+        //
+        // `have` is the stamp of the newest copy already cached here
+        // (PeerFileCache.CachedFile.Have), or null; when the far file still has
+        // that stamp the answer is Same and no bytes cross. Progress reports
+        // (bytes so far, total) as each verified piece lands — the total is the
+        // far side's `sz`, known from the first piece. Cancelling throws
+        // OperationCanceledException; everything else is a result.
+        public async Task<PeerFileResult> FetchFileAsync(
+            string name, string path, string? have,
+            IProgress<(long Got, long Total)>? progress = null,
+            CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (RelayFor(name) is not { } relay)
+            {
+                Log("file", $"n={name} -> err code={MirrorProtocol.ErrNoSession}");
+                return new PeerFileResult.Error(MirrorProtocol.ErrNoSession, null);
+            }
+
+            var fields = new Dictionary<string, string> { ["n"] = MirrorProtocol.Encode(name) };
+            if (MirrorProtocol.ParseFileStamp(have) is not null) fields[MirrorProtocol.HaveField] = have!;
+
+            var reply = await RequestAsync(relay, MirrorProtocol.ReadFile, fields, Encoding.UTF8.GetBytes(path),
+                TimeSpan.FromSeconds(MirrorProtocol.FetchTimeoutSeconds), progress: progress, ct: ct,
+                fileCap: MirrorProtocol.MaxFileBytes)
+                .ConfigureAwait(false);
+
+            ct.ThrowIfCancellationRequested();
+
+            var result = FileResultOf(reply.Ok, reply.ErrCode, reply.Reason, reply.Fields, reply.Payload);
+            Log("file", result is PeerFileResult.Bytes b ? $"n={name} -> ok bytes={b.Data.LongLength}"
+                : result is PeerFileResult.Error e ? $"n={name} -> err code={e.Code}"
+                : $"n={name} -> same");
+            return result;
+        }
+
+        // What a FILE reply means, pure so each arm is asserted without a far
+        // side that misbehaves on cue. A refusal is its code; a request nobody
+        // answered is ErrUnreachable; an OK carrying `same=1` is Same; bytes
+        // whose length disagrees with their own `sz` are ErrBadHash, since the
+        // stamp cached against them would be wrong for ever after.
+        internal static PeerFileResult FileResultOf(
+            bool ok, string? errCode, string? reason,
+            IReadOnlyDictionary<string, string>? fields, byte[]? payload)
+        {
+            if (!ok) return new PeerFileResult.Error(errCode ?? MirrorProtocol.ErrUnreachable, reason);
+
+            if (payload is null)
+                return fields is not null && fields.TryGetValue(MirrorProtocol.SameField, out var same) && same == "1"
+                    ? new PeerFileResult.Same(Num(fields, MirrorProtocol.ExecField, 0) == 1)
+                    : new PeerFileResult.Error(MirrorProtocol.ErrUnsupported, reason);
+
+            var size = Num(fields, MirrorProtocol.SizeField, -1);
+            var mtime = Num(fields, MirrorProtocol.MtimeField, long.MinValue);
+            if (size != payload.LongLength || mtime == long.MinValue)
+                return new PeerFileResult.Error(MirrorProtocol.ErrBadHash, "the file arrived a different size than it said");
+
+            return new PeerFileResult.Bytes(payload, mtime, size, Num(fields, MirrorProtocol.ExecField, 0) == 1);
         }
 
         internal readonly record struct PromptOutcome(MirrorProtocol.WirePrompt? Prompt, string? Error);
@@ -971,29 +1237,39 @@ namespace Orbweaver
         }
 
         // What a PROMPT reply means, pure so each arm is asserted without a
-        // far side that misbehaves on cue: a refusal is its code, a request
-        // that never got an answer (no code at all) reads as unsupported, and
-        // so does an OK whose payload is not a prompt — the panel then offers
-        // the terminal rather than buttons it cannot trust.
+        // far side that misbehaves on cue: a refusal is its code, and a request
+        // that never got an answer (no code at all) is ErrNoReply, as is an OK
+        // whose payload is not a prompt. Neither is "unsupported": a slow or
+        // lost reply says nothing about what the far side can do, and a session
+        // treats unsupported as final (CB-407, where three slow replies in a
+        // row turned prompts off for the rest of a session). The panel asks
+        // again on its next poll.
         internal static PromptOutcome PromptOutcomeOf(bool ok, string? errCode, byte[]? payload)
         {
-            if (!ok) return new PromptOutcome(null, errCode ?? MirrorProtocol.ErrUnsupported);
+            if (!ok) return new PromptOutcome(null, errCode ?? MirrorProtocol.ErrNoReply);
 
             return MirrorProtocol.DecodePrompt(payload) is { } prompt
                 ? new PromptOutcome(prompt, null)
-                : new PromptOutcome(null, MirrorProtocol.ErrUnsupported);
+                : new PromptOutcome(null, MirrorProtocol.ErrNoReply);
         }
 
         // And an ANSWER reply: null when it was taken, otherwise the code, with
-        // no code at all (never answered) read as unsupported.
+        // no code at all (never answered) ErrNoReply. The answer may still have
+        // landed on the far side, which is why a caller re-reads the screen
+        // before offering buttons again.
         internal static string? AnswerErrorOf(bool ok, string? errCode) =>
-            ok ? null : errCode ?? MirrorProtocol.ErrUnsupported;
+            ok ? null : errCode ?? MirrorProtocol.ErrNoReply;
 
         // Take one option of the dialog Fingerprint names. Null on success,
         // otherwise the far side's code — ErrPromptChanged means the screen
         // moved on and nothing was pressed, so ask FetchPromptAsync again.
-        public Task<string?> AnswerPromptAsync(string name, string key, string fingerprint) =>
-            SendAnswerAsync(name, fingerprint, key, action: null, text: null);
+        public async Task<string?> AnswerPromptAsync(string name, string key, string fingerprint) =>
+            (await AnswerPromptDetailedAsync(name, key, fingerprint).ConfigureAwait(false)).Code;
+
+        // The same, with the far side's sentence when it refused in words (CB-568: an approval the terminal
+        // would not take says why, and a linked machine's panel shows that sentence as the desk's does).
+        internal Task<(string? Code, string? Why)> AnswerPromptDetailedAsync(string name, string key, string fingerprint) =>
+            SendAnswerDetailedAsync(name, fingerprint, key, action: null, text: null);
 
         // The "Type something" option with this text. Refused here, before
         // anything is sent, when the text is empty, blank or more than one
@@ -1014,13 +1290,16 @@ namespace Orbweaver
         public Task<string?> CommitPromptAsync(string name, string fingerprint) =>
             SendAnswerAsync(name, fingerprint, key: null, MirrorProtocol.ActionCommit, text: null);
 
-        private async Task<string?> SendAnswerAsync(string name, string fingerprint, string? key, string? action, string? text)
+        private async Task<string?> SendAnswerAsync(string name, string fingerprint, string? key, string? action, string? text) =>
+            (await SendAnswerDetailedAsync(name, fingerprint, key, action, text).ConfigureAwait(false)).Code;
+
+        private async Task<(string? Code, string? Why)> SendAnswerDetailedAsync(string name, string fingerprint, string? key, string? action, string? text)
         {
             var what = action is null ? $"key={key}" : $"act={action}";
             if (RelayFor(name) is not { } relay)
             {
                 Log("answer", $"n={name} {what} -> err code={MirrorProtocol.ErrNoSession}");
-                return MirrorProtocol.ErrNoSession;
+                return (MirrorProtocol.ErrNoSession, null);
             }
 
             var fields = new Dictionary<string, string>
@@ -1037,15 +1316,23 @@ namespace Orbweaver
 
             var error = AnswerErrorOf(reply.Ok, reply.ErrCode);
             Log("answer", $"n={name} {what} -> " + (error is null ? "ok" : $"err code={error}"));
-            return error;
+            return (error, AnswerWhyOf(error, reply.Reason, name));
         }
+
+        // A refusal's msg is the session's name unless the far side had a sentence for the person (an always-ask
+        // or teammate approval it would not press). A far build that predates that sends the name, so it reads as none.
+        // Only type-failed carries such a sentence: another code's msg is a detail, not words for the person.
+        internal static string? AnswerWhyOf(string? error, string? reason, string name) =>
+            error == MirrorProtocol.ErrTypeFailed && reason is { Length: > 0 } r && r != error && r != name ? r : null;
 
         // CB-306: the INPUT's fields, with the slash flag only when it is set,
         // so an ordinary send is byte-for-byte the frame it always was.
-        internal static Dictionary<string, string> SlashFields(string name, bool slash)
+        // CB-404: and the run flag likewise, naming the field being changed.
+        internal static Dictionary<string, string> SlashFields(string name, bool slash, string? run = null)
         {
             var fields = new Dictionary<string, string> { ["n"] = MirrorProtocol.Encode(name) };
             if (slash) fields[MirrorProtocol.SlashField] = "1";
+            if (run is not null) fields[MirrorRun.Field] = run;
             return fields;
         }
 
@@ -1106,9 +1393,11 @@ namespace Orbweaver
 
         // --- request / reply ---------------------------------------------------
 
+        // Unsent: the frame never left this machine, so the far side cannot
+        // have acted on it — unlike a timeout, where it may have (CB-406).
         private readonly record struct Reply(
             bool Ok, byte[]? Payload, IReadOnlyDictionary<string, string>? Fields,
-            string? ErrCode, string? Reason);
+            string? ErrCode, string? Reason, bool Unsent = false);
 
         private sealed class Pending
         {
@@ -1129,6 +1418,17 @@ namespace Orbweaver
             // without sending real, hash-checked payload each time.
             public DateTime Deadline;
             public TimeSpan Grace;
+
+            // CB-363: told (bytes so far, total) on every verified piece of a
+            // transfer that says its total in `sz`. Null for everything else.
+            public IProgress<(long Got, long Total)>? Progress;
+
+            // CB-363: a FILE transfer's ceiling, enforced here rather than
+            // trusted to the far side. Null for every other request. Declared
+            // is the `sz` the first piece carried; every later piece must
+            // carry the same.
+            public long? FileCap;
+            public long Declared = -1;
         }
 
         private readonly Dictionary<string, Pending> _pending = new(StringComparer.Ordinal);
@@ -1195,7 +1495,9 @@ namespace Orbweaver
         private async Task<Reply> RequestAsync(
             string relay, string type,
             IReadOnlyDictionary<string, string>? fields, byte[]? payload,
-            TimeSpan timeout, string? id = null, bool awaitReply = true)
+            TimeSpan timeout, string? id = null, bool awaitReply = true,
+            IProgress<(long Got, long Total)>? progress = null, CancellationToken ct = default,
+            long? fileCap = null)
         {
             if (TimeoutOverrideForTests is { } shorter) timeout = shorter;
 
@@ -1211,7 +1513,9 @@ namespace Orbweaver
                     Relay = relay,
                     Assembly = new MirrorProtocol.MirrorAssembly(),
                     Deadline = DateTime.UtcNow + timeout,
-                    Grace = timeout
+                    Grace = timeout,
+                    Progress = progress,
+                    FileCap = fileCap
                 };
             }
 
@@ -1220,7 +1524,7 @@ namespace Orbweaver
                 var frame = MirrorProtocol.BuildFrame(type, id, fields, payload);
 
                 if (!await Send(relay, frame).ConfigureAwait(false))
-                    return new Reply(false, null, null, null, "couldn't reach the other machine");
+                    return new Reply(false, null, null, null, "couldn't reach the other machine", Unsent: true);
 
                 if (!awaitReply) return new Reply(true, null, null, null, null);
 
@@ -1238,8 +1542,9 @@ namespace Orbweaver
 
                     if (left <= TimeSpan.Zero) break;
 
-                    var done = await Task.WhenAny(waiter.Task, Task.Delay(left)).ConfigureAwait(false);
+                    var done = await Task.WhenAny(waiter.Task, Task.Delay(left, ct)).ConfigureAwait(false);
                     if (done == waiter.Task) return waiter.Task.Result;
+                    ct.ThrowIfCancellationRequested();
 
                     // The delay won, but a chunk may have landed while it was
                     // running and pushed the deadline out. Looping re-reads it
@@ -1252,6 +1557,19 @@ namespace Orbweaver
             {
                 lock (_gate) _pending.Remove(id);
             }
+        }
+
+        // Whether one piece of a FILE transfer breaks the cap, as the code to
+        // refuse it with, or null when it may be buffered. Records the first
+        // piece's `sz`; a later piece that disagrees is too_large too, since
+        // the only safe reading of a size that moves is the larger one.
+        internal static (string? Refusal, long Declared) FileOverCap(long declared, long size, long of, long cap)
+        {
+            var maxPieces = Math.Max(1, (cap + MirrorProtocol.PictureChunkBytes - 1) / MirrorProtocol.PictureChunkBytes);
+
+            if (size < 0 || size > cap || of > maxPieces) return (MirrorProtocol.ErrTooLarge, declared);
+            if (declared >= 0 && declared != size) return (MirrorProtocol.ErrTooLarge, declared);
+            return (null, size);
         }
 
         // Every piece verified individually and the reassembled whole still did
@@ -1312,7 +1630,35 @@ namespace Orbweaver
 
             if (pending is not null)
             {
+                // Before a byte is buffered: a far side that declares more than
+                // the cap, more pieces than the cap could need, or a different
+                // size from the one it started with is refused, so a hostile or
+                // broken peer cannot fill this process's memory.
+                if (pending.FileCap is { } cap)
+                {
+                    var (refusal, declared) = FileOverCap(
+                        pending.Declared, frame.Num(MirrorProtocol.SizeField, -1), frame.Num("of", -1), cap);
+                    if (refusal is not null)
+                    {
+                        Settle(frame.Id, new Reply(false, null, null, refusal, "the file is larger than it is allowed to be"));
+                        return;
+                    }
+
+                    pending.Declared = declared;
+                }
+
                 var result = pending.Assembly.Offer(frame);
+
+                // After: never more bytes than were declared.
+                if (pending.FileCap is not null && pending.Assembly.Received > pending.Declared)
+                {
+                    Settle(frame.Id, new Reply(false, null, null, MirrorProtocol.ErrTooLarge, "more bytes arrived than the file said it had"));
+                    return;
+                }
+
+                if (pending.Progress is { } progress && frame.PayloadVerified
+                    && Num(frame.Fields, MirrorProtocol.SizeField, -1) is var total and >= 0)
+                    progress.Report((pending.Assembly.Received, total));
 
                 switch (result.State)
                 {
@@ -1428,13 +1774,22 @@ namespace Orbweaver
                 return;
             }
 
-            Deliver(new MirrorRows(name, MirrorDelivery.Delta, turns, cli, gen));
+            var from = Num(frame.Fields, "wfrom");
+            var replace = string.Equals(frame.Get("rep"), "1", StringComparison.Ordinal);
+            Deliver(new MirrorRows(name, replace ? MirrorDelivery.Replace : MirrorDelivery.Delta, turns, cli, gen, from));
         }
 
-        private void Deliver(MirrorRows rows)
+        // Where the oldest row this feed holds sits in the far chat's numbering (a Muse chat is numbered by
+        // row, not by byte), so a panel can tell which of its rows an update names.
+        internal long BacklogOf(string name)
+        {
+            lock (_gate) return _feeds.TryGetValue(name, out var feed) ? feed.BacklogFrom : 0;
+        }
+
+        internal void Deliver(MirrorRows rows)
         {
             Log("delivered",
-                $"n={rows.Name} mode={(rows.Mode == MirrorDelivery.Window ? "window" : "delta")} turns={rows.Turns.Count}");
+                $"n={rows.Name} mode={(rows.Mode == MirrorDelivery.Window ? "window" : rows.Mode == MirrorDelivery.Replace ? "replace" : "delta")} turns={rows.Turns.Count}");
             Delivered?.Invoke(rows);
         }
 
@@ -1459,5 +1814,23 @@ namespace Orbweaver
             fields is not null && fields.TryGetValue(key, out var v) && long.TryParse(v, out var n)
                 ? n
                 : fallback;
+    }
+    // What a FILE request came to (CB-363). Bytes carries the far file's own
+    // mtime (Unix ms) and size, which together are the stamp it is cached
+    // under, and whether it had an executable bit there; Same means the copy
+    // already cached here (the `have` sent) is still current; Error carries
+    // a MirrorProtocol code — the far side's refusal (ErrForbiddenPath,
+    // ErrNotFound, ErrTooLarge, ErrUnreadable, ErrRateLimited, ErrBusy,
+    // ErrBadFrame) or the near side's own (ErrNoSession, ErrUnreachable,
+    // ErrUnsupported, ErrBadHash) — and the far side's sentence when it sent one.
+    internal abstract record PeerFileResult
+    {
+        private PeerFileResult() { }
+
+        internal sealed record Bytes(byte[] Data, long MtimeMs, long Size, bool Exec) : PeerFileResult;
+        // Exec is the far file's exec bit, echoed on `OK same=1`, so a cached
+        // copy (always written without one) is judged as the far file is.
+        internal sealed record Same(bool Exec = false) : PeerFileResult;
+        internal sealed record Error(string Code, string? Reason) : PeerFileResult;
     }
 }

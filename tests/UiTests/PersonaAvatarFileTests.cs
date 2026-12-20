@@ -30,6 +30,8 @@ public class PersonaAvatarFileTests : IDisposable
 
     public void Dispose()
     {
+        OpenClawAvatars.NowMs = () => Environment.TickCount64;
+        OpenClawAvatars.StatFor = PeerAvatarStore.StatFile;
         foreach (var key in _keys) OpenClawAvatars.Forget(key);
         try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
     }
@@ -243,5 +245,58 @@ public class PersonaAvatarFileTests : IDisposable
 
         Assert.NotNull(second);
         Assert.NotSame(first, second);
+    }
+
+    // CB-553: a picture that failed to read or decode once (a file caught mid-write) is tried again when the file
+    // changes or after a few seconds, never cached as "no picture" for the life of the session.
+    [AvaloniaFact]
+    public void AFailedDecodeIsRetriedWhenTheFileChangesAndNotOnEveryAsk()
+    {
+        var key = Key();
+        var path = Path.Combine(_dir, "midwrite.png");
+        File.WriteAllBytes(path, new byte[] { 1, 2, 3 });                          // not a picture yet
+        long now = 1_000;
+        OpenClawAvatars.NowMs = () => now;
+
+        Assert.Null(OpenClawAvatars.ForFile(key, path));
+        File.WriteAllBytes(path, Png());                                           // ...and now it is: the stamp changed
+        Assert.NotNull(OpenClawAvatars.ForFile(key, path));
+        Assert.NotNull(OpenClawAvatars.ForFile(key, path));                        // and a success is cached as ever
+    }
+
+    [AvaloniaFact]
+    public void AFailureWithTheSameStampIsRetriedOnlyAfterTheRetryInterval()
+    {
+        var key = Key();
+        var path = WritePng("same-stamp.png");
+        long now = 1_000;
+        var stamp = (16L, DateTime.UnixEpoch);
+        OpenClawAvatars.NowMs = () => now;
+        OpenClawAvatars.StatFor = _ => stamp;                                      // a file whose stat never moves
+        var held = File.ReadAllBytes(path);
+        File.WriteAllBytes(path, new byte[] { 9 });                                // unreadable as a picture this time
+
+        Assert.Null(OpenClawAvatars.ForFile(key, path));
+        File.WriteAllBytes(path, held);
+        now += OpenClawAvatars.RetryAfterMs - 1;
+        Assert.Null(OpenClawAvatars.ForFile(key, path));                           // too soon: not read again
+        now += 1;
+        Assert.NotNull(OpenClawAvatars.ForFile(key, path));                        // the interval passed: it is
+    }
+
+    [AvaloniaFact]
+    public void AFileThatIsGoneStaysWithoutAPictureAndForgetClearsTheFailure()
+    {
+        var key = Key();
+        var path = Path.Combine(_dir, "gone.png");
+
+        Assert.Null(OpenClawAvatars.ForFile(key, path));                           // never existed
+        Assert.Null(OpenClawAvatars.ForFile(key, path));
+
+        File.WriteAllBytes(path, new byte[] { 1 });
+        OpenClawAvatars.Forget(key);
+        Assert.Null(OpenClawAvatars.ForFile(key, path));                           // exists, undecodable: failure recorded
+        File.Delete(path);
+        Assert.Null(OpenClawAvatars.ForFile(key, path));                           // gone for real: no retry, no picture
     }
 }

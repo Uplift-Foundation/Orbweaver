@@ -2,6 +2,16 @@
 
 # Orbweaver
 
+**Know which agent needs you.** A small glowing orb for every AI coding session, floating on top of the work you are already doing. The one that needs you turns amber. Agent teams are drawn as teams: a lead, and its members linked to it by arrows.
+
+**[Website](https://orbweaver.uplifttech.org/?utm_source=github&utm_medium=readme&utm_campaign=readme-hero)** · **[Download](https://github.com/Uplift-Foundation/Orbweaver/releases/latest)** · Windows 10/11 and macOS (Apple silicon and Intel)
+
+<p align="center"><img src="docs/brand/readme/readme-hero.png" width="860" alt="Illustration of Orbweaver on a desktop: four orbs float over an editor and a browser, one amber because that session needs the user, the rest violet or slate."></p>
+
+<p align="center"><img src="docs/brand/readme/readme-team.png" width="420" alt="Illustration of an agent team: a lead orb named Planner with three smaller member orbs, MenuUX, Narrative and Tests, each joined to the lead by a dashed arrow."></p>
+
+<p align="center"><sub>Illustrations from <a href="https://orbweaver.uplifttech.org/?utm_source=github&utm_medium=readme&utm_campaign=readme-hero">the website</a>, drawn to illustrate the app. They are not screenshots of the running app.</sub></p>
+
 *Formerly Claude Buddy.* If you are looking for Claude Buddy, this is it: same app, new name.
 
 One tiny always-on-top orb per running Claude Code session, stacked in the
@@ -62,6 +72,10 @@ the stack.
 **Orbs come in sizes.** Settings → Orbs → **Size** makes every orb bigger or smaller, live as you drag it, from 60% up to 200% of the shipped orb (70% on Windows — see below). Right-click an orb → **Size** to give just that one its own size: *Default* follows the slider and says what the slider is set to, and the percentages below it pin that orb there whatever the slider does. Those are 60%, 75%, 100%, 125%, 150% and 200%, less any below the platform's smallest size — so macOS offers all six and Windows starts at 75%. An orb resizes around its own centre, so it grows in place rather than out of its corner, and everything placed relative to it follows — the stack or the arranged shape re-lays itself around the new sizes, team arrows re-aim at the rims, the flyout's buttons stay concentric, and an open chat panel keeps its distance.
 
 The slider lives in `orbSize` in `settings.json` as a multiplier over the shipped orb, and each orb's own size in `orbSizes`, keyed by the same per-agent key the right-click **Sound** menu uses, so two teammates in one directory can be sized apart. A hand-edited value outside the range is pinned back into it, the same as `chatTextScale`. An orb that had a size chosen before Claude Code named its session keeps that size when the name arrives.
+
+**Orbs can group themselves.** Settings → **Group outlines** → **Auto-group orbs by** gathers orbs into one group per **Directory** (the git repo a session is working in, so a Claude Code worktree joins its repo), **CLI**, **Claude profile** or **Account**, and keeps regrouping live as sessions start, end and move. It is **Off** by default, and Off sends every orb back to where it was. An orb with no value for the choice (a Codex session has no Claude profile, say) stays ungrouped. A group you make by hand is never touched, and an orb you snap into one stays there. Auto groups are ordinary groups: rename one, restyle it or drag it somewhere and it keeps that when the same value comes back. Turn on **Outline groups** and **Show group names** in the same card to see them. The choice is `autoGroupBy` in `settings.json` (`off`, `directory`, `cli`, `profile`, `account`).
+
+**You can hide an orb without ending its session.** Right-click an orb → **Hide this orb** (a team lead's says **Hide this orb and its team**, and hides its members with it) takes it off the screen and out of the sounds, whichever kind of session it is: a local CLI, a background job, an OpenClaw session or room, a session on another machine, or one in the cloud. The session keeps running and still appears in the tray menu, marked *(hidden)*. This is not the same as **Dismiss until next activity**, which clears the orb only until the session's next event; a hidden orb stays hidden until you bring it back. Settings → **Hidden orbs** lists each one with its title, kind, agent or folder and when it was hidden, and has **Restore** per row and **Restore all**; an orb comes back where it was left. An entry goes by itself once its source reports that the session has ended, but never because a source is off, asleep or unreachable. The list lives in `hiddenOrbs` in `settings.json`, keyed by session id.
 
 When orbs of different sizes are arranged, the shape is laid out for the largest one present and each orb is centred in its slot. Nothing can overlap that way, at the cost of small orbs sitting as far apart as the biggest one does. The size is the orb's alone: team members are still drawn smaller than their lead at every size, and the account usage orbs are not sized by this setting at all.
 
@@ -124,6 +138,27 @@ next — and **dragging a lead moves its whole team with it**, keeping the shape
 you arranged them in. Dragging a *member* moves only that member, which is how
 you pull one out to look at it; its arrow stretches to follow. The arrows are
 click-through, so they never eat a click meant for the desktop underneath.
+
+**Teams can be drawn as a spiderweb.** Settings → Auto-organize → **Shape → Web**
+(the default for a fresh install; a shape you have already chosen is left alone)
+puts a team's lead at the hub and its members on the points of a web: up to
+eight spokes round the lead, with a new ring out each time the spokes fill. A
+lead against a screen edge gets the part of a web that fits, facing the room
+there is, rather than a line. Roots gather on a ring, as with the Circle shape.
+Settings → Auto-organize → **Threads** chooses how a member is tied to its lead:
+**Silk** (the default) draws fine threads — on the Web shape the spokes plus the
+sagging threads between neighbouring points, and on any other shape a single
+thread per link — and **Arrows** is the original arrowed link. The web is only
+ever drawn, and members only ever placed on it, when the shape is Web; every
+other shape lays teams out exactly as it always did.
+
+**Threads tug.** While a member is working its thread shivers, in that member's
+colour, about every two and a half seconds, and a member that has just started
+waiting on you gets one bigger tug. Clicking an agent's orb, opening its chat,
+using its flyout's mic or read-aloud buttons, or sending it a message stops the
+tugging until its state changes — an agent still working after you have looked
+at it stays quiet, and one that finishes and starts again tugs again. Nothing
+tugs with Threads set to Arrows or with the OS's reduce-motion setting on.
 
 Each agent orb is lettered and labelled with **the agent's own name** —
 `MenuUX`, `Narrative`, `HitReactSpec` — not the team's. Every member inherits
@@ -284,6 +319,40 @@ Details worth knowing:
   Items it gets the bare system `PATH`, with no Homebrew in it — so the hook
   records the tmux binary's location, with the usual install paths as
   fallbacks.
+- **A session started over ssh needs tmux on its own `PATH`, which `ssh host command`
+  does not give it (CB-556).** sshd hands a command with no login shell a bare
+  `PATH`, and zsh reads only `~/.zshenv` for a shell that is neither a login nor
+  an interactive one, so a `claude` started that way cannot find Homebrew's
+  `tmux` and a teammate it spawns fails with "Could not determine current tmux
+  pane/window" — after which the model tends to replace the teammate with a
+  standalone session. Two things handle it:
+  - **The block.** `tools/headless-path.sh add|remove|status` writes one marked
+    block at the top of `~/.zshenv` (between `# >>> orbweaver headless-path >>>`
+    and `# <<< orbweaver headless-path <<<`) that adds `/opt/homebrew/bin`,
+    `/opt/homebrew/sbin`, `/usr/local/bin` and `~/.local/bin` to `PATH` when each
+    exists and is not already there. zsh only, and a fixed list: nothing guesses.
+    Removing it restores your file byte for byte (it is prepended, so your own
+    lines still win and a missing final newline needs no special case); a file
+    it had to create is deleted again. A start marker with no end, an end with no
+    start, or nesting is refused and nothing is written. A symlinked `~/.zshenv`
+    is written at its target and stays a link. It is on by default: **Settings →
+    Claude Code → "Let SSH commands find tmux"** (macOS only) turns it off or on
+    at once, and the `headlessShellPath` setting is the single truth that
+    `install-hooks.sh` reads too, so the app install, an update and the startup
+    repair (all `install-hooks.sh --keepalive-only`) bring a machine to it, and
+    `--uninstall` takes it out.
+  - **The warning.** When the hook runs in a pane and its own `PATH` cannot find
+    `tmux`, the status file says `"tmux_missing":true`, and a Claude Code
+    `SessionStart` prints one JSON object (the only thing the hook ever prints)
+    telling the session so. The orb's tooltip then leads with "Can't find tmux, so
+    teammates won't start", and the chat panel shows that and the fix, on the
+    machine and on another desk's orb (which names the machine). The peer roster
+    carries only the code (`warn: "tmux_unreachable"`), and the phone relay carries
+    it as a roster row key (frames-v29), so no free text crosses a wire.
+  - **Windows.** There is no switch and no block on Windows: Win32-OpenSSH starts a
+    session with the user's registry `PATH`, and tmux is not a native Windows tool,
+    so the teammate backend cannot arise. A Windows desktop still shows a remote
+    Mac session's warning.
 - **The Claude Desktop profile switcher ships on Windows too.** It was macOS-only
   when this file first described it, and two revisions of this bullet have since
   been overtaken — first by the Windows port landing, then by the mechanism
@@ -838,7 +907,7 @@ An orb goes away when any of six things happens.
    is what keeps a Ctrl+C'd prompt — or a `/clear`ed one — from sitting on
    screen forever.
 
-5. **You dismissed it** — right-click → "Dismiss this orb", which deletes the
+5. **You dismissed it** — right-click → "Dismiss until next activity", which deletes the
    status file the way rule 1 does. Not permanent by nature: the session is
    untouched, so its next hook event writes the file again and the orb comes
    back. That is the point of it being separate from "End this session", which
@@ -1060,7 +1129,13 @@ from real captures.
 
 Start a fresh conversation without opening a terminal by hand first, from the tray's **New chat…** item or an orb's right-click menu.
 
-An orb's context menu offers **New chat here**, shown for a local CLI's orb (Claude Code, Codex or Grok) or an OpenClaw orb, and opens the dialog already pointed at that orb's own conversation: a local CLI's orb pre-fills its CLI and folder, and an OpenClaw orb pre-fills the OpenClaw row with that orb's own agent already selected in the picker. It's hidden for anything else — a remote-control orb's session lives on another machine, so there's nothing local or gateway-side to relaunch it from here.
+The **OpenClaw** row has two modes. **New conversation** starts a fresh session with the agent you pick, as before. **Open existing** lists every conversation your gateway has — including ones whose orb has aged out or been hidden — with the agent, a DM / Channel / Main badge and roughly when it was last active, filterable by agent and searchable; choose one (double-click, Enter, or **Open**) and its orb comes back with the chat panel open on its history. A channel several agents share opens as one room. Reopening counts as fresh activity for the usual "Keep orbs for" window only, so the orb ages out again afterwards; it does not pin the conversation or change any setting, apart from un-hiding an orb you had hidden. With "Allow replying to agents" off, only Open existing is available and the panel stays read-only. The list is whatever the last 5-second poll saw, so it shows at most the 100 conversations the gateway returns by default.
+
+**Resume** is the other mode of a local CLI's New chat row (**New chat | Resume**; OpenClaw keeps its own **Open existing**). It lists the chosen account's past Claude Code, Codex or Grok sessions from the transcripts already on disk — title, folder, how long ago, how many messages and the folder's persona picture — filterable by folder and searchable, the last 30 days by default with **Older** to reach further back. Choose one (double-click, Enter, or **Resume**) and the CLI starts in a terminal with its resume flag in the session's own folder, under the same account; a resumed session keeps its id, so the orb comes back where you had left it. A session that is already running does not start a second process: choosing it takes you to its orb. A session whose folder has since been deleted is greyed out and cannot be resumed, rather than being resumed somewhere else, and a CLI too old to have a resume flag says so instead of launching. Codex shows no orb until you send its first message, because it fires no hook before then; the dialog says so. Resume works on this machine only, so it is off while another machine is selected. The dialog remembers the last mode per CLI.
+
+An orb's context menu also offers **Resume a session here…** for a local CLI's orb, which opens New chat on Resume with that orb's CLI, account and folder already chosen.
+
+An orb's context menu offers **New chat here**An orb's context menu offers **New chat here**, shown for a local CLI's orb (Claude Code, Codex or Grok) or an OpenClaw orb, and opens the dialog already pointed at that orb's own conversation: a local CLI's orb pre-fills its CLI and folder, and an OpenClaw orb pre-fills the OpenClaw row with that orb's own agent already selected in the picker. It's hidden for anything else — a remote-control orb's session lives on another machine, so there's nothing local or gateway-side to relaunch it from here.
 
 The dialog lists four entries: Claude Code, Codex, Grok, and OpenClaw.
 
@@ -1699,6 +1774,10 @@ the keyboard. A hand-edited value outside that range is pinned back into it on
 read, so a mistyped `40` cannot leave you with a panel too large to find the
 setting that caused it.
 
+**Messages a teammate or another session relayed into a conversation are one dimmed line, not a bubble.** A lead with a team gets an idle notification from every member after every turn, and a "Teammate @name finished" report is not something you said or something the agent said. Each one is drawn as a row with a coloured dot (or the teammate's own portrait, when it is one of this conversation's live team members), a bold name, and a one-line preview of what it said; click it and the full text opens as Markdown, click again to close it. What you opened stays open for as long as the panel does. A message from another Claude session reads "From another session" instead. Speaking the latest reply and the speak button skip these rows. Under **Chat panel** in settings, **Teammate and peer messages** chooses **Collapsed** (the default), **Expanded** (every row open, still closable by hand) or **Hidden** (no row at all, and switching back brings them all back). It lives in `relayedMessages` in `settings.json` as `"collapsed"`, `"expanded"` or `"hidden"`; any other word reads as collapsed rather than hiding anything.
+
+**When Claude Code compacts a conversation, the panel shows one row, not a giant message.** The row reads "Conversation compacted" with how it was triggered (automatically or manually) and how far it shrank, for example "582k → 9k tokens", and it starts closed; click it and the summary Claude Code wrote opens as Markdown, click again to close it. Speaking the latest reply and the speak button skip it, and **Teammate and peer messages** in settings does not affect it: it is always shown, always closed until you open it.
+
 Replying is a **second switch**, off by default: **Allow replying to agents**.
 Turning it on asks the gateway for write permission as well as read, which it
 treats as a new pairing — so approve the device again there
@@ -1929,7 +2008,7 @@ machines before any of this was built — including what the relay does and does
 not expose, and the two things a stronger test caught that a weaker one had
 passed.
 
-**A few built-ins run even without a live view — the ones with a control-request form (CB-306).** `/rename`, `/model`, `/permissions <mode>` and `/think <budget>` reach a Remote Control-bridged or cloud session as a *control request* on the session's own channel rather than as a message to its model, so they take effect where `/compact` and the rest still cannot; `/color` is among them for a bridged local or Desktop session but not for a cloud one, whose worker has no prompt bar to colour. Everything else — `/compact`, custom commands, skills — stays unavailable over these channels: the panel hides it from autocomplete, and typing it in full is refused with a plain reason rather than sent to the model as prose, because a slash command posted from here arrives as a teammate's message and Claude Code runs its own slash commands only from its keyboard or claude.ai. For a **local Desktop or headless job reached over Remote Control**, that control-request path uses the Claude Code login on this machine and is **on by default**: Settings → **Remote Control commands** → **Run slash commands in background jobs and Desktop sessions**. The first command sent brings the macOS Keychain prompt for that login, and nothing is read before then. Turn it off and the panel names the switch and nothing goes out; a linked machine posting to its own jobs follows its own switch. Ordinary messages to a Desktop chat still need **"Show cloud sessions"**, and cloud sessions themselves stay behind it. A background job with no Remote Control connection is told so, with the two ways out: start it with `--remote-control`, or from a terminal pane. The panel waits up to about five seconds for Claude Code's own answer. It says **Done** when Claude Code confirms, and "no confirmation yet" when nothing comes back in time. When Claude Code itself refuses a command — an unknown colour, a subtype a newer CLI dropped — the note quotes its reason and, where the session's registry row names one, its Claude Code version beside the one these commands were measured on (2.1.317). The claude.ai-client investigation behind all of this — why the fuller path is not reachable and is deliberately not pursued — is in `docs/claude-cloud-findings.md`.
+**A few built-ins run even without a live view — the ones with a control-request form (CB-306).** `/rename`, `/model`, `/permissions <mode>` and `/think <budget>` reach a Remote Control-bridged or cloud session as a *control request* on the session's own channel rather than as a message to its model, so they take effect where `/compact` and the rest still cannot; `/color` is among them for a bridged local or Desktop session but not for a cloud one, whose worker has no prompt bar to colour. Everything else — `/compact`, custom commands, skills — stays unavailable over these channels: the panel hides it from autocomplete, and typing it in full is refused with a plain reason rather than sent to the model as prose, because a slash command posted from here arrives as a teammate's message and Claude Code runs its own slash commands only from its keyboard or claude.ai. For a **local Desktop or headless job reached over Remote Control**, that control-request path uses the Claude Code login on this machine and is **on by default**: Settings → **Remote Control commands** → **Run slash commands in background jobs and Desktop sessions**. The first command sent reads that login (on macOS through `/usr/bin/security`, which raises no prompt, CB-547), and nothing is read before then. Turn it off and the panel names the switch and nothing goes out; a linked machine posting to its own jobs follows its own switch. Ordinary messages to a Desktop chat still need **"Show cloud sessions"**, and cloud sessions themselves stay behind it. A background job with no Remote Control connection is told so, with the two ways out: start it with `--remote-control`, or from a terminal pane. The panel waits up to about five seconds for Claude Code's own answer. It says **Done** when Claude Code confirms, and "no confirmation yet" when nothing comes back in time. When Claude Code itself refuses a command — an unknown colour, a subtype a newer CLI dropped — the note quotes its reason and, where the session's registry row names one, its Claude Code version beside the one these commands were measured on (2.1.317). The claude.ai-client investigation behind all of this — why the fuller path is not reachable and is deliberately not pursued — is in `docs/claude-cloud-findings.md`.
 
 ### Connecting directly instead (both platforms, off by default)
 
@@ -1961,15 +2040,19 @@ happen once:
 
 **Remote orbs, and the team shape between them, need Orbweaver running on the far machine.** Everything this machine draws for another one comes over the direct link from the Buddy running there. The far Buddy knows its own sessions, which agent team each one belongs to, and which session leads it, and it sends all of that. A machine reached only through Remote Control, with no Buddy on it, draws no orbs here at all: not its sessions, not its team, not its lead. Claude Code's own Remote Control peer list does show each team member as a separate row, but Buddy doesn't read that list. Its relay poller was removed in favour of the direct link.
 
+**Starting a session on another machine is a separate switch, and it is off.** With **"Allow other desktops to start sessions here"** turned on (Settings → Other machines, on the machine that will *run* the session), a paired machine can choose this one in its New Chat window's **Machine** row and start Claude Code, Codex or Grok here, in one of this machine's recent folders and under one of its accounts. Seeing another machine's sessions and letting it start a process on yours are different amounts of trust, so the link alone never allows it. While the switch is off, a machine asking what it could start here is told only that it is off: not this machine's recent folders, not its accounts. Each request is signed by the asking machine's paired certificate for this machine specifically, carries an expiry no more than five minutes out, and is good once, so it cannot be replayed or forwarded to a third machine. On a Mac the session starts in tmux, as a phone's launch does, so a Mac without tmux refuses with a reason; it opens as a window in the tmux session you are attached to when that tmux server can reach your login keychain (a server an ssh login started cannot, and a Claude Code in it would say "Not logged in"), and otherwise in the app's own tmux server, which you attach to with `tmux -L orbweaver attach -t orbweaver` (that server reads no tmux config, so your own tmux options, key bindings and plugins, such as a session-restore one, do not apply there and its sessions use stock tmux keys); Windows opens its own console. OpenClaw conversations still start only on the machine you are sitting at. The new session's orb appears on the asking machine when this one next reports its sessions, usually within ten seconds.
+
 Two situations need a different route in, and both have one.
 
 **A machine with no screen** — a Mac mini serving its sessions unattended — has
 no button to press. Write the code into a file instead, and it opens the same
-window for the same five minutes:
+window for the same five minutes. The code is sixteen letters and digits
+(80 bits, from `A-Z` and `2-9` without `I`, `O`), so make it random, for
+example `LC_ALL=C tr -dc 'A-HJ-NP-Z2-9' </dev/urandom | head -c 16`:
 
 ```bash
 ssh your-mini
-echo 123456 > "$HOME/Library/Application Support/Orbweaver/pair-open"
+echo ABCD-EFGH-JKLM-NPQR > "$HOME/Library/Application Support/Orbweaver/pair-open"
 ```
 
 Then pair from the machine that does have a screen, typing that code. The file
@@ -2024,7 +2107,7 @@ have the full diagnosis.
 
 The section above is about your Claude Code sessions on machines you own. This one is about the ones that are not on a machine at all — Claude Code sessions running in Anthropic's cloud, which have no process here, no terminal, no working directory and no transcript file on this disk. Turn it on in Settings → *Claude Code in the cloud*, and each one gets an orb like everything else, wearing a ☁ badge that says it is not local.
 
-There is nothing to sign in to. It reads the login the Claude Code CLI already stores on this machine, which means that on macOS the read raises a Keychain prompt naming an item you have probably never looked at. **Choose "Always Allow"**, so you are not asked every time — though Claude Code refreshing its own login can bring the prompt back, so do not be surprised to see it again. Declining it is the one way to make this feature quietly do nothing: the switch stays on, no orb ever appears, and nothing else on screen says why. The status line under the switch is where the real answer goes, so read that first if the orbs do not turn up.
+There is nothing to sign in to. It reads the login the Claude Code CLI already stores on this machine, which on macOS means it runs `/usr/bin/security` to read the Keychain item Claude Code itself keeps. Since CB-547 that raises **no Keychain prompt** and Orbweaver never waits on one: `security` is already allowed on that item, and a read that does not answer within about five seconds is dropped and tried again on the next poll. The status line under the switch is where the real answer goes, so read that first if the orbs do not turn up.
 
 **You can read and reply to a cloud session in Orbweaver's chat panel** — hover the orb and press the keyboard button, the same way you would for any session whose conversation lives somewhere else. It is the same panel every other orb opens — the transcript comes from the session's own events, so it is the same conversation you would see in the browser. Type and press Enter to send, and your message goes in as the next turn exactly as if you had typed it at claude.ai/code: sent as the account that owns the session, with that account's Claude Code login, so there is still nothing to sign in to. A message sent while the session is working is queued behind the current turn rather than refused. While a reply is running a **Stop** button (■) sits beside Send, and pressing it interrupts that turn; it is hidden, not greyed, whenever there is nothing to stop.
 
@@ -2039,6 +2122,128 @@ Two things a cloud orb draws that a local one does not. It wears a ring showing 
 **"Keep orbs for" does not apply to cloud sessions, and deliberately so.** That setting is about local sessions, where a status file that has gone quiet usually means the process behind it is gone and the orb left over is a husk. A cloud session has no process to have exited — it lives on Anthropic's servers and can be resumed whenever you go back to it — so an orb for one stays until you archive the session — from its right-click menu or in the browser — however long ago it was last touched. Archiving is the retention control, in the product that owns those sessions; before CB-182 the lifetime clock was a second one, and a session idle overnight lost its orb until somebody typed into the web UI.
 
 Off means off: with the switch down the app asks the OS for no credential and opens no connection, and nothing can be sent. The same switch turns on reading, sending, archiving and deleting; there is no separate setting for any of them.
+
+## Paperclip agents (off by default)
+
+If you run a [Paperclip](https://github.com/paperclipai/paperclip) company, Orbweaver can draw its agents as orbs next to your terminal sessions: **Settings, Paperclip agents**. Every company the key can see is drawn at once, each as its own team under its own lead, and Settings names them on one line (**Showing: …**); with more than one company on screen, an orb's hover ends with its company's name. Each agent is one orb, the lead at the centre and its reports around it, with the same arrows a team gets. An orb is dimmed while its agent is asleep, working while a run is going, **amber with a "?" when something needs you** (a pending approval, an "Ask first" tool action, or a task Paperclip says needs attention), and carries a mark when the agent is broke (error or a failed last run), paused, or over its budget. A ring shows spend against the monthly cap once there is spend. Hover shows the task, the tool it is calling, how long it has been running, the last result and the budget. A click opens the agent's chat panel (below); **Open in Paperclip** is one click above its message box and stays on the orb's right-click menu. A click on an amber orb that holds an approval or an "Ask first" tool action opens a small panel to answer it in place (below); an amber orb holding only a blocked task opens the chat panel on that task, with **Open in Paperclip** above the box for the page that handles it.
+
+**Connecting is one approval and nothing is pasted.** Orbweaver looks for a Paperclip on this machine (its instance folder and `/api/health`) and offers **Paperclip found, show your company?** in Settings and once in the tray menu. **Connect** opens Paperclip's own "approve this app" page in your browser, the same approval its CLI uses; click Approve and Orbweaver receives its key. A Paperclip on another machine needs its address typed once and then the same approval; over plain `http` to a non-local address the key is sent unencrypted, and Settings says so. A Paperclip running without logins connects with no approval at all.
+
+- **The key lasts 30 days.** Paperclip issues it with that lifetime. When it stops working the orbs dim and Settings says **Reconnect to Paperclip**; one click and one approval restores them. Disconnecting revokes the key in Paperclip and deletes the local copy; if the revoke fails, the local copy is deleted anyway and Settings says the key may still be listed in Paperclip.
+- **Nothing is installed in your Paperclip org**: no hook, skill, MCP server or agent setting. Orbweaver reads Paperclip's API, which works in every agent mode. Where an agent's run also shows up as a local session, the local row is folded away so there is one orb per agent.
+- **Answering in place.** The amber orb's panel lists each thing being asked with **Approve**, **Decline** and **Review in Paperclip**; a blocked task shows only the link. An answer is made with `POST /api/approvals/{id}/approve|reject` (note "From Orbweaver") or `POST /api/tool-gateway/action-requests/{id}/approve|decline`; if someone already answered, the panel says "Already answered in Paperclip", and a failed answer says why and stays answerable. An approved tool action runs inside that call, so the panel can say "Approved, but the tool failed". The orb's right-click menu adds **Wake now**, **Pause** and **Resume**, offered only where they apply (never to an agent paused for budget, which is Paperclip's to lift); Pause and Resume ask for a second click. The key is full board power (Paperclip has no read-only key), so these are the only calls Orbweaver makes besides `GET`s and the two connect calls: it edits no agent, tool, budget or schedule, and the only thing it writes is a message you send from the chat panel (below).
+- **Many agents.** Up to eight always show. Beyond that, sleeping agents with no reports fold into their lead as a "+N" count and unfold while working or needing you; **When agents are asleep** chooses fold, always show, or hide.
+- **Chatting with an agent.** A click on an agent's orb opens a panel showing one task's thread: the task the agent is on, or the last one it worked on, with its comments, what the newest run did (each tool call as a muted line, red when it failed) and what the agent said. Type in the box to message it: **a message is a comment on that task**, posted with `POST /api/issues/{id}/comments` in your name, and the agent wakes to read it. The box says what will happen ("Message Nova. It wakes to read it.", "Waking Nova…" after you send, "Nova is working. Your message goes to this run.", "Nova is paused in Paperclip. It reads this when resumed."). If the agent has no task yet, the message opens one assigned to it. A failed send keeps your text in the box and says why ("Can't reach Paperclip.", "Reconnect to Paperclip to message Nova."). Reads happen only while the panel is open. Tool output, stopping a run, and attachments stay in Paperclip.
+- **On the phone.** A phone that has paired and is on a build that asks for it sees the same thread and gets the same message box (frames-v18, `paperclip_chat`): opening the agent shows the thread read from this desktop, and a message is posted as a comment on the agent's current task, or opens a task when it has none, with the same outcomes as the panel's ("Can't reach Paperclip.", "Reconnect to Paperclip to message Atlas."). The desktop advertises it only while it is connected to Paperclip, and a phone watching an agent costs one set of Paperclip reads (every 4 s for the comments, every 2 s for a run in progress) for as long as it watches. A phone that asks (`paperclip_personas`) also gets an agent's name, initials and picture on its row; one that does not gets the row exactly as before. A phone that asks (`paperclip_unreachable`) is told "Couldn't reach Paperclip. Try again." when an answer to a prompt could not reach Paperclip and Paperclip did not apply it.
+- **A restart does not make the companies vanish.** Orbweaver remembers every company's agents (names, roles and titles, who reports to whom, and the issue prefix the page links use) in `paperclip-roster.json` beside the settings file, created owner-only like the key file. If the key has expired or Paperclip is unreachable on the first poll after a launch, the companies are still drawn, dimmed, with the reason ("Reconnect to Paperclip" or "Can't reach …") until the first successful read replaces it. It holds no key, task text, spend or error reason; it is removed when you disconnect or change address, and a missing or damaged file is simply ignored.
+- The board key is stored in `paperclip-credentials.json` beside the settings file (owner-only: mode 0600 on macOS, and on Windows an explicit ACL with inheritance off and one rule, your own account with full control, so it does not inherit the profile folder's access list), never in `settings.json`.
+
+Two things to know that are not Orbweaver's to fix, measured on a Mac mini: on a Homebrew Mac the Paperclip launchd service's `PATH` excludes Homebrew, so agents that call `node` or `claude` can fail to start; and Paperclip's Claude sign-in could not parse Claude Code 2.1.330's output (2.1.286 worked). What was measured and what is assumed is in [`docs/paperclip-findings.md`](docs/paperclip-findings.md); `tools/paperclip-probe` is a read-only way to see what Orbweaver sees.
+
+## Muse agent (off by default)
+
+If you use [Muse](https://muse.ai), Orbweaver can draw your Muse agent as orbs next to your terminal sessions: **Settings, Muse agent**, then **Show my Muse agent**. Your main Muse chat is one orb, each side chat can be its own orb (**Show side chats as orbs**), and its scheduled tasks sit beside them or are hidden (**Scheduled tasks**). A click opens the chat panel. **Allow replying from Orbweaver** is a second, separate switch and is off by default: with it off the panel only shows your conversation, and with it on a message you type is sent to your Muse and answered on your account like any other message you send. With the main switch down the app opens no connection and makes no request.
+
+**Signing in.** Muse has no API key, so Orbweaver uses the same sign-in the muse.ai web app uses, and Settings offers three ways to get one:
+
+- **An emailed code (the usual way).** Type your email or phone number, press **Send code**, then type the code Muse sends you and press **Sign in**. **Resend** asks for a new code. No password is asked for or kept.
+- **Paste.** Under **Other ways to sign in**, paste the value of the `hatch_sess` cookie from muse.ai (open developer tools on muse.ai, Application, Cookies), a cookie line that contains it, or the contents of a cookies file, and press **Import**.
+- **A cookies file.** Under the same heading, **Choose cookies file...** reads a Netscape `cookies.txt` or a JSON cookie export and takes only the `hatch_sess` cookie for muse.ai from it.
+
+Paste and file are what to use when the code flow answers **Muse needs you to finish signing in in a browser** (two-factor, a security checkpoint, a new device check): sign in at muse.ai in a browser, then paste. Orbweaver never opens a checkpoint page itself and never asks for a password. Whichever way you use, the result is proved with one request to muse.ai before it is kept, so a wrong paste never replaces a sign-in that works.
+
+- **The sign-in lasts about 30 days.** Settings shows the days left, turns amber in the last three, and says when it has expired; sign in again the same way. A new sign-in replaces the old one.
+- **It is stored on this machine only**, in `muse-signin.json` beside the settings file: owner-only (mode 0600) on macOS, and wrapped with the Windows data-protection API for your account on Windows. Only the one cookie is kept. Tokens made from it live in memory and are not written anywhere.
+- **Sign out deletes the local copy and stops Muse's orbs. It does not end the session on muse.ai's side**; that session otherwise lasts about 30 days.
+- **This is the web app's own sign-in, not an official integration, and it may stop working** whenever muse.ai changes it. When it does, the orbs go and Settings says why; nothing else in Orbweaver is affected. What was measured, and what is only assumed, is in [`docs/muse-findings.md`](docs/muse-findings.md); the email-code flow was run end to end once, on one account, and a second account, two-factor and a wrong code were not.
+
+### Your Muse agent on your phone and on another machine
+
+The orbs, the chat and the animated picture also reach two other places, and in both the sign-in stays on the one desktop that holds it.
+
+**On a paired phone** (it needs the phone app version that ships with this; an older build does not ask for these rows), the Muse chat, each side chat and each scheduled task are rows with the orchid Muse badge, dimmed when the sign-in has expired, with a clock on a scheduled task and a heartbeat mark on a heartbeat. The face is the same animated one; with the phone's reduced-motion setting on (Reduce Motion on iOS, Remove animations on Android), the phone shows its first frame. A chat opens with its history, pictures included, and loads older messages as you scroll. The pictures are kept in memory only, so after the app is relaunched they are fetched again. A task's schedule (when it runs next, how its last run went and how long ago, its last summary) is text in the chat header, refreshed each minute. A message you type there is sent by your desktop, through the same **Allow replying from Orbweaver** switch, so with that switch off the phone's box is replaced by a note saying so. The box is also replaced when the desktop is offline ("<desk> is offline. You can reply from here when it is back.") and on a dimmed main chat (signed out or expired), which shows the desktop's own detail line and "Sign in on <desk>." once, in place of the box and the thread. The switch-off note applies only to an online desktop that has replying off. A scheduled task never takes a message from the phone, and its page has no box. A send your desktop could not confirm reads "Muse did not confirm it got that message. Check the conversation before sending it again." on the phone exactly as on the desktop. The same sentence appears when the phone loses its connection before the desktop answers, or when 45 seconds pass with no reply. A message is never sent twice, so a phone that reconnects quickly can still say it did not confirm a message the desktop did get: check the conversation before sending it again.
+
+**On another desktop of yours** (a machine paired under Settings, Other machines), a Muse agent signed in on machine B shows on machine A: the same orbs, the same history and pictures, and the same animated face (with this machine's reduced-motion setting on, its first frame). Machine A draws them only while it has no Muse link of its own, so the same account signed in on both never draws every orb twice. A message typed on A is sent by B, under B's switch: replying is allowed or not by the machine that holds the sign-in, and A's own switch is not consulted. While B's switch is off, A's message box is replaced by a note saying so, and a scheduled task never takes a message.
+
+**Signing in stays on the desktop, and that is a stated exception to "works on every machine".** The cookie that proves your Muse login is a full account credential. It never leaves the desktop that stores it: it is not sent to a paired phone, not sent to another desktop, and not sent through the relay, which sees only sealed boxes it cannot read. A phone or another desktop is shown only what the desktop already renders: the rows, the words, the pictures and the frames of the agent's clips. To sign in, or to sign out, use Settings on the desktop. A desktop that is signed out simply stops offering the orbs.
+
+The animated picture crosses as still frames, never as the video, so no machine runs a video decoder on bytes from another. A clip that does not fit the budget is left out and the still picture stays. What was measured for the sizes is in [`docs/muse-findings.md`](docs/muse-findings.md).
+
+## Adding a persona from a paired phone (CB-506)
+
+The phone's Personas screen has an **Add** button. It does not create a persona
+itself: a persona is the markdown and picture the
+[profile-gen](https://github.com/wtvamp/ProfileGenSkill) skill writes into a
+project, which is what *Personas from CLAUDE.md* above reads. So Add starts an
+ordinary Claude Code session in a folder you choose, and its first message runs
+`/profile-gen`. You answer the skill's one question, the name and personality,
+in that session from the phone.
+
+For that to work the skill has to be installed for Claude Code **on this
+machine**:
+
+```bash
+git clone https://github.com/wtvamp/ProfileGenSkill ~/Source/ProfileGenSkill
+mkdir -p ~/.claude/skills
+ln -s ~/Source/ProfileGenSkill ~/.claude/skills/profile-gen
+```
+
+A copy works as well as a link. What the app looks for is
+`skills/profile-gen/SKILL.md` as a real file, links followed, under any Claude
+Code config directory it knows about: `~/.claude`, `CLAUDE_CONFIG_DIR`, and each
+profile directory. It reads nothing from the file. When it finds one it tells
+paired phones so, and Add is enabled for this machine; when it does not, Add is
+drawn disabled, because a session started without the skill only answers
+"Unknown command".
+
+Three things that check does **not** promise:
+
+- **That a picture can be made.** The skill needs an image backend of its own (an
+  API key, a logged-in `grok` CLI, or a ComfyUI server it can reach). With none,
+  the session says so and stops.
+- **That every account has it.** The answer is one per machine. A session
+  launched under a profile whose own config directory lacks the skill answers
+  "Unknown command".
+- **That it runs unasked.** The skill runs scripts; if this machine's Claude Code
+  settings ask before running them, each one arrives on the phone as an approval.
+
+The check is made when the app tells a phone what it can do, with no file
+watcher, so a skill installed while the app is running shows up within a scan or
+two.
+
+## What a paired phone can browse (CB-339)
+
+A paired phone's **New session** screen has a **Browse…** button that lists the folders on this computer, so the project folder does not have to be typed from memory. It sees folder names and three small badges (a git repository, a `CLAUDE.md`, a persona) and nothing else: never a file, never a file's contents.
+
+**It sees only what Settings → Paired phones → *Folders the phone can browse* lists.** Until you edit that list it is *automatic*: the parent folder of each folder you recently ran a session in (`~/Source/app` offers `~/Source` and its siblings). **Add folder…** and **Remove** make it your own list, and **Reset to automatic** gives the automatic one back. A folder you started a session in directly under your home folder (`~/notes`) offers itself, not your home folder, so a session there never makes the whole home folder browsable.
+
+**The home folder is behind its own switch, off by default.** *Let the phone browse my whole home folder* makes everything under your home folder browsable except system folders. There is no switch that turns browsing off for a paired phone: with an empty list and the switch off it simply sees nothing.
+
+**System folders are never listed, wherever they sit.** `/System`, `/Library`, `/Applications`, `/private`, `~/Library`, `~/.ssh`, `~/.gnupg` and `~/.aws` on a Mac; the Windows folder, Program Files, ProgramData, `AppData`, `$Recycle.Bin` and the like on Windows. The list is fixed in the app and is not a setting.
+
+**Links and spellings cannot walk out of the list.** The desk works out where a path really leads (following a symbolic link or a Windows junction, using the capitalisation the disk has, expanding a Windows 8.3 short name) and only then checks it against the list, so `..`, another capitalisation, a link or a short name can only ever arrive at a folder that is itself allowed. Anything outside the list gets the same answer whether or not the folder exists, so a refusal cannot be used to map the disk. A phone is limited to a burst of 8 requests and then 4 a second, a listing is at most 500 folders, and a desk that predates this feature tells the phone so, so Browse is not offered to it.
+
+## Clicking a file link in a chat (CB-363)
+
+When a session's reply links to a file, the link in the chat panel is clickable and opens that file in your default app. A reply like `[Response](vscode://file//Users/you/Documents/x.pdf)` used to be a plain label.
+
+**These forms are links, and only inside a Markdown `[label](destination)`:** `vscode://file/<path>` and `vscode://file//<path>`, `file:///<path>`, `file://localhost/<path>`, a bare absolute path (`/Users/you/x.pdf`) and a Windows drive path (`C:\Users\you\x.pdf` or `C:/Users/you/x.pdf`). A `:line` or `:line:col` on the end is dropped. The destination is percent-decoded once, so `%20` is a space and `%2520` is a literal `%20`. A path in running text, a `<file:///…>` autolink and anything inside a code span or fence stays text. Relative paths, `file://some-host/…`, network (UNC) paths, `\\?\` paths, alternate data streams (`a.txt:evil.exe`), a raw `?` or `#`, bad percent escapes and invisible or control characters are not links. Hovering shows the decoded path and which computer it is on.
+
+**What a click does is decided by `FileLinkPolicy`, and the default is to show the file rather than open it.** A file is opened only when it is a regular file, has no executable bit and its last extension is on this list: `.pdf .txt .md .markdown .rtf .csv .tsv .json .log .xml .yaml .yml .png .jpg .jpeg .gif .webp .heic .bmp .tiff .tif .mp3 .m4a .wav .mp4 .mov .m4v .docx .xlsx .pptx .odt .ods .odp .pages .numbers .key .eml`. Everything else (a folder, a program, a script, `.html`, `.svg`, a macro Office file, a disk image, a file with no extension) is **revealed** in Finder or Explorer instead, which costs one more click. `x.pdf.exe` is judged by `.exe`, and `x.exe.pdf` by `.pdf`. A symbolic link is judged by its own name and by where it finally points, and what is launched is the target. A missing file, a path that belongs to the other OS, and on Windows a name ending in a dot or a space (Windows opens `x.exe.` as `x.exe`) are refused with a readable message. `.csv` and `.tsv` open in your spreadsheet app, which warns about formulas itself.
+
+**A session on this computer** opens the file where it is. **A session on another computer** (paired directly) fetches the file from that computer over the peer link first: a note under the message shows progress, the copy is cached here and opened from the cache, and the next click on the same file does not download it again unless it changed. The cache lives in `<application support>/Orbweaver/peer-files/`, one folder per machine and path and one per version, copies are written without the executable bit and marked as downloaded from the internet (quarantine on macOS, Zone.Identifier on Windows), and anything unused for 30 days, or beyond 500 MB in total, is swept.
+
+**The other computer decides what it will serve, not this one.** It answers only machines you have paired with, and says nothing at all to anything else. It serves a file only when it is under one of the folders Settings → Paired phones → *Folders the phone can browse* lists (the same list, and the same home-folder switch) or under **the working folder of the session the link came from**, and never when it is inside one of the system folders listed above. A session started in your home folder does not make the home folder readable; only the home-folder switch does. The far side works out where the path really leads (links, `..`, other capitalisations and Windows short names are resolved there) and checks only that, so a path from the near side is never trusted as written. Only a regular file is served: a folder, pipe, socket or device is `not_found`. The cap is 50 MB a file, checked before anything is read. Each peer is limited to the folder picker's request rate (a burst, then a steady rate) and to one file in flight at a time, per peer.
+
+**A refusal comes back as one code, and the panel says it in words.** In the order the far side checks: `rate_limited`, `bad_frame` (a path that is not text, is empty or too long, or has control or invisible characters in it), `busy` (that peer already has a file in flight), `forbidden_path` (outside the folders above, or not absolute; the same answer whether or not the file exists, so a refusal cannot be used to map the disk), `not_found` (missing, or not a regular file), `too_large`, and `unreadable` (it could not be opened, or changed while being read). A computer that predates this feature does not offer files at all, and the panel says to update it.
+
+To check the far side without a mouse, `peer-probe` can fetch one file the way the panel does and print the outcome code, size and checksum: `dotnet run --project tools/peer-probe -- <host> <machine-name> read_file <session-name> <absolute-path> [--out <file>] [--have <stamp>]`. It writes the bytes to `--out` (or a file in the temp directory named by the checksum) and exits non-zero on a refusal; `--have` with the stamp it printed asks again and should come back `same`.
+
+## Changing how a chat renders Markdown (CB-351)
+
+The iPhone and Android apps draw a message with their own ports of `ChatMarkdown`, and both are tested against one file, `contracts/markdown-vectors.json` in Orbweaver-Mobile: what the real `ChatMarkdown.Parse` and `Inline` made of a few hundred fixed inputs and of every prefix of one streamed reply. `tests/UnitTests/Fixtures/markdown-vectors.json` is a byte-for-byte copy, and `MarkdownVectorContractTests` replays it through the shipped parser, so a rule changed in `ChatMarkdown.cs`, `FileLink.cs` or `CloudSessionLink.cs` without the phones being told fails here and names the case.
+
+**When you change one of those rules on purpose, run `tools/regen-markdown-vectors.sh <Orbweaver-Mobile checkout>` in the same change.** Commit the rule change first (the file is stamped with the commit it was generated from, so the script refuses uncommitted edits to those three files), then run it: it writes the new file into the mobile checkout's `contracts/` and into the fixture, and checks they are identical. Commit the fixture here and the mobile file on a paired Orbweaver-Mobile branch with the same CB key; the phones then have to pass the new file, which is how a rule change reaches them.
 
 ## 1. Install it
 
@@ -2068,6 +2273,8 @@ An upgrade over a copy installed before the rename stays in `Programs\ClaudeBudd
 ### Updating
 
 Orbweaver checks GitHub for a newer release about once a day, and **Check for updates…** in the menu-bar/tray menu checks on demand. When one is found the menu item becomes **Update to <version> available…** and a small notice shows the release notes with **Install & restart**, **Later** and **Skip this version**. Nothing is downloaded until you choose Install. Settings → **Updates** turns the daily check off (no network call is made at all while it is off), opts in to prerelease versions, and shows the version you skipped with a way to forget it.
+
+**Anonymous install count.** So we can tell how many copies of Orbweaver are in use, the app sends one small ping about once a day, alongside the update check. It contains exactly four things: a random install ID that Orbweaver generates on your machine (not derived from your hardware, your account or anything else), the app version, your operating system (macOS or Windows) and CPU type (arm64 or x64). It never contains user names, host names, file paths, session content or anything from your agents. The ping goes to an analytics server run by Uplift Foundation; like any web request it arrives from your IP address, which is not stored with the ping. Turn it off in Settings → **Updates** → **Share an anonymous install count**, or set `ORBWEAVER_INSTALL_PING=0` or `DO_NOT_TRACK=1`. Turning it off also deletes the install ID. If automatic update checks are off, no ping is sent either.
 
 What Install does: it downloads the installer for your platform, checks it against the release's `SHA256SUMS.txt`, and refuses on any mismatch. On macOS it also requires the downloaded app to pass `codesign --verify --deep --strict`, to be signed by Uplift Foundation's Team ID, and to pass Gatekeeper's `spctl --assess`, then swaps it into `/Applications` and relaunches it. On Windows it runs the setup silently and the setup relaunches the app. The Windows installer is not code-signed, so the checksum is the only check and it comes from the same GitHub release as the installer — that is the same level of assurance as downloading it by hand, not more.
 
@@ -2205,6 +2412,11 @@ For Claude Code it also copies the `orbweaver-team` skill into each account it w
 `install-skill.sh` on a Mac and the same script on Windows, WSL distros included.
 Re-running it refreshes that folder, which is shipped code and not yours: your
 personas, roles and teams live in your pool or your project, never in there.
+
+On macOS it also reconciles the `~/.zshenv` block that lets `ssh host command` find
+tmux (see *tmux (macOS)*), from the `headlessShellPath` setting: on by default, and
+off removes it. It does this on `--keepalive-only` too, which is what the app
+install, the updater and the startup repair run, and `--uninstall` removes it.
 
 A CLI you don't have is skipped and said so, not treated as an error. Underneath
 it are one installer per CLI — `install-macos-hooks.sh` /
@@ -2366,23 +2578,24 @@ up actually runs, then open **that install's** `~/.claude/settings.json`
   the hook script into place and make it executable:
   ```bash
   mkdir -p ~/.claude/orbweaver
-  cp OrbweaverHook.sh ~/.claude/orbweaver/
-  chmod +x ~/.claude/orbweaver/OrbweaverHook.sh
+  cp OrbweaverHook.sh OrbweaverAsk.sh ~/.claude/orbweaver/
+  chmod +x ~/.claude/orbweaver/OrbweaverHook.sh ~/.claude/orbweaver/OrbweaverAsk.sh
   ```
-  The snippet references it via `$HOME`, so there's no username to replace.
+  The snippet references them via `$HOME`, so there's no username to replace.
 - **Claude Code running inside WSL** → `claude-hooks-snippet-wsl.json`. Only
   needed for a second Linux user account inside a distro — `install-windows-
   hooks.ps1 -Wsl`, the installer checkbox, and the app's Settings window (see
   "The scripted way" above) all handle a distro's *default* user
   automatically, and are the easier route for that case. For a second account:
-  copy `OrbweaverHook.ps1` to a local Windows folder (e.g.
+  copy `OrbweaverHook.ps1` and `OrbweaverAsk.ps1` to a local Windows folder (e.g.
   `%LOCALAPPDATA%\Orbweaver\`) and replace every `<YOUR_USERNAME>` in the
   snippet with your Windows username. `~/.claude/settings.json` here means
   the Linux user's home directory (e.g. `/home/<user>/.claude/settings.json`)
   — a completely separate file from any Windows-side config.
 - **Claude Code installed natively on Windows** (not through WSL) →
   `claude-hooks-snippet-windows.json`. Same `OrbweaverHook.ps1` copy and
-  `<YOUR_USERNAME>` replacement; `~/.claude/settings.json` here means
+  `<YOUR_USERNAME>` replacement (and `OrbweaverAsk.ps1` copied beside it);
+  `~/.claude/settings.json` here means
   `C:\Users\<YOUR_USERNAME>\.claude\settings.json`. One copy of the .ps1 is
   enough for both Windows-side variants — every install's hooks can point
   at the same file.
@@ -2437,6 +2650,52 @@ status file:
 Run `/hooks` inside Claude Code afterward to confirm all six events are
 registered — do this separately for each install, since `/hooks` only
 shows the config for the session you run it in.
+
+### Answering questions and approvals without the screen (Claude Code only)
+
+Orbweaver used to learn that a session was asking something by reading the
+terminal, which fails when the pane is too small to show the whole form. Claude
+Code's `PermissionRequest` hook hands the question over directly, so the Claude
+Code snippets and installers also wire a second script, `OrbweaverAsk.sh` (macOS)
+or `OrbweaverAsk.ps1` (Windows, and WSL through `powershell.exe`), installed
+beside the hook script:
+
+- `PermissionRequest` runs `OrbweaverAsk.sh ask 86400`, with a hook timeout of
+  86430 s. It hands the question to the running app and waits for the answer.
+  Whatever it prints on stdout is Claude Code's decision, so it prints exactly
+  one line, and only when Orbweaver answered that exact request. With no answer,
+  a bad one, no running Orbweaver, or after 24 hours, it prints nothing and exits
+  0, and the terminal form works as it always did. It ends itself when its
+  question is withdrawn (for instance because you answered in the terminal), when
+  Claude Code goes away, or when Orbweaver has been gone (not running, or not
+  responding) for 10 minutes, so an update or a relaunch does not lose an open
+  question. If Orbweaver is not running when the question is asked, it exits at
+  once. It also ends when the process that started it
+  is gone, except under WSL, where that process is a short-lived interop shim and
+  the WSL snippet passes `-NoParentCheck` (not yet measured there).
+- `SessionStart` and `UserPromptSubmit` run `OrbweaverAsk.sh hello`, which only
+  records that the session has the helper. They are `async`, so they never slow a
+  prompt.
+
+It is never wired into Codex or Grok Build, and `OrbweaverHook.*` is unchanged:
+it still prints nothing. The app refreshes an installed copy of the helper on
+startup. On a Mac it also runs the bundled installer's `--upgrade` mode, which
+adds only the helper's entries to a `settings.json` that already invokes the
+hook (under either its current or its pre-rename name), keeps everything else in
+the file, writes the previous file to `settings.json.orbweaver-pre-ask-backup`
+first and the new one atomically (and only if nothing else changed the file in the
+meantime; a symlinked `settings.json` is written through to its target), leaves a
+file it cannot parse exactly as it is, and does each file once (recorded in
+`ask-upgraded.txt` in Orbweaver's data folder), so entries you remove are not put
+back. It does not run in a copy of the app pointed at its own settings folder
+(`ORBWEAVER_SETTINGS_DIR`). On Windows the app does not edit `settings.json`: the
+setup's "wire hooks" task re-runs the Windows installer on every update, which is
+how the hooks are refreshed there. If you wired Windows or WSL by hand and did not
+choose that task, re-run `tools\install-windows-hooks.ps1` once to get the
+helper. A running
+session reads its hooks at start, so it picks the helper up on its next restart
+(**not yet measured:** whether a session that is already running notices a newly
+wired hook).
 
 ### Letting orbs message sessions that skip permission prompts
 
@@ -2620,6 +2879,15 @@ Mac mini, identifying the exception took two crash reports, a read of Avalonia's
 source and a purpose-built probe. It is not telemetry — nothing is sent
 anywhere, and deleting the file is always safe.
 
+Two other files live beside it, and neither holds crashes. `persona.log` says
+why a persona picture was not drawn. `cloud-chat.log` records what a cloud
+session's chat panel decided about each turn: that a message was sent and
+whether the live stream or polling is watching it, when the turn started,
+whether an early idle reading was ignored, and why the turn was taken to be
+over. It holds session ids and durations only, never message text or a login.
+It rolls over to `cloud-chat.log.1` at 256 KB. If a reply ever fails to appear
+in an open panel, this is the file to attach.
+
 If Buddy vanished and that file is empty, the process did not die of a managed
 exception: look at Console.app's crash reports instead, and at whether something
 outside the app (a launchd agent, an installer replacing the bundle) stopped it.
@@ -2684,7 +2952,10 @@ outside the app (a launchd agent, an installer replacing the bundle) stopped it.
   whatever the Size setting makes it — so stacking, dragging and remembered
   positions are untouched), `SessionManager.DisplayOrder()` gathers each team
   behind its lead, and `TeamLinks.cs` draws the arrows, one click-through window
-  per arrow, parked and reused rather than closed (see `ClaudeDesktopOverlay`
+  per arrow (or, with the Silk thread style, per thread, plus one per web-shaped
+  team for its spokes and rings — `TeamWebGeometry` is the pure frame,
+  `OrbArrangement.WebOffsets`/`FanOut` the pure placement, `ThreadTug` the pure
+  tug timing), parked and reused rather than closed (see `ClaudeDesktopOverlay`
   for why closing them is unsafe). Arrow geometry measures the screen-coordinate
   units per DIP with `PointToScreen` instead of reading `Scaling`: on macOS
   Avalonia hands out points, not pixels, and assuming otherwise put every arrow

@@ -71,6 +71,10 @@ public class HeadlessSnapshotTests
             var one = Assert.Single(kept);
             Assert.Equal("abc123", one.SessionId);
             Assert.Equal("job-hunter", one.Status.Title);
+            // CB-568: the status names its own session, as the live scan's does. The file never carries it
+            // ([JsonIgnore]), and a peer's server looks a hook's or a teammate's open request up by it: empty,
+            // it found none and answered the dialog off the screen, past every check that request has.
+            Assert.Equal("abc123", one.Status.SessionId);
         }
         finally
         {
@@ -324,6 +328,74 @@ public class HeadlessSnapshotTests
             Assert.Contains(kept, k => k.SessionId == "pidless");
             Assert.Equal("", kept.Single(k => k.SessionId == "pidless").Status.Lead);
             Assert.Equal("lead-x", kept.Single(k => k.SessionId == "member").Status.Lead);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    // CB-413, the same-pid variant, which is NOT the incident: there the two
+    // sessions ran on two pids (39844 and 85260), and that shape is pinned at
+    // scan level by SessionScanTests.TwoLiveProcessesSharingOneJobRowBothKeepTheirOrbs.
+    // This one asks what happens when both files name one pid, the listing
+    // naming only d7b7db77. Superseded keeps the newest file per pid, so the
+    // unnamed one survives it, and the pid-aware Phase keeps it from reading
+    // NotAJob. The negative control is the older unnamed file, which Superseded
+    // still drops: a /clear leftover on a live pid looks identical, and keeping
+    // the single-terminal rule is deliberate (named as a limit in the PR).
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void ALiveSessionTheJobListingDoesNotNameIsKeptWhenItIsTheNewestOnItsPid(bool unnamedIsNewer, bool kept)
+    {
+        var dir = NewStatusDir();
+        try
+        {
+            const string listed = "d7b7db77-0000-4000-8000-000000000000";
+            const string unnamed = "b1375106-f6f2-4a11-9c3d-5e5e5e5e5e5e";
+            var now = DateTime.UtcNow;
+            foreach (var id in new[] { listed, unnamed })
+            {
+                WriteStatus(dir, id, new SessionStatus
+                    { State = "idle", Title = id[..8], Cwd = "/tmp/t", Source = SessionSource.ClaudeCode, SessionPid = 85260 });
+            }
+            File.SetLastWriteTimeUtc(Path.Combine(dir, listed + ".txt"), now.AddSeconds(unnamedIsNewer ? -30 : -5));
+            File.SetLastWriteTimeUtc(Path.Combine(dir, unnamed + ".txt"), now.AddSeconds(unnamedIsNewer ? -5 : -30));
+
+            var jobs = BackgroundJobs.Parse("""[{"pid":85260,"id":"b1375106","kind":"background","sessionId":"d7b7db77-0000-4000-8000-000000000000","state":"working"}]""");
+            var snapshot = SessionManager.HeadlessSnapshot(dir, () => jobs, isRunning: _ => true, nowUtc: now);
+
+            Assert.Equal(kept, snapshot.Any(k => k.SessionId == unnamed));
+            Assert.Contains(snapshot, k => k.SessionId == listed);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    // CB-413: a lead idle for hours, waiting on a human, fires no hook and its
+    // file goes quiet while the process stays alive. The listing does not name
+    // it. A live pid keeps it however old the file is; a dead one does not.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void AnUnlistedSessionIsKeptByItsLivePidWhateverTheAgeOfItsFile(bool alive, bool kept)
+    {
+        var dir = NewStatusDir();
+        try
+        {
+            var now = DateTime.UtcNow;
+            WriteStatus(dir, "idle-lead", new SessionStatus
+                { State = "idle", Title = "lead", Cwd = "/tmp/t", Source = SessionSource.ClaudeCode, SessionPid = 85260 });
+            File.SetLastWriteTimeUtc(Path.Combine(dir, "idle-lead.txt"), now.AddHours(-9));
+
+            var snapshot = SessionManager.HeadlessSnapshot(
+                dir, () => new Dictionary<string, string>(), isRunning: _ => alive, nowUtc: now,
+                honourOrbLifetime: false);
+
+            Assert.Equal(kept, snapshot.Any(k => k.SessionId == "idle-lead"));
         }
         finally
         {
@@ -985,5 +1057,141 @@ public class HeadlessSnapshotTests
 
         Assert.Equal(expectedState, status.State);
         Assert.Equal(expectedFlag, status.RecordWaiting);
+    }
+
+    // CB-571: two Codex TUIs in one folder. The hook cannot pick one process, so
+    // it records no pid and no terminal field and leaves the transcript path.
+    // The transcript is a real file beside the status folder: JudgeReachability
+    // drops a local CLI session with no terminal whose recorded transcript is
+    // missing (NothingToShow), and a real Codex hook records one that exists.
+    private static SessionStatus AmbiguousCodex(string dir)
+    {
+        var transcript = dir + ".rollout-1.jsonl";
+        File.WriteAllText(transcript, "{}\n");
+        return new()
+        {
+            Source = SessionSource.Codex,
+            State = "generating",
+            Cli = "codex",
+            Cwd = "/Users/x/shared",
+            SessionPid = 0,
+            TranscriptPath = transcript
+        };
+    }
+
+    private static List<(string SessionId, SessionStatus Status)> SnapshotWithLifetime(
+        string dir, int minutes, Func<int, bool>? isRunning = null)
+    {
+        var before = OrbweaverSettings.OrbLifetimeMinutes;
+        try
+        {
+            OrbweaverSettings.OrbLifetimeMinutes = minutes;
+            return SessionManager.HeadlessSnapshot(
+                dir, NoJobs, isRunning: isRunning ?? (_ => true), nowUtc: DateTime.UtcNow,
+                onWindows: false);
+        }
+        finally
+        {
+            OrbweaverSettings.OrbLifetimeMinutes = before;
+        }
+    }
+
+    [Fact]
+    public void AFreshCodexFileWithNoPidIsKeptBecauseItsProcessIsAmbiguousNotDead()
+    {
+        var dir = NewStatusDir();
+        try
+        {
+            WriteStatus(dir, "cx1", AmbiguousCodex(dir));
+
+            Assert.Equal("cx1", Assert.Single(SnapshotWithLifetime(dir, 30)).SessionId);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+            File.Delete(dir + ".rollout-1.jsonl");
+        }
+    }
+
+    [Fact]
+    public void AStaleCodexFileWithNoPidIsStillDropped()
+    {
+        var dir = NewStatusDir();
+        try
+        {
+            WriteStatus(dir, "cx1", AmbiguousCodex(dir));
+            File.SetLastWriteTimeUtc(Path.Combine(dir, "cx1.txt"), DateTime.UtcNow.AddHours(-2));
+
+            Assert.Empty(SnapshotWithLifetime(dir, 30));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+            File.Delete(dir + ".rollout-1.jsonl");
+        }
+    }
+
+    [Fact]
+    public void ACodexFileWithADeadPidIsStillDropped()
+    {
+        var dir = NewStatusDir();
+        try
+        {
+            var status = AmbiguousCodex(dir);
+            status.SessionPid = 4242;
+            status.TermProgram = "iTerm.app";
+            WriteStatus(dir, "cx1", status);
+
+            Assert.Empty(SnapshotWithLifetime(dir, 30, isRunning: _ => false));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+            File.Delete(dir + ".rollout-1.jsonl");
+        }
+    }
+
+    [Fact]
+    public void ACodexFileWithALivePidIsKeptAsBefore()
+    {
+        var dir = NewStatusDir();
+        try
+        {
+            var status = AmbiguousCodex(dir);
+            status.SessionPid = 4242;
+            status.TermProgram = "iTerm.app";
+            WriteStatus(dir, "cx1", status);
+
+            Assert.Equal("cx1", Assert.Single(SnapshotWithLifetime(dir, 30)).SessionId);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+            File.Delete(dir + ".rollout-1.jsonl");
+        }
+    }
+
+    [Fact]
+    public void AKeptCodexFileWithNoPidHasNoRouteToTypeInto()
+    {
+        // The shape above records no pane, tty or terminal, so no route exists
+        // on any platform and the existing refusal is what a chat attempt gets.
+        var dir = NewStatusDir();
+        try
+        {
+            var status = AmbiguousCodex(dir);
+            foreach (var (mac, win) in new[] { (true, false), (false, true), (false, false) })
+            {
+                Assert.Equal(
+                    TerminalTyping.Route.None,
+                    TerminalTyping.RouteFor(status, mac, win, TerminalTyping.Tools.None));
+            }
+            Assert.False(SessionManager.KnowsATerminal(status));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+            File.Delete(dir + ".rollout-1.jsonl");
+        }
     }
 }

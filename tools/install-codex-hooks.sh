@@ -77,6 +77,29 @@ done
 [[ -n "$HOOKS_JSON" ]] || HOOKS_JSON="$CODEX_DIR/hooks.json"
 LEGACY_HOOK_DIR="$CODEX_DIR/claude-buddy"
 
+# A settings file that is a symbolic link (a dotfiles folder, say) has to stay
+# one: renaming a temp file over the link replaces the link and leaves its
+# target unchanged (CB-561). So resolve the chain by hand, since stock macOS
+# has no `readlink -f`, and write beside the real file, which also keeps the
+# rename atomic on one filesystem.
+resolve_link() {
+  local p="$1" hops=0 t
+  while [[ -L "$p" ]]; do
+    hops=$((hops + 1))
+    if [[ $hops -gt 40 ]]; then return 1; fi
+    t="$(readlink "$p")"
+    if [[ "$t" != /* ]]; then t="$(dirname "$p")/$t"; fi
+    p="$t"
+  done
+  printf '%s' "$p"
+}
+
+# Before anything is written: a link that leads nowhere changes nothing.
+if ! TARGET="$(resolve_link "$HOOKS_JSON")" || { [[ -L "$HOOKS_JSON" ]] && [[ ! -f "$TARGET" ]]; }; then
+  echo "$HOOKS_JSON is a symbolic link that does not lead to a file; nothing was changed." >&2
+  exit 1
+fi
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 # Alongside (installed app bundle) wins over one level up (repo checkout).
@@ -225,10 +248,10 @@ MODE=$([[ $UNINSTALL -eq 1 ]] && echo uninstall || echo install)
 
 # Write via a temp file and mv, so an interrupted run can't leave a truncated
 # hooks.json behind.
-TMP="$(mktemp "${TMPDIR:-/tmp}/orbweaver-codex-hooks.XXXXXX")"
+TMP="$(mktemp "$(dirname "$TARGET")/.orbweaver-codex-hooks.XXXXXX")"
 trap 'rm -f "$TMP"' EXIT
 
-osascript -l JavaScript -e "$JXA" "$HOOKS_JSON" "$MODE" "$CONFIGURED" > "$TMP"
+osascript -l JavaScript -e "$JXA" "$TARGET" "$MODE" "$CONFIGURED" > "$TMP"
 
 # Refuse to install anything that isn't valid JSON — better to keep the old file.
 if ! osascript -l JavaScript -e 'ObjC.import("Foundation"); function run(a){ JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0], $.NSUTF8StringEncoding, null))); return "ok" }' "$TMP" >/dev/null 2>&1; then
@@ -237,7 +260,7 @@ if ! osascript -l JavaScript -e 'ObjC.import("Foundation"); function run(a){ JSO
   exit 1
 fi
 
-mv "$TMP" "$HOOKS_JSON"
+mv "$TMP" "$TARGET"
 trap - EXIT
 
 if [[ $UNINSTALL -eq 1 ]]; then

@@ -591,10 +591,135 @@ public class PersonaImageStoreTests
         w.Store.Offer("/p/a.gif");
         w.RunAll();
         w.Put("/p/a.gif", "B", at: 5);
-        Assert.Null(w.Store.Offer("/p/a.gif"));
+        var a = PersonaImageBundle.HashOf("A"u8.ToArray());
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));                                      // CB-553: A until B is ready
         w.RunAll();
         Assert.Equal(PersonaImageBundle.HashOf("B"u8.ToArray()), w.Store.Offer("/p/a.gif"));
-        Assert.NotNull(w.Store.ById(PersonaImageBundle.HashOf("A"u8.ToArray())));
+        Assert.NotNull(w.Store.ById(a));
+    }
+
+    [Fact]
+    public void A_changed_file_keeps_its_old_hash_through_a_second_change_and_drops_it_on_failure()
+    {
+        var w = new World();
+        w.Put("/p/a.gif", "A");
+        w.Store.Offer("/p/a.gif");
+        w.RunAll();
+        var a = PersonaImageBundle.HashOf("A"u8.ToArray());
+        w.Put("/p/a.gif", "B", at: 5);
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));
+        w.Put("/p/a.gif", "C", at: 6);                                                    // changed again mid-build
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));                                       // still building, still A
+        w.Build = _ => null;
+        w.RunAll();                                                                        // the stale B build is discarded, C fails
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));                                       // D10: one retry, still A meanwhile
+        Assert.Single(w.Workers);
+        w.RunAll();                                                                        // the retry fails too
+        Assert.Null(w.Store.Offer("/p/a.gif"));                                           // failed twice: nothing to offer
+        Assert.Empty(w.Workers);
+    }
+
+    [Fact]
+    public void A_transient_read_failure_keeps_the_memoed_hash_and_a_retry_that_reads_restores_the_new_one()
+    {
+        var w = new World();
+        w.Put("/p/a.gif", "A");
+        w.Store.Offer("/p/a.gif");
+        w.RunAll();
+        var a = PersonaImageBundle.HashOf("A"u8.ToArray());
+        w.Put("/p/a.gif", "BB", at: 5);
+        w.Files.Remove("/p/a.gif");                                                        // stats, but locked for the read
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));
+        w.RunAll();                                                                        // the read failed
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));                                        // never null: the memo holds
+        w.Put("/p/a.gif", "BB", at: 5);                                                    // the lock is released
+        w.RunAll();
+        Assert.Equal(PersonaImageBundle.HashOf("BB"u8.ToArray()), w.Store.Offer("/p/a.gif"));
+    }
+
+    [Fact]
+    public void A_building_entry_whose_previous_hash_is_evicted_still_answers_it_and_a_fetch_for_it_is_not_served_as_the_changed_file()
+    {
+        var w = new World();
+        w.Put("/p/a.gif", "A");
+        w.Store.Offer("/p/a.gif");
+        w.RunAll();
+        w.Put("/p/a.gif", "B", at: 5);
+        Assert.NotNull(w.Store.Offer("/p/a.gif"));
+        var held = w.Workers.ToList();
+        w.Workers.Clear();
+        for (var i = 0; i < PersonaImageStore.Capacity; i++)
+        {
+            w.Put($"/q/{i}.gif", "other " + i);
+            w.Store.Offer($"/q/{i}.gif");
+        }
+        w.RunAll();                                                                        // A is pushed out; B still building
+        var a = PersonaImageBundle.HashOf("A"u8.ToArray());
+        Assert.Equal(a, w.Store.Offer("/p/a.gif"));                                        // CB-553: still A, never none
+        Assert.Null(w.Store.ById(a));                                                      // the file now holds B: A is not served as B
+        held.ForEach(h => h());
+    }
+
+    [Fact]
+    public void Twelve_pictures_offered_round_robin_settle_with_no_rebuild_after_the_first_pass()
+    {
+        var w = new World();
+        for (var i = 0; i < 12; i++) w.Put($"/p/{i}.gif", "picture " + i);
+        for (var i = 0; i < 12; i++) w.Store.Offer($"/p/{i}.gif");
+        w.RunAll();
+        for (var round = 0; round < 5; round++)
+            for (var i = 0; i < 12; i++)
+                Assert.Equal(PersonaImageBundle.HashOf(Encoding.UTF8.GetBytes("picture " + i)), w.Store.Offer($"/p/{i}.gif"));
+        Assert.Empty(w.Workers);
+        Assert.Equal(12, w.Log.Count(l => l.Contains("ready")));
+    }
+
+    [Fact]
+    public void Twelve_computed_clips_offered_round_robin_settle_with_no_rebuild()
+    {
+        var w = new World();
+        for (var i = 0; i < 12; i++)
+        {
+            var n = i;
+            w.Store.OfferComputed("clip" + n, () => Bundle(Encoding.UTF8.GetBytes("clip " + n)));
+        }
+        w.RunAll();
+        for (var round = 0; round < 5; round++)
+            for (var i = 0; i < 12; i++)
+                Assert.Equal(PersonaImageBundle.HashOf(Encoding.UTF8.GetBytes("clip " + i)), w.Store.OfferComputed("clip" + i, () => Bundle("x"u8.ToArray())));
+        Assert.Empty(w.Workers);
+    }
+
+    [Fact]
+    public void The_ready_line_names_the_store_a_digest_of_the_key_and_how_full_it_is_but_never_the_path()
+    {
+        var w = new World();
+        w.Put("/p/a.gif", "A");
+        w.Store.Offer("/p/a.gif");
+        w.Store.OfferComputed("muse:1|2|idle|dark", () => Bundle("C"u8.ToArray()));
+        w.RunAll();
+        var lines = w.Log.Where(l => l.Contains("ready frames")).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.All(lines, l => Assert.Matches(@"store persona key [0-9a-f]{8} held \d/\d+B$", l));
+        Assert.Contains("held 2/20B", lines[1]);
+        Assert.NotEqual(lines[0].Split("key ")[1][..8], lines[1].Split("key ")[1][..8]);
+        Assert.DoesNotContain(w.Log, l => l.Contains("/p/") || l.Contains("muse:1"));
+    }
+
+    [Fact]
+    public void The_account_store_answers_the_previous_hash_while_a_changed_icon_rebuilds()
+    {
+        var w = new World();
+        var store = PersonaImageStore.ForAccounts(
+            p => w.Stats.TryGetValue(p, out var s) ? s : null, p => w.Files.GetValueOrDefault(p), b => w.Build(b), w.Workers.Add, w.Log.Add);
+        w.Put("/i/a.png", "A");
+        store.Offer("/i/a.png");
+        w.RunAll();
+        var a = store.Offer("/i/a.png");
+        Assert.NotNull(a);
+        w.Put("/i/a.png", "B", at: 5);
+        Assert.Equal(a, store.Offer("/i/a.png"));
     }
 
     [Fact]
@@ -651,20 +776,21 @@ public class PersonaImageStoreTests
     }
 
     [Fact]
-    public void The_store_keeps_eight_bundles_oldest_out_and_rebuilds_a_forgotten_one()
+    public void The_store_keeps_its_capacity_in_bundles_oldest_out_and_a_forgotten_one_is_still_offered_and_fetchable()
     {
         var w = new World();
-        for (var i = 0; i < 9; i++)
+        for (var i = 0; i < PersonaImageStore.Capacity + 1; i++)
         {
             w.Put($"/p/{i}.gif", "picture " + i);
             w.Store.Offer($"/p/{i}.gif");
         }
         w.RunAll();
         Assert.Equal(PersonaImageStore.Capacity, w.Store.Count);
-        Assert.Null(w.Store.ById(PersonaImageBundle.HashOf("picture 0"u8.ToArray())));
-        Assert.Null(w.Store.Offer("/p/0.gif"));                                          // forgotten: built again
-        Assert.Single(w.Workers);
-        Assert.NotNull(w.Store.Offer("/p/8.gif"));
+        var zero = PersonaImageBundle.HashOf("picture 0"u8.ToArray());
+        Assert.Equal(zero, w.Store.Offer("/p/0.gif"));                                   // CB-553: forgotten, still offered...
+        Assert.Empty(w.Workers);                                                         // ...with no rebuild on the offer
+        Assert.NotNull(w.Store.ById(zero));                                              // ...and a fetch rebuilds it
+        Assert.NotNull(w.Store.Offer($"/p/{PersonaImageStore.Capacity}.gif"));
     }
 
     [Fact]

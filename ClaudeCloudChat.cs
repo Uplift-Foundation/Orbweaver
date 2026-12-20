@@ -84,6 +84,74 @@ namespace Orbweaver
                     string.IsNullOrWhiteSpace(lastId) ? null : lastId, true);
             }
         }
+
+        // One page of the write host's event list, read newest first.
+        //
+        // **Why the panel reads this list and not the one above.** Measured on a
+        // real session of 2,547 events (2026-11-17): `/v2/ccr-sessions/<id>/events`
+        // returns the *oldest* events first and ignores `sort_order` and `order`
+        // alike, and its only cursor (`after_id`) walks forward. So a load capped
+        // at MaxEventPages could only ever reach the first thousand events, and
+        // on any session longer than that the panel's "newest" turn was months
+        // old — and a reply that arrived while the panel was shut was never read
+        // back at all, which is how CB-285's fix came to look undone.
+        // `/v1/code/sessions/<id>/events` returns the newest first, and
+        // `cursor=<next_cursor>` pages *backwards* (measured; `before=` and
+        // `before_sequence_num=` are ignored, which is the control that shows the
+        // cursor is what moved).
+        //
+        // Each item is the stream's own wrapper — `event_id`, `sequence_num`,
+        // `payload` — so rows come out through CloudStreamRows' payload rule, one
+        // rule for both.
+        internal sealed record NewestPage(
+            IReadOnlyList<string> Payloads,
+            string? NextCursor,
+            bool Parsed);
+
+        internal static NewestPage ParseNewestPage(string? json)
+        {
+            var refused = new NewestPage(Array.Empty<string>(), null, false);
+            if (string.IsNullOrWhiteSpace(json)) return refused;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object
+                    || !root.TryGetProperty("data", out var data)
+                    || data.ValueKind != JsonValueKind.Array)
+                {
+                    return refused;
+                }
+
+                // Compact, for the substring reason ParsePage gives. An item with
+                // no payload object is passed through whole, as RowsFrom would.
+                var payloads = new List<string>();
+                foreach (var item in data.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var row = item.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object
+                        ? payload
+                        : item;
+                    payloads.Add(JsonSerializer.Serialize(row));
+                }
+
+                var cursor = root.TryGetProperty("next_cursor", out var next)
+                    ? next.ValueKind switch
+                    {
+                        JsonValueKind.String => next.GetString(),
+                        JsonValueKind.Number => next.GetRawText(),
+                        _ => null,
+                    }
+                    : null;
+
+                return new NewestPage(payloads, string.IsNullOrWhiteSpace(cursor) ? null : cursor, true);
+            }
+            catch (JsonException)
+            {
+                return refused;
+            }
+        }
     }
 
 
@@ -243,6 +311,69 @@ namespace Orbweaver
                 : null;
     }
 
+    // What an idle status read means for a turn this panel sent (CB-285).
+    internal enum IdleVerdict
+    {
+        // The turn is over: end it, and trust that over a roster still saying
+        // "working".
+        TurnOver,
+
+        // The session has not started the turn yet. Keep watching.
+        NotStartedYet,
+
+        // Waited long enough that whatever is happening, this loop is not going
+        // to see it. Stop watching, and hand busy back to the roster *without*
+        // claiming the turn ended, so a roster "working" can still put Stop back.
+        GaveUp,
+    }
+
+    // Whether a sent turn has actually happened yet. Pure, so each rule is a case.
+    //
+    // **Why an idle read is not enough on its own.** Measured against a real cold
+    // session (CB-285): its status read working, then idle, then working again,
+    // all before the turn produced anything. The idle sample sat at about two
+    // seconds after the send, which is exactly where the live loop's first read
+    // lands. Believing it ended a turn that had not begun, and the reply was
+    // never fetched. So a "has seen working once" rule is not safe either. The
+    // transcript is the only witness that cannot flap: once our echo is followed
+    // by an assistant row, the turn has happened.
+    internal static class CloudTurnProgress
+    {
+        // True when a row carries sentUuid and a later row is an assistant turn.
+        // An assistant row *before* the echo is the previous turn's reply and
+        // says nothing about this one.
+        internal static bool ReplyFollows(IReadOnlyList<ChatTranscript.Row> rows, string sentUuid)
+        {
+            var echoed = false;
+
+            foreach (var row in rows)
+            {
+                if (!echoed)
+                {
+                    echoed = string.Equals(row.Uuid, sentUuid, StringComparison.Ordinal);
+                    continue;
+                }
+
+                if (row.Turn.Role == ChatRole.Assistant) return true;
+            }
+
+            return false;
+        }
+
+        // The rules, in order. A loop that is not watching a send (one joined
+        // from the roster, a panel open, a Stop) has no turn of its own to wait
+        // for, so idle ends it as it always did. A reply in the transcript or a
+        // Stop already pressed is an ending nobody can argue with. Past the grace
+        // the loop stops waiting, and before it the idle read is noise.
+        internal static IdleVerdict OnIdle(bool watchingASend, bool replyFollows, bool interruptSent,
+            TimeSpan sinceSend, TimeSpan grace)
+        {
+            if (!watchingASend) return IdleVerdict.TurnOver;
+            if (replyFollows || interruptSent) return IdleVerdict.TurnOver;
+            return sinceSend >= grace ? IdleVerdict.GaveUp : IdleVerdict.NotStartedYet;
+        }
+    }
+
     // The pure half of reading the stream that is the panel's rather than the
     // transport's: a durable event's payload as the transcript rows the history
     // already uses.
@@ -265,6 +396,12 @@ namespace Orbweaver
                 var row = root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object
                     ? payload
                     : root;
+
+                // CB-356: a compaction's summary is a `user` row nobody typed.
+                // Taken as typed, it would set the panel busy for a turn that
+                // never starts.
+                if (row.TryGetProperty("isCompactSummary", out var summary) && summary.ValueKind == JsonValueKind.True)
+                    return false;
 
                 if (!row.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object
                     || !message.TryGetProperty("content", out var content))
@@ -341,7 +478,7 @@ namespace Orbweaver
     // same bubble.
     internal sealed class ClaudeCloudChatSession : IRemoteChatSession, IRemoteChatComposer,
         IRemoteChatReadOnly, IRemoteChatMachine, IRemoteChatInterrupt,
-        IRemoteChatSlashCommands, IRemoteChatSlashRunner
+        IRemoteChatSlashCommands, IRemoteChatSlashRunner, IRemoteChatRunOptions, IRemoteChatPanelLifetime
     {
         // How much of a long transcript the panel is given. The interface's own
         // contract is that history arrives already bounded and ordered oldest to
@@ -375,9 +512,43 @@ namespace Orbweaver
         // the two; the cap bounds a panel left open on a runaway turn. Past it,
         // the roster push owns the busy state again, and still fetches the
         // finished reply when it sees the turn end.
+        //
+        // **An idle status read does not end a turn this panel sent until the
+        // turn is seen to have happened (CB-285).** The two-second first read
+        // lands inside the window where a waking session briefly reads idle with
+        // no echo yet. That was measured once on a cold session, at about +2 s.
+        // See CloudTurnProgress and UnmeasuredTurnStartGrace.
         internal static readonly TimeSpan UnmeasuredLiveStatusInterval = TimeSpan.FromSeconds(2);
         internal static readonly TimeSpan UnmeasuredLiveTranscriptInterval = TimeSpan.FromSeconds(5);
         internal static readonly TimeSpan UnmeasuredLiveCap = TimeSpan.FromMinutes(2);
+
+        // How long after a send an idle read is taken as "not started yet" rather
+        // than "over", while the transcript shows no reply after our echo.
+        //
+        // **Not a measurement; a margin over one.** One cold send was measured
+        // (CB-285) at about 2.6 s from the POST to the turn starting. CB-199
+        // documented the echo at about 10 s after a send on a session waking from
+        // idle, which is the slowest figure on record. Thirty seconds is margin
+        // over that documented figure. A session cold for hours rather than
+        // minutes has never been measured. Past the grace, the loop hands busy
+        // back to the roster without claiming the turn ended, so a slower wake
+        // still gets Stop and its reply. It only stops being watched every two
+        // seconds. Costs one transcript read per idle tick inside the grace: one
+        // to three in the measured cold case, at most fifteen for a turn that
+        // never starts.
+        internal static readonly TimeSpan UnmeasuredTurnStartGrace = TimeSpan.FromSeconds(30);
+
+        // How long a trusted stream may say nothing about a send before polling
+        // starts beside it (CB-285).
+        //
+        // **Not measured as a limit.** An attached stream echoed the user row
+        // within 0.02 s on all three measured sends, warm and cold, so ten
+        // seconds is margin and nothing more. What it guards against is not the
+        // server being slow but the socket being dead without knowing it:
+        // HttpCloudEventStream has no read timeout by design, and a network
+        // change or a sleep can leave it "open" with nothing coming down it.
+        // That case is reasoned about, not reproduced.
+        internal static readonly TimeSpan UnmeasuredStreamEchoGrace = TimeSpan.FromSeconds(10);
 
         internal const string LivePausedNote =
             "Live updates paused: the endpoint is rate limiting us. The reply will still appear once the turn ends.";
@@ -400,10 +571,38 @@ namespace Orbweaver
         private bool _interruptSent;
         private bool _panelOpen;
 
-        // Set when the live loop saw the turn end, and cleared once the roster
-        // agrees. Between the two, a roster row still saying "working" is older
-        // news than the live read and is not allowed to put Stop back.
+        // Set when the live loop or the stream saw the turn end, and cleared once
+        // the roster agrees. Between the two, a roster row still saying "working"
+        // is older news than the live read and is not allowed to put Stop back.
+        //
+        // **Only set on evidence the turn ended (CB-285).** It used to be set by
+        // the first idle read after a send. On a cold session that read can land
+        // before the turn starts, and then the mask hid the whole real turn from
+        // the roster: Stop never came back and the reply was never read. Now the
+        // live loop sets it only when the transcript shows a reply, Stop was
+        // pressed, or it joined a turn it did not send. A loop that gives up
+        // waiting leaves it clear.
         private bool _liveSaidIdle;
+
+        // The roster said "working" while _liveSaidIdle was masking it. If the
+        // roster then says idle, that turn ran and ended without anybody reading
+        // its reply, so it earns one transcript read (CB-285). It is the belt to
+        // the live loop's braces: even a wrongly trusted idle cannot leave a
+        // reply unread for good.
+        private bool _rosterBusyWhileMasked;
+
+        // Stream events that count toward health (not keepalives), for the send
+        // watch to tell "the stream said something since the send" from
+        // "silence". Incremented on the stream's thread.
+        private int _streamTurnEvents;
+        private CancellationTokenSource? _sendWatch;
+
+        // The uuid of the last send whose turn nobody has yet seen end. A stream
+        // that falls back mid-turn hands it to the loop it starts, so that loop
+        // waits for the reply as the send's own loop would have — rather than
+        // joining as though the turn were someone else's and believing the very
+        // idle read CB-285 is about. Cleared by whoever sees that turn end.
+        private string? _awaitingReply;
 
         private Task<LoadResult>? _inFlight;
 
@@ -457,6 +656,10 @@ namespace Orbweaver
         // session falls back to when the stream cannot be kept open.
         internal ICloudEventStream? Stream { get; init; }
 
+        // Where a decision about a turn is written: cloud-chat.log in the app, a
+        // list in a test, so a case can assert which path a send took without
+        // touching a disk. See CloudChatLog for what may and may not go in a line.
+        internal Action<string> Log { get; init; } = CloudChatLog.Record;
 
 
         // The seam that keeps this class testable without an Avalonia app.
@@ -481,6 +684,7 @@ namespace Orbweaver
             _api = api;
             _credentials = credentials;
             _post = post ?? (action => Dispatcher.UIThread.Post(action));
+            _runReading = RosterReading(session);
         }
 
         // Re-point at the login that owns the session now. Loads, sends and Stop
@@ -528,6 +732,9 @@ namespace Orbweaver
         // What the live loop and the interrupt are doing, for a test to await.
         // Never awaited by the app: both are fire and forget by design.
         internal Task? LiveTask { get; private set; }
+
+        // The wait that decides whether a trusted stream was silent about a send.
+        internal Task? SendWatchTask { get; private set; }
 
         // While the live loop runs it owns the busy state; the roster push only
         // updates the row. One owner at a time is what keeps a thirty-second-old
@@ -670,6 +877,7 @@ namespace Orbweaver
                 _busy = true;
                 _interruptSent = false;
                 _liveSaidIdle = false;
+                _rosterBusyWhileMasked = false;
                 Announce(before);
             });
 
@@ -677,11 +885,82 @@ namespace Orbweaver
             // has just worked, so say so again if it fails again, and bring the
             // stream back if an open panel lost it. The stream, when it is up,
             // reports this turn's start and end itself; polling is for when it
-            // is not.
+            // is not. And because "up" is the stream's own opinion of itself, a
+            // send it then says nothing about falls to polling too (CB-285).
             _notedLivePause = false;
+            Volatile.Write(ref _awaitingReply, uuid);
             if (_panelOpen) StartStream();
-            if (!StreamLive) StartLive();
+
+            if (StreamLive)
+            {
+                Log($"send {SessionId}: sent, watching by stream");
+                WatchSend(uuid);
+            }
+            else
+            {
+                Log($"send {SessionId}: sent, watching by poll");
+                StartLive(uuid);
+            }
+
             return ChatSendOutcome.Sent;
+        }
+
+        // Give a trusted stream UnmeasuredStreamEchoGrace to say anything at all
+        // about a send, and poll beside it if it does not. Each window that did
+        // hear something starts another, until the turn ends: the same watch is
+        // the idle-mid-turn watchdog (CB-345).
+        //
+        // **Why the stream's own word is not enough.** While it is trusted,
+        // nothing else reads the transcript and the roster is not allowed to
+        // touch busy (LiveOwnsBusy). A stream that is connected and silent, such
+        // as a dead socket nobody has noticed, therefore left Stop up forever and
+        // the reply unread. That was reproduced against the fakes (CB-285), not
+        // provoked from the real server, which delivered every event on every
+        // measured send.
+        private void WatchSend(string uuid)
+        {
+            var cts = new CancellationTokenSource();
+            Interlocked.Exchange(ref _sendWatch, cts)?.Cancel();
+            SendWatchTask = WatchSendAsync(uuid, Volatile.Read(ref _streamTurnEvents), cts.Token);
+        }
+
+        private async Task WatchSendAsync(string uuid, int eventsAtSend, CancellationToken ct)
+        {
+            while (true)
+            {
+                try
+                {
+                    await Delay(UnmeasuredStreamEchoGrace, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                // Nothing to do if the panel closed or the session stopped taking
+                // input, if the turn is already over, or if the stream has already
+                // fallen back, which started polling itself.
+                if (ct.IsCancellationRequested || !_panelOpen || IsReadOnly || !_busy || !StreamLive) return;
+
+                // The stream said something this window (the send's echo counts).
+                // It is alive for now: watch again, so a socket that dies after
+                // the echo is caught by the next quiet window (CB-345).
+                var seen = Volatile.Read(ref _streamTurnEvents);
+                if (seen != eventsAtSend)
+                {
+                    eventsAtSend = seen;
+                    continue;
+                }
+
+                break;
+            }
+
+            Log($"stream {SessionId}: silent {CloudChatLog.Seconds(UnmeasuredStreamEchoGrace)} after a send, polling beside it");
+
+            // Fallen back, as a failed connection would be: the loop owns busy
+            // from here, and the stream's next counted event trusts it again.
+            _streamFellBack = true;
+            StartLive(uuid, UnmeasuredStreamEchoGrace);
         }
 
         // Say why a send did not go, and take the box away if the reason is
@@ -762,6 +1041,99 @@ namespace Orbweaver
             return ChatSendOutcome.Sent;
         }
 
+        // --- CB-404: model and effort -----------------------------------------
+        //
+        // A cloud session is set over its own control channel (set_model,
+        // measured on a 2.1.317 worker; apply_flag_settings, not measured on a
+        // worker — M2 — so a refusal comes back as the worker's own sentence).
+        // The reading is the events rows' model and effort, and before any row
+        // the roster's external_metadata.model, undated so a row always wins.
+
+        // The catalogue: list_models for the default config root through the
+        // same live hook the local host reads (so one place decides when a
+        // probe may run), or Claude Code's aliases until it answers.
+        internal Func<RunCatalogue> RunCatalogue { get; set; } =
+            () => RunControlsLive.CatalogueFor(new SessionStatus { Source = SessionSource.ClaudeCode }) ?? RunSources.ClaudeFallback;
+
+        internal Func<DateTimeOffset> RunNow { get; set; } = () => DateTimeOffset.UtcNow;
+
+        private RunReading _runReading;
+        private IReadOnlyList<RunPending> _runPending = Array.Empty<RunPending>();
+        private readonly List<RunFailure> _runFailures = new();
+        private string _runShown = "";
+
+        private static RunReading RosterReading(ClaudeCloudSessions.Session row) =>
+            new(row.Model, null, null, RunReadingSource.CloudRoster);
+
+        public event Action? RunOptionsChanged;
+
+        public RemoteRunOptions? RunOptions
+        {
+            get
+            {
+                var catalogue = RunCatalogue();
+                var (still, failures) = RunPendingRules.Reconcile(_runPending, _runReading, RunNow(),
+                    RunPendingRules.TimeoutFor(RunCli.ClaudeCloud), catalogue);
+                _runPending = still;
+                foreach (var f in failures) { _runFailures.RemoveAll(x => x.Field == f.Field); _runFailures.Add(f); }
+
+                var route = IsReadOnly ? RunRouteDecision.Unavailable(ComposerHint)
+                    : !Enabled() ? RunRouteDecision.Unavailable(CloudOffReason)
+                    : new RunRouteDecision(RunRoute.Control, null, false);
+                return RunControlsResolver.Resolve(RunCli.ClaudeCloud, route, _runReading, catalogue, _runPending,
+                    failures: _runFailures);
+            }
+        }
+
+        internal const string CloudOffReason = "cloud sessions are switched off in Settings";
+
+        public Task<string?> SetModelAsync(string? id) => SetRunAsync(RunField.Model, id);
+
+        public Task<string?> SetThinkingAsync(string? id) => SetRunAsync(RunField.Effort, id);
+
+        public Task<string?> SetFastModeAsync(bool? on) => Task.FromResult<string?>(RunText.NoRoute);
+
+        public int? TimeoutMinutes { get => null; set { } }
+
+        private async Task<string?> SetRunAsync(RunField field, string? value)
+        {
+            if (value is null) return field == RunField.Model ? "name a model" : "name an effort level";
+            if (RunOptions is { } o && (field == RunField.Model ? o.ModelDisabledReason : o.EffortDisabledReason) is { } off) return off;
+            if (RunControlsResolver.Validate(RunCli.ClaudeCloud, field, value, _runReading, RunCatalogue()) is { } problem) return problem;
+
+            var request = field == RunField.Model
+                ? SlashRouting.ControlRequest("set_model", value, out problem)
+                : SlashRouting.ControlRequest("apply_flag_settings", value, out problem);
+            if (request is null) return problem;
+
+            var failure = await CloudTurnSender.PostControlAsync(
+                _api, _credentials, ReadBudget, SessionId, request, CancellationToken.None).ConfigureAwait(false);
+            if (failure is not null) return failure;
+
+            _post(() =>
+            {
+                _runPending = RunPendingRules.With(_runPending, new RunPending(field, value, RunNow()));
+                _runFailures.RemoveAll(x => x.Field == field);
+                AnnounceRun();
+            });
+            return null;
+        }
+
+        // Called on the UI thread with each new reading.
+        internal void ObserveRun(RunReading reading)
+        {
+            _runReading = RunReading.Merge(_runReading, reading);
+            AnnounceRun();
+        }
+
+        private void AnnounceRun()
+        {
+            var now = LocalCliChatSession.RunSignature(RunOptions);
+            if (now == _runShown) return;
+            _runShown = now;
+            RunOptionsChanged?.Invoke();
+        }
+
         // --- stopping --------------------------------------------------------
 
         // Stop the turn in flight.
@@ -782,10 +1154,17 @@ namespace Orbweaver
             var before = Affordances();
             _interruptSent = true;
             Announce(before);
-            InterruptTask = InterruptAsync();
+            InterruptTask = InterruptAsync(watched: LiveOwnsBusy);
         }
 
-        private async Task InterruptAsync()
+        // watched is whether a loop or the stream was watching at the press,
+        // decided here on the UI thread rather than after the POST (CB-285).
+        // Whatever was watching then is what sees the Stop land. The POST and a
+        // running loop each start with a credential read on the pool, so the
+        // loop can see idle and end the turn before the POST returns; asking
+        // "is a loop running?" at that point said no, and started a second one
+        // that read the status and the transcript again for a turn already over.
+        private async Task InterruptAsync(bool watched)
         {
             var failure = await CloudTurnSender.PostControlAsync(
                 _api, _credentials, ReadBudget, SessionId,
@@ -796,7 +1175,7 @@ namespace Orbweaver
             // right, and if a loop is not already watching, that is this one.
             if (failure is null)
             {
-                if (!StreamLive) EnsureLive();
+                if (!watched && !StreamLive) EnsureLive();
                 return;
             }
 
@@ -825,15 +1204,32 @@ namespace Orbweaver
             var before = Affordances();
 
             _row = row;
+            if (row is not null) ObserveRun(RosterReading(row));
             var rosterBusy = row is not null && ClaudeCloudRoster.IsBusy(row);
 
             // The live loop owns busy while it runs. Otherwise the roster does —
             // except that a roster still saying "working" after the live read saw
             // idle is the older of two observations, and waits until the roster
             // itself catches up.
+            //
+            // **The mask is never allowed to hide a turn for good (CB-285).** A
+            // "working" it hid is remembered, and when the roster then says idle
+            // that turn has run and ended with nobody reading it. That earns one
+            // transcript read, the same one an unmasked working-to-idle gets.
+            var catchUp = false;
             if (!LiveOwnsBusy)
             {
-                if (!rosterBusy) _liveSaidIdle = false;
+                if (!rosterBusy)
+                {
+                    catchUp = _rosterBusyWhileMasked;
+                    _rosterBusyWhileMasked = false;
+                    _liveSaidIdle = false;
+                }
+                else if (_liveSaidIdle)
+                {
+                    _rosterBusyWhileMasked = true;
+                }
+
                 _busy = rosterBusy && !_liveSaidIdle;
             }
 
@@ -848,7 +1244,12 @@ namespace Orbweaver
             // The turn just finished, so the reply is complete now and worth one
             // read. Or one has just started somewhere else — claude.ai, another
             // machine — and a panel someone is looking at should watch it live.
-            if (wasBusy && !_busy) _ = RefreshAsync();
+            if (wasBusy && !_busy) _ = RefreshAsync(CredentialReadIntent.Background);
+            else if (catchUp)
+            {
+                Log($"roster {SessionId}: caught up after a masked working, reading transcript");
+                _ = RefreshAsync(CredentialReadIntent.Background);
+            }
             else if (!wasBusy && _busy && !StreamLive) EnsureLive();
         }
 
@@ -859,7 +1260,7 @@ namespace Orbweaver
         // should never cancel work someone asked for, which is what Cancel's
         // own comment on the interface says. Opening onto a turn already running
         // starts watching it.
-        internal void PanelOpened()
+        public void PanelOpened()
         {
             _panelOpen = true;
 
@@ -879,11 +1280,12 @@ namespace Orbweaver
         // "started afterwards".
         internal bool PanelOpen => _panelOpen;
 
-        internal void PanelClosed()
+        public void PanelClosed()
         {
             _panelOpen = false;
             _live?.Cancel();
             _streamCts?.Cancel();
+            _sendWatch?.Cancel();
         }
 
         // Every change to what the panel offers is bracketed by these two: read
@@ -927,10 +1329,18 @@ namespace Orbweaver
             long? resumeFrom = null;
             var notedRateLimit = false;
 
+            // The first read of a run is the panel opening (or a send), which a
+            // person did, so it may prompt. Every reconnect after it is nobody's
+            // doing: on a locked Mac a prompt there is never answered and queues
+            // the process's other Keychain work behind it (CB-526).
+            var intent = CredentialReadIntent.Deliberate;
+
             while (true)
             {
                 var read = await ClaudeCliCredentials
-                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None).ConfigureAwait(false);
+                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None, intent)
+                    .ConfigureAwait(false);
+                intent = CredentialReadIntent.Background;
 
                 if (ct.IsCancellationRequested) return;
 
@@ -967,7 +1377,7 @@ namespace Orbweaver
                 {
                     if (start is { } found)
                     {
-                        resumeFrom = found.Sequence;
+                        resumeFrom = ClaudeCloudStreamPolicy.StartFrom(found.Sequence, LastDurableSequence);
                         knowWhereToStart = true;
                     }
 
@@ -995,9 +1405,11 @@ namespace Orbweaver
                             {
                                 deliveredEvent = true;
                                 _streamFellBack = false;
+                                Interlocked.Increment(ref _streamTurnEvents);
                             }
 
                             resumeFrom = ClaudeCloudStreamPolicy.ResumeFrom(resumeFrom, e);
+                            NoteDurable(resumeFrom);
                             Handle(e);
                             Interlocked.Increment(ref _streamEventsSeen);
                         }
@@ -1061,12 +1473,43 @@ namespace Orbweaver
             }
         }
 
+        // The newest durable event any stream run of this session has handled.
+        // It outlives the run, and the panel: a panel hidden mid-turn closes its
+        // stream, and the next open resumes from here rather than from "now", so
+        // the echo, the tool rows and the reply that landed while it was hidden
+        // are replayed into it instead of skipped (see StartFrom). Only ever
+        // moves forward, because a cancelled run can still be unwinding while
+        // its successor reads.
+        private long _lastDurableSequence = -1;
+
+        internal long? LastDurableSequence
+        {
+            get
+            {
+                var seen = Interlocked.Read(ref _lastDurableSequence);
+                return seen < 0 ? null : seen;
+            }
+        }
+
+        private void NoteDurable(long? sequence)
+        {
+            if (sequence is not { } seq) return;
+
+            long seen;
+            do
+            {
+                seen = Interlocked.Read(ref _lastDurableSequence);
+                if (seq <= seen) return;
+            }
+            while (Interlocked.CompareExchange(ref _lastDurableSequence, seq, seen) != seen);
+        }
+
         // Stop relying on the stream for this panel and let polling carry any
         // turn that is running.
         private void FallBack()
         {
             _streamFellBack = true;
-            if (_busy && !IsReadOnly) EnsureLive();
+            if (_busy && !IsReadOnly && !LiveRunning) StartLive(Volatile.Read(ref _awaitingReply));
         }
 
         // Live updates have stopped because the login could not be read. Said
@@ -1125,6 +1568,13 @@ namespace Orbweaver
 
         private void HandleDurable(CloudStreamEvent e)
         {
+            // CB-404: every durable row is also a reading of model and effort.
+            if (e.RowJson is { } rowJson)
+            {
+                var reading = RunReadings.FromClaudeTranscript(new[] { rowJson }, RunReadingSource.CloudEvents);
+                if (reading.Model is not null || reading.Effort is not null) _post(() => ObserveRun(reading));
+            }
+
             switch (e.PayloadType)
             {
                 // The turn has started — measured: `system init`, then a
@@ -1147,6 +1597,7 @@ namespace Orbweaver
                 // The turn is over, whatever the subtype — success, or
                 // error_during_execution after an interrupt.
                 case "result":
+                    Log($"stream {SessionId}: turn over (result)");
                     _post(EndTurn);
                     break;
 
@@ -1170,6 +1621,14 @@ namespace Orbweaver
                     var rows = CloudStreamRows.RowsFrom(e.PayloadJson);
                     _post(() => FoldDurable(rows));
                     break;
+
+                // CB-356: a compaction's boundary. Its summary follows as a
+                // `user` event and folds into this row in Reconcile. Not a turn
+                // starting or ending, so busy is left alone.
+                case "system" when e.Subtype == "compact_boundary":
+                    var boundary = CloudStreamRows.RowsFrom(e.PayloadJson);
+                    _post(() => FoldDurable(boundary));
+                    break;
             }
         }
 
@@ -1183,6 +1642,7 @@ namespace Orbweaver
 
         private void EndTurn()
         {
+            Volatile.Write(ref _awaitingReply, null);
             _liveSaidIdle = true;
             _deltasSuperseded = false;
 
@@ -1253,11 +1713,18 @@ namespace Orbweaver
         // transcript interval while it runs, one last read when it ends. A send
         // replaces a running loop (the cap starts again for the new turn); every
         // other caller joins the one that is running.
-        private void StartLive()
+        //
+        // sentUuid is the turn this loop was started to watch, for a send. A loop
+        // with one does not believe an idle read until the transcript shows that
+        // turn's reply (CB-285); a loop without one (joined from the roster, a
+        // panel open, a Stop) has no turn of its own and ends on idle as before.
+        // sentAgo is how long before the loop started the send went, when that
+        // is not zero: a loop the send watch starts begins ten seconds late.
+        private void StartLive(string? sentUuid = null, TimeSpan sentAgo = default)
         {
             var cts = new CancellationTokenSource();
             Interlocked.Exchange(ref _live, cts)?.Cancel();
-            LiveTask = LiveAsync(cts.Token);
+            LiveTask = LiveAsync(sentUuid, sentAgo, cts.Token);
         }
 
         private void EnsureLive()
@@ -1265,10 +1732,14 @@ namespace Orbweaver
             if (!LiveRunning) StartLive();
         }
 
-        private async Task LiveAsync(CancellationToken ct)
+        private async Task LiveAsync(string? sentUuid, TimeSpan sentAgo, CancellationToken ct)
         {
             var elapsed = TimeSpan.Zero;
             var sinceTranscript = TimeSpan.Zero;
+
+            // One line each per loop, never per tick.
+            var saidStarted = false;
+            var saidIgnoredIdle = false;
 
             while (elapsed < UnmeasuredLiveCap)
             {
@@ -1290,8 +1761,10 @@ namespace Orbweaver
                 // again.
                 if (CloudRequest.CodeSessionPath(SessionId) is not { } path) return;
 
+                // A tick is a timer, not a person: never prompt (CB-526).
                 var read = await ClaudeCliCredentials
-                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None).ConfigureAwait(false);
+                    .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None,
+                        CredentialReadIntent.Background).ConfigureAwait(false);
 
                 if (read.Outcome != CredentialOutcome.Found || read.AccessToken is not { } token)
                 {
@@ -1309,7 +1782,7 @@ namespace Orbweaver
                 // end, which is what the note promises.
                 if (outcome.Kind == CloudOutcomeKind.RateLimited)
                 {
-                    Note(LivePausedNote);
+                    Paused();
                     return;
                 }
 
@@ -1340,30 +1813,105 @@ namespace Orbweaver
 
                 if (!working)
                 {
-                    _post(() =>
-                    {
-                        var before = Affordances();
-                        _busy = false;
-                        _interruptSent = false;
-                        _liveSaidIdle = true;
-                        Announce(before);
-                    });
+                    var sinceSend = sentAgo + elapsed;
 
-                    await RefreshAsync().ConfigureAwait(false);
-                    return;
+                    // For a turn this loop sent, read the transcript first: it is
+                    // the evidence the verdict needs, and when the turn is over it
+                    // is also the end-of-turn read, so a fast turn still costs
+                    // exactly one. The rows come back with the result rather than
+                    // out of _history, which only the UI thread may touch.
+                    LoadResult? load = null;
+                    if (sentUuid is not null)
+                    {
+                        load = await RefreshAsync(CredentialReadIntent.Background).ConfigureAwait(false);
+                        if (load.Value.Kind == CloudOutcomeKind.RateLimited)
+                        {
+                            Paused();
+                            return;
+                        }
+                    }
+
+                    var replied = sentUuid is not null && load is { Rows: { } rows }
+                                                       && CloudTurnProgress.ReplyFollows(rows, sentUuid);
+                    var stopped = _interruptSent;
+
+                    switch (CloudTurnProgress.OnIdle(sentUuid is not null, replied, stopped,
+                                sinceSend, UnmeasuredTurnStartGrace))
+                    {
+                        case IdleVerdict.NotStartedYet:
+                            if (!saidIgnoredIdle)
+                            {
+                                saidIgnoredIdle = true;
+                                Log($"live {SessionId}: idle ignored, sent turn not started");
+                            }
+
+                            // Just read; the next one is a transcript interval away.
+                            sinceTranscript = TimeSpan.Zero;
+                            continue;
+
+                        case IdleVerdict.GaveUp:
+                            Interlocked.CompareExchange(ref _awaitingReply, null, sentUuid);
+                            Log($"live {SessionId}: gave up after {CloudChatLog.Seconds(sinceSend)}, no reply seen, roster owns busy");
+
+                            // Not _liveSaidIdle: nothing showed the turn ended,
+                            // so a roster "working" is allowed to put Stop back
+                            // and start a loop that watches it.
+                            _post(() =>
+                            {
+                                var before = Affordances();
+                                _busy = false;
+                                _interruptSent = false;
+                                Announce(before);
+                            });
+                            return;
+
+                        default:
+                            if (sentUuid is not null) Interlocked.CompareExchange(ref _awaitingReply, null, sentUuid);
+                            var why = sentUuid is null ? "joined" : replied ? "reply in transcript" : "interrupt";
+                            Log($"live {SessionId}: turn over after {CloudChatLog.Seconds(sinceSend)} ({why})");
+
+                            _post(() =>
+                            {
+                                var before = Affordances();
+                                _busy = false;
+                                _interruptSent = false;
+                                _liveSaidIdle = true;
+                                Announce(before);
+                            });
+
+                            if (load is null) await RefreshAsync(CredentialReadIntent.Background).ConfigureAwait(false);
+                            return;
+                    }
+                }
+
+                if (!saidStarted)
+                {
+                    saidStarted = true;
+                    Log($"live {SessionId}: turn started after {CloudChatLog.Seconds(sentAgo + elapsed)}");
                 }
 
                 if (sinceTranscript >= UnmeasuredLiveTranscriptInterval)
                 {
                     sinceTranscript = TimeSpan.Zero;
 
-                    if ((await RefreshAsync().ConfigureAwait(false)).Kind == CloudOutcomeKind.RateLimited)
+                    if ((await RefreshAsync(CredentialReadIntent.Background).ConfigureAwait(false)).Kind == CloudOutcomeKind.RateLimited)
                     {
-                        Note(LivePausedNote);
+                        Paused();
                         return;
                     }
                 }
             }
+
+            // A runaway turn: still working at the cap. Busy stays as it is, and
+            // the roster's own working-to-idle reads the reply when it ends.
+            Log($"live {SessionId}: stopped watching at the {CloudChatLog.Seconds(UnmeasuredLiveCap)} cap, roster owns busy");
+        }
+
+        // The loop is ending on a 429. Said in the panel and in the log.
+        private void Paused()
+        {
+            Log($"live {SessionId}: paused, rate limited");
+            Note(LivePausedNote);
         }
 
         // Read the transcript and reconcile it against what is already shown.
@@ -1382,26 +1930,33 @@ namespace Orbweaver
         // one and not passed down, because a read shared between callers cannot
         // be cancelled by one of them.
         internal async Task<bool> LoadAsync(CancellationToken ct) =>
-            (await RefreshAsync().ConfigureAwait(false)).Kind == CloudOutcomeKind.Ok;
+            (await RefreshAsync(CredentialReadIntent.Deliberate).ConfigureAwait(false)).Kind == CloudOutcomeKind.Ok;
 
-        private readonly record struct LoadResult(CloudOutcomeKind Kind);
+        // Rows is what an Ok read kept, so the live loop can ask whether a reply
+        // follows its echo without touching _history off the UI thread. Null on
+        // anything but Ok.
+        private readonly record struct LoadResult(CloudOutcomeKind Kind,
+            IReadOnlyList<ChatTranscript.Row>? Rows = null);
 
-        private Task<LoadResult> RefreshAsync()
+        // The panel's own load is Deliberate; the live loop and the roster refresh
+        // are timers and Background (CB-526). A refresh already in flight is
+        // shared whatever asked for it.
+        private Task<LoadResult> RefreshAsync(CredentialReadIntent intent)
         {
             lock (_loadGate)
             {
                 if (_inFlight is { IsCompleted: false } running) return running;
-                return _inFlight = ReadTranscriptAsync();
+                return _inFlight = ReadTranscriptAsync(intent);
             }
         }
 
-        private async Task<LoadResult> ReadTranscriptAsync()
+        private async Task<LoadResult> ReadTranscriptAsync(CredentialReadIntent intent)
         {
             // Budgeted for the same reason the arm's read is: the secret read can
             // block indefinitely with no window server session, and a panel whose
             // load never returns is a spinner that never stops.
             var read = await ClaudeCliCredentials
-                .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None).ConfigureAwait(false);
+                .ReadWithinAsync(_credentials, ReadBudget, CancellationToken.None, intent).ConfigureAwait(false);
 
             if (read.Outcome != CredentialOutcome.Found || read.AccessToken is not { } token)
             {
@@ -1409,14 +1964,26 @@ namespace Orbweaver
                 return new LoadResult(CloudOutcomeKind.AuthFailed);
             }
 
-            var rows = new List<ChatTranscript.Row>();
-            string? after = null;
+            // Pages arrive newest first and are walked backwards (see
+            // ClaudeCloudEvents.ParseNewestPage for why this list and not the
+            // oldest-first one), until there is a panel's worth of turns, the
+            // session runs out, or the page cap is reached. The cap now bounds
+            // how far *back* a load reaches, never whether it reaches the end.
+            var newestFirst = new List<string>();
+            var turns = 0;
+            string? cursor = null;
+
+            if (CloudRequest.NewestEventsPath(SessionId, CloudRequest.MaxPageSize, null) is null)
+            {
+                Publish(RemoteChatState.Error);
+                return new LoadResult(CloudOutcomeKind.ShapeChanged);
+            }
 
             for (var i = 0; i < MaxEventPages; i++)
             {
                 var result = await _api.SendAsync(
                     new CloudRequestContext(token,
-                        CloudRequest.EventsPath(SessionId, CloudRequest.MaxPageSize, after)),
+                        CloudRequest.NewestEventsPath(SessionId, CloudRequest.MaxPageSize, cursor)!),
                     CancellationToken.None).ConfigureAwait(false);
 
                 if (result.Outcome.Kind != CloudOutcomeKind.Ok)
@@ -1425,29 +1992,36 @@ namespace Orbweaver
                     return new LoadResult(result.Outcome.Kind);
                 }
 
-                var page = ClaudeCloudEvents.ParsePage(result.Body);
+                var page = ClaudeCloudEvents.ParseNewestPage(result.Body);
                 if (!page.Parsed)
                 {
                     Publish(RemoteChatState.Error);
                     return new LoadResult(CloudOutcomeKind.ShapeChanged);
                 }
 
-                rows.AddRange(page.Rows);
+                newestFirst.AddRange(page.Payloads);
+                turns += ChatTranscript.Map(page.Payloads).Count;
 
-                if (!page.HasMore || page.LastId is null) break;
-                after = page.LastId;
+                // A cursor that does not move would read the same page again.
+                if (turns >= HistoryTurns || page.Payloads.Count == 0
+                    || page.NextCursor is null || page.NextCursor == cursor) break;
+                cursor = page.NextCursor;
             }
 
-            // Oldest to newest is the order the events endpoint returns and the
-            // order the interface promises, so the trim takes the *tail*. Trimming
-            // the head would hand the panel the beginning of a conversation and
-            // call it the end of one.
+            // Oldest to newest is the order the interface promises, so the list
+            // is turned round before mapping, and the trim takes the *tail*.
+            // Trimming the head would hand the panel the beginning of a
+            // conversation and call it the end of one.
+            newestFirst.Reverse();
+            var loaded = RunReadings.FromClaudeTranscript(newestFirst, RunReadingSource.CloudEvents);
+            if (loaded.Model is not null || loaded.Effort is not null) _post(() => ObserveRun(loaded));
+            var rows = ChatTranscript.Map(newestFirst);
             var kept = rows.Count > HistoryTurns
                 ? rows.Skip(rows.Count - HistoryTurns).ToList()
                 : rows;
 
             _post(() => Reconcile(kept));
-            return new LoadResult(CloudOutcomeKind.Ok);
+            return new LoadResult(CloudOutcomeKind.Ok, kept);
         }
 
         // Fold a freshly-read transcript into the one on screen.
@@ -1473,6 +2047,14 @@ namespace Orbweaver
                 // failure than silently replacing an unrelated turn.
                 if (row.Uuid is { } uuid && _byUuid.TryGetValue(uuid, out var existing))
                 {
+                    // CB-356: a compaction re-read as the merged pair, or as
+                    // either half, never loses what the shown row already knew.
+                    if (existing.Compaction is not null && row.Turn.Compaction is not null)
+                    {
+                        if (CompactionNote.TryRefresh(existing, row.Turn)) TurnUpdated?.Invoke(existing);
+                        continue;
+                    }
+
                     if (existing.Text == row.Turn.Text
                         && existing.IsComplete == row.Turn.IsComplete)
                     {
@@ -1482,6 +2064,17 @@ namespace Orbweaver
                     existing.Text = row.Turn.Text;
                     existing.IsComplete = row.Turn.IsComplete;
                     TurnUpdated?.Invoke(existing);
+                    continue;
+                }
+
+                // CB-356: the stream maps one event per call, so a summary
+                // arrives on its own after its boundary. It folds into the
+                // boundary's row and is filed under its own uuid as well, so a
+                // later read of it alone lands on that row instead of adding one.
+                if (CompactionNote.AbsorbIntoLast(_history, row.Turn) is { } merged)
+                {
+                    if (row.Uuid is { } summaryUuid) _byUuid[summaryUuid] = merged;
+                    TurnUpdated?.Invoke(merged);
                     continue;
                 }
 

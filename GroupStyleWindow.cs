@@ -106,6 +106,13 @@ namespace Orbweaver
 
         internal static void Forget() => _open = null;
 
+        // CB-535: the Colour submenu writes the same style this dialog shows, so
+        // an open dialog on that group re-reads it instead of showing stale colours.
+        internal static void ReloadIfOpenOn(string groupId)
+        {
+            if (_open is { } open && open.GroupId == groupId) open.Content = open.Body();
+        }
+
         private bool _focusName;
 
         // Built directly by tests too, through this constructor, never Show()n.
@@ -165,10 +172,16 @@ namespace Orbweaver
         {
             var over = Group?.Style;
             var globals = OrbweaverSettings.GroupOutlineGlobals();
+
+            // CB-409: in random mode the colour a group inherits is its own hue,
+            // not the global, so the pickers show what is on screen — and
+            // unticking "Use default style" then writes that hue as an ordinary
+            // override with no further code.
+            var random = OrbweaverSettings.RandomColourFor(Group);
             return new GroupStyle(
-                over?.Stroke ?? globals.Stroke,
+                over?.Stroke ?? random ?? globals.Stroke,
                 over?.StrokeOpacity ?? globals.StrokeOpacity,
-                over?.Fill ?? globals.Fill,
+                over?.Fill ?? random ?? globals.Fill,
                 over?.FillOpacity ?? globals.FillOpacity);
         }
 
@@ -180,7 +193,7 @@ namespace Orbweaver
 
             NameBox = new TextBox { MinWidth = 240, Text = group?.Name ?? "" };
             NameBox.PropertyChanged += OnNameBoxChanged;
-            UseDefaultBox = new CheckBox { Content = "Use default style", IsChecked = usingDefault };
+            UseDefaultBox = new CheckBox { Content = OrbweaverSettings.GroupColourRandom ? "Use default style (random colour)" : "Use default style", IsChecked = usingDefault };
             UseDefaultBox.IsCheckedChanged += OnUseDefaultChanged;
 
             var root = new StackPanel { Margin = new Thickness(20), Spacing = 12 };

@@ -303,6 +303,13 @@ public class ChatPanelScreenshots : IDisposable
     public void AMultiSelectQuestionAsAChecklistWithItsSubmitButton() =>
         OpenForm(AskFormFixtures.MultiSelectTwoChecked, "chat-panel-ask-multiselect.png");
 
+    // CB-353: the same multi-select form read off a pane with the jira-board mod docked beside
+    // it. The panel looks exactly as it does for AMultiSelectQuestion..., which is the point:
+    // the board's text no longer lands in the form. Rendered through real Skia on both rids.
+    [AvaloniaFact]
+    public void AMultiSelectReadBesideASidePanelLooksLikeAnyOther() =>
+        OpenForm(SidePanelFixtures.FormTwoTabMulti, "chat-panel-ask-multiselect-side-panel.png");
+
     [AvaloniaFact]
     public void TheReviewScreenWithItsTwoArmedButtons() =>
         OpenForm(AskFormFixtures.SubmitTab, "chat-panel-ask-review.png");
@@ -329,6 +336,43 @@ public class ChatPanelScreenshots : IDisposable
         ScreenshotHelper.Flush();
         ScreenshotHelper.CaptureAlreadyShown(
             ChatPanelTestAccess.Instance!, "chat-panel-tool-lines.png");
+    }
+
+    // CB-284: a reply with each kind of link in it, and the URL in inline code
+    // that must stay code. What a reviewer is judging is that the two links
+    // read as links (blue, underlined) on the agent's tint, and that the code
+    // span does not.
+    //
+    // Capture only. A real window-level click was tried here, since this suite
+    // draws through Skia: it reached the opener when the test ran alone, and
+    // missed when run after the rest of this class — the window's hit test
+    // stopped at the transcript's ScrollContentPresenter with the geometry
+    // correct, on the singleton panel earlier tests had already used. A test
+    // that passes or fails by suite order is a flake, not evidence, so the
+    // click path is covered in tests/UiTests (events raised on the block) and
+    // the window route is left to a person on a real machine.
+    [AvaloniaFact]
+    public void AReplyWithAMarkdownLinkABareUrlAndAUrlInCode()
+    {
+        const string docs = "https://example.com/docs/getting_started";
+        const string bare = "https://en.wikipedia.org/wiki/Markdown_(language)";
+
+        var fake = NewFake(new[]
+        {
+            new ChatTurn { Role = ChatRole.User, Mine = true, Text = "Where are the setup docs?" },
+            new ChatTurn
+            {
+                Role = ChatRole.Assistant,
+                IsComplete = true,
+                Text = $"Start with [the getting-started guide]({docs}).\n\n"
+                     + $"Background reading: {bare}.\n\n"
+                     + $"Or fetch it raw with `curl {docs}`.",
+            },
+        }, displayName: "main");
+
+        ChatPanel.OpenFor(NewOrb(), fake);
+        ScreenshotHelper.Flush();
+        ScreenshotHelper.CaptureAlreadyShown(ChatPanelTestAccess.Instance!, "chat-panel-links.png");
     }
 
     // CB-270 Stage 4: the run controls of a native conversation. The chip in the
@@ -383,6 +427,75 @@ public class ChatPanelScreenshots : IDisposable
         };
 
         ScreenshotHelper.Capture(window, name);
+    }
+
+    // CB-404: the flyout for a CLI session, built from the resolver exactly as
+    // a real session's options are — enabled, disabled with the reason as a
+    // line under each control, pending with the dial's confirmed level marked,
+    // and the typed route's warning that it also saves the default.
+    private static RemoteRunOptions CliOptions(string state)
+    {
+        var levels = new[] { "low", "medium", "high", "xhigh", "max" };
+        var catalogue = new RunCatalogue(new[]
+        {
+            new RunModel("opus", "Opus 5.5", "claude-opus-5-5", levels),
+            new RunModel("sonnet", "Sonnet 5.5", "claude-sonnet-5-5", levels),
+            new RunModel("haiku", "Haiku 4.5", "claude-haiku-4-5", null),
+        });
+        var at = new DateTimeOffset(2026, 11, 21, 12, 0, 0, TimeSpan.Zero);
+        var reading = new RunReading("claude-opus-5-5", "high", at, RunReadingSource.Transcript);
+        var none = Array.Empty<RunPending>();
+        return state switch
+        {
+            "disabled" => RunControlsResolver.Resolve(RunCli.Claude, RunRouteDecision.Unavailable(SlashRouting.PeerSocketReason), reading, catalogue, none),
+            "pending" => RunControlsResolver.Resolve(RunCli.Claude, new RunRouteDecision(RunRoute.Control, null, false), reading, catalogue,
+                new[] { new RunPending(RunField.Effort, "max", at.AddSeconds(1)) }),
+            "typed" => RunControlsResolver.Resolve(RunCli.Claude, new RunRouteDecision(RunRoute.Typed, null, true), reading, catalogue, none),
+            _ => RunControlsResolver.Resolve(RunCli.Claude, new RunRouteDecision(RunRoute.Control, null, false), reading, catalogue, none),
+        };
+    }
+
+    [AvaloniaTheory]
+    [InlineData("enabled", "chat-panel-run-cli-enabled.png")]
+    [InlineData("disabled", "chat-panel-run-cli-disabled.png")]
+    [InlineData("pending", "chat-panel-run-cli-pending.png")]
+    [InlineData("typed", "chat-panel-run-cli-typed.png")]
+    public void TheCliRunControlsFlyout(string state, string name)
+    {
+        var fake = NewFake(displayName: "claude");
+        fake.RunOptions = CliOptions(state);
+        ChatPanel.OpenFor(NewOrb(), fake);
+        ScreenshotHelper.Flush();
+
+        var content = ChatPanelTestAccess.Instance!.BuildRunFlyout(fake, fake.RunOptions);
+        var window = new Window
+        {
+            Width = 300,
+            SizeToContent = SizeToContent.Height,
+            Content = new Border
+            {
+                Background = new SolidColorBrush(Color.Parse("#FF2B2B30")),
+                Padding = new Thickness(12),
+                Child = content
+            }
+        };
+
+        ScreenshotHelper.Capture(window, name);
+    }
+
+    [AvaloniaFact]
+    public void ACliSessionsHeaderShowsItsModelAndEffort()
+    {
+        var fake = NewFake(new[]
+        {
+            new ChatTurn { Role = ChatRole.User, Mine = true, Text = "Use more effort on this one." },
+            new ChatTurn { Role = ChatRole.Assistant, Text = "Switching to xhigh." },
+        }, displayName: "claude");
+        fake.RunOptions = CliOptions("pending");
+
+        ChatPanel.OpenFor(NewOrb(), fake);
+        ScreenshotHelper.Flush();
+        ScreenshotHelper.CaptureAlreadyShown(ChatPanelTestAccess.Instance!, "chat-panel-run-cli-chip.png");
     }
 
     // A session Claude Desktop hosts (CB-265): the transcript reads like any

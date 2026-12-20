@@ -12,7 +12,7 @@ namespace Orbweaver.Tests;
 /// before welcome, a request after the offer expired, a resync for a phone
 /// already removed, a replayed revoke, a reconnect mid-session.
 /// </summary>
-public class RelayLinkTests : IDisposable
+public partial class RelayLinkTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "cb-relay-link-" + Guid.NewGuid());
     private DateTimeOffset _now = new(2026, 11, 8, 10, 0, 0, TimeSpan.Zero);
@@ -41,10 +41,15 @@ public class RelayLinkTests : IDisposable
         return id;
     }
 
-    private (RelayLink Link, RelayIdentity Identity, List<string> Notes) New(RelayIdentity? identity = null)
+    // activity: CB-323's tracker, for the cases that exercise the activity
+    // frame (RelayLinkActivityTests.cs); none for everything that predates it.
+    private (RelayLink Link, RelayIdentity Identity, List<string> Notes) New(RelayIdentity? identity = null, RelayActivity.Tracker? activity = null)
     {
         identity ??= Identity();
-        var link = new RelayLink(identity, new RelaySessionBook(), () => _now, "mac", "1.0.4", "relay.example");
+        var link = new RelayLink(identity, new RelaySessionBook(), () => _now, "mac", "1.0.4", "relay.example")
+        {
+            Activity = activity,
+        };
         var notes = new List<string>();
         link.Note += notes.Add;
         return (link, identity, notes);
@@ -110,9 +115,9 @@ public class RelayLinkTests : IDisposable
     }
 
     // Welcome, offer, request, Allow: a phone paired and online.
-    private (RelayLink Link, RelayIdentity Identity, FakePhone Phone, List<string> Notes, IReadOnlyList<string> AllowFrames) Paired()
+    private (RelayLink Link, RelayIdentity Identity, FakePhone Phone, List<string> Notes, IReadOnlyList<string> AllowFrames) Paired(RelayActivity.Tracker? activity = null)
     {
-        var (link, identity, notes) = New();
+        var (link, identity, notes) = New(activity: activity);
         link.OnFrame(Welcome());
         var phone = new FakePhone();
         var offer = link.BeginPairing("off_1", _now.AddMinutes(5));
@@ -401,6 +406,34 @@ public class RelayLinkTests : IDisposable
         Assert.Equal(5, changed);
         Assert.Null(link.LastSeen("ph_stranger"));
         Assert.False(link.IsOnline("ph_stranger"));
+    }
+
+    [Fact]
+    public void A_phone_that_missed_the_arrival_roster_is_sent_a_fresh_one_without_reconnecting()
+    {
+        var (link, _, phone, _, _) = Paired();
+        var notes = new List<string>();
+        link.Note += notes.Add;
+        var arrival = link.OnScan([Row("s1")]);                     // the phone is backgrounded and misses this
+        Assert.Equal("roster", phone.OpenFromDesktop(arrival.Single()).GetProperty("t").GetString());
+
+        _now = _now.AddSeconds(30);
+        Assert.Empty(link.OnScan([Row("s1")]));                     // quiet and recent: nothing
+
+        _now = _now.AddSeconds(31);
+        var refresh = phone.OpenFromDesktop(link.OnScan([Row("s1")]).Single());
+        Assert.Equal("roster", refresh.GetProperty("t").GetString());
+        Assert.Equal("s1", refresh.GetProperty("sessions")[0].GetProperty("session_id").GetString());
+        Assert.Contains(notes, n => n.StartsWith("roster to ") && n.EndsWith(": refresh"));
+        Assert.Empty(link.OnScan([Row("s1")]));                     // the clock restarted
+
+        _now = _now.AddSeconds(61);                                  // stale and the scan also has a change: roster, not a delta
+        var withChange = phone.OpenFromDesktop(link.OnScan([Row("s1", "generating")]).Single());
+        Assert.Equal("roster", withChange.GetProperty("t").GetString());
+
+        _now = _now.AddSeconds(61);
+        Assert.Single(link.OnScan([]));                              // an empty scan refreshes too
+        Assert.Contains(notes, n => n.EndsWith(": arrival") || n.EndsWith(": refresh"));
     }
 
     [Fact]
@@ -955,7 +988,7 @@ public class RelayLinkTests : IDisposable
     {
         var (link, _, phone, _, _) = Paired();
         link.Disconnected();
-        link.OnFrame(Welcome());   // welcomed, phone offline: action frames are queued by the relay, so it still gets one
+        link.OnFrame(Welcome(phone.Id));   // welcomed, phone offline: action frames are queued by the relay, so it still gets one
         var frames = link.SendPrompt(Rid, "sess-1", "{\"t\":\"prompt\"}", "{\"v\":1}");
         var env = J(Assert.Single(frames));
         Assert.Equal((Rid, "action", "amber"), (env.GetProperty("id").GetString(), env.GetProperty("class").GetString(), env.GetProperty("push").GetString()));
@@ -994,6 +1027,75 @@ public class RelayLinkTests : IDisposable
         Assert.Equal("none", env.GetProperty("push").GetString());
         Assert.Equal("replayed", phone.OpenFromDesktop(frames[0]).GetProperty("code").GetString());
         Assert.Empty(link.SendRefusal("ph_unknown", Rid, "sess-1", AnswerGate.Replayed));
+    }
+
+    // ---- CB-401: prompts for a phone that arrives late -----------------------------
+
+    [Fact]
+    public void A_prompt_replayed_to_one_phone_is_a_quiet_action_with_the_original_bytes()
+    {
+        var (link, _, phone, _, _) = Paired();
+        var frames = link.SendPromptTo(phone.Id, Rid, "sess-1", "{\"t\":\"prompt\"}");
+        var env = J(Assert.Single(frames));
+        Assert.Equal((Rid, "action", "none"), (env.GetProperty("id").GetString(), env.GetProperty("class").GetString(), env.GetProperty("push").GetString()));
+        Assert.False(env.TryGetProperty("e", out _));                       // no push, so no sealed alert either
+        Assert.Equal("prompt", phone.OpenFromDesktop(frames[0]).GetProperty("t").GetString());
+        Assert.Equal(Ck(CoalesceKey(phone.Base()), "sess-1"), env.GetProperty("ck").GetString());
+    }
+
+    [Fact]
+    public void A_replayed_prompt_is_not_sent_to_an_unknown_phone_or_before_the_welcome()
+    {
+        var (link, _, phone, _, _) = Paired();
+        Assert.Empty(link.SendPromptTo("ph_unknown", Rid, "sess-1", "{}"));
+        link.OnFrame("""{"t":"err","ref":"hello","code":"version"}""");
+        Assert.Empty(link.SendPromptTo(phone.Id, Rid, "sess-1", "{}"));
+    }
+
+    [Fact]
+    public void A_phone_coming_online_asks_for_the_pending_prompts_once()
+    {
+        var (link, _, phone, _, _) = Paired();
+        var asked = new List<string>();
+        link.PhoneNeedsPrompts += asked.Add;
+
+        link.OnFrame(Presence(phone.Id, false));                            // offline: nothing
+        Assert.Empty(asked);
+        link.OnFrame(Presence(phone.Id, true));                             // offline -> online
+        Assert.Equal([phone.Id], asked);
+        link.OnFrame(Presence(phone.Id, true));                             // online -> online
+        Assert.Single(asked);
+        link.OnFrame(Presence("ph_stranger", true));                        // not paired
+        Assert.Single(asked);
+    }
+
+    [Fact]
+    public void Presence_and_resync_before_the_welcome_ask_for_nothing()
+    {
+        var (link, _, phone, _, _) = Paired();
+        link.Disconnected();                                                // not welcomed, phone marked offline
+        var asked = new List<string>();
+        link.PhoneNeedsPrompts += asked.Add;
+
+        link.OnFrame(Presence(phone.Id, true));
+        link.OnFrame($$"""{"t":"resync","peer_id":"{{phone.Id}}"}""");
+        Assert.Empty(asked);
+    }
+
+    [Fact]
+    public void A_resync_from_an_online_paired_phone_asks_for_the_pending_prompts()
+    {
+        var (link, _, phone, _, _) = Paired();
+        var asked = new List<string>();
+        link.PhoneNeedsPrompts += asked.Add;
+
+        link.OnFrame($$"""{"t":"resync","peer_id":"{{phone.Id}}"}""");
+        Assert.Equal([phone.Id], asked);
+
+        link.OnFrame("""{"t":"resync","peer_id":"ph_stranger"}""");         // unknown
+        link.OnFrame(Presence(phone.Id, false));
+        link.OnFrame($$"""{"t":"resync","peer_id":"{{phone.Id}}"}""");      // paired but offline
+        Assert.Single(asked);
     }
 
     [Fact]
@@ -1330,6 +1432,22 @@ public class RelayLinkTests : IDisposable
     }
 
     [Fact]
+    public void A_run_frame_seals_as_state_on_the_run_ck_to_an_online_phone_only()
+    {
+        var (link, _, phone, _, _) = Paired();
+        var ck = RelayCrypto.Ck(RelayCrypto.CoalesceKey(phone.Base()), RunFrames.CkFor("s1"));
+
+        var run = link.SendRun(phone.Id, "s1", """{"t":"run"}""").Single();
+        Assert.Equal(("state", ck), (J(run).GetProperty("class").GetString(), CkOf(run)));
+        Assert.Equal("run", phone.OpenFromDesktop(run).GetProperty("t").GetString());
+        Assert.Empty(link.SendRun("ph_nobody", "s1", "{}"));
+        link.OnFrame(Presence(phone.Id, false));
+        Assert.Empty(link.SendRun(phone.Id, "s1", "{}"));                 // watchers only; never queued
+        link.Disconnected();
+        Assert.Empty(link.SendRun(phone.Id, "s1", "{}"));
+    }
+
+    [Fact]
     public void Nothing_v4_is_sent_before_welcome()
     {
         var (link, _, phone, _, _) = Paired();
@@ -1460,6 +1578,85 @@ public class RelayLinkTests : IDisposable
         Assert.Empty(link.SendAccounts(a));
     }
 
+    // CB-339 frames-v11: caps follows accounts on connect, on its own ck, and an unchanged one is not resent.
+    [Fact]
+    public void Caps_go_to_online_phones_only_when_their_bytes_change_and_follow_accounts_on_connect()
+    {
+        var (link, _, phone, _, _) = Paired();
+        var accounts = """{"t":"accounts","accounts":[]}""";
+
+        var sent = link.SendCaps(BrowseFrames.Caps).Single();
+        Assert.Equal(("state", RelayCrypto.Ck(RelayCrypto.CoalesceKey(phone.Base()), "caps")), (J(sent).GetProperty("class").GetString(), CkOf(sent)));
+        Assert.Equal(BrowseFrames.Caps, phone.OpenFromDesktop(sent).GetRawText());
+        Assert.Empty(link.SendCaps(BrowseFrames.Caps));                         // unchanged: nothing
+
+        link.SendAccounts(accounts);
+        link.OnFrame(Presence(phone.Id, false));
+        var wider = """{"t":"caps","caps":["list_dir","later"]}""";
+        Assert.Empty(link.SendCaps(wider));                                     // offline: kept, not sent
+        var back = link.OnFrame(Presence(phone.Id, true));
+        Assert.Equal(["roster", "accounts", "caps"], back.Select(f => phone.OpenFromDesktop(f).GetProperty("t").GetString()).ToArray());
+        Assert.Equal(wider, phone.OpenFromDesktop(back.Last()).GetRawText());   // the kept one, on connect
+
+        link.Disconnected();                                                    // before welcome nothing goes
+        Assert.Empty(link.SendCaps(BrowseFrames.Caps));
+    }
+
+    // CB-577 frames-v30: orb_colors follows caps on connect, on its own ck, and an unchanged one is not resent.
+    [Fact]
+    public void Orb_colors_go_to_online_phones_only_when_their_bytes_change_and_follow_caps_on_connect()
+    {
+        var (link, _, phone, _, _) = Paired();
+        var first = RelayOrbColors.Frame(1794100000, "#5F87D7", null, null);
+
+        var sent = link.SendOrbColors(first).Single();
+        Assert.Equal(("state", RelayCrypto.Ck(RelayCrypto.CoalesceKey(phone.Base()), "orb_colors")), (J(sent).GetProperty("class").GetString(), CkOf(sent)));
+        Assert.Equal(first, phone.OpenFromDesktop(sent).GetRawText());
+        Assert.Empty(link.SendOrbColors(first));                                  // unchanged: nothing
+
+        link.SendCaps(BrowseFrames.Caps);
+        link.OnFrame(Presence(phone.Id, false));
+        var changed = RelayOrbColors.Frame(1794100009, "#5F87D7", "#AF5FD7", null);
+        Assert.Empty(link.SendOrbColors(changed));                                // offline: kept, not sent
+        var back = link.OnFrame(Presence(phone.Id, true));
+        Assert.Equal(["roster", "caps", "orb_colors"], back.Select(f => phone.OpenFromDesktop(f).GetProperty("t").GetString()).ToArray());
+        Assert.Equal(changed, phone.OpenFromDesktop(back.Last()).GetRawText());   // the kept one, on connect
+
+        link.Disconnected();                                                      // before welcome nothing goes
+        Assert.Empty(link.SendOrbColors(first));
+    }
+
+    // CB-339 (lead): v4 transcript windows and v5 picture windows are 48,000 bytes and fit the relay's
+    // 65,536-byte frame only because the desk writes the base64 `ct` literally. Nothing pinned that.
+    // The default System.Text.Json encoder writes every `+` as \u002B and `/` as \/, about 1 in 32
+    // characters of random-looking ciphertext, and a 48,000-byte window then comes out near 70 KB
+    // and closes the socket with MessageTooBig (measured on a real transcript, CB-316).
+    [Fact]
+    public void The_envelope_writes_ct_literally_so_the_largest_v4_window_and_v11_dir_chunk_fit_the_relay_frame()
+    {
+        var (link, _, phone, _, _) = Paired();
+        var window = link.SendWindow(phone.Id, "s1", new string('w', TranscriptWatch.MaxWindowBytes)).Single();
+        var dir = link.SendReply(phone.Id, null, new string('d', BrowseLimits.MaxDirPlaintextBytes)).Single();
+
+        foreach (var envelope in new[] { window, dir })
+        {
+            var ct = J(envelope).GetProperty("ct").GetString()!;
+            Assert.Contains(ct, c => c is '+' or '/');                                    // the positive control: there is something to escape
+            Assert.DoesNotContain("\\u002B", envelope, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("\\/", envelope);
+            Assert.Contains(ct, envelope);                                                // ct appears verbatim
+
+            // The negative control: the default encoder WOULD have escaped this very ct.
+            var escaped = System.Text.Json.JsonSerializer.Serialize(ct);
+            Assert.Contains("\\u002B", escaped);
+            Assert.True(Encoding.UTF8.GetByteCount(escaped) > Encoding.UTF8.GetByteCount(ct) + 1000);
+        }
+
+        Assert.True(Encoding.UTF8.GetByteCount(window) <= RelayLink.MaxFrameBytes, "a max-size v4 window envelope");
+        Assert.True(Encoding.UTF8.GetByteCount(dir) <= RelayLink.MaxFrameBytes, "a max-size v11 dir chunk envelope");
+        Assert.True(TranscriptWatch.MaxWindowBytes > BrowseLimits.MaxDirPlaintextBytes);  // dir has the extra margin v4 does not
+    }
+
     [Fact]
     public void A_summary_goes_only_to_the_online_phones_named_under_the_sessions_summary_ck()
     {
@@ -1525,7 +1722,7 @@ public class RelayLinkTests : IDisposable
         // Before welcome nothing goes, and the frame is still remembered.
         link.Disconnected();
         Assert.Empty(link.SendPersonas(a));
-        link.OnFrame(Welcome());
+        link.OnFrame(Welcome(phone.Id));
         Assert.Equal(a, phone.OpenFromDesktop(link.OnFrame(Presence(phone.Id, true)).Last()).GetRawText());
     }
 
