@@ -548,4 +548,11 @@ public class AskFormTranscriptTests
         Assert.Equal(MirrorProtocol.ErrTypeFailed, code);
         Assert.Equal(1, reads);                                                // returned at the press, before any read-back
     }
+
+    // CB-569: the 2.1.353 trust screen's lowercase "enter to confirm · esc to cancel" is not a form footer.
+    [Fact]
+    public void The_lowercase_trust_footer_is_not_an_ask_form()
+    {
+        Assert.False(AskFormTranscript.HasFormFooter(Cb569Captures.Screen("trust-v2.1.353")));
+    }
 }

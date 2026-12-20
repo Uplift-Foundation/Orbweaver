@@ -270,4 +270,49 @@ public class TrustPromptTests
         Assert.Equal(TrustPrompt.Reading.Nothing, Read(Screens("conhost-claude-none")));
         Assert.Null(Read(Screens("tmux-claude-importdialog-live").Replace("Allow external CLAUDE.md file imports?", "Something else?")).Dialog);
     }
+
+    // CB-569: Claude Code 2.1.353's layout (Captures/cb569), no "Accessing workspace:" line.
+    private const string NewFolder = "/private/tmp/cb569cap.Fs2r/proj";
+    private static string NewScreen => Cb569Captures.Screen("trust-v2.1.353");
+
+    [Fact]
+    public void The_2_1_353_layout_is_answerable_for_exactly_its_folder()
+    {
+        Assert.Equal(new TrustPrompt.Reading(TrustPrompt.Kind.Answerable, TrustPrompt.Option.No), Read(NewScreen, NewFolder));
+        Assert.Equal(TrustPrompt.Kind.Answerable, Read(NewScreen, "/tmp/x", resolved: NewFolder).Kind);
+        Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(NewScreen, "/private/tmp/cb569cap.Fs2r").Kind);
+        Assert.Equal(TrustPrompt.Kind.Unanswerable, Read(NewScreen, NewFolder, NewChatCli.Codex).Kind);
+    }
+
+    [Fact]
+    public void The_2_1_353_layout_reads_the_marker_on_yes_and_nothing_when_cut_off()
+    {
+        var onYes = NewScreen.Replace("❯ No, exit", "  No, exit").Replace("  Yes, I trust", "❯ Yes, I trust");
+        Assert.Equal(TrustPrompt.Option.Yes, Read(onYes, NewFolder).Marker);
+        Assert.Equal(TrustPrompt.Reading.Nothing, Read(NewScreen.Replace("enter to confirm", "enter to go on"), NewFolder));
+        Assert.Equal(TrustPrompt.Reading.Nothing, Read(NewScreen.Replace("❯ No, exit", "  No, exit"), NewFolder));
+        // Without the warning line it is not the trust question.
+        Assert.Equal(TrustPrompt.Reading.Nothing, Read(NewScreen.Replace("Files here can run code without asking", "Something else"), NewFolder));
+    }
+
+    [Fact]
+    public void A_lowercase_footer_is_read_in_the_older_layout_and_the_imports_dialog_too()
+    {
+        var lower = TrustScreens.OnNo.Replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel");
+        Assert.Contains("esc to cancel", lower);
+        Assert.Equal(TrustPrompt.Kind.Answerable, Read(lower).Kind);
+        var imports = Screens("tmux-claude-importdialog-live").Replace("Enter to confirm · Esc to disable", "enter to confirm · esc to disable");
+        Assert.Equal(TrustPrompt.Kind.Answerable, Read(imports).Kind);
+    }
+
+    [Fact]
+    public void Mentions_finds_a_trust_question_in_any_wording_and_nothing_else()
+    {
+        Assert.True(TrustPrompt.Mentions(NewScreen));
+        Assert.True(TrustPrompt.Mentions(TrustScreens.OnNo));
+        Assert.True(TrustPrompt.Mentions("Do you trust the files in this folder?"));
+        Assert.False(TrustPrompt.Mentions("$ \nenter to confirm · esc to cancel"));
+        Assert.False(TrustPrompt.Mentions(" "));
+        Assert.False(TrustPrompt.Mentions(null));
+    }
 }

@@ -182,6 +182,11 @@ namespace Orbweaver
             try { screen = await trust.ReadPane(pane).ConfigureAwait(false); }
             catch (Exception) { screen = null; }
             if (LastLine(screen) is not { } line) return new(RelayReplies.NoSession, null, null);
+            if (TrustPrompt.Mentions(screen))
+            {
+                DiagnosticsLog.Write("launch: no session after the wait; the pane is a trust question that was not read");
+                return new(RelayReplies.LaunchFailed, NewChatLauncher.DisplayName(LaunchGate.CliFor(f.Cli)) + " is asking whether to trust that folder, and it is not trusted on that machine yet. Answer it once on that machine.", null);
+            }
             var why = NewChatLauncher.DisplayName(LaunchGate.CliFor(f.Cli)) + " never started; its terminal says: " + line;
             DiagnosticsLog.Write("launch: no session after the wait; pane last line: " + line);
             return new(RelayReplies.LaunchFailed, why, null);
