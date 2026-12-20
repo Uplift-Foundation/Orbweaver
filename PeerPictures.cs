@@ -144,12 +144,16 @@ namespace Orbweaver
             return value >= 0;
         }
 
+        // The most a message that obeys the limits can occupy once it is a container: the pictures,
+        // a 1 MB allowance for the caption (a person's message is not otherwise bounded here) and
+        // the container's own few bytes.
+        public const long MaxBufferedBytes = MaxMessageBytes + 1024 * 1024 + 4096;
+
         // The most pieces a message that obeys the limits can take: the pictures, the caption's
         // allowance and the container's own bytes, over the piece size, rounded up. A first piece
-        // that says more is refused before a second is buffered. The caption allowance is
-        // generous (1 MB) because a person's message is not otherwise bounded here.
+        // that says more is refused before a second is buffered.
         public static int MaxPieces =>
-            (int)((MaxMessageBytes + 1024 * 1024 + 4096 + MirrorProtocol.PictureChunkBytes - 1) / MirrorProtocol.PictureChunkBytes);
+            (int)((MaxBufferedBytes + MirrorProtocol.PictureChunkBytes - 1) / MirrorProtocol.PictureChunkBytes);
 
         // --- what the far side says back ---------------------------------------------------
 

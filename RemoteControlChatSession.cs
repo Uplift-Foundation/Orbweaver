@@ -1397,7 +1397,7 @@ namespace Orbweaver
         // sentence back would otherwise be swallowed as an echo, which is the
         // failure mode worth avoiding here — a message silently disappearing
         // reads as a bug in the panel, not in the matching.
-        private bool Echoes(string incomingText)
+        internal bool Echoes(string incomingText)
         {
             if (string.Equals(incomingText.Trim(), _pendingText, StringComparison.Ordinal))
                 return true;

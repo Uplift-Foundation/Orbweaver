@@ -170,6 +170,8 @@ public class ChatPanelSlashRunnerTests : IDisposable
         Assert.Empty(fake.SentWithImages);
         Assert.Empty(fake.SentTexts);
         Assert.Equal("/rename x", input.Text);   // kept for a retry without the picture
+        // ...and the picture stays in the strip for that retry (CB-583), not lost with the refusal.
+        Assert.True(panel.FindControl<ItemsControl>("Attachments")!.IsVisible);
 
         var turns = (System.Collections.IEnumerable)panel.FindControl<ItemsControl>("Turns")!.ItemsSource!;
         var last = turns.Cast<object>().Last();

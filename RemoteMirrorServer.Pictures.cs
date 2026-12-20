@@ -10,20 +10,33 @@ namespace Orbweaver
     // to the session, is PictureSendHandler, which knows nothing of frames or windows.
     internal sealed partial class RemoteMirrorServer
     {
-        // One message being gathered, per peer. A peer sends one at a time (the near side waits
-        // for the answer), so a second id from the same peer while one is still arriving is
-        // refused busy rather than buffered; an abandoned one is dropped when its quiet time is up.
+        // One message being gathered. A peer sends one at a time from each of its panels, and two
+        // panels on one near machine can be sending at once, so up to PicsInboundPerPeer are held
+        // per peer; one more evicts the oldest (its sender has long since timed out or failed), and
+        // one past PicsArrivalLimit is dropped whenever its peer sends again. There is no "busy":
+        // a message is never refused for another one's sake.
         private sealed class PicsInbound
         {
+            public required string Peer;
             public required string Id;
             public required MirrorProtocol.MirrorAssembly Assembly;
             public DateTime Started;
         }
 
-        private readonly Dictionary<string, PicsInbound> _picsInbound = new(StringComparer.Ordinal);
+        internal const int PicsInboundPerPeer = 2;
+
+        private readonly List<PicsInbound> _picsInbound = new();
+
+        // For tests: how many messages are being gathered now.
+        internal int PicsInboundCount { get { lock (_gate) return _picsInbound.Count; } }
 
         // How long a message may take to arrive before its pieces are dropped.
         internal static readonly TimeSpan PicsArrivalLimit = TimeSpan.FromSeconds(MirrorProtocol.PicsTimeoutSeconds);
+
+        // The most one message may buffer before it is refused: the limits' own 50 MB, the caption's
+        // allowance and the container's bytes. A property so a test can lower it, instead of sending
+        // two hundred pieces to reach it.
+        internal long PicsBufferCap { get; set; } = PeerPictures.MaxBufferedBytes;
 
         // The last detached delivery, so a test can wait on it instead of sleeping. Nothing in
         // production reads it.
@@ -54,33 +67,36 @@ namespace Orbweaver
                 return;
             }
 
-            PicsInbound? inbound;
+            PicsInbound inbound;
             lock (_gate)
             {
-                var held = _picsInbound.GetValueOrDefault(fromPeer);
-                if (held is not null && held.Id == frame.Id) inbound = held;
-                else if (held is not null && Now() - held.Started <= PicsArrivalLimit) inbound = null;
-                else
-                {
-                    inbound = _picsInbound[fromPeer] = new PicsInbound
-                    {
-                        Id = frame.Id,
-                        Assembly = new MirrorProtocol.MirrorAssembly(),
-                        Started = Now()
-                    };
-                }
-            }
+                _picsInbound.RemoveAll(h => h.Peer == fromPeer && Now() - h.Started > PicsArrivalLimit);
 
-            if (inbound is null)
-            {
-                await PicsErrAsync(fromPeer, frame.Id, MirrorProtocol.ErrBusy, null, null).ConfigureAwait(false);
-                return;
+                var held = _picsInbound.FirstOrDefault(h => h.Peer == fromPeer && h.Id == frame.Id);
+                if (held is null)
+                {
+                    var mine = _picsInbound.Where(h => h.Peer == fromPeer).OrderBy(h => h.Started).ToList();
+                    while (mine.Count >= PicsInboundPerPeer)
+                    {
+                        _picsInbound.Remove(mine[0]);
+                        mine.RemoveAt(0);
+                    }
+
+                    held = new PicsInbound
+                    {
+                        Peer = fromPeer, Id = frame.Id, Started = Now(),
+                        Assembly = new MirrorProtocol.MirrorAssembly()
+                    };
+                    _picsInbound.Add(held);
+                }
+
+                inbound = held;
             }
 
             var result = inbound.Assembly.Offer(frame);
 
             // A piece over the message's own ceiling, whatever it claimed up front.
-            if (inbound.Assembly.Received > PeerPictures.MaxMessageBytes + 1024 * 1024 + 4096)
+            if (inbound.Assembly.Received > PicsBufferCap)
             {
                 DropInbound(fromPeer, frame.Id);
                 await PicsErrAsync(fromPeer, frame.Id, MirrorProtocol.ErrTooLarge, null, null).ConfigureAwait(false);
@@ -112,10 +128,7 @@ namespace Orbweaver
 
         private void DropInbound(string fromPeer, string id)
         {
-            lock (_gate)
-            {
-                if (_picsInbound.TryGetValue(fromPeer, out var held) && held.Id == id) _picsInbound.Remove(fromPeer);
-            }
+            lock (_gate) _picsInbound.RemoveAll(h => h.Peer == fromPeer && h.Id == id);
         }
 
         private async Task ServePicsAsync(string fromPeer, string id, string name, byte[] payload)

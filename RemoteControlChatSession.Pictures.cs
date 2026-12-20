@@ -206,7 +206,7 @@ namespace Orbweaver
         // know the request. Everything else is a verdict about the line itself.
         internal static bool UploadFailed(string? code) =>
             code is MirrorProtocol.ErrUnsupported or MirrorProtocol.ErrBadHash or MirrorProtocol.ErrBadFrame
-                or MirrorProtocol.ErrTooLarge or MirrorProtocol.ErrBusy;
+                or MirrorProtocol.ErrTooLarge;
 
         // Said beside the text, never instead of it. delivered is whether the text went.
         internal static string CannotNote(Plan plan, string far, bool delivered) =>
