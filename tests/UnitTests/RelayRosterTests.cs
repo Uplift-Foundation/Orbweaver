@@ -443,7 +443,7 @@ public class RelayPaperclipHostFilterTests
             RelayService.LocalPersonaFor = _ => null;
             RelayService.OfferImage = _ => null;
             RelayService.DefaultPersona = _ => null;
-            return RelayService.Project(Snapshot).Rows.Select(r => r.Id).ToList();
+            return RelayService.Project(Snapshot).Rows.Select(r => r.SessionId).ToList();
         }
         finally
         {
