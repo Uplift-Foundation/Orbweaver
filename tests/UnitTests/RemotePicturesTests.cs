@@ -203,4 +203,28 @@ public class RemotePicturesTests : IDisposable
         }
         finally { File.Delete(path); }
     }
+
+    // --- a session that has never heard of CB-583 ----------------------------------------------
+
+    private sealed class OldImages(ChatSendOutcome outcome) : IRemoteChatImages
+    {
+        public Task<ChatSendOutcome> SendWithImagesAsync(string text, IReadOnlyList<string> imagePaths) =>
+            Task.FromResult(outcome);
+    }
+
+    [Fact]
+    public async Task ASessionWithOnlyTheOldMethodKeepsNothingWhenItSentAndEverythingWhenItFailed()
+    {
+        IRemoteChatImages sent = new OldImages(ChatSendOutcome.Sent);
+        IRemoteChatImages failed = new OldImages(ChatSendOutcome.Failed);
+
+        var went = await sent.SendPicturesAsync("x", ["/a.png", "/b.png"]);
+        var stayed = await failed.SendPicturesAsync("x", ["/a.png", "/b.png"]);
+
+        Assert.Equal(ChatSendOutcome.Sent, went.Outcome);
+        Assert.Empty(went.Kept);
+        Assert.Equal(ChatSendOutcome.Failed, stayed.Outcome);
+        Assert.Equal(["/a.png", "/b.png"], stayed.Kept);
+        Assert.True(sent.CanSendImages);
+    }
 }

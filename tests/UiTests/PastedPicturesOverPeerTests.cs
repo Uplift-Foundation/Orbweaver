@@ -402,6 +402,50 @@ public class PastedPicturesOverPeerTests : IDisposable
         Assert.Contains(Notes(session), n => n.Text.StartsWith("Nothing was sent") && n.Text.Contains("picture 1"));
     }
 
+    [AvaloniaFact]
+    public async Task APictureThatCannotBeReadAtSendTimeIsNamedAndTheRestAndTheTextGo()
+    {
+        Build();
+        var session = await OpenAsync();
+        var good = Near_("good.png", Png(10, 10, SKColors.Red));
+        var locked = Near_("locked.png", Png(11, 10, SKColors.Blue));
+
+        // Held open exclusively, as a file another program is still writing would be: its size is known and
+        // its bytes cannot be read.
+        using var hold = new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var result = await session.SendPicturesAsync("one is busy", [locked, good]);
+
+        Assert.Equal(ChatSendOutcome.Sent, result.Outcome);
+        Assert.Equal([locked], result.Kept);
+        Assert.Single(PathsIn(_typed.Single(), "one is busy"));
+        Assert.Contains(Notes(session), n => n.Text.Contains("picture 1 (couldn't be read)"));
+    }
+
+    [AvaloniaFact]
+    public async Task WhenNoPictureSurvivesTheNearCheckTheTextGoesAloneAndNamesThemAll()
+    {
+        Build();
+        var session = await OpenAsync();
+        var gone = Path.Combine(_nearDir, "gone.png");
+        var huge = Near_("huge.png", PngOfLength((int)PeerPictures.MaxPictureBytes + 1));
+
+        var result = await session.SendPicturesAsync("none of them", [gone, huge]);
+
+        Assert.Equal(ChatSendOutcome.Sent, result.Outcome);
+        Assert.Equal([gone, huge], result.Kept);
+        Assert.Equal(["none of them"], _typed);
+        Assert.Equal(0, _picsFrames);
+        Assert.Contains(Notes(session), n => n.Text.Contains("picture 1 (couldn't be read)")
+            && n.Text.Contains("picture 2 (over 20 MB)") && n.Text.Contains("Everything else went"));
+
+        // With no words either there is nothing to send, and it says so.
+        var before = _typed.Count;
+        var silent = await session.SendPicturesAsync(" ", [gone]);
+        Assert.Equal(ChatSendOutcome.Failed, silent.Outcome);
+        Assert.Equal(before, _typed.Count);
+        Assert.Contains(Notes(session), n => n.Text.StartsWith("Nothing was sent") && n.Text.Contains("picture 1"));
+    }
+
     // --- an upload that fails: the text goes alone ------------------------------------------------------------
 
     [AvaloniaFact]
