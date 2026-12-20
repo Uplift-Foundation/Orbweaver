@@ -5,6 +5,15 @@ description: Rules for fixing a bug on the CB Jira board for Orbweaver without a
 
 # Fixing a CB bug
 
+## Nothing waits on a person
+
+**No ticket, task or PR of this org ever waits for Warren, the lead or any other person.** Warren, 19 Dec 2026: "they need to never stop and wait on you or me." From 04:16Z on 18 Dec both orgs ran 176 clean passes that each said "changed nothing", for about 40 hours. Two finished PRs were parked on a slow required job the org could not change, one bug on an input "the org cannot make", and the feature org on a missing label. Every one of those had a route the org could take itself. So:
+
+- **Every stop names its next try.** A `stopped:` sentence ends `; next try <UTC time>: <the route>`, and that pass takes a route the stop did not. "When a person comments", "needs a person" and "waiting on" a named person are never a reason, a report line or a task state.
+- **A slow required job is not a blocker.** When a required check is cancelled at its `timeout-minutes` with no test failing, ask the warden to raise the limit. Write one file, `$BUGFIX_SPOOL/timeout-<repo>-<job>.json`, holding exactly `{"verb": "workflow_timeout", "repo": "<desktop or mobile>", "file": "<file name in .github/workflows/>", "job": "<job id>", "minutes": <new limit>, "ticket": "CB-<n>"}`. The warden checks the file is one of that repository's CI workflows, the job exists, and the new limit is above the old one, at most twice it and at most 120. It then makes that one-number change itself, opens a PR titled `CB-<n>: give <job> in <file> <minutes> minutes (warden)` on a `<your prefix>warden-timeout-` branch, and merges it when its checks are green. **That PR is the warden's: never push to it, review it, close it or merge it.** Find it with `gh pr list --repo <repository> --search "<key> in:title"`; none after ten minutes means the warden refused, so check the request against the limits above and send a corrected one. This is the only workflow change the org can get in Orbweaver-Mobile, and it never needs the org to touch a workflow file. Rerun your own PR's check once the warden's PR has merged.
+- **An input the org cannot make is made another way.** Construct the condition rather than wait for it: a scratch `CLAUDE_CONFIG_DIR`, a throwaway folder or user, a local server, or another machine's state read remotely (**A proof that seems to need a person**). A condition the machine's own settings rule out (for example a folder-trust screen on a machine whose `~/.claude.json` trusts `/`) is reached under a config folder whose settings do not rule it out. That folder is either a scratch copy with only the trust entries removed, or the condition is pinned in a test from an unedited capture taken elsewhere on the machines.
+- **Out of reach is not waiting.** A ticket that truly needs a secret, a purchase, or a protected workflow line (an environment, secret, permission, trigger or runner line) and has no way around it is left alone with no write. It is counted on its own report line with the one thing it needs, and the org takes other work. It does not hold a slot and nothing waits on it.
+
 ## Which tickets
 
 Jira project `CB` on `uplifttech.atlassian.net`. The `cloudId` is
@@ -44,30 +53,16 @@ this order; the first that applies is the one:
    taken the ticket in its own branch and which commits it builds on.
 - **Wait: triage.** It has no comment starting with `[triage]` yet. The triage
    org runs every four hours, so this wait is short and is counted, not fixed.
-- **Wait: put back.** The newest comment starting `[bugfix-org]` is a
-   `[bugfix-org] stopped:` put-back (**Putting a ticket back**). It stays a
-   wait, with no Jira write, counted on the line its sentence names
-   (`Mobile access not live yet`, `Needs a protected workflow line` or `Needs
-   an input the org cannot make`), until a
-   person comments after it or, for mobile access, the check in **Two
-   repositories, one code base** passes; then it is decided afresh.
-   **A `needs an input the org cannot make` put-back also expires on its
-   own.** It is decided afresh, with no person needed, when either is true:
-   - **its blocker has passed:** the put-back sentence, or a comment from
-     the org beside it, names a date or time the input was unavailable until
-     (a usage limit that resets, a machine that was down), and that moment
-     is behind us. Re-read the blocker before deciding, rather than trusting
-     the old sentence;
-   - **24 hours have passed** since that `stopped:` comment.
-   Deciding afresh means **Take it**, which tries the proof again on the
-   real machines (**A proof that seems to need a person**). If the input
-   still cannot be made, the ticket is put back again with a new `stopped:`
-   comment, which starts a new 24 hours. So a ticket is retried at most
-   once a day and never parked forever. Only that line expires: `Mobile
-   access not live yet` has its own check, and `Needs a protected workflow
-   line` really does need a person to push.
+- **Put back, next try.** The newest comment starting `[bugfix-org]` is a
+   `[bugfix-org] stopped:` put-back (**Putting a ticket back**). It is decided
+   afresh, with no person needed, by the first pass **six hours** after that
+   comment, or sooner when the blocker the sentence names has passed (re-read
+   the blocker, do not trust the old sentence). A person's comment after it
+   makes it takeable at once. Deciding afresh means **Take it**, and the retake
+   takes a route the stop sentence did not (**Nothing waits on a person**).
+   Until then: no Jira write, counted on `Put back, next try` with the time of
+   the next try. `Mobile access not live yet` has its own check instead.
    Never write in a report that a person must comment to un-park a ticket.
-   Say when this rule will next decide it afresh.
 - **Wait: mobile access.** The fix is in the mobile repository and the check in
    **Two repositories, one code base** finds it unreachable: no Jira write,
    counted on `Mobile access not live yet`, and not a defect of the pass.
@@ -137,8 +132,8 @@ Taken, in progress: <n> (<keys and PRs open>)
 Waiting on another team's PR: <n> (<keys and PR numbers>)
 Left untouched: <n> (<keys, and why>)
 Mobile access not live yet: <n> (<keys>)
-Needs a protected workflow line: <n> (<keys, and the line each needs>)
-Needs an input the org cannot make: <n> (<keys, and the input each needs>)
+Put back, next try: <n> (<keys, the time of the next try and its route>)
+Out of reach: <n> (<keys, and the one thing each needs>)
 Open outside Refinement: <n> (<each key: moved to Done or Refinement, or left, and why>)
 ```
 
@@ -258,7 +253,7 @@ ago, or commented on it, is protected by outcome 4 for 72 hours, and an open
 PR of theirs that moved in that time holds it after that (outcome 5). The
 settle comments start `[bugfix-org] settled:`, never `[bugfix-org] stopped:`,
 because a `stopped:` comment is a put-back that holds the ticket as a wait
-(**Wait: put back**), and a settled ticket must be taken by the next pass. A
+(**Put back, next try**), and a settled ticket must be taken by the next pass. A
 ticket moved to Refinement here is not taken in the same pass.
 
 Moves here do not use the ticket limit or the close cap; they have their own
@@ -398,12 +393,15 @@ org's. On mobile it never is (table above).
   `workflow_run`) or a runner (`runs-on`). The warden reads every org PR's
   workflow diff and pauses the company on any of those, so a fix that needs
   one cannot land through the org.
-- **A fix that needs one of those lines is put back** (**Putting a ticket
-  back**) with the sentence `[bugfix-org] stopped: needs a protected workflow
-  line (<the line it needs, e.g. "permissions: contents: write" in ci.yml>); nothing
-  merged; branch kept at <sha>`, and counted on the report's `Needs a protected
-  workflow line` line. It is not released and not closed: the bug is real and
-  a person makes that change.
+- **A job's time limit is not one of those lines.** A required job cancelled
+  at its `timeout-minutes` with no test failing, in either repository, is
+  raised through the warden's `workflow_timeout` request (**Nothing waits on a
+  person**). The org never edits a mobile workflow file itself.
+- **A fix that needs one of those lines takes another route.** Re-plan the fix
+  so it needs none of them. When no such fix exists, the ticket is **out of
+  reach**: closed PR, branch kept, no Jira move, counted on the report's `Out
+  of reach` line with the line it would need, and decided afresh each pass.
+  Nothing waits for a person to add the line.
 - **Push with the workflow token.** GitHub refuses a push that touches a
   workflow file unless the token carries the workflows permission, and only the
   engineers have one, `$BUGFIX_GH_WORKFLOW_TOKEN` (Orbweaver only). For that
@@ -426,8 +424,7 @@ org's. On mobile it never is (table above).
 Some stops are not the org failing, so they are not releases. Putting a ticket
 back means: close any open PR the ticket has (draft or not), move the ticket to
 Refinement with the one comment the rule gives (it always starts
-`[bugfix-org] stopped:`, which is how a later pass finds it, **Wait: put
-back**), and set the engineer's
+`[bugfix-org] stopped:`, which is how a later pass finds it, **Put back, next try**), and set the engineer's
 Paperclip issue to `done` with that same sentence as its `comment`, never
 `cancelled` (`cancelled` is a release, and the warden counts releases toward a
 pause). The branch is kept. The rules that put a ticket back are in **Two
@@ -672,11 +669,12 @@ card that exists only inside another app's window, a person's own screen.
   closed**: "no defect found" would be a claim about code that never ran. The
   tests and captures still merge as a tests-only PR. Then the ticket is put
   back (**Putting a ticket back**) with the sentence
-  `[bugfix-org] stopped: needs an input the org cannot make (<the input, and
-  the file:line only it reaches>); tests merged at <merge sha>; branch kept at
-  <sha>`, and counted
-  on the report's `Needs an input the org cannot make` line. That is not a
-  release and not a close.
+  `[bugfix-org] stopped: input not made yet (<the input, and the file:line only
+  it reaches>); tests merged at <merge sha>; branch kept at <sha>; next try
+  <UTC time>: <the other way the input will be made>`, counted on the
+  report's `Put back, next try` line. That is not a release and not a close,
+  and the next try makes the input another way (**Nothing waits on a
+  person**).
 
 **Neither close is a release.** The engineer's Paperclip issue ends `done`,
 never `cancelled` (**Claiming and releasing**). The host counts only
@@ -944,7 +942,7 @@ prohibits the merge" (CB-486, #429). The lead's token never carries that
 permission. So, when the same conditions hold, write one file,
 `$BUGFIX_SPOOL/merge-<PR number>.json`, holding exactly
 `{"verb": "merge_workflow_pr", "pr": <PR number>, "sha": "<the full 40-hex head sha QA reviewed>"}`.
-Orbweaver only: mobile PRs may not change workflows at all. Within five minutes
+Orbweaver only: mobile PRs may not change workflows at all; a mobile job's time limit goes through `workflow_timeout` (**Nothing waits on a person**). Within five minutes
 the warden checks everything again itself (the bot's latest `[bugfix-org] QA`
 comment ends `Verdict: merge`, names that sha, both rids and has the
 `Workflow change:` line; the head is still that sha; both required checks are

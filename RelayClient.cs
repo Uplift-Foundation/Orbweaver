@@ -710,6 +710,9 @@ namespace Orbweaver
         // CB-339: the caps frame, from each scan; the link sends it only when its bytes changed.
         internal void OnCaps(string plaintext) => Dispatch(() => _link.SendCaps(plaintext));
 
+        // CB-577: the orb_colors frame, from each scan; the link sends it only when its bytes changed.
+        internal void OnOrbColors(string plaintext) => Dispatch(() => _link.SendOrbColors(plaintext));
+
         // A session finished: its summary, to the phones watching it. Off the event pump, because
         // the summariser is a model call; a failure costs that summary only.
         private async Task SummarizeAsync(string sessionId)

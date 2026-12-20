@@ -615,6 +615,37 @@ class TickLockTests(Base):
         self.assertIsNotNone(got)
         deploy.ticklock.release(got)
 
+    def feature_tick_holds(self, cfg):
+        """Run a warden tick over `cfg`, and say whether a deploy could take the
+        exclusive lock on the bug org's folder while it ran."""
+        seen = []
+        real = deploy.W._run_once
+        deploy.W._run_once = lambda c, d: seen.append(deploy.ticklock.try_lock(self.env.state, exclusive=True)) or 0
+        try:
+            os.makedirs(self.env.state, exist_ok=True)
+            path = os.path.join(self.env.state, "feature-warden.json")
+            with open(path, "w") as f:
+                json.dump(cfg, f)
+            deploy.W.run_once(path)
+        finally:
+            deploy.W._run_once = real
+        held_off = seen[0] is None
+        if seen[0] is not None:
+            deploy.ticklock.release(seen[0])
+        return held_off
+
+    def test_a_feature_tick_holding_the_shared_lock_makes_a_deploy_wait(self):
+        feature_dir = os.path.join(self.env.state, "feature")
+        cfg = {"warden_label": "org.uplift.orbweaver-feature-warden", "pool_headroom": 70, "org_name": "Feature org", "ticket_window_s": 86400, "dir": feature_dir, "spool": feature_dir + "/spool", "primary": False, "deploy_lock_dir": self.env.state}
+        self.assertTrue(self.feature_tick_holds(cfg), "the deploy cannot take the bug folder's lock mid-tick")
+        got = deploy.ticklock.try_lock(self.env.state, exclusive=True)
+        self.assertIsNotNone(got, "and gets it once the tick has ended")
+        deploy.ticklock.release(got)
+
+    def test_control_without_deploy_lock_dir_a_feature_tick_would_not_hold_a_deploy_off(self):
+        feature_dir = os.path.join(self.env.state, "feature")
+        self.assertFalse(self.feature_tick_holds({"warden_label": "org.uplift.orbweaver-feature-warden", "pool_headroom": 70, "org_name": "Feature org", "ticket_window_s": 86400, "dir": feature_dir, "spool": feature_dir + "/spool", "primary": False}))
+
     def test_a_tick_that_starts_during_a_deploy_is_told_to_skip(self):
         d = self.env.state
         held = deploy.ticklock.try_lock(d, exclusive=True)

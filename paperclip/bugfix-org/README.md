@@ -480,7 +480,7 @@ Install on any of the three machines itself (it asks the machines runner, which
 holds the keys and the lock; a PR that needed no machine says `Installed on: none`
 and why); edit a workflow file in Orbweaver-Mobile, or add or remove an
 environment, secret, permission, trigger or runner line in any workflow (such a
-ticket is put back for a person, counted as "Needs a protected workflow line");
+ticket takes another route or is counted "Out of reach"; a job's time limit goes through the warden's `workflow_timeout`);
 bump the mobile build number, upload to TestFlight or deploy the relay; tag or
 release; push to `develop` or `main` in either repository. Security bugs are fixed like any other, with write-ups
 that describe the class of flaw and the fix, never an exploit. A bug that needs

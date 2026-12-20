@@ -165,6 +165,10 @@ namespace Orbweaver
         internal const string TeammateLivePane = "TEAMMATE_LIVE_PANE";
         internal const string TeammateLiveAnswer = "TEAMMATE_LIVE_ANSWER";
 
+        // CB-556: the file tools/headless-path.sh writes its block into instead of ~/.zshenv. Test-only: every suite's
+        // bootstrap sets it to a scratch file so nothing can touch a real one. New in CB-556, so no older spelling.
+        internal const string Zshenv = "ZSHENV";
+
         internal static readonly IReadOnlyList<string> All =
         [
             SettingsDir, LogDir, StatusRoot, BundleRoot, ProfileRoot,
@@ -180,6 +184,7 @@ namespace Orbweaver
             AskCheckSeconds, AskFrozenSeconds, AskFastSeconds, AskGraceSeconds,
             TestStallSeconds, WatchdogSelftestHang, WatchdogReport,
             TeammateLiveProof, TeammateLivePane, TeammateLiveAnswer,
+            Zshenv,
         ];
 
         // Pure: the environment is a parameter, so the precedence is a test

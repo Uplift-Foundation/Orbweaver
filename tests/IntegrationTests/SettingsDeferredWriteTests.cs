@@ -74,6 +74,30 @@ public class SettingsDeferredWriteTests
         Assert.Contains("333333", json);
     }
 
+    // CB-577: a picker drag is hundreds of OrbColors.Set calls and one write; the stamp is part of that write, so the
+    // file holds the colour the drag ended on and the time of its last change, not one per step.
+    [Fact]
+    public void ADragThroughOrbColorsSetIsOneDeferredWriteCarryingTheLastStamp()
+    {
+        var dir = Stage();
+        var clock = OrbColors.Now;
+        try
+        {
+            long t = 1794100000;
+            OrbColors.Now = () => DateTimeOffset.FromUnixTimeSeconds(t);
+            foreach (var hex in new[] { "#111111", "#222222", "#333333" }) { OrbColors.Set("generating", hex); t++; }
+
+            Assert.Equal("", OnDisk(dir));
+            OrbweaverSettings.FlushPendingSave();
+
+            var json = OnDisk(dir);
+            Assert.Contains("333333", json);
+            Assert.DoesNotContain("222222", json);
+            Assert.Contains("\"changedAt\": 1794100002", json);
+        }
+        finally { OrbColors.Now = clock; }
+    }
+
     // Flushing twice writes once. The second call sees a stopped timer and
     // returns, which is what makes it safe to call from everything that might be
     // the last thing to happen — and it is called from several such places, so it

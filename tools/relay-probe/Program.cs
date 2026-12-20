@@ -499,7 +499,9 @@ static async Task<int> PhoneOnly(Uri baseUrl, string qrText, int wantDeltas)
         var t = PhoneStateFrame.Kind(msg);
         if (!PhoneStateFrame.IsSequenced(msg))
         {
-            Console.WriteLine($"{Now()} (state frame \"{t}\" carries no seq; not part of the roster/delta order, skipped)");
+            Console.WriteLine(PhoneStateFrame.OrbColorsLine(msg) is { } orbColors
+                ? $"{Now()} {orbColors}"
+                : $"{Now()} (state frame \"{t}\" carries no seq; not part of the roster/delta order, skipped)");
             continue;
         }
         var seq = PhoneStateFrame.Seq(msg)!.Value;

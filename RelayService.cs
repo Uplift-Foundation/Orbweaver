@@ -439,6 +439,9 @@ namespace Orbweaver
             catch (Exception e) { MirrorLog.Say("relay", $"accounts frame not built: {e.GetType().Name}"); }
             // CB-339: what this desk can do (the folder picker), after accounts.
             client.OnCaps(CapsFrame());
+            // CB-577: this desk's state colours and when they last changed, after caps; once per scan, so a picker
+            // drag costs at most one frame per scan.
+            client.OnOrbColors(RelayOrbColors.Frame());
             // CB-315: and the prompt watcher, off this thread — it captures panes.
             _ = client.OnStatuses(snapshot);
         }

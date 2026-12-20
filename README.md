@@ -319,6 +319,40 @@ Details worth knowing:
   Items it gets the bare system `PATH`, with no Homebrew in it — so the hook
   records the tmux binary's location, with the usual install paths as
   fallbacks.
+- **A session started over ssh needs tmux on its own `PATH`, which `ssh host command`
+  does not give it (CB-556).** sshd hands a command with no login shell a bare
+  `PATH`, and zsh reads only `~/.zshenv` for a shell that is neither a login nor
+  an interactive one, so a `claude` started that way cannot find Homebrew's
+  `tmux` and a teammate it spawns fails with "Could not determine current tmux
+  pane/window" — after which the model tends to replace the teammate with a
+  standalone session. Two things handle it:
+  - **The block.** `tools/headless-path.sh add|remove|status` writes one marked
+    block at the top of `~/.zshenv` (between `# >>> orbweaver headless-path >>>`
+    and `# <<< orbweaver headless-path <<<`) that adds `/opt/homebrew/bin`,
+    `/opt/homebrew/sbin`, `/usr/local/bin` and `~/.local/bin` to `PATH` when each
+    exists and is not already there. zsh only, and a fixed list: nothing guesses.
+    Removing it restores your file byte for byte (it is prepended, so your own
+    lines still win and a missing final newline needs no special case); a file
+    it had to create is deleted again. A start marker with no end, an end with no
+    start, or nesting is refused and nothing is written. A symlinked `~/.zshenv`
+    is written at its target and stays a link. It is on by default: **Settings →
+    Claude Code → "Let SSH commands find tmux"** (macOS only) turns it off or on
+    at once, and the `headlessShellPath` setting is the single truth that
+    `install-hooks.sh` reads too, so the app install, an update and the startup
+    repair (all `install-hooks.sh --keepalive-only`) bring a machine to it, and
+    `--uninstall` takes it out.
+  - **The warning.** When the hook runs in a pane and its own `PATH` cannot find
+    `tmux`, the status file says `"tmux_missing":true`, and a Claude Code
+    `SessionStart` prints one JSON object (the only thing the hook ever prints)
+    telling the session so. The orb's tooltip then leads with "Can't find tmux, so
+    teammates won't start", and the chat panel shows that and the fix, on the
+    machine and on another desk's orb (which names the machine). The peer roster
+    carries only the code (`warn: "tmux_unreachable"`), and the phone relay carries
+    it as a roster row key (frames-v29), so no free text crosses a wire.
+  - **Windows.** There is no switch and no block on Windows: Win32-OpenSSH starts a
+    session with the user's registry `PATH`, and tmux is not a native Windows tool,
+    so the teammate backend cannot arise. A Windows desktop still shows a remote
+    Mac session's warning.
 - **The Claude Desktop profile switcher ships on Windows too.** It was macOS-only
   when this file first described it, and two revisions of this bullet have since
   been overtaken — first by the Windows port landing, then by the mechanism
@@ -2378,6 +2412,11 @@ For Claude Code it also copies the `orbweaver-team` skill into each account it w
 `install-skill.sh` on a Mac and the same script on Windows, WSL distros included.
 Re-running it refreshes that folder, which is shipped code and not yours: your
 personas, roles and teams live in your pool or your project, never in there.
+
+On macOS it also reconciles the `~/.zshenv` block that lets `ssh host command` find
+tmux (see *tmux (macOS)*), from the `headlessShellPath` setting: on by default, and
+off removes it. It does this on `--keepalive-only` too, which is what the app
+install, the updater and the startup repair run, and `--uninstall` removes it.
 
 A CLI you don't have is skipped and said so, not treated as an error. Underneath
 it are one installer per CLI — `install-macos-hooks.sh` /

@@ -49,7 +49,7 @@ import warden as W  # noqa: E402
 
 DEFAULT_CONFIG = os.path.join(W.DEFAULT_DIR, "warden.json")
 ROUTINE_ID = "ae58ad12-1e09-429b-be93-c5bb56c85dcf"
-WARDEN_LABEL = "org.uplift.orbweaver-bugfix-warden"
+WARDEN_LABEL = W.BUG_WARDEN_LABEL
 WARDEN_ARGV = "host/warden.py run-once"
 
 PAUSE_LIMIT = 10 * 60        # paused longer than this is stopped
@@ -58,6 +58,7 @@ STUCK_LIMIT = 30 * 60        # blocked / awaiting approval this long, unswept
 WARDEN_SILENT = 15 * 60      # no warden tick this long
 LAUNCH_EVERY = 20 * 60       # at most one model launch per this
 LAUNCH_TIMEOUT = 15 * 60
+WAKE_LIMIT = 2               # wakes with no agent comment between them before the medic escalates
 SELF_ESCALATE_AFTER = 3      # launches in one incident before Python escalates itself
 WAKE_EVERY = 60 * 60         # one medic wake per task per hour
 RESTART_EVERY = 60 * 60
@@ -123,14 +124,14 @@ def pause_started(company, windows):
     return open_[-1]["paused_at"] if open_ else None
 
 
-def check_heartbeat(routine, runs, now):
-    """No heartbeat run has started in HEARTBEAT_LIMIT while the routine is on."""
+def check_heartbeat(routine, runs, now, limit=HEARTBEAT_LIMIT):
+    """No heartbeat run has started in `limit` (HEARTBEAT_LIMIT) while the routine is on."""
     if (routine or {}).get("status") != "active":
         return None
     starts = [ts(r.get("startedAt")) or ts(r.get("createdAt")) for r in runs or []]
     starts = [t for t in starts if t is not None]
     newest = max(starts) if starts else None
-    if newest is None or now - newest > HEARTBEAT_LIMIT:
+    if newest is None or now - newest > limit:
         return "no run started since " + (iso(newest) if newest else "ever") + " with the routine active"
     return None
 
@@ -226,7 +227,8 @@ def check_warden(last_tick, now):
     return None
 
 
-def trips(company, windows, routine, runs, issues, approvals, unstick_cst, last_tick, now):
+def trips(company, windows, routine, runs, issues, approvals, unstick_cst, last_tick, now,
+          heartbeat_limit=HEARTBEAT_LIMIT):
     """[(check, detail)] for every check that holds; [] means the org is fine.
 
     While the company is paused, no run starts and the warden blocks what was
@@ -240,7 +242,7 @@ def trips(company, windows, routine, runs, issues, approvals, unstick_cst, last_
     if why:
         out.append(("paused", why))
     if not paused:
-        why = check_heartbeat(routine, runs, now)
+        why = check_heartbeat(routine, runs, now, heartbeat_limit)
         if why:
             out.append(("no_heartbeat", why))
         stuck = stuck_tasks(issues, approvals, unstick_cst, now)
@@ -583,6 +585,7 @@ class Medic:
         self.log = lambda msg: log(redact(msg))
         self.dir = cfg.get("dir", W.DEFAULT_DIR)
         self.company = cfg["company_id"]
+        self.org_name = cfg.get("org_name", "Bug-fix org")
         self.launcher, self.restart, self.warden_busy, self.sleep = launcher, restart, warden_busy, sleep
         self.ghs = {"desktop": gh}
 
@@ -674,7 +677,35 @@ class Medic:
             fcntl.flock(lock, fcntl.LOCK_UN)
             lock.close()
 
+    def config_problem(self):
+        """Why warden.json's org keys are malformed (the warden stops on them
+        too), or None."""
+        try:
+            W.org_keys_problem(self.cfg)
+        except ValueError as e:
+            return str(e)
+        return None
+
+    def config_incident(self, why):
+        """A malformed key is its own incident: Warren is told once, naming the
+        key, and no model is launched, because restarting the warden cannot fix
+        a config file."""
+        st = self.state()
+        inc = st.get("incident")
+        if inc and inc.get("key") == "config_invalid" and inc.get("escalated"):
+            return 0
+        if not inc or inc.get("key") != "config_invalid":
+            inc = st["incident"] = {"key": "config_invalid", "since": self.now, "launches": 0,
+                                    "escalated": None, "blocks": []}
+            self.log(f"TRIPPED: config_invalid: {why}")
+            self.save("medic-state.json", st)
+        self.try_escalate(f"{why}; every warden tick stops until it is fixed", by="medic.py")
+        return 0
+
     def _check(self):
+        why = self.config_problem()
+        if why:
+            return self.config_incident(why)
         now = self.now
         wst = self.warden_state()
         tail, entries = self.log_entries()
@@ -688,7 +719,7 @@ class Medic:
         else:
             cst = ((wst.get("unstick") or {}).get("companies") or {}).get(self.company, {})
             tripped = trips(company, wst.get("pauses", []), routine, runs, issues, approvals,
-                            cst, self.last_tick(), now)
+                            cst, self.last_tick(), now, self.cfg.get("heartbeat_limit_s", HEARTBEAT_LIMIT))
             blocks = stuck_blocks(issues, approvals, cst, now)
         st = self.state()
         if not tripped:
@@ -798,6 +829,7 @@ class Medic:
         trusted = {
             "now": iso(self.now), "incident": inc["key"], "incident_since": iso(inc["since"]),
             "tripped": [{"check": n, "detail": d} for n, d in tripped],
+            "org": self.org_name,
             "company_status": (company or {}).get("status"), "paused_since": iso(since) if since else None,
             "pause_reasons": [{"index": n, "kind": classify(r)[0],
                                "run": classify(r)[1] if classify(r)[0] == "push_log" else None}
@@ -857,7 +889,7 @@ class Medic:
             if not isinstance(pr, dict):
                 state = "unreadable"
             else:
-                state = W.pr_over(pr) or ("merged" if pr.get("merged_at") else pr.get("state") or "unreadable")
+                state = W.pr_over(pr, repo) or ("merged" if pr.get("merged_at") else pr.get("state") or "unreadable")
             out[i.get("identifier")] = {"pr": n, "repo": repo["repo"], "state": state}
         return out
 
@@ -1001,8 +1033,25 @@ class Medic:
         rows = rows if isinstance(rows, list) else rows.get("comments", [])
         return W.last_agent_answer(rows, i.get("assigneeAgentId"))
 
+    def newer_pass(self, i, issues):
+        """A newer issue of the same routine than a blocked pass with no children
+        and no ANSWER, which replaced it; else None (CB-576)."""
+        if i.get("status") != "blocked" or not i.get("originId") or any(c.get("parentId") == i["id"] for c in issues):
+            return None
+        mine = ts(i.get("createdAt"))
+        newer = [c for c in issues if c is not i and c.get("originKind") == i.get("originKind")
+                 and c.get("originId") == i["originId"] and mine is not None
+                 and (ts(c.get("createdAt")) or 0) > mine]
+        return max(newer, key=lambda c: ts(c.get("createdAt")), default=None)
+
+    def newest_agent_comment(self, i):
+        rows = self.pc.call("GET", f"/api/issues/{i['id']}/comments") or []
+        rows = rows if isinstance(rows, list) else rows.get("comments", [])
+        stamps = [c.get("createdAt") for c in rows if c.get("authorAgentId") and not c.get("deletedAt")]
+        return max(stamps, key=lambda t: ts(t) or 0, default=None)
+
     def v_wake(self, args):
-        i, _ = self._issue(args)
+        i, issues = self._issue(args)
         if self._company().get("status") == "paused":
             raise Refused("the company is paused: the warden would block the task again; resume first")
         if i.get("status") not in ("blocked", "todo"):
@@ -1013,15 +1062,38 @@ class Medic:
         if self.answer_of(i):
             raise Refused(f"{i.get('identifier')}'s last agent comment is its ANSWER; "
                           "close-task it if its work is over, or escalate")
+        newer = self.newer_pass(i, issues)
+        if newer:
+            self.pc.set_issue_status(i["id"], "cancelled")
+            self.pc.comment(i["id"], f"Medic: cancelled; {newer.get('identifier')} is a newer pass of the same "
+                                     "routine and has replaced this one.")
+            return f"cancelled {i.get('identifier')}, replaced by {newer.get('identifier')}"
         st = self.state()
         last = st.setdefault("wakes", {}).get(i["id"])
         if last is not None and self.now - last < WAKE_EVERY:
             raise Refused(f"{i.get('identifier')} was woken by the medic less than an hour ago")
+        # Wakes with no agent comment between them: the task is not answering them (CB-576).
+        agent_ts = self.newest_agent_comment(i)
+        seen = st.setdefault("wake_counts", {}).get(i["id"]) or {"n": 0, "agent": None}
+        if seen["agent"] != agent_ts:
+            seen = {"n": 0, "agent": agent_ts}
+        if seen["n"] >= WAKE_LIMIT:
+            if seen.get("escalated"):
+                raise Refused(f"{i.get('identifier')} was woken {seen['n']} times with no reply and "
+                              "has been escalated; waking it again would change nothing")
+            self.escalate(f"{i.get('identifier')} was woken {seen['n']} times and posted nothing; "
+                          "it needs a person, not another wake", by="medic")
+            seen["escalated"] = True
+            st["wake_counts"][i["id"]] = seen
+            self.save("medic-state.json", st)
+            return f"escalated {i.get('identifier')} instead of waking it again"
         if i.get("status") == "blocked":
             self.pc.set_issue_status(i["id"], "todo")
         self.pc.comment(i["id"], "Medic: the org was stopped and has been restarted; this task was "
                                  "stopped with it. Please carry on from where it was.")
         st["wakes"][i["id"]] = self.now
+        seen["n"] += 1
+        st["wake_counts"][i["id"]] = seen
         self.save("medic-state.json", st)
         return f"woke {i.get('identifier')}"
 
@@ -1060,7 +1132,7 @@ class Medic:
             raise Refused(f"{i.get('identifier')} answered, but {unresolved}; "
                           "the PR is never looked up by number alone (CB-513)")
         if repo and needs_pr:
-            prs = W.pr_over(self.gh_for(repo).get_pr(n))
+            prs = W.pr_over(self.gh_for(repo).get_pr(n), repo)
         why = W.answered_and_over(answer, pstat, prs, ticket)
         if not why:
             raise Refused(f"{i.get('identifier')} answered, but PR {n} in {repo['repo']} is not a merged or closed org PR"
@@ -1167,7 +1239,7 @@ class Medic:
         # the payload's title and summary.
         # An unreadable API says nothing about the org: it may be running.
         title = ("Paperclip API unreadable; org state unknown" if inc["key"] == "paperclip_unreadable"
-                 else "Bug-fix org stopped: " + line[:160])
+                 else f"{self.org_name} stopped: " + line[:160])
         made = self.pc.call("POST", f"/api/companies/{self.company}/approvals", {
             "type": "request_board_approval",
             "payload": {"title": title, "summary": line,
@@ -1285,13 +1357,24 @@ def real_launcher(cfg, log, timeout=LAUNCH_TIMEOUT):
     return launch
 
 
-def real_restart():
-    subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{WARDEN_LABEL}"],
+def real_restart(label=WARDEN_LABEL):
+    subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
                    check=True, capture_output=True)
 
 
-def real_warden_busy():
-    p = subprocess.run(["pgrep", "-f", WARDEN_ARGV], capture_output=True, text=True)
+def warden_pattern(config_path=DEFAULT_CONFIG):
+    """The pgrep pattern for this org's own warden tick and no other's (CB-573).
+    The bare "host/warden.py run-once" also matched a second org's warden, so
+    the bug medic's resume would wait on, and could be refused by, a tick that
+    is not its own. The default config is the warden started with no
+    --config; any other is matched by its escaped path, anchored at the end."""
+    if os.path.abspath(config_path) == os.path.abspath(DEFAULT_CONFIG):
+        return r"host/warden\.py run-once$"
+    return r"host/warden\.py run-once --config " + re.escape(os.path.abspath(config_path)) + "$"
+
+
+def real_warden_busy(config_path=DEFAULT_CONFIG):
+    p = subprocess.run(["pgrep", "-f", warden_pattern(config_path)], capture_output=True, text=True)
     return p.returncode == 0
 
 
@@ -1305,7 +1388,15 @@ def open_log(d):
 
 def build(config_path):
     cfg = json.load(open(config_path))
+    # Not validated here: a malformed org key must reach _check, which says so
+    # to Warren, instead of ending the medic before it can.
     d = cfg.get("dir", W.DEFAULT_DIR)
+    if cfg.get("primary") is False and not (isinstance(cfg.get("dir"), str) and cfg["dir"]):
+        # A second org's config with no dir is refused by the warden and
+        # reported by the medic's check, but the medic still needs somewhere
+        # to write: the folder its own config is in, never the first org's
+        # default, whose medic-state.json it would otherwise replace.
+        d = os.path.dirname(os.path.abspath(config_path))
     os.makedirs(d, exist_ok=True)
     logf = open_log(d)
 
@@ -1313,9 +1404,23 @@ def build(config_path):
         logf.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {redact(msg)}\n")
         logf.flush()
 
-    m = Medic(cfg, W.PaperclipHttp(cfg["paperclip_login"], cfg["company_id"]), W.GhCli(W.REPO, "develop"),
-              time.time(), log, real_launcher(cfg, log), real_restart, real_warden_busy)
+    m = Medic(cfg, W.PaperclipHttp(cfg["paperclip_login"], cfg["company_id"],
+                                  **({"org_name": cfg["org_name"]} if cfg.get("org_name") else {})), W.GhCli(W.REPO, "develop"),
+              time.time(), log, real_launcher(cfg, log),
+              lambda: real_restart(cfg.get("warden_label", WARDEN_LABEL)),
+              lambda: real_warden_busy(config_path))
+    m.dir = d
     return m, logf
+
+
+def lock_dir(m):
+    """The tick lock's folder: `deploy_lock_dir`, else the medic's own. A
+    malformed value falls back to the medic's folder, so the cycle still runs
+    and says what is wrong."""
+    try:
+        return W.org_dir(dict(getattr(m, "cfg", {}), dir=m.dir), "deploy_lock_dir")
+    except (TypeError, AttributeError):
+        return m.dir
 
 
 def main(argv=None):
@@ -1330,7 +1435,7 @@ def main(argv=None):
         return 1
     import ticklock
     try:
-        with ticklock.tick(m.dir) as free:
+        with ticklock.tick(lock_dir(m)) as free:
             if not free:
                 m.log("a deploy holds deploy.lock; this cycle skipped")
                 return 0

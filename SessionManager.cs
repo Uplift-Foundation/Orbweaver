@@ -244,6 +244,11 @@ namespace Orbweaver
         [JsonIgnore]
         public int RemoteEnd { get; set; }
 
+        // CB-556: the far desk's warning code for this session (roster `warn`),
+        // null when it sent none. See TmuxReach.
+        [JsonIgnore]
+        public string? RemoteWarn { get; set; }
+
         // Whether this session is a CLI running in a terminal on this machine.
         //
         // Most of the rules in this file that name ClaudeCode mean this and not
@@ -345,6 +350,14 @@ namespace Orbweaver
 
         [JsonPropertyName("tmux_bin")]
         public string TmuxBin { get; set; } = "";
+
+        // True when the hook ran inside a tmux pane and its own PATH could not
+        // find tmux (CB-556): the shell that started the session was an ssh
+        // command with no login shell, and a teammate it spawns will fail.
+        // Its own key because an empty tmux_bin beside a pane already means
+        // "the app's guess" (ScanProbes, ClickRouting). Absent reads false.
+        [JsonPropertyName("tmux_missing")]
+        public bool TmuxMissing { get; set; }
 
         // Windows hook only: PID of the terminal process that owns a window.
         [JsonPropertyName("term_pid")]
@@ -1618,6 +1631,7 @@ namespace Orbweaver
                     status.TmuxSocket = donor.Status.TmuxSocket;
                     status.TmuxPane = donor.Status.TmuxPane;
                     status.TmuxBin = donor.Status.TmuxBin;
+                    status.TmuxMissing = donor.Status.TmuxMissing;
 
                     if (string.IsNullOrEmpty(status.Tty)) status.Tty = donor.Status.Tty;
                 }
@@ -1659,6 +1673,7 @@ namespace Orbweaver
                     recipient.Status.TmuxSocket = claim.Status.TmuxSocket;
                     recipient.Status.TmuxPane = claim.Status.TmuxPane;
                     recipient.Status.TmuxBin = claim.Status.TmuxBin;
+                    recipient.Status.TmuxMissing = claim.Status.TmuxMissing;
                     if (string.IsNullOrEmpty(recipient.Status.Tty)) recipient.Status.Tty = claim.Status.Tty;
                 }
 
@@ -2162,7 +2177,8 @@ namespace Orbweaver
                 if (verdict == ScanVerdict.Keep && entry.Status.SessionPid <= 0)
                 {
                     verdict = JudgeReachability(
-                        entry.SessionId, entry.Status, new HashSet<string>(), phase, FileExists);
+                        entry.SessionId, entry.Status, new HashSet<string>(), phase, FileExists,
+                        FreshEnoughToKeepWithoutPid(entry.Written, now, StaleAfter));
                 }
 
                 if (verdict == ScanVerdict.Keep) kept.Add((entry.SessionId, entry.Status));
@@ -2318,10 +2334,18 @@ namespace Orbweaver
         // SessionPresence.RuledOutAsAJob, which is now what both exemptions below
         // ask, and which keeps the fail-open direction: a listing that could not
         // be read rules nothing out.
+        // Whether a status file was written recently enough, by the user's own
+        // "Keep orbs for" rule, to vouch for a session that names no process.
+        // "Forever" vouches for nothing: with no clock, a leftover would never go.
+        internal static bool FreshEnoughToKeepWithoutPid(
+            DateTime written, DateTime now, TimeSpan? staleAfter) =>
+            staleAfter is not null && now - written <= staleAfter;
+
         internal static ScanVerdict JudgeReachability(
             string sessionId, SessionStatus status,
             ISet<string> leadsWithLiveAgents, JobPhase phase,
-            Func<string, bool> transcriptExists)
+            Func<string, bool> transcriptExists,
+            bool freshWithoutPid = false)
         {
             // An orb is good for two things: clicking it to reach the session's
             // terminal, and opening its chat to read the conversation. A session
@@ -2470,6 +2494,20 @@ namespace Orbweaver
             // the liveness check treats pid 0 as alive, so nothing else
             // would ever have removed it. With the orb lifetime set to
             // "forever", nothing would have removed it at all.
+            //
+            // CB-571: except a Codex file whose hook could not choose between
+            // two TUIs in one folder. It deliberately records no pid there
+            // (OrbweaverHook.sh, "Two TUIs in one folder"), so the file alone
+            // cannot tell that session from a leftover, and the only fact left
+            // is whether it is still being written. freshWithoutPid is that
+            // fact, from FreshEnoughToKeepWithoutPid. Kept, it has no terminal
+            // fields, so TerminalTyping.RouteFor gives it Route.None and no
+            // click or typed line can be sent to it.
+            if (status.Source == SessionSource.Codex && status.SessionPid <= 0 && freshWithoutPid)
+            {
+                return ScanVerdict.Keep;
+            }
+
             if ((status.Source == SessionSource.Codex || status.Source == SessionSource.Grok)
                 && status.SessionPid <= 0)
             {
@@ -3081,6 +3119,7 @@ namespace Orbweaver
                         RemoteMachine = remote.Ref,
                         RemoteRoute = remote.Route ?? remote.Name,
                         RemoteEnd = remote.End,
+                        RemoteWarn = remote.Warn,
 
                         // The peer list's own word, translated into the two
                         // states an orb draws. Anything that isn't recognisably
@@ -3506,7 +3545,8 @@ namespace Orbweaver
                     probes.AdoptViewer(status);
                 }
 
-                if (JudgeReachability(sessionId, status, leadsWithLiveAgents, phase, File.Exists)
+                if (JudgeReachability(sessionId, status, leadsWithLiveAgents, phase, File.Exists,
+                                      FreshEnoughToKeepWithoutPid(written, now, StaleAfter))
                         != ScanVerdict.Keep)
                 {
                     StartupTimeline.Default.Mark($"session dropped: reachability"); continue;   // removed in the pass below

@@ -123,6 +123,31 @@ public class PeerProbeEndTests
 
     // ---- the far desk's roster stamp --------------------------------------------------
 
+    // CB-556: `warn` is stamped by route, only for a Claude Code session in a pane
+    // that could not find tmux; every other entry is returned as it was.
+    [Fact]
+    public void WithWarnField_stamps_only_the_unreachable_sessions()
+    {
+        var sessions = new List<(string, SessionStatus)>
+        {
+            ("lost", new SessionStatus { Source = SessionSource.ClaudeCode, TmuxPane = "%3", TmuxMissing = true }),
+            ("found", new SessionStatus { Source = SessionSource.ClaudeCode, TmuxPane = "%4" }),
+            ("codex", new SessionStatus { Source = SessionSource.Codex, TmuxPane = "%5", TmuxMissing = true }),
+        };
+        var entries = new List<MirrorProtocol.MirrorRosterEntry>
+        {
+            Entry("a", RemoteMirrorServer.RouteFor("lost"), null),
+            Entry("b", RemoteMirrorServer.RouteFor("found"), null),
+            Entry("c", RemoteMirrorServer.RouteFor("codex"), null),
+            Entry("d", RemoteMirrorServer.RouteFor("not-here"), null),
+            Entry("e", null, null),
+        };
+
+        var stamped = RemoteMirrorServer.WithWarnField(entries, sessions);
+
+        Assert.Equal(new string?[] { "tmux_unreachable", null, null, null, null }, stamped.Select(e => e.Warn).ToArray());
+    }
+
     [Fact]
     public void WithEndField_stamps_only_the_entries_this_desk_could_end_itself()
     {

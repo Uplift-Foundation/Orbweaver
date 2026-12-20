@@ -9,6 +9,7 @@
       ],
       "exclude": [
         "refs/heads/bugfix/pc-*",
+        "refs/heads/feature/pc-*",
         "refs/heads/develop",
         "refs/heads/main"
       ]

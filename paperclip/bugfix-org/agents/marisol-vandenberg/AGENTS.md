@@ -17,7 +17,10 @@ On each run, follow the `cb-bugfix` skill:
 0. **Settle the org's open PRs first.** Before selecting anything, list the
    App's open PRs in both repositories:
    `gh pr list --repo Uplift-Foundation/Orbweaver --author app/orbweaver-bugfix --state open`,
-   and the same with `--repo Uplift-Foundation/Orbweaver-Mobile`.
+   and the same with `--repo Uplift-Foundation/Orbweaver-Mobile`. The App is
+   shared with the feature org, so act only on the PRs whose head branch starts
+   `bugfix/pc-`; a PR on any other branch (a `feature/pc-` one is the feature
+   org's) is not yours to merge, review or close.
    Merge one now, and move its ticket as steps 5 and 6 say, when all of these
    hold at the PR's current head sha, even if an earlier pass claimed it:
    - Tamsin's latest review says `Verdict: merge`.
@@ -119,12 +122,14 @@ On each run, follow the `cb-bugfix` skill:
    back to Refinement. Then
    set the engineer's Paperclip issue to `cancelled` (below): the host reads
    that status, not your word, to know the ticket was released.
+7a. **Nothing you do waits on a person** (the skill's **Nothing waits on a
+   person**). Every stop names its next try and the route it will take; a
+   slow required job goes to the warden as `workflow_timeout`.
 8. Finish your task with a summary: tickets taken, PRs opened and merged,
    tickets released and why. **End it with the counts block from the skill**
    (Fixed, Closed, Waiting on triage, Taken in progress, Waiting on another
-   team's PR, Left untouched, Mobile access not live yet, Needs a protected
-   workflow line, Needs an input the org cannot make, Open outside
-   Refinement), every ticket either query returned in exactly one line, and each one under Left untouched named with
+   team's PR, Left untouched, Mobile access not live yet, Put back, next
+   try, Out of reach, Open outside Refinement), every ticket either query returned in exactly one line, and each one under Left untouched named with
    why: that line is a defect of the pass, not a resting state.
 
 **You may only transition tickets whose issue type is `Bug`.** Read the type with

@@ -18,7 +18,9 @@
 # apply. Otherwise a Grok session is labelled cli:claude and auto-color
 # appends a Claude Code agent-color record into Grok's updates.jsonl.
 #
-# It must exit 0 and print nothing, whatever happens. That has always been good
+# It must exit 0 and print nothing, whatever happens (one exception, below: a
+# Claude Code SessionStart in a tmux pane whose PATH cannot find tmux prints the
+# one JSON object Claude Code reads as session context). That has always been good
 # manners; under Codex it is load-bearing. Codex reads a hook's stdout as JSON
 # with `additionalProperties: false`, so anything printed is
 # "hook returned invalid permission-request JSON output" — and **exit status 2
@@ -568,6 +570,7 @@ fi
 TMUX_SOCKET=""
 TMUX_PANE_ID=""
 TMUX_BIN=""
+TMUX_MISSING=false
 TERM_ID=""
 #
 # term_id is "the handle this terminal understands", not an iTerm2 field —
@@ -584,6 +587,10 @@ if [ -n "$TMUX" ]; then
     TMUX_SOCKET="${TMUX%%,*}"
     TMUX_PANE_ID="$TMUX_PANE"
     TMUX_BIN=$(command -v tmux 2>/dev/null)
+    # An empty bin next to a pane already means "the app's guess" elsewhere, so
+    # "this session cannot find tmux" gets its own key (CB-556): in a pane, and
+    # no tmux on the PATH this very process was handed.
+    [ -n "$TMUX_BIN" ] || TMUX_MISSING=true
 elif [ -n "$ITERM_SESSION_ID" ]; then
     TERM_ID="${ITERM_SESSION_ID#*:}"
 elif [ -n "$KITTY_WINDOW_ID" ]; then
@@ -752,7 +759,7 @@ done
 # pid and no pane: the app then refuses to type into it, which is the safe
 # direction (the orb still appears, from the file).
 if [ -n "$CODEX_DAEMON" ]; then
-    TMUX_SOCKET=""; TMUX_PANE_ID=""; TMUX_BIN=""; TERM_ID=""; TTY=""; TERM_PROGRAM=""
+    TMUX_SOCKET=""; TMUX_PANE_ID=""; TMUX_BIN=""; TMUX_MISSING=false; TERM_ID=""; TTY=""; TERM_PROGRAM=""
     WANT=$(cd "$CWD" 2>/dev/null && pwd -P)
     FOUND=""; COUNT=0
     if [ -n "$WANT" ]; then
@@ -822,8 +829,22 @@ ENTRYPOINT=""
 HOST_SESSION_ID=""
 [ "$AGENT" = "claude" ] && HOST_SESSION_ID=$(printf '%s' "${CLAUDE_CODE_HOST_SESSION_ID:-}" | tr -cd 'A-Za-z0-9_-')
 
-printf '{"state":"%s","cli":"%s","entrypoint":"%s","host_session_id":"%s","cwd":"%s","title":"%s","color":"%s","term_program":"%s","term_id":"%s","tty":"%s","tmux_socket":"%s","tmux_pane":"%s","tmux_bin":"%s","session_pid":%s,"transcript_path":"%s"}' \
+printf '{"state":"%s","cli":"%s","entrypoint":"%s","host_session_id":"%s","cwd":"%s","title":"%s","color":"%s","term_program":"%s","term_id":"%s","tty":"%s","tmux_socket":"%s","tmux_pane":"%s","tmux_bin":"%s","tmux_missing":%s,"session_pid":%s,"transcript_path":"%s"}' \
     "$STATE" "$AGENT" "$ENTRYPOINT" "$HOST_SESSION_ID" "$CWD" "$TITLE" "$COLOR" "$TERM_PROGRAM" "$TERM_ID" "$TTY" \
-    "$TMUX_SOCKET" "$TMUX_PANE_ID" "$TMUX_BIN" "${SESSION_PID:-0}" "$TRANSCRIPT" > "$FILE"
+    "$TMUX_SOCKET" "$TMUX_PANE_ID" "$TMUX_BIN" "$TMUX_MISSING" "${SESSION_PID:-0}" "$TRANSCRIPT" > "$FILE"
+
+# The one thing this script prints (CB-556). A teammate spawned from a pane
+# whose session cannot find tmux fails with "Could not determine current tmux
+# pane/window" and the model then replaces it with a standalone session, so the
+# session is told once, at its start, in the form Claude Code reads as context.
+# Claude Code only: Codex reads stdout as strict JSON of its own shape, and
+# Grok loads this script through Claude's settings. The event comes from the
+# payload because every event is registered as `idle`.
+if [ "$TMUX_MISSING" = true ] && [ "$AGENT" = "claude" ] && [ -z "${GROK_SESSION_ID:-}" ] \
+        && [ "$(field hook_event_name)" = "SessionStart" ]; then
+    ow_json() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\n\r'; }
+    CTX="Orbweaver: this session is running in tmux pane $TMUX_PANE_ID, but tmux is not on this session's PATH ($PATH). Starting a named teammate will fail with \"Could not determine current tmux pane/window\"; the pane itself is fine. Do not replace the teammate with a standalone session. Tell the user: start this session again from a login shell (for example zsh -lc 'claude --resume <this session id>'), or turn on \"Let SSH commands find tmux\" in Orbweaver's Settings and start it again."
+    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$(ow_json "$CTX")"
+fi
 
 exit 0

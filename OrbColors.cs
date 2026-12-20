@@ -77,15 +77,40 @@ namespace Orbweaver
         // rather than spreading a third switch through the settings window.
         // A null hex means "back to the built-in colour", which is not the same
         // as writing today's default — see OrbweaverSettings.IdleColor.
+        //
+        // CB-577: a write that changes the stored value also stamps OrbColorsChangedAt, which phones read (orb_colors
+        // changed_at) to decide which desktop changed last. Writing what is already stored stamps nothing, and Reset
+        // is a change like any other, so it stamps.
         public static void Set(string state, string? hex)
         {
+            var before = Stored(state);
             switch (state)
             {
                 case "waiting": OrbweaverSettings.WaitingColor = hex; break;
                 case "generating": OrbweaverSettings.GeneratingColor = hex; break;
                 default: OrbweaverSettings.IdleColor = hex; break;
             }
+            if (!string.Equals(before, hex, StringComparison.Ordinal))
+                OrbweaverSettings.OrbColorsChangedAt = Now().ToUnixTimeSeconds();
         }
+
+        // Test seam for the stamp.
+        internal static Func<DateTimeOffset> Now = () => DateTimeOffset.UtcNow;
+
+        private static string? Stored(string state) => state switch
+        {
+            "waiting" => OrbweaverSettings.WaitingColor,
+            "generating" => OrbweaverSettings.GeneratingColor,
+            _ => OrbweaverSettings.IdleColor
+        };
+
+        // CB-577 (frames-v30 orb_colors): what the phone is sent for a state, "#RRGGBB" in capitals, or null when the
+        // state is built-in. A stored value that does not parse is null as well, the same way Resolve falls back, so a
+        // hand-edited bad value never reaches a phone.
+        public static string? Wire(string state) =>
+            Stored(state) is { } hex && !string.IsNullOrWhiteSpace(hex) && Color.TryParse(hex, out var parsed)
+                ? ToHex(parsed)
+                : null;
 
         // What goes in settings.json: six digits, no alpha. Alpha is not the
         // user's to set here — the glow derives its own 150/95/0 over the chosen
