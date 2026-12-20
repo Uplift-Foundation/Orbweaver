@@ -122,6 +122,40 @@ namespace Orbweaver
         }
 
         internal static string? Current() => Of(OrbweaverSettings.PaperclipUrl, MachineNames.Mine());
+
+        // CB-578: does Paperclip run on this desktop? True for a loopback host, for one of this machine's own network
+        // addresses, or for its own host name (the mini reaches its own Paperclip at its LAN address, not localhost).
+        // No URL, or one that does not parse, is true: the unconfigured behaviour is unchanged (the desktop relays its
+        // Paperclip rows as before), since nothing says Paperclip is elsewhere. Pure: the machine's names and addresses
+        // are passed in.
+        internal static bool IsLocal(string? url, IEnumerable<string> machineNames, IEnumerable<System.Net.IPAddress> machineAddresses)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return true;
+            var text = url.Contains("://", StringComparison.Ordinal) ? url.Trim() : "http://" + url.Trim();
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host)) return true;
+            var host = uri.Host.Trim('[', ']');
+            if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host == "0.0.0.0" || host == "::") return true;
+            if (System.Net.IPAddress.TryParse(host, out var ip))
+                return System.Net.IPAddress.IsLoopback(ip) || machineAddresses.Any(a => a.Equals(ip));
+            return machineNames.Any(n => !string.IsNullOrWhiteSpace(n)
+                && (host.Equals(n.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || host.Equals(n.Trim() + ".local", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage] // the real host names and network interfaces
+        internal static bool IsLocalNow()
+        {
+            var addresses = new List<System.Net.IPAddress>();
+            try
+            {
+                foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                    foreach (var u in nic.GetIPProperties().UnicastAddresses) addresses.Add(u.Address);
+            }
+            catch (Exception) { }
+            string env;
+            try { env = Environment.MachineName; } catch (Exception) { env = ""; }
+            return IsLocal(OrbweaverSettings.PaperclipUrl, [MachineNames.Mine(), env], addresses);
+        }
     }
 
     // The tooltip's lines, in the plan's order, each omitted when empty (plan

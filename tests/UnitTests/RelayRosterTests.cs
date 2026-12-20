@@ -418,3 +418,53 @@ public class RosterFixtureTests
     private static string Compact(JsonElement e) =>
         JsonSerializer.Serialize(e, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default });
 }
+
+/// <summary>CB-578: a desktop relays Paperclip rows to the phone only when Paperclip runs on it.</summary>
+public class RelayPaperclipHostFilterTests
+{
+    private static readonly (string, SessionStatus)[] Snapshot =
+    [
+        ("c1", new SessionStatus { State = "idle", Cwd = "/w", Source = SessionSource.ClaudeCode }),
+        ("muse:main", new SessionStatus { State = "idle", Source = SessionSource.Muse, Title = "Muse" }),
+        ("paperclip:lead", new SessionStatus { State = "idle", Source = SessionSource.Paperclip, Title = "Lead" }),
+        ("paperclip:kid", new SessionStatus { State = "idle", Source = SessionSource.Paperclip, Title = "Kid", Lead = "paperclip:lead" }),
+    ];
+
+    private static IReadOnlyList<string> Ids(bool paperclipHere)
+    {
+        var saved = RelayService.PaperclipRunsHere;
+        var dirs = RelayService.UserConfigDirs; var name = RelayService.PersonaName; var local = RelayService.LocalPersonaFor;
+        var offer = RelayService.OfferImage; var def = RelayService.DefaultPersona;
+        try
+        {
+            RelayService.PaperclipRunsHere = () => paperclipHere;
+            RelayService.UserConfigDirs = () => [];
+            RelayService.PersonaName = (_, _) => "";
+            RelayService.LocalPersonaFor = _ => null;
+            RelayService.OfferImage = _ => null;
+            RelayService.DefaultPersona = _ => null;
+            return RelayService.Project(Snapshot).Rows.Select(r => r.SessionId).ToList();
+        }
+        finally
+        {
+            RelayService.PaperclipRunsHere = saved;
+            RelayService.UserConfigDirs = dirs; RelayService.PersonaName = name; RelayService.LocalPersonaFor = local;
+            RelayService.OfferImage = offer; RelayService.DefaultPersona = def;
+        }
+    }
+
+    [Fact]
+    public void Paperclip_remote_sends_no_paperclip_rows_but_keeps_cli_and_muse() =>
+        Assert.Equal(["c1", "muse:main"], Ids(false));
+
+    [Fact]
+    public void Paperclip_local_sends_every_row_as_before() =>
+        Assert.Equal(["c1", "muse:main", "paperclip:kid", "paperclip:lead"], Ids(true));
+
+    [Fact]
+    public void The_real_default_asks_the_host_rule()
+    {
+        // No URL configured in the test environment is true (today's behaviour); only that the wrapper runs.
+        Assert.NotNull(RelayService.PaperclipRunsHere);
+    }
+}

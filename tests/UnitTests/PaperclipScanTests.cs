@@ -275,4 +275,33 @@ public class PaperclipScanTests
         Assert.Equal("$50.00", PaperclipHover.Money(5000));
         Assert.Equal("$1234.56", PaperclipHover.Money(123456));
     }
+
+    // ---- CB-578: Paperclip runs on this desktop, or somewhere else ----------------------------------
+
+    private static readonly System.Net.IPAddress[] OwnAddresses =
+        [System.Net.IPAddress.Parse("192.168.0.127"), System.Net.IPAddress.Parse("fe80::1")];
+
+    [Theory]
+    [InlineData("http://localhost:3100")]
+    [InlineData("http://127.0.0.1:3100")]
+    [InlineData("http://[::1]:3100")]
+    [InlineData("http://0.0.0.0:3100")]
+    [InlineData("http://192.168.0.127:3100")]   // this machine's own LAN address
+    [InlineData("192.168.0.127:3100")]          // no scheme
+    [InlineData("http://warrens-mini:3100")]    // this machine's own name
+    [InlineData("http://Warrens-Mini.local:3100")]
+    [InlineData("http://[fe80::1]:3100")]
+    [InlineData("")]                            // no URL: today's behaviour
+    [InlineData("   ")]
+    [InlineData(null)]
+    [InlineData("http://")]                     // unparsable: today's behaviour
+    public void Paperclip_runs_here_when_the_host_is_loopback_one_of_our_addresses_or_our_name(string? url) =>
+        Assert.True(PaperclipHost.IsLocal(url, ["Warrens-Mini", "", "  "], OwnAddresses));
+
+    [Theory]
+    [InlineData("http://192.168.0.128:3100")]
+    [InlineData("http://other-mac:3100")]
+    [InlineData("https://paperclip.example.com")]
+    public void Paperclip_is_elsewhere_when_the_host_is_another_machine(string url) =>
+        Assert.False(PaperclipHost.IsLocal(url, ["Warrens-Mini"], OwnAddresses));
 }
