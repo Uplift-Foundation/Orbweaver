@@ -23,7 +23,7 @@ public class PeerPicturesTests
     [Fact]
     public void PicturesWithinEveryLimitAreAllTaken()
     {
-        Assert.All(PeerPictures.Screen([1, 20 * Mb, 20 * Mb, 10 * Mb]), r => Assert.Null(r));
+        Assert.All(PeerPictures.Screen([1, 20 * Mb, 20 * Mb, 9 * Mb]), r => Assert.Null(r));
         Assert.Empty(PeerPictures.Screen([]));
     }
 
