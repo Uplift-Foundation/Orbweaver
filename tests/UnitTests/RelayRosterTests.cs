@@ -377,23 +377,25 @@ public class RosterFixtureTests
         Assert.Null(rows["g"].Color);
     }
 
+    private static RelaySession Plain() => new("x", "claude", "proj", "/c", "idle", null, null);
+
     [Fact]
     public void Color_is_written_after_warn_and_a_row_without_one_is_byte_for_byte_the_v29_row()
     {
-        var withColor = Row("x") with { Host = "Mini", Warn = "tmux_unreachable", Color = "blue" };
+        var withColor = Plain() with { Host = "Mini", Warn = "tmux_unreachable", Color = "blue" };
         var json = Encoding.UTF8.GetString(RelayRoster.RosterJson(1, [withColor]));
         Assert.EndsWith("\"warn\":\"tmux_unreachable\",\"color\":\"blue\"}]}", json);
 
         // The control: with no colour the key is not written at all, so every older row's bytes stand.
-        var bare = Encoding.UTF8.GetString(RelayRoster.RosterJson(1, [Row("x")]));
+        var bare = Encoding.UTF8.GetString(RelayRoster.RosterJson(1, [Plain()]));
         Assert.DoesNotContain("color", bare);
-        Assert.Equal(bare, Encoding.UTF8.GetString(RelayRoster.RosterJson(1, [Row("x") with { Color = null }])));
+        Assert.Equal(bare, Encoding.UTF8.GetString(RelayRoster.RosterJson(1, [Plain() with { Color = null }])));
     }
 
     [Fact]
     public void A_changed_colour_is_a_changed_shape_so_the_roster_is_resent_and_persona_colour_is_untouched()
     {
-        var plain = Row("x");
+        var plain = Plain();
         var blue = plain with { Color = "blue" };
         Assert.False(plain.SameShape(blue));
         Assert.False(blue.SameShape(blue with { Color = "red" }));

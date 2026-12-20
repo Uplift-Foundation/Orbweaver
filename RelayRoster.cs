@@ -326,7 +326,7 @@ namespace Orbweaver
                     if (s.MuseLastSummary is { } lastSummary) w.WriteString("last_summary", lastSummary);
                     if (s.Host is { } host) w.WriteString("host", host);
                     if (s.Warn is { } warn) w.WriteString("warn", warn);
-                    if (s.Color is { } color) w.WriteString("color", color);
+                    if (s.Color is { } sessionColor) w.WriteString("color", sessionColor);
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();

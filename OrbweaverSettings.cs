@@ -3497,6 +3497,20 @@ namespace Orbweaver
             return node;
         }
 
+        // CB-577: the three colours and, once any has changed, when. changedAt is left out while it is 0 so a file never
+        // stamped keeps the bytes it had (a null would still write the key).
+        private static JsonObject OrbColorsNode(Model model)
+        {
+            var node = new JsonObject
+            {
+                ["idle"] = model.IdleColor,
+                ["generating"] = model.GeneratingColor,
+                ["waiting"] = model.WaitingColor
+            };
+            if (model.OrbColorsChangedAt > 0) node["changedAt"] = model.OrbColorsChangedAt;
+            return node;
+        }
+
         private static string? Text(JsonNode? node) =>
             node is JsonValue value
             && value.TryGetValue<string>(out var text)
@@ -3872,14 +3886,7 @@ namespace Orbweaver
                         // the window. A null entry — which is what a colour left
                         // at its default writes — is the same shape the profile
                         // entries already use for "not set".
-                        ["orbColors"] = new JsonObject
-                        {
-                            ["idle"] = _model.IdleColor,
-                            ["generating"] = _model.GeneratingColor,
-                            ["waiting"] = _model.WaitingColor,
-                            // CB-577: only once stamped, so a file never touched keeps the bytes it had.
-                            ["changedAt"] = _model.OrbColorsChangedAt > 0 ? _model.OrbColorsChangedAt : null
-                        },
+                        ["orbColors"] = OrbColorsNode(_model),
                         ["claudeCodeProfileDirs"] = profileDirs,
                         ["collapsedSettingsSections"] = collapsedSections,
                         ["codexHomes"] = codexHomeDirs,
