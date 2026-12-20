@@ -671,7 +671,12 @@ public class PastedPicturesOverPeerTests : IDisposable
         ChatPanel.OpenFor(new OrbWindow(Guid.NewGuid().ToString()), session);
         _panels.Add(session.SessionId);
         Dispatcher.UIThread.RunJobs();
-        return ChatPanelTestAccess.Instance!;
+
+        // The panel keeps an unsent draft per session id, and every test here is the same session: the
+        // last one's leftover text would otherwise lead this one's.
+        var panel = ChatPanelTestAccess.Instance!;
+        panel.FindControl<TextBox>("Input")!.Text = "";
+        return panel;
     }
 
     private static async Task PasteABitmap(ChatPanel panel)
