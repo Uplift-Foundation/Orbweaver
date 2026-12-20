@@ -704,6 +704,16 @@ public class PastedPicturesOverPeerTests : IDisposable
         Assert.True(panel.CompletedSendsForTests > before);
     }
 
+    // The headless platform's bitmap encoder does not write a real PNG, so the files the paste saved are
+    // overwritten with real ones before the send: the far side reads bytes, never names.
+    private static void MakeTheStripRealPngs(ChatPanel panel)
+    {
+        var i = 0;
+        foreach (var held in ((System.Collections.IList)panel.FindControl<ItemsControl>("Attachments")!.ItemsSource!)
+                     .Cast<ChatPanel.PendingImage>())
+            File.WriteAllBytes(held.Path, Png(10 + i++, 10, SKColors.Teal));
+    }
+
     private static int StripCount(ChatPanel panel) =>
         ((System.Collections.IList)panel.FindControl<ItemsControl>("Attachments")!.ItemsSource!).Count;
 
@@ -716,6 +726,7 @@ public class PastedPicturesOverPeerTests : IDisposable
         await PasteABitmap(panel);
         await PasteABitmap(panel);
         Assert.Equal(2, StripCount(panel));
+        MakeTheStripRealPngs(panel);
 
         await SendAsync(panel, "two screenshots");
 
