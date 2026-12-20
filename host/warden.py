@@ -384,6 +384,25 @@ def rerun_problem(pr, run, reruns, r=None):
     return rerun_targets(pr, [run], reruns, r)[1]
 
 
+def newest_conclusions(runs):
+    """name -> conclusion of the newest check run of that name. `filter=latest`
+    collapses reruns only inside one workflow run: a head whose workflow ran
+    more than once (a PR closed and reopened, a run dispatched again) keeps one
+    run per name per run, and GitHub lists them newest first. Taking the last
+    row per name took the OLDEST: on 19 Dec mobile PR 215 merged with a green
+    snapshots run at its head, and the warden paused the org on a cancelled
+    one from two days earlier at the same sha. Newest is by start time, then
+    by id; a run not yet started counts as newest, since it is the one still
+    to report."""
+    best = {}
+    for c in runs:
+        key = (c.get("started_at") or "9999", c.get("id") or 0)
+        name = c["name"]
+        if name not in best or key > best[name][0]:
+            best[name] = (key, c.get("conclusion"))
+    return {n: v for n, (_, v) in best.items()}
+
+
 def has_qa_comment(bodies, names=RIDS):
     """A QA comment names every one of `names`: both rids on desktop, the
     checks it read on mobile. `bodies` are comment and review texts posted
@@ -3001,7 +3020,7 @@ class GhCli:
     def check_conclusions(self, sha):
         # filter=latest: after a rerun, the rerun's result replaces the red one.
         data = self.api(f"repos/{self.repo}/commits/{sha}/check-runs?filter=latest&per_page=100")
-        return {c["name"]: c.get("conclusion") for c in data["check_runs"]}
+        return newest_conclusions(data["check_runs"])
 
 
 def b64url(b):

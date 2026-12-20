@@ -4722,7 +4722,8 @@ class TokenNeverExpiresMidRunTests(unittest.TestCase):
         # QA, CB-489: the company folder is writable from the sandbox, so an
         # agent can put a link where bugfix-tokens should be.
         target = os.path.join(self.root, "elsewhere")
-        os.mkdir(target, 0o755)
+        os.mkdir(target)
+        os.chmod(target, 0o755)  # mkdir's mode is masked by the umask; 077 made it 0700
         os.symlink(target, self.tokens)
         pc = FakePC()
         _, _, logs = tick(pc=pc, cfg={"spool": self.spool})
@@ -6403,6 +6404,36 @@ class TimeoutTickTests(unittest.TestCase):
         _, paused, logs = tick(gh=gh, state={"last_mint": 10_000.0, "repos": {"mobile": {"timeout_prs": dict(rec)}}}, cfg=TWO)
         self.assertTrue(paused)
         self.assertTrue(any("no QA comment" in l for l in logs))
+
+
+# ---------------------------------------------------------------- newest check run per name
+
+class NewestConclusionsTests(unittest.TestCase):
+    # Shape of the real filter=latest listing at mobile PR 215's head
+    # 94189e6b6 (19 Dec 2026): newest first, one snapshots run per workflow run.
+    RUNS = [
+        {"name": "relay", "conclusion": "success", "started_at": "2026-12-19T21:01:51Z", "id": 155943063553},
+        {"name": "snapshots", "conclusion": "success", "started_at": "2026-12-19T21:36:01Z", "id": 155943063685},
+        {"name": "snapshots", "conclusion": "cancelled", "started_at": "2026-12-18T02:18:35Z", "id": 154825160986},
+        {"name": "relay", "conclusion": "success", "started_at": "2026-12-18T01:32:21Z", "id": 154825151138},
+        {"name": "snapshots", "conclusion": "cancelled", "started_at": "2026-12-17T21:10:26Z", "id": 154674517042},
+    ]
+
+    def test_the_newest_run_of_each_name_wins(self):
+        self.assertEqual(warden.newest_conclusions(self.RUNS), {"relay": "success", "snapshots": "success"})
+        # Control: the old dict comprehension reads the oldest row and gets cancelled.
+        self.assertEqual({c["name"]: c["conclusion"] for c in self.RUNS}["snapshots"], "cancelled")
+
+    def test_order_of_the_listing_does_not_matter(self):
+        self.assertEqual(warden.newest_conclusions(list(reversed(self.RUNS)))["snapshots"], "success")
+
+    def test_a_newer_red_run_still_reads_red(self):
+        runs = [{"name": "snapshots", "conclusion": "failure", "started_at": "2026-12-20T01:00:00Z", "id": 2}] + self.RUNS
+        self.assertEqual(warden.newest_conclusions(runs)["snapshots"], "failure")
+
+    def test_a_queued_run_is_newest_and_pending(self):
+        runs = [{"name": "snapshots", "conclusion": None, "started_at": None, "id": 3}] + self.RUNS
+        self.assertIsNone(warden.newest_conclusions(runs)["snapshots"])
 
 
 if __name__ == "__main__":
