@@ -98,9 +98,48 @@ namespace Orbweaver
         // its remote control is **off unless the user turned it on** — so the
         // binary existing proves nothing, and a route that looks available and
         // then fails is the silent-nothing this ticket is about.
-        internal readonly record struct Tools(bool Tmux, bool Kitty, bool WezTerm)
+        //
+        // Pane is what tmux itself says about the recorded pane right now (its tty and
+        // its foreground command), null when it could not be asked. The recorded
+        // TMUX_PANE is only a hint (CB-582): a Terminal.app tab opened from a tmux pane
+        // inherits it, and the pane may since have become a bare shell.
+        internal readonly record struct Tools(bool Tmux, bool Kitty, bool WezTerm, PaneFacts? Pane = null)
         {
             internal static readonly Tools None = new(false, false, false);
+        }
+
+        // `display-message -p` output for Format: "<pane_tty> <pane_current_command>".
+        internal readonly record struct PaneFacts(string Tty, string Command)
+        {
+            internal const string Format = "#{pane_tty} #{pane_current_command}";
+
+            internal static PaneFacts? Parse(string? output)
+            {
+                var parts = (output ?? "").Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+                return parts.Length == 2 ? new PaneFacts(parts[0], parts[1].Trim()) : null;
+            }
+        }
+
+        private static readonly string[] Shells =
+            ["sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "nu", "pwsh", "login"];
+
+        // CB-582: a foreground shell is never the session's CLI.
+        internal static bool IsShell(string? command)
+        {
+            var name = (command ?? "").Trim().TrimStart('-');
+            return Array.Exists(Shells, shell => string.Equals(shell, name, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // Whether the recorded pane may be typed into. The session's own tty is
+        // ground truth: a pane whose tty is a different one is somebody else's
+        // terminal, whatever TMUX_PANE the shell inherited. Unknown (tmux could not
+        // be asked, or the hook recorded no tty) keeps the recorded pane, as before.
+        internal static bool PaneIsUsable(string? sessionTty, PaneFacts? pane)
+        {
+            if (pane is not { } facts) return true;
+            if (IsShell(facts.Command)) return false;
+            if (string.IsNullOrWhiteSpace(sessionTty) || string.IsNullOrWhiteSpace(facts.Tty)) return true;
+            return string.Equals(DevicePath(sessionTty), DevicePath(facts.Tty), StringComparison.Ordinal);
         }
 
         // Which mechanism applies to this session.
@@ -140,7 +179,12 @@ namespace Orbweaver
             // *also* report iTerm2 or kitty as its TERM_PROGRAM — tmux is what
             // owns the input, and answering the emulator there would type into
             // the terminal around the session rather than into it.
-            if (tools.Tmux && !string.IsNullOrEmpty(status.TmuxPane)) return Route.Tmux;
+            //
+            // CB-582: only when tmux's own answer for that pane agrees with the
+            // session's tty and the pane is not a bare shell; otherwise the tty route
+            // below carries the message.
+            if (tools.Tmux && !string.IsNullOrEmpty(status.TmuxPane)
+                && PaneIsUsable(status.Tty, tools.Pane)) return Route.Tmux;
 
             // Neither of these is macOS-only, which is the point of doing them
             // at all: WezTerm on Windows is the one terminal there that can be
