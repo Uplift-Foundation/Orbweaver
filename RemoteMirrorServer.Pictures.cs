@@ -196,7 +196,7 @@ namespace Orbweaver
                 }
 
                 var outcome = await PictureSendHandler.HandleAsync(
-                    caption, pictures, takesPictures: !status.IsDesktopHosted,
+                    caption, pictures, takesPictures: PictureSendHandler.TakesPictures(status),
                     _seams.SavePicture!, PicsRoutes(status, name)).ConfigureAwait(false);
 
                 // Counts and a route, never a caption or a path: those are somebody's content.

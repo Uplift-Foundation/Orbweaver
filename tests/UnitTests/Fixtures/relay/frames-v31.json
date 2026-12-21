@@ -1,0 +1,72 @@
+{
+  "version": 31,
+  "note": "CB-584: attach or paste pictures in a session's chat on the phone and send them, with the text, to the desktop session. ADDITIVE over frames-v4 (the sealed plaintext, the `input` codes and the typeable rule), frames-v5 (the image pace), frames-v11 (caps, and the 40,000-byte escape-safe plaintext) and frames-v30 (the row's key order): one cap, one optional roster key, and two sealed phone-to-desk frames, `pic_send` and `pic_part`. No envelope field, no new class, no relay change, and hello.proto stays 2. A desk that does not run this reader does not name the cap, and the phone never sends it a `pic_send` (it would drop the frame silently). An older phone ignores both the cap and the key.",
+  "layers": "All inside the sealed plaintext (frames-v4's seal). `pic_send` and `pic_part` are class action with an empty ck, ref = the envelope id; the desk's replies are class action, as frames-v4's `ok` and `err`.",
+  "canonical": "frames-v4's serialiser: compact, keys in the order written here, bare integers, one shared escaper. `data` is base64url without padding.",
+  "limits": {
+    "max_pictures": 8,
+    "max_picture_bytes": 2097152,
+    "max_message_bytes": 16777216,
+    "max_text_bytes": 8000,
+    "part_plaintext_bytes": 40000,
+    "parts_per_second": 10,
+    "header_timeout_s": 10,
+    "part_timeout_s": 30,
+    "confirm_timeout_s": 60,
+    "repeat_window_s": 600,
+    "longest_side_px": 2000,
+    "shortest_side_px": 256,
+    "relay_frame_bytes": 65536,
+    "why": "Every canonical `pic_part` plaintext is at most 40,000 bytes, frames-v11's escape-safe bound: 48,000 is not safe here because the phones' JSON writers differ (a `/` is two bytes in Swift's encoder, a `+` six in .NET's default one). 2 MiB per picture is what both phones already assemble; 8 pictures at 2 MiB is 16 MiB a message, inside the desk's own 8 / 20 MB / 50 MB (which it still enforces). The pace is frames-v5's image_windows_per_second: a 2 MiB picture is about 71 parts and 7 s, and eight is about 57 s, well under the relay's 50 envelopes a second."
+  },
+  "caps": "`send_pictures` is in the desk's `caps` frame (frames-v11) when the desk runs this reader.",
+  "roster": {
+    "row": "key order, final: session_id, cli, title, cwd, state, since, parent_session_id?, persona?, kind?, dim?, detail?, clip?, next_run?, last_run?, last_status?, last_summary?, host?, warn?, color?, pics?.",
+    "pics": "JSON true, after color, present only when true and never false. It is part of the row's shape (a change re-sends the roster) and never a delta. The predicate is `IsLocalCli && !IsDesktopHosted`: a claude, codex or grok session this desk runs in its own terminal. A Desktop-hosted session, a Paperclip row and a Muse row never carry it. The phone keeps pics only when it is exactly JSON true; any other value drops it, so the row takes no pictures."
+  },
+  "pic_send": {
+    "frame": "{\"t\":\"pic_send\",\"session_id\":<string>,\"text\":<string>,\"pics\":[{\"hash\":<64 lowercase hex>,\"mime\":\"image/png\"|\"image/jpeg\",\"bytes_total\":<int>}, ...]}, in that key order.",
+    "seal": "phone to desk, class action, push none, ck empty, ref = the envelope id.",
+    "text": "0 to 8,000 bytes under frames-v4's typeable rule; it may be empty only when there are pictures.",
+    "pics": "1 to 8 entries in the order the pictures were attached, each hash the SHA-256 of the bytes that will be sent, all distinct. A phone never sends a 9th; a desk that is sent one fails index 8 onward as too_many.",
+    "bad_frame": "A header that is not this shape is answered `err bad_frame` and nothing was sent: no session_id, text over 8,000 bytes, no pictures array or an empty one, a hash that is not 64 lowercase hex, a duplicate hash, a bytes_total that is not an integer, or an empty text with no pictures. The phone then sends the caption as a plain frames-v4 `input`."
+  },
+  "pic_ready": {
+    "frame": "{\"t\":\"ok\",\"ref\":<the pic_send ref>,\"code\":\"pic_ready\",\"session_id\":<string>,\"want\":[<hash>, ...]}, in that key order.",
+    "want": "the hashes the desk will take, in header order. The phone uploads exactly those and no other.",
+    "screening": "Per picture, first match wins, in this order: (1) a row without pics: no_pictures, for every picture; (2) index 8 or later: too_many; (3) a mime other than image/png or image/jpeg: not_picture; (4) bytes_total 0 or over 2,097,152: too_large. A refused picture is never uploaded and is carried into the final reply's `failed`. When `want` is empty the desk delivers the caption now and goes straight to the final reply.",
+    "unknown_session": "A session_id the desk cannot resolve to a local CLI row gets `err unknown_session`, as `input` does, and nothing was sent.",
+    "busy": "One message is in flight per phone. A second header gets `err busy` with why \"Still sending the last pictures.\"",
+    "repeat": "A ref repeated within 600 s gets the same reply it got the first time and is never sent twice."
+  },
+  "pic_part": {
+    "frame": "{\"t\":\"pic_part\",\"ref\":<the pic_send ref>,\"hash\":<hash>,\"bytes_total\":<int>,\"from_byte\":<int>,\"data\":<base64url, no padding>}, in that key order. No reply is sent for a part.",
+    "seal": "phone to desk, class action, push none, ck empty.",
+    "cut": "Each canonical plaintext is at most 40,000 bytes. Parts are greedy: the data of every part but a picture's last is the most raw bytes whose plaintext still fits, so a picture's parts are maximal except the last. Pictures go one after another in header order, only those in `want`, paced at 10 a second.",
+    "unknown_ref": "A part whose ref is not the message in flight is dropped, with no reply."
+  },
+  "reassembly": {
+    "take": "A part is taken when its from_byte equals the bytes held for that hash (the first part has from_byte 0).",
+    "duplicate": "A part whose from_byte is lower than the bytes held and whose bytes equal the bytes already held at that offset is an identical duplicate and is ignored. The same with different bytes is `bad_part`.",
+    "gap": "A part whose from_byte is higher than the bytes held is a lost frame (the replay guard already drops reordered frames): that picture is `missing_part`.",
+    "bad_part": "A part is `bad_part` for its picture when: data is empty; data has padding (`=`) or a character outside base64url; the part would take the held bytes past bytes_total, or its bytes_total differs from the header's; or it repeats a held offset with different bytes. Its hash not being one of `want` is also `bad_part`, naming the hash the part carried; nothing in the header is failed for it.",
+    "bad_hash": "A picture whose held bytes reach bytes_total but whose SHA-256 is not the header's hash is `bad_hash`.",
+    "failed_is_final": "Once a picture has failed, its later parts are ignored.",
+    "done": "The message is done when every wanted picture is complete or failed, or 30 s after pic_ready or after the last part taken. A wanted picture not complete then is `missing_part`. The receiving side is then called once with every complete picture, in header order."
+  },
+  "delivery": {
+    "receiving_side": "The desk hands the caption and the complete pictures to CB-583's receiving side, which screens (PNG or JPEG magic bytes, 20 MB each), re-encodes each to a PNG, types the line with the saved paths, and falls back to the messaging route. The caption is delivered even when every picture fails.",
+    "failed": "The final reply's `failed` lists, in header order, every picture that did not arrive: its screening code, its reassembly code, or the receiving side's rejection (`not_picture`, `unreadable`, `unsaved`, `too_large`). A code appears once per picture. `failed` is omitted when empty.",
+    "pic_sent": "{\"t\":\"ok\",\"ref\":<ref>,\"code\":\"pic_sent\",\"session_id\":<string>,\"failed\":[{\"hash\":<hash>,\"code\":<code>}, ...]?}. The caption and every picture not listed reached the session. Every picture failing with a caption is still pic_sent, with all of them in `failed`.",
+    "err": "{\"t\":\"err\",\"ref\":<ref>,\"code\":<code>,\"session_id\":<string>,\"why\":<string>?,\"failed\":[...]?}. The line went by no route: the code is `input`'s own (frames-v4: untypeable, no_route and the rest) and `why` its sentence. Every picture failing with an empty caption has nothing to deliver and is `err bad_picture`, with `failed` listing all of them.",
+    "codes_added": "missing_part, bad_part, bad_hash (reassembly); bad_picture (nothing to deliver); no_pictures, too_many, too_large, not_picture, unreadable and unsaved name a picture in `failed` and are never an err code except bad_picture."
+  },
+  "phone": {
+    "visibility": "The attach button shows when all hold: the composer is shown at all (the row is not read-only); the desk is online; the desk's latest caps name `send_pictures`; the row has `pics` (JSON true); and fewer than 8 pictures are attached. That hides it for a Desktop-hosted session, a read-only row and an older desk.",
+    "offline": "Online is required (the relay queues at most 1 MB for an offline desk). When the desk drops, the strip and the text are kept, Send waits, and the composer reads \"<desk> is offline. Your pictures will send when it is back.\"",
+    "shrink": "Decode whatever the picker or the clipboard gives, HEIC included; apply the EXIF orientation; re-encoding drops the metadata, location included. The longest side is at most 2,000 px. Keep PNG when the source was PNG and the result is at most 2,097,152 bytes; otherwise JPEG at quality 85, then 70, then halve the side until it is at most 2,097,152 bytes. A side below 256 px is refused locally.",
+    "failures": "pic_sent with no failures clears the box and the strip. With failures the text is cleared (it arrived), each failed picture stays in the strip with a red badge and \"Picture <n> did not arrive: <words>\", and Send resends only those. An err on the final reply puts the text back by the existing refusal restore and the pictures stay. A refused or unanswered header (10 s) sends the caption as `input` and the pictures stay marked \"not sent\". Nothing 60 s after the last part: \"<desk> did not confirm the pictures.\" The text is cleared so it is never sent twice, and the pictures stay with a resend. Nothing is silent."
+  },
+  "deploy_order": "this contract; then the iOS and Android composers on the same branch; then the desktop reader. A desk without the reader never names the cap, so no phone sends it a frame.",
+  "not_verified": "No real phone or Watch was driven. The vectors are at the plaintext and sealed-box level; the relay's frame limit is measured in relay/tests/RelayTests/RelayV31FramesTests.cs (CI, Docker)."
+}

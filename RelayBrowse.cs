@@ -584,7 +584,7 @@ namespace Orbweaver
         // older desk is simply not asked. Without it the frame is frames-v21's bytes exactly.
 
         internal static string CapsFor(bool paperclipChat, bool interrupt = false, bool usageRefresh = false, bool profileGen = false,
-            bool museChat = false, bool museSend = false, bool openFile = false, bool endSession = false)
+            bool museChat = false, bool museSend = false, bool openFile = false, bool endSession = false, bool sendPictures = false)
         {
             var names = new List<string> { "list_dir" };
             // CB-437 (frames-v26): `end_session` whenever this desk can end a session for a phone. It sorts first.
@@ -598,6 +598,8 @@ namespace Orbweaver
             if (profileGen) names.Add(ProfileGenSkill.Cap);
             names.Add(SessionFrames.Cap);
             names.Add(RunFrames.Cap);
+            // CB-584 (frames-v31): `send_pictures` while this desk runs the picture reader. Sorted in with the rest.
+            if (sendPictures) names.Add(PicFrames.Cap);
             names.Sort(StringComparer.Ordinal);
             return CapsFrame(names.ToArray());
         }

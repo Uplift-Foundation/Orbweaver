@@ -373,6 +373,56 @@ internal static class AnswerPhone
                     }
                     break;
                 }
+                case "send-pictures":
+                {
+                    // CB-584 (frames-v31): send-pictures <session_id> <file>... [--text <caption words>]. The files go as they are (PNG
+                    // or JPEG by their first bytes), so a text file is a picture the desk must refuse.
+                    var textAt = words.IndexOf("--text");
+                    var files = words.Skip(2).Take(textAt < 0 ? int.MaxValue : Math.Max(0, textAt - 2)).ToList();
+                    if (words.Count < 3 || files.Count == 0) { Console.WriteLine("send-pictures <session_id> <file>... [--text <caption>]"); break; }
+                    var send = new PhonePictureSend(words[1], textAt < 0 ? "" : string.Join(' ', words.Skip(textAt + 1)),
+                        files.Select(file => PhonePictureSend.Of(File.ReadAllBytes(file))).ToList());
+
+                    while (fileInbox.Reader.TryRead(out _)) { }
+                    Volatile.Write(ref fetching, true);
+                    var picStarted = DateTimeOffset.UtcNow;
+                    async Task<JsonElement?> PicReply(string id, int seconds)
+                    {
+                        using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
+                        try
+                        {
+                            while (true)
+                            {
+                                var m = await fileInbox.Reader.ReadAsync(wait.Token);
+                                if (m.TryGetProperty("ref", out var r) && r.GetString() == id) return m;
+                            }
+                        }
+                        catch (OperationCanceledException) { return null; }
+                    }
+
+                    var picId = await SendSealed(send.Header());
+                    Console.WriteLine($"{Now()} sent pic_send id={picId} pictures={send.Pictures.Count}");
+                    var picReady = await PicReply(picId, 10);
+                    if (picReady is null) Console.WriteLine($"{Now()} FAIL  send-pictures: no answer to the header in 10 s (the phone would send the caption as input)");
+                    else if (PhonePictureSend.Want(picReady.Value) is not { } want) Console.WriteLine($"{Now()} send-pictures header refused: {PhonePictureSend.Describe(picReady.Value)}");
+                    else
+                    {
+                        var partCount = 0;
+                        foreach (var part in send.PartsFor(picId, want))
+                        {
+                            await SendSealed(part);
+                            partCount++;
+                            await Task.Delay(100);   // frames-v5's ten a second
+                        }
+                        Console.WriteLine($"{Now()} sent {partCount} pic_part(s) for {want.Count} wanted picture(s)");
+                        var picFinal = await PicReply(picId, 60);
+                        Console.WriteLine(picFinal is null
+                            ? $"{Now()} FAIL  send-pictures: nothing in 60 s (the phone would say the desk did not confirm)"
+                            : $"{Now()} send-pictures {PhonePictureSend.Describe(picFinal.Value)} after {(DateTimeOffset.UtcNow - picStarted).TotalSeconds:F1} s");
+                    }
+                    Volatile.Write(ref fetching, false);
+                    break;
+                }
                 case "replay":
                     if (lastAnswer is null) { Console.WriteLine("no answer to replay"); break; }
                     await SendSealed(JsonSerializer.Serialize(lastAnswer));

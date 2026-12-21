@@ -292,6 +292,8 @@ namespace Orbweaver
             Summarize = RelayAccounts.Summarize,
             Settle = () => Task.Delay(500),
             Browse = DefaultBrowseSeams(),
+            // CB-584: the directory a local paste writes to, the same one CB-583's peer pictures use.
+            SavePicture = ChatAttachments.SaveBytes,
             // CB-404: the same host the panel and the mirror use.
             RunControls = RunControlsLive.Shared,
             // CB-434: list and resume past sessions, under the phone's own account rule.

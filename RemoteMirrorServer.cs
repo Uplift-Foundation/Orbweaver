@@ -1900,7 +1900,7 @@ namespace Orbweaver
 
             return entries.Select(entry =>
                 entry.Route is not null && byRoute.TryGetValue(entry.Route, out var status) && status.IsLocalCli
-                    ? entry with { Pic = status.IsDesktopHosted ? MirrorProtocol.PicDesktop : MirrorProtocol.PicYes }
+                    ? entry with { Pic = PictureSendHandler.TakesPictures(status) ? MirrorProtocol.PicYes : MirrorProtocol.PicDesktop }
                     : entry).ToList();
         }
 

@@ -163,7 +163,7 @@ namespace Orbweaver
 
     internal static class RelayRequests
     {
-        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "chat_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage", LaunchQuestionFrames.AnswerFrame, FileFrames.RequestType, EndFrames.Type];
+        internal static readonly string[] Types = ["watch", "unwatch", "input", "launch", "persona_image", "chat_image", "list_dir", "set_run", "list_sessions", "interrupt", "refresh_usage", LaunchQuestionFrames.AnswerFrame, FileFrames.RequestType, EndFrames.Type, PicFrames.SendType, PicFrames.PartType];
 
         // Null when the plaintext is not a v4 request at all (an answer, or a
         // type this desktop does not know) — those keep their existing paths.
@@ -240,6 +240,11 @@ namespace Orbweaver
                 // CB-437 (frames-v26): a phone ending one of this desk's sessions, signed.
                 case EndFrames.Type:
                     return EndFrames.Parse(f, reference);
+                // CB-584 (frames-v31): a phone's pictures for a session, the header and then its parts.
+                case PicFrames.SendType:
+                    return PicFrames.ParseSend(f, reference);
+                case PicFrames.PartType:
+                    return PicFrames.ParsePart(f, reference);
                 default:
                     return ParseLaunch(f, reference);
             }

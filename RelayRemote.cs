@@ -120,6 +120,10 @@ namespace Orbweaver
             // this desk cannot end a session for a phone: the cap is not offered and a request answers not_endable.
             internal Func<string, Task<EndReport>>? End { get; init; }
 
+            // CB-584 (frames-v31): where a phone's picture is kept for the session to read, ChatAttachments.SaveBytes on a
+            // real desk. Null means this desk keeps none: every picture is then no_pictures and the caption goes alone.
+            internal Func<byte[], string, string?>? SavePicture { get; init; }
+
             internal InterruptSeams? Interrupt { get; init; }
             internal UsageRefreshSeams? Refresh { get; init; }
         }
@@ -385,6 +389,8 @@ namespace Orbweaver
                 foreach (var window in windows) _send.Window(w.PhoneId, w.SessionId, window);
             }
             if (++_ticks % RunEveryTicks == 0) SendRunStates();
+            // CB-584: a picture message that has waited 30 s for its parts goes with what it has.
+            _ = FinishDueAsync(now);
         }
 
         // CB-404: each watched session's run frame, to the phones watching it,
@@ -461,6 +467,9 @@ namespace Orbweaver
             FileRequest f => Task.Run(() => FileAsync(phoneId, f)),
             // CB-437 (frames-v26): End, off the pump: it waits on the process leaving.
             EndSessionRequest e => Task.Run(() => EndAsync(phoneId, phoneIdPublic, e)),
+            // CB-584 (frames-v31): a phone's pictures. Applied in order in the handler's own prefix, delivered off the pump.
+            PicSendRequest p => PicSendAsync(phoneId, p),
+            PicPartRequest p => PicPart(phoneId, p),
             // The only other kind RelayRequests makes.
             _ => Task.Run(() => Err(phoneId, request.Ref, RelayReplies.BadFrame, ((BadFrameRequest)request).SessionId)),
         };
