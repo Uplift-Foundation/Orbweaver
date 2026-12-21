@@ -486,11 +486,37 @@ namespace Orbweaver
         {
             if (status is null) return TerminalTyping.Tools.None;
 
+            var tmux = !string.IsNullOrEmpty(status.TmuxPane) && ResolveTmuxBinary(status.TmuxBin) is not null;
             return new TerminalTyping.Tools(
-                Tmux: !string.IsNullOrEmpty(status.TmuxPane)
-                      && ResolveTmuxBinary(status.TmuxBin) is not null,
+                Tmux: tmux,
                 Kitty: Named(status, TerminalTyping.KittyProgram) && KittyIsListening(),
-                WezTerm: Named(status, TerminalTyping.WezTermProgram) && OnPath("wezterm") is not null);
+                WezTerm: Named(status, TerminalTyping.WezTermProgram) && OnPath("wezterm") is not null,
+                Pane: tmux && !OperatingSystem.IsWindows() ? ProbePane(status) : null);
+        }
+
+        // CB-582: tmux's own answer for the recorded pane, cached for two seconds
+        // because RouteFor is asked on every roster tick. Null when tmux cannot say.
+        private static readonly Dictionary<string, (DateTime At, TerminalTyping.PaneFacts? Facts)> PaneCache = new();
+
+        [ExcludeFromCodeCoverage]
+        private static TerminalTyping.PaneFacts? ProbePane(SessionStatus status)
+        {
+            var key = status.TmuxSocket + "|" + status.TmuxPane;
+            lock (PaneCache)
+            {
+                if (PaneCache.TryGetValue(key, out var hit) && DateTime.UtcNow - hit.At < TimeSpan.FromSeconds(2))
+                    return hit.Facts;
+            }
+
+            TerminalTyping.PaneFacts? facts = null;
+            var tmux = ResolveTmuxBinary(status.TmuxBin);
+            if (tmux is not null
+                && TryRun(tmux, 3000, out var output,
+                    TmuxArgs(status, "display-message", "-p", "-t", status.TmuxPane, TerminalTyping.PaneFacts.Format)))
+                facts = TerminalTyping.PaneFacts.Parse(output);
+
+            lock (PaneCache) PaneCache[key] = (DateTime.UtcNow, facts);
+            return facts;
         }
 
         private static bool Named(SessionStatus status, string program) =>
