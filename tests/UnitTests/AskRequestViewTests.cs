@@ -35,6 +35,13 @@ public class AskRequestViewTests
         Assert.Equal(bare.Prompt.Title, AskPromptView.Display(bare).Title);
     }
 
+    [Fact]
+    public void ACardWithNoOptionsAtAllStaysWithoutButtons()
+    {
+        var wait = AskSliceCFixtures.Approval() with { Prompt = new ChatPrompt("A teammate is waiting", []) };
+        Assert.Empty(AskPromptView.Display(wait).Options);
+    }
+
     // CB-585: every card carries a last "Dismiss" button, on the panel and on the wire.
     [Fact]
     public void EveryCardEndsWithADismissOption()
