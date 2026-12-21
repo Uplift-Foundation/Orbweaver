@@ -1,3 +1,4 @@
+using SkiaSharp;
 using Xunit;
 
 namespace Orbweaver.Tests;
@@ -160,32 +161,97 @@ public class RemotePicturesTests : IDisposable
 
     // --- the saved file ---------------------------------------------------------------------
 
-    [Fact]
-    public void AReceivedPictureIsSavedAsANewFileUnderANameMadeHereWithTheKindFromItsBytes()
+    private static byte[] Picture(SKEncodedImageFormat format, int width = 7, int height = 5)
     {
-        byte[] bytes = [0x89, 0x50, 0x4E, 0x47, 1, 2, 3];
+        using var bitmap = new SKBitmap(width, height);
+        bitmap.Erase(new SKColor(200, 30, 60));
+        using var image = SKImage.FromBitmap(bitmap);
+        return image.Encode(format, 90).ToArray();
+    }
 
-        var first = ChatAttachments.SaveBytes(_dir, bytes, "png");
-        var second = ChatAttachments.SaveBytes(_dir, bytes, "png");
-        var jpg = ChatAttachments.SaveBytes(_dir, [0xFF, 0xD8, 0xFF], "jpg");
+    private static (int Width, int Height) SizeOfFile(string path)
+    {
+        using var bitmap = SKBitmap.Decode(path);
+        return (bitmap.Width, bitmap.Height);
+    }
+
+    private static bool Contains(byte[] haystack, byte[] needle) =>
+        haystack.AsSpan().IndexOf(needle) >= 0;
+
+    [Fact]
+    public void AReceivedPictureIsSavedAsANewPngUnderANameMadeHereWhateverKindArrived()
+    {
+        var png = Picture(SKEncodedImageFormat.Png);
+        var jpg = Picture(SKEncodedImageFormat.Jpeg);
+
+        var first = ChatAttachments.SaveBytes(_dir, png, "png")!;
+        var second = ChatAttachments.SaveBytes(_dir, png, "png")!;
+        var fromJpg = ChatAttachments.SaveBytes(_dir, jpg, "jpg")!;
 
         Assert.NotEqual(first, second);
         Assert.Equal(_dir, Path.GetDirectoryName(first));
         Assert.StartsWith("paste-", Path.GetFileName(first));
         Assert.EndsWith(".png", first);
-        Assert.EndsWith(".jpg", jpg);
-        Assert.Equal(bytes, File.ReadAllBytes(first));
+        Assert.EndsWith(".png", fromJpg);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, File.ReadAllBytes(fromJpg).Take(4).ToArray());
+        Assert.Equal((7, 5), SizeOfFile(fromJpg));
+    }
+
+    [Fact]
+    public void BytesAfterAPngsEndAreNotInTheSavedFile()
+    {
+        byte[] trailing = System.Text.Encoding.ASCII.GetBytes("SECRET-TRAILER-0123456789");
+        var bytes = Picture(SKEncodedImageFormat.Png, 9, 4).Concat(trailing).ToArray();
+
+        var path = ChatAttachments.SaveBytes(_dir, bytes, "png")!;
+
+        Assert.Equal((9, 4), SizeOfFile(path));
+        Assert.False(Contains(File.ReadAllBytes(path), trailing));
+    }
+
+    [Fact]
+    public void AnExifSegmentInAJpegIsNotInTheSavedFile()
+    {
+        var plain = Picture(SKEncodedImageFormat.Jpeg, 11, 6);
+        byte[] exif = [.. System.Text.Encoding.ASCII.GetBytes("Exif\0\0"), .. System.Text.Encoding.ASCII.GetBytes("GPS-SECRET-LAT-12.345")];
+        var length = exif.Length + 2;
+        // SOI, then an APP1 segment (marker, big-endian length that counts itself), then the rest.
+        byte[] withExif = [.. plain[..2], 0xFF, 0xE1, (byte)(length >> 8), (byte)length, .. exif, .. plain[2..]];
+        Assert.True(Contains(withExif, exif));
+
+        var path = ChatAttachments.SaveBytes(_dir, withExif, "jpg")!;
+
+        Assert.Equal((11, 6), SizeOfFile(path));
+        var saved = File.ReadAllBytes(path);
+        Assert.False(Contains(saved, System.Text.Encoding.ASCII.GetBytes("GPS-SECRET")));
+        Assert.False(Contains(saved, System.Text.Encoding.ASCII.GetBytes("Exif")));
+    }
+
+    [Theory]
+    [InlineData("png")]
+    [InlineData("jpg")]
+    public void ARealHeaderOverACorruptBodyIsNotSavedAndLeavesNoFile(string kind)
+    {
+        byte[] header = kind == "png"
+            ? [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            : [0xFF, 0xD8, 0xFF, 0xE0];
+        var bytes = header.Concat(Enumerable.Repeat((byte)0x5A, 200)).ToArray();
+
+        Assert.Null(ChatAttachments.SaveBytes(_dir, bytes, kind));
+        Assert.Null(ChatAttachments.SaveBytes(_dir, [], kind));
+        Assert.True(!Directory.Exists(_dir) || !Directory.EnumerateFiles(_dir).Any());
     }
 
     [Fact]
     public void ASavedPictureIsSweptAfterSixHoursLikeALocalPaste()
     {
-        var old = ChatAttachments.SaveBytes(_dir, [1], "png");
+        var png = Picture(SKEncodedImageFormat.Png);
+        var old = ChatAttachments.SaveBytes(_dir, png, "png")!;
         File.SetLastWriteTimeUtc(old, DateTime.UtcNow - TimeSpan.FromHours(7));
-        var fresh = ChatAttachments.SaveBytes(_dir, [2], "png");
+        var fresh = ChatAttachments.SaveBytes(_dir, png, "png")!;
         File.SetLastWriteTimeUtc(fresh, DateTime.UtcNow - TimeSpan.FromHours(5));
 
-        var next = ChatAttachments.SaveBytes(_dir, [3], "png");
+        var next = ChatAttachments.SaveBytes(_dir, png, "png")!;
 
         Assert.False(File.Exists(old));
         Assert.True(File.Exists(fresh));
@@ -195,7 +261,7 @@ public class RemotePicturesTests : IDisposable
     [Fact]
     public void TheDefaultSaveWritesWhereALocalPasteDoes()
     {
-        var path = ChatAttachments.SaveBytes([0x89, 0x50, 0x4E, 0x47, 9], "png");
+        var path = ChatAttachments.SaveBytes(Picture(SKEncodedImageFormat.Png), "png")!;
         try
         {
             Assert.Equal(Path.Combine(Path.GetTempPath(), $"{Brand.StatusFolderName}_pasted_images"), Path.GetDirectoryName(path));

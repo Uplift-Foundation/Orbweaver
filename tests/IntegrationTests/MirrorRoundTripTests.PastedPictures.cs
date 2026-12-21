@@ -200,6 +200,28 @@ public partial class MirrorRoundTripTests
         Assert.Equal($"three {outcome.Paths[0]} {outcome.Paths[1]}", harness.Typed.Single().Text);
     }
 
+    // CB-583: the real save seam re-encodes, so a picture with a valid header over a corrupt body is
+    // reported back as unsaved while the caption and a good picture are still typed.
+    [Fact]
+    public async Task APictureThatDoesNotDecodeIsReportedUnsavedWhileTheCaptionAndAGoodOneAreTyped()
+    {
+        using var bitmap = new SkiaSharp.SKBitmap(6, 4);
+        bitmap.Erase(SkiaSharp.SKColors.Teal);
+        using var image = SkiaSharp.SKImage.FromBitmap(bitmap);
+        var good = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100).ToArray();
+        var corrupt = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }
+            .Concat(Enumerable.Repeat((byte)0x5A, 120)).ToArray();
+        var harness = await PicturesHarnessAsync(save: (bytes, kind) => ChatAttachments.SaveBytes(_dir, bytes, kind));
+
+        var outcome = await harness.Client.SendPicturesAsync("painter", "one is broken", [corrupt, good]);
+
+        Assert.Null(outcome.Error);
+        Assert.Equal([(0, PeerPictures.Unsaved)], outcome.Rejected);
+        Assert.Single(outcome.Paths);
+        Assert.EndsWith(".png", outcome.Paths[0]);
+        Assert.Equal($"one is broken {outcome.Paths[0]}", harness.Typed.Single().Text);
+    }
+
     [Fact]
     public async Task NothingToTypeIsRefusedAsABadPictureAndNothingIsTyped()
     {

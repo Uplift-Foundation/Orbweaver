@@ -1,4 +1,5 @@
 using Avalonia.Media.Imaging;
+using SkiaSharp;
 
 namespace Orbweaver
 {
@@ -31,20 +32,43 @@ namespace Orbweaver
             return path;
         }
 
-        // CB-583: a picture that arrived over the peer link, kept where a local paste's file is
-        // and swept the same way. Always a new file under a name made here: the sent name is
-        // never used, so nothing a peer says can choose where bytes land or overwrite one. The
-        // kind is the one PeerPictures.KindOf read off the bytes ("png" or "jpg").
-        public static string SaveBytes(byte[] bytes, string kind) => SaveBytes(Directory_, bytes, kind);
+        // CB-583: a picture that arrived over the peer link, decoded and written again as a new PNG,
+        // the way Save(Bitmap) writes a local paste, so trailing bytes, metadata (EXIF and the like)
+        // and anything else riding on the original never reach the file a CLI opens. Null when the
+        // bytes don't decode: PictureSendHandler reports that picture as unsaved and sends the rest.
+        // Always a new file under a name made here: the sent name is never used, so nothing a peer
+        // says can choose where bytes land or overwrite one. The file is .png whatever kind arrived
+        // (the kind PeerPictures.KindOf read off the bytes only says which decoder to expect).
+        public static string? SaveBytes(byte[] bytes, string kind) => SaveBytes(Directory_, bytes, kind);
 
-        internal static string SaveBytes(string directory, byte[] bytes, string kind)
+        internal static string? SaveBytes(string directory, byte[] bytes, string kind)
         {
+            var png = ReencodeAsPng(bytes);
+            if (png is null) return null;
+
             System.IO.Directory.CreateDirectory(directory);
             Sweep(directory);
 
-            var path = Path.Combine(directory, $"paste-{Guid.NewGuid():N}.{kind}");
-            File.WriteAllBytes(path, bytes);
+            var path = Path.Combine(directory, $"paste-{Guid.NewGuid():N}.png");
+            File.WriteAllBytes(path, png);
             return path;
+        }
+
+        // Pure: the bytes of a fresh PNG of the same pixels, or null when they are not a picture.
+        internal static byte[]? ReencodeAsPng(byte[] bytes)
+        {
+            try
+            {
+                using var bitmap = SKBitmap.Decode(bytes);
+                if (bitmap is null || bitmap.Width <= 0 || bitmap.Height <= 0) return null;
+                using var image = SKImage.FromBitmap(bitmap);
+                using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+                return data?.ToArray();
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         // Anything from a previous sitting. Swept on the way in rather than
