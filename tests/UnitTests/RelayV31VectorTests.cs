@@ -279,23 +279,44 @@ public class RelayV31VectorTests
 
     // ---- the sealed boxes -----------------------------------------------------------------------------
 
+    private static IReadOnlyList<(string, string)> FailedOf(JsonElement f) => f.TryGetProperty("failed", out var l)
+        ? l.EnumerateArray().Select(x => (Str(x, "hash"), Str(x, "code"))).ToList() : [];
+
     [Fact]
-    public void Every_sealed_box_opens_and_reads_as_the_request_the_phone_wrote()
+    public void Every_sealed_box_opens_the_phones_are_read_as_requests_and_the_desks_are_what_the_desktop_writes()
     {
         var sealedBoxes = V.GetProperty("sealed").GetProperty("boxes").EnumerateArray().ToList();
-        Assert.Equal(4, sealedBoxes.Count);
+        Assert.Equal(7, sealedBoxes.Count);
         foreach (var box in sealedBoxes)
         {
+            var name = Str(box, "name");
+            var fromPhone = Str(box, "from").StartsWith("ph_", StringComparison.Ordinal);
             var plaintext = Str(box, "plaintext");
             var aad = Convert.FromHexString(Str(box, "aad"));
             Assert.Equal(Aad(Str(box, "from"), Str(box, "to"), Str(box, "class")), aad);
-            Assert.Equal(plaintext, Encoding.UTF8.GetString(Open(Key, Str(box, "ct"), aad, PhoneToDesktop)!));
+            Assert.Equal(plaintext, Encoding.UTF8.GetString(Open(Key, Str(box, "ct"), aad, fromPhone ? PhoneToDesktop : DesktopToPhone)!));
             Assert.Equal(Str(box, "ct"), Seal(Key, Convert.FromHexString(Str(box, "nonce")), Encoding.UTF8.GetBytes(plaintext), aad));
             Assert.True(box.GetProperty("envelope_bytes").GetProperty("escaped").GetInt32() < 65_536);
 
-            var request = RelayRequests.Parse(JsonDocument.Parse(plaintext).RootElement, Str(box, "envelope_id"));
-            if (Str(box, "name").StartsWith("pic_send", StringComparison.Ordinal)) Assert.IsType<PicSendRequest>(request);
-            else Assert.IsType<PicPartRequest>(request);
+            var body = JsonDocument.Parse(plaintext).RootElement;
+            if (fromPhone)
+            {
+                var request = RelayRequests.Parse(body, Str(box, "envelope_id"));
+                if (name.StartsWith("pic_send", StringComparison.Ordinal)) Assert.IsType<PicSendRequest>(request);
+                else Assert.IsType<PicPartRequest>(request);
+                continue;
+            }
+
+            // What the desk writes, rebuilt from the fields the box carries.
+            var reference = Str(body, "ref");
+            var written = name switch
+            {
+                "pic_ready.partial_want" => PicFrames.ReadyReply(reference, Str(body, "session_id"), body.GetProperty("want").EnumerateArray().Select(x => x.GetString()!)),
+                "pic_sent.with_failed" => PicFrames.SentReply(reference, Str(body, "session_id"), FailedOf(body)),
+                _ => PicFrames.ErrReply(reference, Str(body, "code"), Str(body, "session_id"),
+                    body.TryGetProperty("why", out var why) ? why.GetString() : null, FailedOf(body)),
+            };
+            Assert.Equal(plaintext, written);
         }
     }
 }
