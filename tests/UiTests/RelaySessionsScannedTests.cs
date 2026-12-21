@@ -71,7 +71,7 @@ public class RelaySessionsScannedTests
         Assert.Equal("generating", status.State);
 
         var row = Assert.Single(RelayRoster.Project(first));
-        Assert.Equal(new RelaySession("relay-a", "claude", "First chat", "/Users/someone/Source/proj", "generating", null, null), row);
+        Assert.Equal(new RelaySession("relay-a", "claude", "First chat", "/Users/someone/Source/proj", "generating", null, null, Pics: true), row);   // CB-584: a local CLI row takes pictures
 
         // A second pass, after the session changed on disk, raises again with
         // the new state, as a new list rather than the one handed out before.
