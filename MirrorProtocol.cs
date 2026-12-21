@@ -66,6 +66,7 @@ namespace Orbweaver
         public const string Prompt = "PROMPT";     // client → server: what is that session waiting on? (CB-307 item 3)
         public const string Answer = "ANSWER";     // client → server: take this option of it (CB-307 item 3)
         public const string ReadFile = "FILE";       // client → server: the bytes of one file a chat linked to (CB-363)
+        public const string Pics = "PICS";         // client → server: a message with pictures pasted into it (CB-583)
         public const string Ok = "OK";             // server → client: done
         public const string Err = "ERR";           // server → client: couldn't
 
@@ -713,7 +714,14 @@ namespace Orbweaver
             // like every member since Status, and omitted when null, so an
             // ordinary entry keeps its CB-216 hash; PeerProtocol.Version stays 1
             // as it did for End. A near desk ignores a code it does not know.
-            [property: JsonPropertyName("warn")] string? Warn = null);
+            [property: JsonPropertyName("warn")] string? Warn = null,
+
+            // CB-583: whether this session takes pictures pasted into its chat panel from another
+            // machine: PicYes or PicDesktop. Trailing and optional like every member since Status,
+            // and omitted when null (a Muse orb, a session with no pane), so an older Buddy
+            // ignores it and reads nothing wrong. It does change the bytes, and so the CB-216
+            // hash, of every entry, once, when a desk first runs this build.
+            [property: JsonPropertyName("pic")] string? Pic = null);
 
         // CB-521: what a near Buddy needs to draw another desktop's Muse orb: whether it is a
         // chat, a scheduled task or a heartbeat; the orb's first hover line (which carries "sign-in
@@ -1287,6 +1295,46 @@ namespace Orbweaver
                 ? (mt, sz)
                 : null;
         }
+
+        // --- pictures pasted into a remote chat (CB-583) -------------------------
+        //
+        // A PICS request is one message: the caption and one to MaxPictures pictures, as one
+        // payload (PeerPictures.Encode) cut into PictureChunkBytes pieces. Every piece is a PICS
+        // frame with the same id, `n` (the session's route, base64), `seq`, `of` and a hash; the
+        // last carries `H`, the hash of the whole, exactly as a CHUNK answer does. The far side
+        // answers once, when the last piece has landed: OK with how the line went, or ERR.
+        //
+        // OK carries `via` (typed or msg), `rej` for each picture that did not arrive
+        // (PeerPictures.EncodeRejected), `pth` for the files it kept (PeerPictures.EncodePaths)
+        // and `agent` as an INPUT's OK does. An ERR carries `code` and `msg`, and `rej` as well
+        // when pictures were refused before the text failed. The code is an INPUT code
+        // (no-session, reply-off, no-pane, type-failed, not-at-prompt, not-registered,
+        // deliver-failed, bad-hash), or ErrBadPicture when there was nothing to type at all.
+        //
+        // Set to "1" on a HELLO reply by a Buddy that serves PICS. A missing flag is "no", the
+        // rule PromptsField and FilesField follow, because a Buddy that predates the request
+        // never answers one: its HandleAsync switch has no default case, so a near side that sent
+        // anyway would wait out a timeout and then not know whether the text had gone.
+        public const string PicturesField = "ps";
+
+        public static bool SaysItTakesPictures(IReadOnlyDictionary<string, string>? fields) =>
+            fields is not null && fields.TryGetValue(PicturesField, out var v) && v == "1";
+
+        public const string RejectedField = "rej";
+        public const string PathsField = "pth";
+
+        // Nothing to type: the caption was empty and no picture was usable.
+        public const string ErrBadPicture = "bad-picture";
+
+        // The roster's `pic`: whether a session takes pictures. "yes" for a CLI session whose
+        // reader opens a path; "desktop" for one Claude Desktop hosts, which takes text and not
+        // pictures. Missing means the far Buddy does not say, and is read as no.
+        public const string PicYes = "yes";
+        public const string PicDesktop = "desktop";
+
+        // How long the near side waits for the far side's one answer. Longer than an INPUT's:
+        // 50 MB crosses before anything is typed.
+        public const int PicsTimeoutSeconds = 120;
 
         // Bounds on what a PROMPT answer carries, so a screen full of
         // something odd cannot become a large frame or a panel of buttons.

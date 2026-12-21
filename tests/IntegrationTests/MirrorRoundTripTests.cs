@@ -4929,6 +4929,12 @@ public partial class MirrorRoundTripTests : IDisposable
         // `rh` field, so the client never learns one to send back.
         public bool StripRosterHash { get; set; }
 
+        // CB-583: a far Buddy that predates PICS. Its HELLO replies carry no `ps`, and it never
+        // answers a PICS it is sent (its switch has no default case), so a near side that sent
+        // one anyway would wait out its timeout; ToServer shows whether any went.
+        public bool FarPredatesPictures { get; set; }
+        public int PicsFrames => ToServer.Count(line => line.Contains(";t=" + MirrorProtocol.Pics + ";"));
+
         // A server that cannot find the picture asked for: every AVATAR is
         // answered no-avatar, which is what a picture forgotten between the
         // roster and the fetch looks like.
@@ -5052,6 +5058,9 @@ public partial class MirrorRoundTripTests : IDisposable
             shape(_sessions.First(s => s.Status.Title == name).Status);
         public bool TypeFails { get; init; }
 
+        // CB-583: the terminal raising rather than answering, as a pane that vanished mid-type does.
+        public bool TypeThrows { get; set; }
+
         // CB-105's messaging fallback. Only wired at all when the constructor
         // is told to (see wireDelivery below) — every test written before
         // this feature keeps constructing a Harness with Seams.CanDeliver and
@@ -5104,7 +5113,8 @@ public partial class MirrorRoundTripTests : IDisposable
             LastTurnCache? lastTurns = null, bool ungated = false, bool noTypeLiteral = false,
             bool noPressKey = false, bool noCanReadPane = false, Func<PeerFileEnv>? files = null,
             Func<IReadOnlyList<AgentRoster.Entry>?>? peekAgents = null, IRunControls? run = null,
-            PeerChatPictures? chatPictures = null, bool endOffered = false)
+            PeerChatPictures? chatPictures = null, bool endOffered = false,
+            Func<byte[], string, string?>? savePicture = null)
         {
             _dir = dir;
 
@@ -5118,6 +5128,7 @@ public partial class MirrorRoundTripTests : IDisposable
                 status => CanType && !Paneless.Contains(status.Title),
                 (status, text) =>
                 {
+                    if (TypeThrows) throw new InvalidOperationException("the terminal went away");
                     Typed.Add((NameOf(status), text));
                     return Task.FromResult(!TypeFails);
                 },
@@ -5197,7 +5208,10 @@ public partial class MirrorRoundTripTests : IDisposable
                 // CB-552: null unless a test offers CLI chat pictures, so every
                 // harness above sends frames with no `i` on a CLI row.
                 ChatPictures: chatPictures,
-                EndOffered: endOffered ? () => true : null));
+                EndOffered: endOffered ? () => true : null,
+                // CB-583: null unless a test takes pictures, so every harness above
+                // answers HELLO with no ps and refuses PICS as unsupported.
+                SavePicture: savePicture));
 
             // The far machine's clock, parked beside the fixture's own instant.
             //
@@ -5386,6 +5400,9 @@ public partial class MirrorRoundTripTests : IDisposable
             var frame = MirrorProtocol.TryParseFrame(line);
             if (frame is null) return false;
 
+            // An older far Buddy ignores a request it does not know and never replies.
+            if (FarPredatesPictures && frame.Type == MirrorProtocol.Pics) return true;
+
             if (frame.Type == MirrorProtocol.Resend) Resends++;
 
             // CB-521: a near Buddy that predates Muse never says mu=1.
@@ -5448,6 +5465,16 @@ public partial class MirrorRoundTripTests : IDisposable
 
             var frame = MirrorProtocol.TryParseFrame(line);
             if (frame is null) return false;
+
+            if (FarPredatesPictures)
+            {
+                frame = frame with
+                {
+                    Fields = frame.Fields
+                        .Where(field => field.Key != MirrorProtocol.PicturesField)
+                        .ToDictionary(field => field.Key, field => field.Value, StringComparer.Ordinal)
+                };
+            }
 
             if (StripRosterHash)
             {
