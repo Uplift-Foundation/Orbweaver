@@ -491,7 +491,7 @@ namespace Orbweaver
                 Tmux: tmux,
                 Kitty: Named(status, TerminalTyping.KittyProgram) && KittyIsListening(),
                 WezTerm: Named(status, TerminalTyping.WezTermProgram) && OnPath("wezterm") is not null,
-                Pane: tmux ? ProbePane(status) : null);
+                Pane: tmux && !OperatingSystem.IsWindows() ? ProbePane(status) : null);
         }
 
         // CB-582: tmux's own answer for the recorded pane, cached for two seconds
