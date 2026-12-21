@@ -29,7 +29,8 @@ public class AskRequestViewTests
     public void NothingToAddLeavesThePromptAsItWas()
     {
         var request = AskSliceCFixtures.Approval(title: "rm -rf build", preview: new[] { "rm -rf build" });
-        Assert.Equal(request.Prompt with { Options = [.. request.Prompt.Options, new ChatPromptOption(AskFormView.DismissKey, "Dismiss")] }, AskPromptView.Display(request));
+        Assert.Equal(request.Prompt.Title, AskPromptView.Display(request).Title);
+        Assert.Equal([.. request.Prompt.Options, new ChatPromptOption(AskFormView.DismissKey, "Dismiss")], AskPromptView.Display(request).Options);
         var bare = AskSliceCFixtures.Approval(preview: Array.Empty<string>());
         Assert.Equal(bare.Prompt.Title, AskPromptView.Display(bare).Title);
     }
@@ -107,7 +108,7 @@ public class AskRequestViewTests
 
         var wire = MirrorProtocol.PromptFromRequest(request);
 
-        Assert.Equal(new[] { "1", "2", "3" }, wire.Options.Select(o => o.Key));
+        Assert.Equal(new[] { "1", "2", "3", AskFormView.DismissKey }, wire.Options.Select(o => o.Key));
         Assert.DoesNotContain(wire.Options, o => o.Label.StartsWith("Yes, and don't"));
         // The panel on this machine still offers it whole.
         Assert.Contains(AskPromptView.Display(request).Options, o => o.Label == grant);
@@ -151,7 +152,7 @@ public class AskRequestViewTests
         var whole = MirrorProtocol.PromptFromRequest(With("ls"));
 
         Assert.DoesNotContain(cut.Options, o => MirrorProtocol.IsStandingGrant(o.Label));
-        Assert.Equal(3, cut.Options.Count);   // Allow, Deny and the tell option stay
+        Assert.Equal(4, cut.Options.Count);   // Allow, Deny, the tell option and Dismiss stay
         Assert.Equal(2, whole.Options.Count(o => MirrorProtocol.IsStandingGrant(o.Label)));
     }
 
@@ -162,7 +163,7 @@ public class AskRequestViewTests
         var longOption = question.Prompt with { Options = [new("1", new string('z', 300))] };
         question = question with { Prompt = longOption, Form = question.Form! with { Prompt = longOption } };
 
-        Assert.Equal(MirrorProtocol.MaxPromptText, MirrorProtocol.PromptFromRequest(question).Options.Single().Label.Length);
+        Assert.Equal(MirrorProtocol.MaxPromptText, MirrorProtocol.PromptFromRequest(question).Options.First().Label.Length);
     }
 
     // ---- FormAnswer.AnswerAskAsync ----
