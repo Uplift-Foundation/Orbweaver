@@ -67,7 +67,10 @@ namespace Orbweaver
         string? Warn = null,
         // CB-577 (frames-v30): the colour name the desktop orb draws for this session (SessionColor), written after warn on
         // any row. Part of the shape, so a change re-sends the roster; never a delta.
-        string? Color = null)
+        string? Color = null,
+        // CB-584 (frames-v31): JSON true after color, only on a local CLI row this desk can take pictures for
+        // (PictureSendHandler.TakesPictures). Part of the shape, so a change re-sends the roster; never a delta.
+        bool Pics = false)
     {
         // When this session entered State, as this desktop saw it. Not part of
         // what Project produces — the book stamps it — and not compared when
@@ -81,7 +84,7 @@ namespace Orbweaver
             && MuseKind == other.MuseKind && MuseDim == other.MuseDim && MuseClip == other.MuseClip
             && MuseNextRun == other.MuseNextRun && MuseLastRun == other.MuseLastRun
             && MuseLastStatus == other.MuseLastStatus && MuseLastSummary == other.MuseLastSummary && Host == other.Host
-            && Warn == other.Warn && Color == other.Color;
+            && Warn == other.Warn && Color == other.Color && Pics == other.Pics;
         // `detail` is deliberately not in the shape (contract 2.13): it changes with every message, and is sent in a
         // roster when there is one and afterwards as a throttled delta.
     }
@@ -203,7 +206,8 @@ namespace Orbweaver
                     s.Status.Source == SessionSource.ClaudeCode && !string.IsNullOrEmpty(s.Status.Lead) ? s.Status.Lead : null,
                     persona(s.SessionId, s.Status),
                     Warn: TmuxReach.Code(s.Status),
-                    Color: SessionColor(s.Status))).ToList();
+                    Color: SessionColor(s.Status),
+                    Pics: PictureSendHandler.TakesPictures(s.Status))).ToList();
         }
 
         // CB-577 (frames-v30): the colour name a phone rings the orb with, which is what the desktop orb draws: /color
@@ -327,6 +331,7 @@ namespace Orbweaver
                     if (s.Host is { } host) w.WriteString("host", host);
                     if (s.Warn is { } warn) w.WriteString("warn", warn);
                     if (s.Color is { } sessionColor) w.WriteString("color", sessionColor);
+                    if (s.Pics) w.WriteBoolean("pics", true);
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();

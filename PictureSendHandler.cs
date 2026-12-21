@@ -41,6 +41,11 @@ namespace Orbweaver
             public bool Delivered => Error is null;
         }
 
+        // Whether a session is one that can read a picture from a path: a claude, codex or grok this machine runs in
+        // its own terminal. Claude Desktop's own sessions have no terminal and take no path. One answer for the
+        // peer roster's `pic`, the phone roster's `pics` and every handler call, so they cannot drift (CB-584).
+        internal static bool TakesPictures(SessionStatus status) => status.IsLocalCli && !status.IsDesktopHosted;
+
         // takesPictures is false for a session that cannot read a path (Claude Desktop's own):
         // every picture is then refused as no_pictures and the caption goes alone. save writes
         // one picture's bytes under the kind KindOf named and returns its path, or null.

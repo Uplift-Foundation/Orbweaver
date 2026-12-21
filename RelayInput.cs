@@ -86,12 +86,41 @@ namespace Orbweaver
                 // into from a phone, still has a live Claude Code underneath with
                 // its own messaging socket. Claude Desktop's sessions stay
                 // untypeable: they have no socket of ours to talk to.
-                if (status.IsDesktopHosted || _seams.CanDeliver?.Invoke(status) != true)
-                    return Refuse(RelayReplies.Untypeable);
+                if (!CanMessage(status)) return Refuse(RelayReplies.Untypeable);
                 return await DeliverAsync(status, text, sessionId).ConfigureAwait(false);
             }
             if (!TargetVerified(status, route, _seams.PaneHolds ?? (_ => true))) return Refuse(RelayReplies.Untypeable);
+            return await TypeLineAsync(status, text, sessionId).ConfigureAwait(false);
+        }
 
+        // Whether the session's own messaging socket can take a line: a session Claude Desktop hosts has
+        // none of ours, and the seam may not be wired.
+        private bool CanMessage(SessionStatus status) => !status.IsDesktopHosted && _seams.CanDeliver?.Invoke(status) == true;
+
+        // CB-584: the two routes a line has, each answering with a code of its own and neither deciding anything
+        // about the line, for the receiving side CB-583 wrote (PictureSendHandler): typed into the terminal behind the
+        // gate above, then handed to the messaging socket. The checks TypeAsync makes on the text (8,000 bytes) are
+        // the caller's, made on the caption; the line that comes here has the pictures' paths on it. A route this
+        // session does not have is null.
+        internal PictureSendHandler.Routes PictureRoutes(SessionStatus status, string? sessionId = null)
+        {
+            Func<string, Task<PictureSendHandler.RouteResult>>? type = null;
+            var route = _seams.Route(status);
+            if (TerminalPress.Silent(route) && TargetVerified(status, route, _seams.PaneHolds ?? (_ => true)))
+                type = async line => RouteOf(await TypeLineAsync(status, line, sessionId).ConfigureAwait(false), MirrorProtocol.ViaTyped);
+
+            Func<string, Task<PictureSendHandler.RouteResult>>? message = null;
+            if (CanMessage(status))
+                message = async line => RouteOf(await DeliverAsync(status, line, sessionId).ConfigureAwait(false), MirrorProtocol.ViaMessage);
+
+            return new PictureSendHandler.Routes(type, message);
+        }
+
+        private static PictureSendHandler.RouteResult RouteOf(Outcome outcome, string via) =>
+            outcome.Typed ? new(true, Via: via) : new(false, outcome.Code, outcome.Why);
+
+        private async Task<Outcome> TypeLineAsync(SessionStatus status, string text, string? sessionId)
+        {
             await _one.WaitAsync().ConfigureAwait(false);
             try
             {

@@ -44,6 +44,7 @@
     <Compile Include="..\UnitTests\FakeBrowseFileSystem.cs" Link="FakeBrowseFileSystem.cs" />
     <!-- CB-363: the stand-in phone's file-fetch checks, so RelayFileTests holds the desk's real windows to them. -->
     <Compile Include="..\..\tools\relay-probe\PhoneFileTransfer.cs" Link="PhoneFileTransfer.cs" />
+    <Compile Include="..\..\tools\relay-probe\PhonePictureFrames.cs" Link="PhonePictureFrames.cs" />
     <Compile Include="..\..\tools\relay-probe\ServeDesk.cs" Link="ServeDesk.cs" />
     <Compile Include="..\UnitTests\ShortPaneFixtures.cs" Link="ShortPaneFixtures.cs" />
     <Compile Include="..\UnitTests\ShortScreenFixtures.cs" Link="ShortScreenFixtures.cs" />
