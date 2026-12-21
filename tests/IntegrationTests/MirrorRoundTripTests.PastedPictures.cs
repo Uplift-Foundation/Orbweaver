@@ -503,11 +503,14 @@ public partial class MirrorRoundTripTests
         await harness.Server.HandleAsync(Harness.NearRelay, Piece("p2", 0, 2, body[..half]));
         Assert.Equal(2, harness.Server.PicsInboundCount);
 
-        // A third starts: the oldest (p1) is dropped to make room, and nothing is answered busy.
+        // A third starts: the oldest (p1) is dropped to make room and answered with an ERR, never busy.
         harness.ToClient.Clear();
         await harness.Server.HandleAsync(Harness.NearRelay, Piece("p3", 0, 2, body[..half]));
         Assert.Equal(2, harness.Server.PicsInboundCount);
-        Assert.Empty(harness.ToClient);
+        var evicted = LastReplyTo(harness);
+        Assert.Equal(MirrorProtocol.Err, evicted.Type);
+        Assert.Equal("p1", evicted.Id);
+        Assert.Equal(MirrorProtocol.ErrBadFrame, evicted.Get("code"));
 
         // The two that remain both complete and both type.
         Assert.Equal(MirrorProtocol.Ok, (await ServeAsync(harness, Piece("p2", 1, 2, body[half..], Hash(body)))).Type);
@@ -515,12 +518,18 @@ public partial class MirrorRoundTripTests
         Assert.Equal(["x", "x"], harness.Typed.Select(t => t.Text));
         Assert.Equal(0, harness.Server.PicsInboundCount);
 
-        // The evicted one can no longer complete: its first piece is gone, so its last starts a message
-        // that waits for the rest and is never answered.
+        // The evicted one was answered with an ERR the near side reads as a failed upload, and its
+        // late piece starts no message: it neither takes a slot nor evicts a live one.
+        await harness.Server.HandleAsync(Harness.NearRelay, Piece("p4", 0, 2, body[..half]));
+        await harness.Server.HandleAsync(Harness.NearRelay, Piece("p5", 0, 2, body[..half]));
         harness.ToClient.Clear();
         await harness.Server.HandleAsync(Harness.NearRelay, Piece("p1", 1, 2, body[half..], Hash(body)));
         await harness.Server.PicsInFlight;
-        Assert.Empty(harness.ToClient);
+        var late = LastReplyTo(harness);
+        Assert.Equal(MirrorProtocol.Err, late.Type);
+        Assert.Equal("p1", late.Id);
+        Assert.Equal(MirrorProtocol.ErrBadFrame, late.Get("code"));
+        Assert.Equal(2, harness.Server.PicsInboundCount);
         Assert.Equal(2, harness.Typed.Count);
     }
 
@@ -536,11 +545,41 @@ public partial class MirrorRoundTripTests
         Assert.Equal(1, harness.Server.PicsInboundCount);
 
         now += RemoteMirrorServer.PicsArrivalLimit + TimeSpan.FromSeconds(1);
-        var served = await ServeAsync(harness, Piece("q2", 0, 1, body, MirrorProtocol.Hash(body)));
+        harness.ToClient.Clear();
+        await harness.Server.HandleAsync(Harness.NearRelay, Piece("q2", 0, 1, body, MirrorProtocol.Hash(body)));
+        await harness.Server.PicsInFlight;
+
+        // The swept message is answered, so its sender types the text alone.
+        var swept = harness.ToClient.Select(l => MirrorProtocol.TryParseFrame(l)!).First(f => f.Id == "q1");
+        Assert.Equal(MirrorProtocol.Err, swept.Type);
+        Assert.Equal(MirrorProtocol.ErrBadFrame, swept.Get("code"));
+        var served = LastReplyTo(harness);
 
         Assert.Equal(MirrorProtocol.Ok, served.Type);
         Assert.Equal(0, harness.Server.PicsInboundCount);
         Assert.Equal("x", harness.Typed.Single().Text);
+    }
+
+    [Fact]
+    public async Task AMessageWhosePiecesArriveOverLongerThanTheLimitWithNoGapThatLongIsStillServedAndTyped()
+    {
+        var harness = await PicturesHarnessAsync();
+        var now = DateTime.UtcNow;
+        harness.Server.Now = () => now;
+        var body = PeerPictures.Encode("slow", []);
+        var third = body.Length / 3;
+        var gap = RemoteMirrorServer.PicsArrivalLimit * 0.6;
+
+        await harness.Server.HandleAsync(Harness.NearRelay, Piece("s1", 0, 3, body[..third]));
+        now += gap;
+        await harness.Server.HandleAsync(Harness.NearRelay, Piece("s1", 1, 3, body[third..(2 * third)]));
+        now += gap;
+        Assert.True(now - DateTime.UtcNow > RemoteMirrorServer.PicsArrivalLimit);
+
+        var served = await ServeAsync(harness, Piece("s1", 2, 3, body[(2 * third)..], MirrorProtocol.Hash(body)));
+
+        Assert.Equal(MirrorProtocol.Ok, served.Type);
+        Assert.Equal("slow", harness.Typed.Single().Text);
     }
 
     [Fact]

@@ -21,6 +21,7 @@ namespace Orbweaver
             public required string Id;
             public required MirrorProtocol.MirrorAssembly Assembly;
             public DateTime Started;
+            public DateTime LastPiece;
         }
 
         internal const int PicsInboundPerPeer = 2;
@@ -67,30 +68,65 @@ namespace Orbweaver
                 return;
             }
 
-            PicsInbound inbound;
+            // Every message dropped here is answered, so its sender types the text alone and keeps
+            // its pictures instead of waiting out a timeout on a message nobody is gathering.
+            var dropped = new List<string>();
+            var lateOrphan = false;
+            PicsInbound? inbound = null;
             lock (_gate)
             {
-                _picsInbound.RemoveAll(h => h.Peer == fromPeer && Now() - h.Started > PicsArrivalLimit);
+                var now = Now();
+                foreach (var h in _picsInbound.Where(h => h.Peer == fromPeer && h.Id != frame.Id && now - h.LastPiece > PicsArrivalLimit).ToList())
+                {
+                    _picsInbound.Remove(h);
+                    dropped.Add(h.Id);
+                }
 
                 var held = _picsInbound.FirstOrDefault(h => h.Peer == fromPeer && h.Id == frame.Id);
-                if (held is null)
+                if (held is not null && now - held.LastPiece > PicsArrivalLimit)
+                {
+                    _picsInbound.Remove(held);
+                    held = null;
+                }
+
+                if (held is null && seq > 0)
+                {
+                    // The start of this message is gone (evicted or swept): it neither takes a
+                    // slot nor evicts a live message.
+                    lateOrphan = true;
+                }
+                else if (held is null)
                 {
                     var mine = _picsInbound.Where(h => h.Peer == fromPeer).OrderBy(h => h.Started).ToList();
                     while (mine.Count >= PicsInboundPerPeer)
                     {
                         _picsInbound.Remove(mine[0]);
+                        dropped.Add(mine[0].Id);
                         mine.RemoveAt(0);
                     }
 
                     held = new PicsInbound
                     {
-                        Peer = fromPeer, Id = frame.Id, Started = Now(),
+                        Peer = fromPeer, Id = frame.Id, Started = now, LastPiece = now,
                         Assembly = new MirrorProtocol.MirrorAssembly()
                     };
                     _picsInbound.Add(held);
                 }
+                else
+                {
+                    held.LastPiece = now;
+                }
 
                 inbound = held;
+            }
+
+            foreach (var id in dropped)
+                await PicsErrAsync(fromPeer, id, MirrorProtocol.ErrBadFrame, null, null).ConfigureAwait(false);
+
+            if (lateOrphan || inbound is null)
+            {
+                await PicsErrAsync(fromPeer, frame.Id, MirrorProtocol.ErrBadFrame, null, null).ConfigureAwait(false);
+                return;
             }
 
             var result = inbound.Assembly.Offer(frame);

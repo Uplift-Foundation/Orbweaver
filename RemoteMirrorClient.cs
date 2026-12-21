@@ -1641,6 +1641,13 @@ namespace Orbweaver
                         if (!await Send(relay, piece).ConfigureAwait(false))
                             return new Reply(false, null, null, null, "couldn't reach the other machine", Unsent: true);
                     }
+
+                    // The far side times a message from its last piece, so the wait for its
+                    // answer starts once the last piece has been handed to the link.
+                    lock (_gate)
+                    {
+                        if (_pending.TryGetValue(id, out var sent)) sent.Deadline = DateTime.UtcNow + timeout;
+                    }
                 }
 
                 if (!awaitReply) return new Reply(true, null, null, null, null);

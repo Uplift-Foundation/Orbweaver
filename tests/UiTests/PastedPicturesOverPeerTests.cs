@@ -49,6 +49,8 @@ public class PastedPicturesOverPeerTests : IDisposable
     private bool _predates;
     private bool _dropPicsReplies;
     private int? _failPicsAfter;
+    private bool _loseFirstPiece;
+    private int _pieceDelayMs;
     private int _picsFrames;
     private int _picsSeen;
     private readonly HashSet<string> _picsIds = new();
@@ -168,6 +170,11 @@ public class PastedPicturesOverPeerTests : IDisposable
 
                 // A link that drops after the first pieces.
                 if (_failPicsAfter is { } after && ++_picsSeen > after) return false;
+
+                if (_pieceDelayMs > 0) await Task.Delay(_pieceDelayMs);
+
+                // A first piece the far side never gathers (evicted or swept before the rest came).
+                if (_loseFirstPiece && frame.Num("seq", -1) == 0) return true;
             }
 
             await _server.HandleAsync(Near, frame);
@@ -470,6 +477,39 @@ public class PastedPicturesOverPeerTests : IDisposable
         Assert.Equal([path], broken.Kept);
         Assert.Equal(["second"], _typed);
         Assert.Contains(Notes(session), n => n.Text.Contains("didn't reach") && n.Text.Contains("only your message went"));
+    }
+
+    [AvaloniaFact]
+    public async Task AMessageTheFarSideDropsBeforeItIsCompleteStillTypesTheTextAndKeepsThePictures()
+    {
+        Build();
+        var session = await OpenAsync();
+        var path = Near_("dropped.png", PngOfLength(MirrorProtocol.PictureChunkBytes * 2 + 10));
+
+        _loseFirstPiece = true;
+        var result = await session.SendPicturesAsync("still arrives", [path]);
+
+        Assert.Equal(ChatSendOutcome.Sent, result.Outcome);
+        Assert.Equal([path], result.Kept);
+        Assert.Equal(["still arrives"], _typed);
+        Assert.Contains(Notes(session), n => n.Text.Contains("only your message went"));
+    }
+
+    [AvaloniaFact]
+    public async Task TheWaitForTheAnswerStartsAfterTheLastPieceIsHandedOverNotAtTheFirst()
+    {
+        Build();
+        var session = await OpenAsync();
+        var path = Near_("slow.png", PngOfLength(MirrorProtocol.PictureChunkBytes * 2 + 10));
+
+        // Three pieces at 1.2 s each take 3.6 s to hand over, longer than the 3 s wait; the answer
+        // still counts because the wait only begins with the last piece.
+        _pieceDelayMs = 1200;
+        var result = await session.SendPicturesAsync("slowly", [path]);
+
+        Assert.Equal(ChatSendOutcome.Sent, result.Outcome);
+        Assert.StartsWith("slowly " + _farDir, _typed.Single());
+        Assert.DoesNotContain(Notes(session), n => n.Text.Contains("only your message went"));
     }
 
     [AvaloniaFact]
