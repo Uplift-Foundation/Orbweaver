@@ -16,10 +16,16 @@ namespace Orbweaver
         internal static ChatPrompt Display(AskRequest request)
         {
             var prompt = request.Prompt;
-            if (request.Kind != AskRequest.PermissionKind || request.Preview.Count == 0) return prompt;
-
-            var extra = request.Preview.Where(l => !string.IsNullOrWhiteSpace(l) && !prompt.Title.Contains(l, StringComparison.Ordinal)).ToList();
-            return extra.Count == 0 ? prompt : prompt with { Title = prompt.Title + "\n" + string.Join("\n", extra) };
+            if (request.Kind == AskRequest.PermissionKind && request.Preview.Count > 0)
+            {
+                var extra = request.Preview.Where(l => !string.IsNullOrWhiteSpace(l) && !prompt.Title.Contains(l, StringComparison.Ordinal)).ToList();
+                if (extra.Count > 0) prompt = prompt with { Title = prompt.Title + "\n" + string.Join("\n", extra) };
+            }
+            // CB-585: every card that offers something can be dismissed, last. A card with no options at all is a
+            // teammate-wait card (CB-568), which is rebuilt from the mailbox and ends when the teammate does: it
+            // has no button on purpose, so nothing is pressed by mistake.
+            if (prompt.Options.Count == 0) return prompt;
+            return prompt with { Options = [.. prompt.Options, new ChatPromptOption(AskFormView.DismissKey, "Dismiss")] };
         }
     }
 }

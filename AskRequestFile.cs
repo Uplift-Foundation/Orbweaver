@@ -90,6 +90,16 @@ namespace Orbweaver
             return mainPath[..^".jsonl".Length] + "/subagents/agent-" + AgentId + ".jsonl";
         }
 
+        // CB-585: the file Claude Code writes beside a subagent's transcript when it starts, which says
+        // `"finished": true` once the subagent has ended (measured on 2.1.354: 191 files, 177 finished, and 73
+        // of those never wrote an agent-<id>.jsonl, so the transcript above is Unknown for ever).
+        internal string? MetaFor(string? mainPath)
+        {
+            if (string.IsNullOrEmpty(mainPath) || AgentId is null) return null;
+            if (!AgentShape.IsMatch(AgentId) || !mainPath.EndsWith(".jsonl", StringComparison.Ordinal)) return null;
+            return mainPath[..^".jsonl".Length] + "/subagents/agent-" + AgentId + ".meta.json";
+        }
+
         internal bool IsQuestion => Tool == AskFormTranscript.ToolName;
         internal bool IsPlan => Tool == AskFormTranscript.PlanToolName;
     }

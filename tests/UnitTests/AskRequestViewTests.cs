@@ -29,16 +29,34 @@ public class AskRequestViewTests
     public void NothingToAddLeavesThePromptAsItWas()
     {
         var request = AskSliceCFixtures.Approval(title: "rm -rf build", preview: new[] { "rm -rf build" });
-        Assert.Same(request.Prompt, AskPromptView.Display(request));
+        Assert.Equal(request.Prompt.Title, AskPromptView.Display(request).Title);
+        Assert.Equal([.. request.Prompt.Options, new ChatPromptOption(AskFormView.DismissKey, "Dismiss")], AskPromptView.Display(request).Options);
         var bare = AskSliceCFixtures.Approval(preview: Array.Empty<string>());
-        Assert.Same(bare.Prompt, AskPromptView.Display(bare));
+        Assert.Equal(bare.Prompt.Title, AskPromptView.Display(bare).Title);
+    }
+
+    [Fact]
+    public void ACardWithNoOptionsAtAllStaysWithoutButtons()
+    {
+        var wait = AskSliceCFixtures.Approval() with { Prompt = new ChatPrompt("A teammate is waiting", []) };
+        Assert.Empty(AskPromptView.Display(wait).Options);
+    }
+
+    // CB-585: every card carries a last "Dismiss" button, on the panel and on the wire.
+    [Fact]
+    public void EveryCardEndsWithADismissOption()
+    {
+        foreach (var card in new[] { AskSliceCFixtures.Approval(), AskSliceCFixtures.Question() })
+            Assert.Equal(new ChatPromptOption(AskFormView.DismissKey, "Dismiss"), AskPromptView.Display(card).Options[^1]);
+        Assert.Equal(AskFormView.DismissKey, MirrorProtocol.PromptFromRequest(AskSliceCFixtures.Question()).Options[^1].Key);
     }
 
     [Fact]
     public void AQuestionIsShownAsItIs()
     {
         var question = AskSliceCFixtures.Question();
-        Assert.Same(question.Prompt, AskPromptView.Display(question));
+        Assert.Equal(question.Prompt.Title, AskPromptView.Display(question).Title);
+        Assert.Equal(question.Prompt.Options, AskPromptView.Display(question).Options.SkipLast(1));
     }
 
     // ---- MirrorProtocol.PromptFromRequest ----
@@ -49,7 +67,7 @@ public class AskRequestViewTests
         var wire = MirrorProtocol.PromptFromRequest(AskSliceCFixtures.Question(step: "step-9"));
 
         Assert.Equal("step-9", wire.Fingerprint);
-        Assert.Equal(new[] { "1", "2", "3" }, wire.Options.Select(o => o.Key));
+        Assert.Equal(new[] { "1", "2", "3", AskFormView.DismissKey }, wire.Options.Select(o => o.Key));
         Assert.Equal("3", wire.FreeTextKey);
         Assert.False(wire.PlanApproval);
         // The same frame body an old build decodes: nothing new on it.
@@ -97,7 +115,7 @@ public class AskRequestViewTests
 
         var wire = MirrorProtocol.PromptFromRequest(request);
 
-        Assert.Equal(new[] { "1", "2", "3" }, wire.Options.Select(o => o.Key));
+        Assert.Equal(new[] { "1", "2", "3", AskFormView.DismissKey }, wire.Options.Select(o => o.Key));
         Assert.DoesNotContain(wire.Options, o => o.Label.StartsWith("Yes, and don't"));
         // The panel on this machine still offers it whole.
         Assert.Contains(AskPromptView.Display(request).Options, o => o.Label == grant);
@@ -141,7 +159,7 @@ public class AskRequestViewTests
         var whole = MirrorProtocol.PromptFromRequest(With("ls"));
 
         Assert.DoesNotContain(cut.Options, o => MirrorProtocol.IsStandingGrant(o.Label));
-        Assert.Equal(3, cut.Options.Count);   // Allow, Deny and the tell option stay
+        Assert.Equal(4, cut.Options.Count);   // Allow, Deny, the tell option and Dismiss stay
         Assert.Equal(2, whole.Options.Count(o => MirrorProtocol.IsStandingGrant(o.Label)));
     }
 
@@ -152,7 +170,7 @@ public class AskRequestViewTests
         var longOption = question.Prompt with { Options = [new("1", new string('z', 300))] };
         question = question with { Prompt = longOption, Form = question.Form! with { Prompt = longOption } };
 
-        Assert.Equal(MirrorProtocol.MaxPromptText, MirrorProtocol.PromptFromRequest(question).Options.Single().Label.Length);
+        Assert.Equal(MirrorProtocol.MaxPromptText, MirrorProtocol.PromptFromRequest(question).Options.First().Label.Length);
     }
 
     // ---- FormAnswer.AnswerAskAsync ----
