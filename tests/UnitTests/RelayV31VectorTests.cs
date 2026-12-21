@@ -296,7 +296,8 @@ public class RelayV31VectorTests
             Assert.Equal(Aad(Str(box, "from"), Str(box, "to"), Str(box, "class")), aad);
             Assert.Equal(plaintext, Encoding.UTF8.GetString(Open(Key, Str(box, "ct"), aad, fromPhone ? PhoneToDesktop : DesktopToPhone)!));
             Assert.Equal(Str(box, "ct"), Seal(Key, Convert.FromHexString(Str(box, "nonce")), Encoding.UTF8.GetBytes(plaintext), aad));
-            Assert.True(box.GetProperty("envelope_bytes").GetProperty("escaped").GetInt32() < 65_536);
+            if (box.GetProperty("envelope_bytes").ValueKind == JsonValueKind.Object)   // measured for the phone's boxes only
+                Assert.True(box.GetProperty("envelope_bytes").GetProperty("escaped").GetInt32() < 65_536);
 
             var body = JsonDocument.Parse(plaintext).RootElement;
             if (fromPhone)
