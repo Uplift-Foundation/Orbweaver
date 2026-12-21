@@ -13,9 +13,6 @@ namespace Orbweaver.Tests;
 /// </summary>
 public class RelayPhonePicturesTests : IDisposable
 {
-    private static readonly JsonElement V = JsonDocument.Parse(
-        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "relay", "frames-v31-vectors.json"))).RootElement;
-
     private readonly string _dir = Directory.CreateTempSubdirectory("cb584-it-").FullName;
     public void Dispose() { try { Directory.Delete(_dir, recursive: true); } catch { } }
 
@@ -67,15 +64,15 @@ public class RelayPhonePicturesTests : IDisposable
         }
     }
 
-    // Noise, so the PNG does not compress and the picture needs several parts: 220x160 is well over 100,000 bytes.
-    private static byte[] NoisePng(int seed)
+    // Noise, so the picture does not compress and needs several parts: 220x160 is well over 100,000 bytes as a PNG.
+    private static byte[] Noise(int seed, SKEncodedImageFormat format = SKEncodedImageFormat.Png)
     {
         using var bitmap = new SKBitmap(new SKImageInfo(220, 160, SKColorType.Rgba8888, SKAlphaType.Opaque));
         var rng = new Random(seed);
         for (var y = 0; y < bitmap.Height; y++)
             for (var x = 0; x < bitmap.Width; x++)
                 bitmap.SetPixel(x, y, new SKColor((byte)rng.Next(256), (byte)rng.Next(256), (byte)rng.Next(256)));
-        using var data = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        using var data = bitmap.Encode(format, 95);
         return data.ToArray();
     }
 
@@ -89,10 +86,12 @@ public class RelayPhonePicturesTests : IDisposable
     public async Task A_photo_and_a_caption_reach_the_session_as_one_line_whose_paths_hold_the_pixels_that_were_sent()
     {
         var cli = new FakeCli(_dir);
-        var noise = NoisePng(584);
-        var photo = Convert.FromBase64String(V.GetProperty("picture").GetProperty("bytes_b64").GetString()!);
+        var noise = Noise(584);
+        var photo = Noise(7, SKEncodedImageFormat.Jpeg);
         var send = new PhonePictureSend("s1", "what is in these", [PhonePictureSend.Of(noise), PhonePictureSend.Of(photo)]);
         Assert.True(PhonePictureSend.Parts("r", send.Pictures[0]).Count() >= 3);   // really chunked
+        Assert.True(PhonePictureSend.Parts("r", send.Pictures[1]).Count() >= 2);
+        Assert.Equal("image/jpeg", send.Pictures[1].Mime);
 
         var final = await cli.SendAsync(send);
 
