@@ -16,10 +16,13 @@ namespace Orbweaver
         internal static ChatPrompt Display(AskRequest request)
         {
             var prompt = request.Prompt;
-            if (request.Kind != AskRequest.PermissionKind || request.Preview.Count == 0) return prompt;
-
-            var extra = request.Preview.Where(l => !string.IsNullOrWhiteSpace(l) && !prompt.Title.Contains(l, StringComparison.Ordinal)).ToList();
-            return extra.Count == 0 ? prompt : prompt with { Title = prompt.Title + "\n" + string.Join("\n", extra) };
+            if (request.Kind == AskRequest.PermissionKind && request.Preview.Count > 0)
+            {
+                var extra = request.Preview.Where(l => !string.IsNullOrWhiteSpace(l) && !prompt.Title.Contains(l, StringComparison.Ordinal)).ToList();
+                if (extra.Count > 0) prompt = prompt with { Title = prompt.Title + "\n" + string.Join("\n", extra) };
+            }
+            // CB-585: every card can be dismissed, last, whatever else it offers.
+            return prompt with { Options = [.. prompt.Options, new ChatPromptOption(AskFormView.DismissKey, "Dismiss")] };
         }
     }
 }

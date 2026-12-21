@@ -29,16 +29,26 @@ public class AskRequestViewTests
     public void NothingToAddLeavesThePromptAsItWas()
     {
         var request = AskSliceCFixtures.Approval(title: "rm -rf build", preview: new[] { "rm -rf build" });
-        Assert.Same(request.Prompt, AskPromptView.Display(request));
+        Assert.Equal(request.Prompt with { Options = [.. request.Prompt.Options, new ChatPromptOption(AskFormView.DismissKey, "Dismiss")] }, AskPromptView.Display(request));
         var bare = AskSliceCFixtures.Approval(preview: Array.Empty<string>());
-        Assert.Same(bare.Prompt, AskPromptView.Display(bare));
+        Assert.Equal(bare.Prompt.Title, AskPromptView.Display(bare).Title);
+    }
+
+    // CB-585: every card carries a last "Dismiss" button, on the panel and on the wire.
+    [Fact]
+    public void EveryCardEndsWithADismissOption()
+    {
+        foreach (var card in new[] { AskSliceCFixtures.Approval(), AskSliceCFixtures.Question() })
+            Assert.Equal(new ChatPromptOption(AskFormView.DismissKey, "Dismiss"), AskPromptView.Display(card).Options[^1]);
+        Assert.Equal(AskFormView.DismissKey, MirrorProtocol.PromptFromRequest(AskSliceCFixtures.Question()).Options[^1].Key);
     }
 
     [Fact]
     public void AQuestionIsShownAsItIs()
     {
         var question = AskSliceCFixtures.Question();
-        Assert.Same(question.Prompt, AskPromptView.Display(question));
+        Assert.Equal(question.Prompt.Title, AskPromptView.Display(question).Title);
+        Assert.Equal(question.Prompt.Options, AskPromptView.Display(question).Options.SkipLast(1));
     }
 
     // ---- MirrorProtocol.PromptFromRequest ----
@@ -49,7 +59,7 @@ public class AskRequestViewTests
         var wire = MirrorProtocol.PromptFromRequest(AskSliceCFixtures.Question(step: "step-9"));
 
         Assert.Equal("step-9", wire.Fingerprint);
-        Assert.Equal(new[] { "1", "2", "3" }, wire.Options.Select(o => o.Key));
+        Assert.Equal(new[] { "1", "2", "3", AskFormView.DismissKey }, wire.Options.Select(o => o.Key));
         Assert.Equal("3", wire.FreeTextKey);
         Assert.False(wire.PlanApproval);
         // The same frame body an old build decodes: nothing new on it.

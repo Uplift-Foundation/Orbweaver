@@ -1579,6 +1579,34 @@ public sealed class AskRequestsTests : IDisposable
         Assert.False(File.Exists(_h.AnsPath(id)));
     }
 
+    // CB-585: Dismiss answers nothing and only removes the card.
+    [Fact]
+    public async Task Dismiss_removes_a_detached_card_and_its_file_without_writing_a_verdict()
+    {
+        using var s = ShippedStore();
+        _h.Request(Bash, out var id, pid: DeadPid, edit: p => AsAgent(p, Agent), detached: true);
+        s.Scan();
+        var card = s.OpenFor(BashSession)!;
+        Assert.Null(await FormAnswer.AnswerAskAsync(s, card, card.StepHash, AskFormView.DismissKey, null, null));
+        Assert.Empty(s.AllOpenFor(BashSession));
+        Assert.False(File.Exists(_h.ReqPath(id)));
+        Assert.False(File.Exists(_h.AnsPath(id)));
+        s.Scan();                                                // and it is not shown again
+        Assert.Empty(s.AllOpenFor(BashSession));
+    }
+
+    [Fact]
+    public async Task Dismiss_ends_an_ordinary_card_with_a_withdrawn_verdict_never_an_answer()
+    {
+        using var s = _h.Store();
+        _h.Request(Colour, out var id);
+        s.Scan();
+        var card = s.OpenFor(AskHarness.Session1)!;
+        Assert.Null(await FormAnswer.AnswerAskAsync(s, card, "a-stale-step", AskFormView.DismissKey, null, null));
+        Assert.Empty(s.AllOpenFor(AskHarness.Session1));
+        Assert.Contains("withdrawn", File.ReadAllText(_h.AnsPath(id)));
+    }
+
     [Fact]
     public void A_detached_card_past_its_deadline_is_dropped_and_its_file_removed()
     {
