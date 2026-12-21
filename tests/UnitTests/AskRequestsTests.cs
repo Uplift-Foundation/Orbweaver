@@ -1579,6 +1579,61 @@ public sealed class AskRequestsTests : IDisposable
         Assert.False(File.Exists(_h.AnsPath(id)));
     }
 
+    // CB-585: on Claude Code 2.1.354 (measured on mini, 191 subagent meta files) a subagent that has ended has
+    // `"finished": true` in subagents/agent-<id>.meta.json, and 73 of them never wrote an agent-<id>.jsonl, so the
+    // transcript read is Unknown for ever. The shape below is a real one with the home path left out of nothing
+    // (it carries none); a running or killed subagent's file has no `finished` key (14 of 191).
+    private const string FinishedMeta = "{\"agentType\":\"claude-security:scan-redactor\",\"isBuiltIn\":false,\"description\":\"Redact credentials in report\",\"toolUseId\":\"toolu_0198MKpRsVxant3LYxJ4cqtN\",\"spawnDepth\":1,\"requestShape\":\"background\",\"requestNonInteractive\":true,\"model\":\"claude-sonnet-5-5\",\"modelNotNamed\":true,\"pickedEffortModel\":\"claude-opus-5-5\",\"finished\":true}";
+    private static string MetaPath(string fixture, string agent) =>
+        PathOf(fixture)[..^".jsonl".Length] + "/subagents/agent-" + agent + ".meta.json";
+
+    [Fact]
+    public void A_detached_card_closes_when_its_subagent_has_finished_though_it_never_wrote_a_transcript()
+    {
+        using var s = ShippedStore();
+        _h.Request(Bash, out var id, pid: DeadPid, edit: p => AsAgent(p, Agent), detached: true);
+        s.Scan();
+        Check(s);
+        Assert.Single(s.AllOpenFor(BashSession));                       // asked, no sign of an end: stays up
+        _h.Transcripts[MetaPath(Bash, Agent)] = [FinishedMeta];
+        Check(s);
+        Assert.Empty(s.AllOpenFor(BashSession));
+        Assert.False(File.Exists(_h.ReqPath(id)));
+    }
+
+    [Fact]
+    public void Negative_control_a_subagent_meta_without_finished_or_for_another_agent_keeps_a_detached_card_up()
+    {
+        using var s = ShippedStore();
+        _h.Request(Bash, out _, pid: DeadPid, edit: p => AsAgent(p, Agent), detached: true);
+        s.Scan();
+        _h.Transcripts[MetaPath(Bash, Agent)] = [FinishedMeta.Replace(",\"finished\":true", "")];
+        _h.Transcripts[MetaPath(Bash, "ffffffffffffffff0")] = [FinishedMeta];
+        Check(s);
+        Assert.Single(s.AllOpenFor(BashSession));
+    }
+
+    [Fact]
+    public void The_finished_rule_reads_only_a_true_finished_key()
+    {
+        Assert.True(AskOverRule.SubagentFinished([FinishedMeta]));
+        Assert.False(AskOverRule.SubagentFinished([FinishedMeta.Replace("true", "false")]));
+        Assert.False(AskOverRule.SubagentFinished([FinishedMeta.Replace("\"finished\":true", "\"finished\":\"true\"")]));
+        Assert.False(AskOverRule.SubagentFinished(["not json", "[]", ""]));
+        Assert.False(AskOverRule.SubagentFinished([]));
+    }
+
+    [Fact]
+    public void Meta_path_is_the_subagents_folder_beside_the_main_transcript_and_only_for_a_safe_agent_id()
+    {
+        var f = new AskRequestFile("i", 1, 1, 1, "s", "Bash", default, null, null, AgentId: "abc");
+        Assert.Equal("/x/y/subagents/agent-abc.meta.json", f.MetaFor("/x/y.jsonl"));
+        Assert.Null(f.MetaFor("/x/y"));
+        Assert.Null(f.MetaFor(null));
+        Assert.Null((f with { AgentId = null }).MetaFor("/x/y.jsonl"));
+        Assert.Null((f with { AgentId = "../a" }).MetaFor("/x/y.jsonl"));
+    }
+
     // CB-585: Dismiss answers nothing and only removes the card.
     [Fact]
     public async Task Dismiss_removes_a_detached_card_and_its_file_without_writing_a_verdict()

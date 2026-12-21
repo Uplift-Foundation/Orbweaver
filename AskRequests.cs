@@ -477,7 +477,13 @@ namespace Orbweaver
                     try { transcript = AskOverRule.Read(_seams.TailLines(path), e.File.Tool, e.File.ToolInput, twins.IndexOf(e), twins.Count, e.File.At); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* unreadable: unknown */ }
                 }
-                if (!AskOverRule.IsOver(transcript, facts)) continue;
+                var finished = false;
+                if (e.File.Detached && e.File.MetaFor(facts.TranscriptPath ?? e.File.TranscriptPath) is { } meta)
+                {
+                    try { finished = AskOverRule.SubagentFinished(_seams.TailLines(meta)); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* unreadable: not finished */ }
+                }
+                if (!AskOverRule.IsOver(transcript, facts, finished)) continue;
                 bool claimed;
                 lock (_gate)
                 {
