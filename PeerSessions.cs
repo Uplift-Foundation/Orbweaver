@@ -565,6 +565,11 @@ namespace Orbweaver
         [ExcludeFromCodeCoverage]
         internal static string? OpenForPairing() => Host?.Link.OpenForPairing();
 
+        // The code a greeting would be judged against right now, without its
+        // dashes, or null once it has lapsed or been used.
+        [ExcludeFromCodeCoverage]
+        internal static string? OpenPairingCode() => Host?.Link.OpenCode();
+
         [ExcludeFromCodeCoverage]
         internal static void ClosePairing() => Host?.Link.ClosePairing();
 

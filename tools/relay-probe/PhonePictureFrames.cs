@@ -59,7 +59,11 @@ namespace Orbweaver
             var at = 0;
             while (at < p.Bytes.Length)
             {
-                var count = Math.Min(p.Bytes.Length - at, 40_000);
+                // Start at what the frame has room for: its bytes around an empty "data", then four base64url
+                // characters for every three raw bytes. Walking down from 40,000 rebuilt a ~50 KB frame some ten
+                // thousand times per full part.
+                var room = PartPlaintextBytes - Encoding.UTF8.GetByteCount(Part(reference, p, at, 0));
+                var count = Math.Min(p.Bytes.Length - at, room * 3 / 4);
                 while (Encoding.UTF8.GetByteCount(Part(reference, p, at, count)) > PartPlaintextBytes) count--;
                 yield return Part(reference, p, at, count);
                 at += count;

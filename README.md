@@ -2027,8 +2027,9 @@ Machines find each other by announcing themselves on the local network, so
 paired ones reconnect on their own whenever both are up. Two things have to
 happen once:
 
-1. **Pair them.** On one machine, press **Show a code**. On the other, find that
-   machine in the list and type the code beside it. Both then remember each
+1. **Pair them.** On one machine, press **Show a code**, then **Copy** if you
+   can paste it across. On the other, find that machine in the list and type or
+   paste the code beside it. Both then remember each
    other's certificate, and the code is good for five minutes and one pairing.
 2. **Say yes to the permission.** The first time it listens, macOS asks for
    Local Network access and Windows raises a firewall prompt. Both are the

@@ -470,6 +470,45 @@ public class SettingsWindowScreenshots
         }
     }
 
+    // CB-588: the pairing row with a code showing. The thing to compare across
+    // the rids is that the code is whole, in a fixed-width face, with Copy
+    // beside it, and that the row's label has not been squeezed by them. A
+    // made-up code: nothing here opens a pairing window.
+    [AvaloniaFact]
+    public void PeerPairingRowShowingACode()
+    {
+        var wasEnabled = OrbweaverSettings.PeerLinkEnabled;
+        try
+        {
+            OrbweaverSettings.PeerLinkEnabled = true;
+
+            var ctor = typeof(SettingsWindow).GetConstructor(
+                BindingFlags.NonPublic | BindingFlags.Instance,
+                types: Type.EmptyTypes)
+                ?? throw new MissingMethodException("SettingsWindow", ".ctor()");
+
+            var window = (SettingsWindow)ctor.Invoke(null);
+            window.OpenPairing = () => "ABCD-EFGH-JKLM-NPQR";
+            window.OpenPairingCode = () => "ABCDEFGHJKLMNPQR";
+            window.Rebuild();
+
+            window.Show();
+            ScreenshotHelper.Flush();
+
+            var show = window.GetLogicalDescendants().OfType<Button>()
+                .First(b => b.Content as string == "Show a code");
+            show.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            ScreenshotHelper.Flush();
+
+            CaptureGroup(window, "Let another machine pair with this one",
+                "Other machines", "settings-peer-pairing-code.png");
+        }
+        finally
+        {
+            OrbweaverSettings.PeerLinkEnabled = wasEnabled;
+        }
+    }
+
     // CB-551: what a paired machine's row says after a failed dial. Before
     // this, every one of them read "not on this network", including the
     // locked mini on the same LAN. The thing to compare across the rids is

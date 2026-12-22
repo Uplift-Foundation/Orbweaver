@@ -1389,7 +1389,7 @@ namespace Orbweaver
         internal bool PairingOpen => OpenCode() is not null;
 
         // The code a greeting is judged against, or null once it has lapsed.
-        private string? OpenCode()
+        internal string? OpenCode()
         {
             string? code;
             DateTime until;

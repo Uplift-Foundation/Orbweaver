@@ -237,6 +237,17 @@ public class PeerPairingListTests
     }
 
     [Fact]
+    public void APastedCodeIsTriedAndATruncatedPasteIsNot()
+    {
+        // What the Copy button puts on the clipboard, after it has been through
+        // a chat message or a note: dashes, stray spaces, lower case.
+        const string pasted = " abcd-efgh jklm-npqr ";
+
+        Assert.True(SettingsWindow.PairingWorthTrying(pasted));
+        Assert.False(SettingsWindow.PairingWorthTrying(pasted[..^3]));
+    }
+
+    [Fact]
     public void SurroundingSpaceIsForgiven()
     {
         // Codes get read aloud and pasted. A trailing space is not a wrong code.

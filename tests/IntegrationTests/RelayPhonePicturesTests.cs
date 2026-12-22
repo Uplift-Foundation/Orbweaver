@@ -108,11 +108,12 @@ public class RelayPhonePicturesTests : IDisposable
         // What the CLI finds when it opens them.
         var first = Pixels(File.ReadAllBytes(paths[0]));
         var second = Pixels(File.ReadAllBytes(paths[1]));
-        Assert.Equal(Pixels(noise), first);
-        Assert.Equal(Pixels(photo), second);
+        // SequenceEqual: one pass over 35,200 colours, about a second cheaper than Assert.Equal here (CB-588).
+        Assert.True(Pixels(noise).SequenceEqual(first), "the first path does not hold the first picture's pixels");
+        Assert.True(Pixels(photo).SequenceEqual(second), "the second path does not hold the second picture's pixels");
         // The control: the comparison can fail. The two pictures are not the same pixels, and one is not the other's file.
-        Assert.NotEqual(first.Length == second.Length ? first : [], second);
-        Assert.NotEqual(Pixels(photo), first);
+        Assert.False(first.SequenceEqual(second), "the two files hold the same pixels");
+        Assert.False(Pixels(photo).SequenceEqual(first), "the first file holds the second picture");
     }
 
     [Fact]
