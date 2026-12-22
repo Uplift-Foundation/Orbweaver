@@ -55,6 +55,17 @@ public class PeerEndLoopbackTests : IDisposable
         receiver.Link.Listen(0);
         Assert.True(await sender.Link.ConnectAsync("receiver", "127.0.0.1", receiver.Link.BoundPort,
             new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token));
+
+        // ConnectAsync returns once the hello is sent, not once the receiver has
+        // read it. Until it has, MayAsk refuses the sender and anything handed
+        // to the receiver's side is dropped (CB-588).
+        var named = Stopwatch.StartNew();
+        while (!receiver.Link.IsConnected(MachineNames.Mine()))
+        {
+            Assert.True(named.Elapsed < TimeSpan.FromSeconds(10), "the receiver never read the sender's hello");
+            await Task.Delay(10);
+        }
+
         return (client, receiver);
     }
 
