@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input.Platform;
+using Avalonia.Threading;
 using Xunit;
 
 namespace Orbweaver.UiTests;
@@ -291,30 +294,175 @@ public class SettingsPeerLinkTests : IDisposable
         Assert.Contains(boxes, b => b.Watermark == "code");
     }
 
-    // --- the code button -----------------------------------------------------
+    // --- the pairing code ----------------------------------------------------
+
+    // A real link that is never started: its expiry and its closing are the
+    // thing under test, and nothing here opens a socket or a window on one.
+    private sealed class Pairing : IDisposable
+    {
+        public DateTime Now = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        public PeerLink Link { get; }
+        public SettingsWindow Window { get; }
+
+        public Pairing()
+        {
+            Window = WithLink(true);
+            Link = new PeerLink(new PeerLink.Seams(
+                Deliver: (_, _) => Task.CompletedTask,
+                KnownPeer: _ => null,
+                Own: () => throw new InvalidOperationException("no socket in this test")))
+            {
+                Now = () => Now
+            };
+            Window.OpenPairing = Link.OpenForPairing;
+            Window.OpenPairingCode = Link.OpenCode;
+            Window.UtcNow = () => Now;
+        }
+
+        public void Dispose() => Link.Dispose();
+    }
+
+    private static Button Named(Control root, string content) =>
+        Descendants<Button>(root).Single(b => (string?)b.Content == content);
+
+    private static string ShownCode(Control root) => Descendants<TextBox>(root).Single().Text!;
+
+    private static void Tick(SettingsWindow window) => window.OnStatusTick(null, EventArgs.Empty);
 
     [AvaloniaFact]
-    public void TheCodeButtonStartsAsAnInvitation()
+    public void BeforeAskingThereIsOnlyTheInvitation()
     {
-        var button = Assert.IsType<Button>(WithLink(true).PairingCodeButton());
+        var control = WithLink(true).PairingCodeControl();
 
-        Assert.Equal("Show a code", button.Content);
-        Assert.True(button.IsEnabled);
+        Assert.True(Named(control, "Show a code").IsEnabled);
+        Assert.Empty(Descendants<TextBox>(control));
     }
 
     [AvaloniaFact]
-    public void ClickingItAnswersEvenWithNoLinkRunning()
+    public void TheCodeIsSelectableTextAndTheButtonStaysUsable()
     {
-        // Headless, so PeerSessions has no host and OpenForPairing returns null.
-        // The button must still say something rather than going blank — a
-        // control that empties itself on click reads as a crash.
-        var button = Assert.IsType<Button>(WithLink(true).PairingCodeButton());
+        using var pairing = new Pairing();
+        var control = pairing.Window.PairingCodeControl();
 
-        button.Command?.Execute(null);
-        RaiseClick(button);
+        RaiseClick(Named(control, "Show a code"));
 
-        Assert.False(string.IsNullOrWhiteSpace((string?)button.Content));
-        Assert.False(button.IsEnabled);
+        var box = Descendants<TextBox>(control).Single();
+        Assert.True(box.IsReadOnly);
+        Assert.True(box.IsEnabled);
+        Assert.True(PeerIdentity.IsPairingCode(box.Text));
+        box.SelectAll();
+        Assert.Equal(box.Text, box.SelectedText);
+
+        var first = box.Text;
+        RaiseClick(Named(control, "Show a new code"));
+        Assert.NotEqual(first, ShownCode(control));
+    }
+
+    [AvaloniaFact]
+    public async Task CopyPutsExactlyTheShownCodeOnTheClipboardAndSaysSoBriefly()
+    {
+        using var pairing = new Pairing();
+        var window = pairing.Window;
+
+        // The clipboard is shared by every headless test.
+        await window.Clipboard!.ClearAsync();
+
+        _ = window.PeerLinkRows();
+        var pane = window.PairingCodeControl();
+        RaiseClick(Named(pane, "Show a code"));
+        Assert.True(string.IsNullOrEmpty(await window.Clipboard!.TryGetTextAsync()));
+
+        RaiseClick(Named(pane, "Copy"));
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal(ShownCode(pane), await window.Clipboard!.TryGetTextAsync());
+        var copy = Named(pane, "Copied");
+
+        pairing.Now += SettingsWindow.CopiedLife;
+        Tick(window);
+
+        Assert.Equal("Copy", copy.Content);
+    }
+
+    [AvaloniaFact]
+    public void AClipboardThatRefusesDoesNotThrowOrClaimToHaveCopied()
+    {
+        using var pairing = new Pairing();
+        pairing.Window.CopyText = _ => Task.FromException(new InvalidOperationException("held"));
+        var control = pairing.Window.PairingCodeControl();
+        RaiseClick(Named(control, "Show a code"));
+
+        RaiseClick(Named(control, "Copy"));
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal("Copy", Named(control, "Copy").Content);
+    }
+
+    [AvaloniaFact]
+    public void ARebuildKeepsTheCode()
+    {
+        using var pairing = new Pairing();
+        var window = pairing.Window;
+        var before = window.PairingCodeControl();
+        RaiseClick(Named(before, "Show a code"));
+        var code = ShownCode(before);
+
+        window.Rebuild();
+        var after = window.PairingCodeControl();
+
+        Assert.Equal(code, ShownCode(after));
+        Assert.NotNull(Named(after, "Copy"));
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALapsedOrUsedCodeLeavesTheRow(bool lapsed)
+    {
+        using var pairing = new Pairing();
+        var window = pairing.Window;
+        window.PeerListing = () => Array.Empty<PeerSessions.Listed>();
+        _ = window.PeerLinkRows();
+        var control = window.PairingCodeControl();
+        RaiseClick(Named(control, "Show a code"));
+
+        // Control: a tick inside the window leaves it where it is.
+        pairing.Now += TimeSpan.FromMinutes(4);
+        Tick(window);
+        Assert.Single(Descendants<TextBox>(control));
+
+        if (lapsed) pairing.Now += TimeSpan.FromMinutes(1);
+        else pairing.Link.ClosePairing();
+        Tick(window);
+
+        Assert.Empty(Descendants<TextBox>(control));
+        Assert.NotNull(Named(control, "Show a code"));
+    }
+
+    [AvaloniaFact]
+    public void ADeadCodeIsNotRedrawnByARebuild()
+    {
+        using var pairing = new Pairing();
+        var window = pairing.Window;
+        RaiseClick(Named(window.PairingCodeControl(), "Show a code"));
+        pairing.Now += PeerLink.PairingWindowLife;
+
+        Assert.Empty(Descendants<TextBox>(window.PairingCodeControl()));
+    }
+
+    [AvaloniaFact]
+    public void WithNoLinkItSaysSoAndOffersNothingToCopy()
+    {
+        var window = WithLink(true);
+        window.OpenPairing = () => null;
+        var control = window.PairingCodeControl();
+
+        RaiseClick(Named(control, "Show a code"));
+
+        Assert.Contains("Not listening", AllText(control));
+        Assert.DoesNotContain(Descendants<Button>(control), b => (string?)b.Content == "Copy");
+        Assert.Empty(Descendants<TextBox>(control));
+        Assert.True(Named(control, "Show a code").IsEnabled);
     }
 
     private static void RaiseClick(Button button) =>
