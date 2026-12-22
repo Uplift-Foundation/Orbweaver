@@ -2027,8 +2027,9 @@ Machines find each other by announcing themselves on the local network, so
 paired ones reconnect on their own whenever both are up. Two things have to
 happen once:
 
-1. **Pair them.** On one machine, press **Show a code**. On the other, find that
-   machine in the list and type the code beside it. Both then remember each
+1. **Pair them.** On one machine, press **Show a code**, then **Copy** if you
+   can paste it across. On the other, find that machine in the list and type or
+   paste the code beside it. Both then remember each
    other's certificate, and the code is good for five minutes and one pairing.
 2. **Say yes to the permission.** The first time it listens, macOS asks for
    Local Network access and Windows raises a firewall prompt. Both are the
@@ -2238,6 +2239,16 @@ When a session's reply links to a file, the link in the chat panel is clickable 
 **A refusal comes back as one code, and the panel says it in words.** In the order the far side checks: `rate_limited`, `bad_frame` (a path that is not text, is empty or too long, or has control or invisible characters in it), `busy` (that peer already has a file in flight), `forbidden_path` (outside the folders above, or not absolute; the same answer whether or not the file exists, so a refusal cannot be used to map the disk), `not_found` (missing, or not a regular file), `too_large`, and `unreadable` (it could not be opened, or changed while being read). A computer that predates this feature does not offer files at all, and the panel says to update it.
 
 To check the far side without a mouse, `peer-probe` can fetch one file the way the panel does and print the outcome code, size and checksum: `dotnet run --project tools/peer-probe -- <host> <machine-name> read_file <session-name> <absolute-path> [--out <file>] [--have <stamp>]`. It writes the bytes to `--out` (or a file in the temp directory named by the checksum) and exits non-zero on a refusal; `--have` with the stamp it printed asks again and should come back `same`.
+
+## Pasting pictures into another machine's session (CB-583)
+
+Paste a picture into the chat panel of a session on another computer and the other computer's Claude Code can read it. The picture goes over the same paired link as everything else, in pieces (`PICS`), with the words you typed. The other computer checks it again, whatever this one checked: at most 8 pictures, 20 MB each and 50 MB a message, and only real PNG or JPEG bytes, judged from the bytes and never from a name or a type that came with them. Each one is saved there as a new file under a name that computer makes, in the same folder a local paste is saved to and kept for the same six hours, and the line typed into the session is your words followed by those paths, exactly as a local paste types them. Windows paths with spaces and WSL sessions are not covered yet.
+
+**The words always go.** A picture that fails a check, or cannot be saved, is named in a note beside your message ("picture 2 (not a PNG or JPEG)") and the rest go. A computer on an older build, or a session Claude Desktop hosts, gets your words alone and a note saying why. A picture that did not go stays in the strip above the box, and so does one whose send failed (the same for a local paste), so nothing has to be pasted twice. The line itself goes by the terminal first and, when that refuses, by the session's own messaging socket. If the pictures cannot cross at all, the words are sent alone and the note names the pictures that are missing. Getting a session that has gone away back, and then sending, is not part of this.
+
+An older computer is recognised by what it says when the link opens, never by a request that goes unanswered: it does not say `ps=1`, so no picture is sent to it. The roster each computer sends has a `pic` field per session, `yes` for a CLI session and `desktop` for one Claude Desktop hosts.
+
+To try it without a mouse, `peer-probe` does what the panel does after the paste: `dotnet run --project tools/peer-probe -- <host> <machine-name> pics <session-name> [--text <caption>] <file>...`. It prints `plan=` (`send`, or why not), whether a `PICS` went, which pictures were refused and why, the far paths and the sha256 of each file it sent; it never prints the caption.
 
 ## Changing how a chat renders Markdown (CB-351)
 

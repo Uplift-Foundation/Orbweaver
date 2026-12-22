@@ -49,6 +49,7 @@ internal static class Program
                 "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeLaunch.Usage.Replace("\n", "\n       ") + "\n" +
                 "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbePrompt.Usage.Replace("\n", "\n       ") + "\n" +
                 "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbeEnd.Usage.Replace("\n", "\n       ") + "\n" +
+                "       peer-probe [--evict] <host[:port]> <machine-name> " + PeerProbePics.Usage.Replace("\n", "\n       ") + "\n" +
                 "\n" +
                 "  host          where to dial, e.g. 198.51.100.10 or mini:7677\n" +
                 "  machine-name  what that machine calls itself, as paired\n" +
@@ -147,7 +148,21 @@ internal static class Program
             endRequest = parsed.Request;
         }
 
-        var session = fileRequest is null && museRequest is null && launchRequest is null && promptRequest is null && endRequest is null && args.Length > 2 ? args[2] : null;
+        // `pics` likewise (CB-583): what the panel does after a picture is pasted into a remote chat.
+        PeerProbePics.Request? picsRequest = null;
+        if (args.Length > 2 && args[2] == "pics")
+        {
+            var parsed = PeerProbePics.Parse(args[3..]);
+            if (parsed.Request is null)
+            {
+                Console.Error.WriteLine($"{parsed.Error}\n\n{PeerProbePics.Usage}");
+                return 2;
+            }
+
+            picsRequest = parsed.Request;
+        }
+
+        var session = fileRequest is null && museRequest is null && launchRequest is null && promptRequest is null && endRequest is null && picsRequest is null && args.Length > 2 ? args[2] : null;
 
         if (PeerIdentity.PeerFor(machine) is null)
         {
@@ -206,6 +221,17 @@ internal static class Program
                 Fetch: () => client.FetchPromptAsync(prompt.Session),
                 Pause: delay => Task.Delay(delay),
                 Offered: () => client.Known().Select(k => k.Entry.Name).ToList()), prompt, Console.WriteLine);
+        }
+
+        if (picsRequest is { } pics)
+        {
+            return await PeerProbePics.RunAsync(new PeerProbePics.Seams(
+                FarTakesPictures: client.SpeaksPictures(pics.Session),
+                Pic: client.StateFor(pics.Session).Entry?.Pic,
+                SizeOf: RemotePictures.SizeOf,
+                Read: path => File.ReadAllBytesAsync(path),
+                SendPictures: (text, bytes) => client.SendPicturesAsync(pics.Session, text, bytes),
+                SendText: text => client.SendInputDetailedAsync(pics.Session, text)), pics, Console.WriteLine);
         }
 
         if (endRequest is { } end)

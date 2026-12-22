@@ -50,7 +50,7 @@ public partial class MirrorRoundTripTests
 
         Assert.Null(error);
         Assert.Equal("Which colour?", prompt!.Title);
-        Assert.Equal(["Red", "Blue", "Type something."], prompt.Options.Select(o => o.Label));
+        Assert.Equal(["Red", "Blue", "Type something.", "Dismiss"], prompt.Options.Select(o => o.Label));
         Assert.Equal("step-1", prompt.Fingerprint);
         Assert.Equal("3", prompt.FreeTextKey);
         Assert.Equal((0, 0), (harness.Captures, harness.DialogReads));
@@ -72,6 +72,23 @@ public partial class MirrorRoundTripTests
         Assert.Empty(harness.Literal);
         Assert.Equal((0, 0), (harness.Captures, harness.DialogReads));
         Assert.Contains(log, l => l.Contains("key=2 -> ok"));
+    }
+
+    // CB-585: a peer's Dismiss crosses the existing ANSWER frame and only removes the card: nothing is answered.
+    [Fact]
+    public async Task APeersDismissRemovesTheCardWithoutAnsweringAndPressesNothing()
+    {
+        var (harness, store, log) = await AskHarness();
+        store.Open(Question(step: "step-1"));
+        var prompt = (await harness.Client.FetchPromptAsync("ask")).Prompt!;
+        Assert.Equal(AskFormView.DismissKey, prompt.Options[^1].Key);
+
+        Assert.Null(await harness.Client.AnswerPromptAsync("ask", AskFormView.DismissKey, prompt.Fingerprint));
+
+        Assert.Equal(["r1"], store.Withdrawn);
+        Assert.Empty(store.Answered);
+        Assert.Empty(harness.Pressed);
+        Assert.Contains(log, l => l.Contains("key=dismiss -> ok"));
     }
 
     [Fact]

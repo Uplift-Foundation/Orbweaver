@@ -1079,14 +1079,12 @@ public class ChatPanelTests : IDisposable
     }
 
     // CB-35's fix applies just the same on this entry point: a failed
-    // SendWithImagesAsync must not lose the caption either. The attachment
-    // strip itself still clears regardless of outcome — see
-    // ChatPanel.SendAndClearOnSuccessAsync's own comment on why pictures are
-    // not held back the way text is — but the caption is exactly the thing a
-    // failed text-only send already keeps, and the image path should be no
-    // different.
+    // SendWithImagesAsync must not lose the caption either. And since CB-583
+    // (the lead's F3) it does not lose the picture: the strip is put back,
+    // for a local paste as for a remote one, because the picture is as much
+    // the person's as the sentence is.
     [AvaloniaFact]
-    public async Task AFailedImageSendRetainsTheCaptionButStillClearsTheAttachment()
+    public async Task AFailedImageSendRetainsTheCaptionAndPutsTheAttachmentBack()
     {
         var orb = NewOrb();
         var fake = NewFake();
@@ -1132,10 +1130,10 @@ public class ChatPanelTests : IDisposable
         Assert.Equal("a screenshot", sent.Text);
         var path = Assert.Single(sent.ImagePaths);
 
-        // The strip is gone either way — the picture is already on disk, so
-        // nothing about the failure needs it kept — but the caption survives,
-        // exactly as a failed plain-text send's does.
-        Assert.False(attachments.IsVisible);
+        // The caption survives, exactly as a failed plain-text send's does, and
+        // so does the picture: the strip shows it again, the same file.
+        Assert.True(attachments.IsVisible);
+        Assert.Single((System.Collections.IEnumerable)attachments.ItemsSource!);
         Assert.Equal("a screenshot", input.Text);
 
         File.Delete(path);

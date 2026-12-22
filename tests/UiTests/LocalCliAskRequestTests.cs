@@ -149,12 +149,27 @@ public class LocalCliAskRequestTests : IDisposable
         var panel = Panel(session);
 
         Assert.Equal("Bash\nrm -rf build", session.Prompt!.Title);
-        Assert.Equal(new[] { "Yes", "No", "No, and tell Claude what to do differently" },
+        Assert.Equal(new[] { "Yes", "No", "No, and tell Claude what to do differently", "Dismiss" },
             session.Prompt.Options.Select(o => o.Label));
         Click(panel, Button(panel, "Yes"));
         await PumpUntil(() => store.Answered.Count > 0);
 
         Assert.Equal(new AskAnswer(Key: "1"), store.Answered.Single().Answer);
+        Assert.Equal((0, 0), (pane.Captures, pane.Presses));
+    }
+
+    // CB-585: Dismiss on the panel removes the card and answers nothing.
+    [AvaloniaFact]
+    public async Task DismissOnThePanelWithdrawsTheRequestAndAnswersNothing()
+    {
+        var (session, store, pane) = Make(request: AskSliceCFixtures.Approval(preview: new[] { "rm -rf build" }));
+        await PumpUntil(() => session.Prompt is not null);
+        var panel = Panel(session);
+
+        Click(panel, Button(panel, "Dismiss"));
+        await PumpUntil(() => store.Withdrawn.Count > 0);
+
+        Assert.Empty(store.Answered);
         Assert.Equal((0, 0), (pane.Captures, pane.Presses));
     }
 

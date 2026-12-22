@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Shapes = Avalonia.Controls.Shapes;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.Styling;
@@ -2444,6 +2445,7 @@ namespace Orbweaver
                 var link = PeerSessions.StatusText();
                 if (_peerLinkStatus.Text != link) _peerLinkStatus.Text = link;
 
+                TickPairingCode();
                 TickPeerRows();
             }
         }
@@ -2865,6 +2867,7 @@ namespace Orbweaver
             // Rebuild() replaces the content tree, and a label left pointing at
             // the old one is written to once a second forever.
             _peerLinkStatus = null;
+            _pairingHost = null;
             _peerRowStatus.Clear();
             _peerInputs.Clear();
 
@@ -2903,9 +2906,9 @@ namespace Orbweaver
                 + "from its New Chat window. While this is off, other machines can't see this one's "
                 + "recent folders or accounts either."));
 
-            rows.Add(Row("Let another machine pair with this one", PairingCodeButton(),
-                "Shows a code. Type it into the other machine's list below, next to this "
-                + "machine's name. The code works once."));
+            rows.Add(Row("Let another machine pair with this one", PairingCodeControl(),
+                "Shows a code to copy or read out. Type or paste it into the other machine's "
+                + "list, next to this machine's name. It works once, for five minutes."));
 
             rows.Add(StackedRow("Add a machine by address", AddByAddress(),
                 "For a machine this one cannot see on its own — a different subnet, a VPN, or "
@@ -3350,23 +3353,136 @@ namespace Orbweaver
             _ = PeerSessions.PairAtAsync(address.Value.Host, address.Value.Port, code!.Trim());
         }
 
-        // The button that opens this machine to one pairing.
+        // The control that opens this machine to one pairing and shows the code.
         //
-        // It becomes the code rather than opening a dialog for it: the code is
-        // sixteen characters read aloud or copied once, and a dialog would be a second
-        // thing to dismiss for something that fits on the button.
-        internal Control PairingCodeButton()
+        // The code sits in a read-only box with a Copy button beside it, rather
+        // than on the button that asked for it (CB-588): a disabled button can
+        // be neither selected nor copied, so sixteen characters had to be typed
+        // across by eye. Still no dialog, for the same reason as before — there
+        // is nothing here worth a second thing to dismiss.
+        //
+        // Drawn from the window's own state rather than held in the control,
+        // because TickPeerRows rebuilds the whole page whenever a machine comes
+        // or goes, which used to throw a code away while its window was still
+        // open.
+        internal Control PairingCodeControl()
         {
-            var button = new Button { Content = "Show a code" };
-
-            button.Click += (_, _) =>
+            _pairingHost = new StackPanel
             {
-                var code = PeerSessions.OpenForPairing();
-                button.Content = code ?? "Not listening";
-                button.IsEnabled = false;
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center
             };
 
-            return button;
+            DropDeadPairingCode();
+            DrawPairingCode();
+
+            return _pairingHost;
+        }
+
+        // Seams, like PeerListing above: the real ones open a window on a live
+        // socket and write the machine's clipboard. Production never reassigns
+        // them.
+        internal Func<string?> OpenPairing = PeerSessions.OpenForPairing;
+        internal Func<string?> OpenPairingCode = PeerSessions.OpenPairingCode;
+        internal Func<string, Task>? CopyText;
+        internal Func<DateTime> UtcNow = () => DateTime.UtcNow;
+
+        // How long Copy reads "Copied". Reverted by the status tick, so it is
+        // this long or up to a second more.
+        internal static readonly TimeSpan CopiedLife = TimeSpan.FromSeconds(2);
+
+        private StackPanel? _pairingHost;
+        private Button? _pairingCopy;
+        private string? _shownPairingCode;
+        private DateTime _copiedUntil;
+
+        private string CopyLabel => UtcNow() < _copiedUntil ? "Copied" : "Copy";
+
+        private void DrawPairingCode(bool notListening = false)
+        {
+            var host = _pairingHost!;
+            host.Children.Clear();
+            _pairingCopy = null;
+
+            var show = new Button
+            {
+                Content = _shownPairingCode is null ? "Show a code" : "Show a new code",
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right
+            };
+            show.Click += (_, _) =>
+            {
+                _shownPairingCode = OpenPairing();
+                _copiedUntil = default;
+                DrawPairingCode(notListening: _shownPairingCode is null);
+            };
+
+            if (_shownPairingCode is { } code)
+            {
+                var box = new TextBox
+                {
+                    Text = code,
+                    IsReadOnly = true,
+                    FontFamily = new FontFamily("Menlo, Consolas, Courier New, monospace"),
+                    MinWidth = 190,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+
+                _pairingCopy = new Button { Content = CopyLabel, MinWidth = 72 };
+                _pairingCopy.Click += async (_, _) => await CopyPairingCodeAsync(code);
+
+                host.Children.Add(new StackPanel
+                {
+                    Orientation = Avalonia.Layout.Orientation.Horizontal,
+                    Spacing = 8,
+                    Children = { box, _pairingCopy }
+                });
+            }
+            else if (notListening)
+            {
+                host.Children.Add(new TextBlock
+                {
+                    Text = "Not listening",
+                    FontSize = 12,
+                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right
+                });
+            }
+
+            host.Children.Add(show);
+        }
+
+        // A clipboard that refuses (another process holding it on Windows) must
+        // not take the window down, and must not claim to have copied either.
+        private async Task CopyPairingCodeAsync(string code)
+        {
+            try
+            {
+                if (CopyText is not null) await CopyText(code);
+                else await Clipboard!.SetTextAsync(code);
+            }
+            catch { return; }
+
+            _copiedUntil = UtcNow() + CopiedLife;
+            if (_pairingCopy is not null) _pairingCopy.Content = CopyLabel;
+        }
+
+        // Forgets a code the link would now refuse: lapsed, used, or replaced by
+        // the pairing file. The link is asked rather than a second clock kept
+        // here, so the row cannot disagree with what a greeting is judged on.
+        private bool DropDeadPairingCode()
+        {
+            if (_shownPairingCode is null) return false;
+            if (PeerIdentity.NormalizeCode(_shownPairingCode) == OpenPairingCode()) return false;
+
+            _shownPairingCode = null;
+            return true;
+        }
+
+        private void TickPairingCode()
+        {
+            if (_pairingHost is null) return;
+
+            if (DropDeadPairingCode()) DrawPairingCode();
+            else if (_pairingCopy is not null) _pairingCopy.Content = CopyLabel;
         }
 
         // Excluded from coverage: opens and closes a real socket. The rows that

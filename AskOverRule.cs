@@ -31,11 +31,31 @@ namespace Orbweaver
 
         // No interrupt rule: Esc signals the helper, which deletes its own request file, so
         // "file gone" and "helper dead" already cover it (measured by QA).
-        internal static bool IsOver(Transcript transcript, Facts facts) =>
+        // CB-585: `subagentFinished` is the detached request's own subagent saying it ended (SubagentFinished),
+        // for the one that never wrote a transcript the first test could read.
+        internal static bool IsOver(Transcript transcript, Facts facts, bool subagentFinished = false) =>
             transcript == Transcript.Resulted
+            || subagentFinished
             || facts.StatusGone
             || facts.ProcessDead
             || (IdleEndsRequest && facts.Idle);
+
+        // CB-585: a subagent's meta file says `"finished": true` once it has ended. Anything else (no such key,
+        // another kind of value, a half-written or unreadable file) says nothing, so the request stays.
+        internal static bool SubagentFinished(IEnumerable<string> lines)
+        {
+            foreach (var line in lines)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("finished", out var f)
+                        && f.ValueKind == JsonValueKind.True) return true;
+                }
+                catch (JsonException) { }
+            }
+            return false;
+        }
 
         // Finds the call the request stands for among transcript rows: the latest tool_use
         // with the request's tool name and an input equal to the request's (the payload has

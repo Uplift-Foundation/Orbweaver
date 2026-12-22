@@ -232,6 +232,17 @@ internal sealed class FakeChatSession :
         return Task.FromResult(SendOutcome);
     }
 
+    // CB-583: which of the pictures a send could not take, handed back to the panel's strip.
+    // Null is the interface's own default (a failed send keeps every picture, a sent one none).
+    public Func<IReadOnlyList<string>, IReadOnlyList<string>>? KeepOnSend { get; set; }
+
+    public async Task<ImageSendResult> SendPicturesAsync(string text, IReadOnlyList<string> imagePaths)
+    {
+        var outcome = await SendWithImagesAsync(text, imagePaths);
+        return new ImageSendResult(outcome,
+            KeepOnSend?.Invoke(imagePaths) ?? (outcome == ChatSendOutcome.Sent ? Array.Empty<string>() : imagePaths));
+    }
+
     // Test helpers, not part of the interface: raise the two events the
     // panel subscribes to but that SendAsync never needs to for these tests.
     public void RaiseTurnAdded(ChatTurn turn)

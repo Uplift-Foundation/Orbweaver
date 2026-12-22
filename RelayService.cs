@@ -344,6 +344,9 @@ namespace Orbweaver
             IReadOnlyList<(string SessionId, SessionStatus Status)> snapshot)
         {
             var dirs = UserConfigDirs();
+            // CB-578: Paperclip orbs reach a phone only from the desktop Paperclip runs on; any other desktop keeps
+            // drawing them on its own screen but relays none (no row, so no dangling parent either).
+            if (!PaperclipRunsHere()) snapshot = snapshot.Where(s => s.Status.Source != SessionSource.Paperclip).ToList();
             var rows = RelayRoster.Project(snapshot, (sessionId, status) =>
                 status.Source == SessionSource.Muse
                     // CB-521 (frames-v21): the agent's own face on a chat row; a task row wears none, and no Muse
@@ -357,6 +360,9 @@ namespace Orbweaver
             var personaRows = RelayPersonaRows.Rows(rows, DefaultPersona(dirs), OfferImage);
             return (rows, PersonaFrames.Personas(personaRows), PushPersona.Of(personaRows.FirstOrDefault(r => r.Default)));
         }
+
+        // CB-578: replaceable so a test does not depend on this machine's addresses.
+        internal static Func<bool> PaperclipRunsHere { get; set; } = PaperclipHost.IsLocalNow;
 
         // CB-521 round 2: the Muse agent's persona for a chat row, from the live identity and clips. Replaceable so a test
         // does not depend on this machine's Muse state.
@@ -396,7 +402,7 @@ namespace Orbweaver
         // the name within a scan.
         internal static string CapsFrame() =>
             BrowseFrames.CapsFor(PaperclipChatAvailable, interrupt: true, usageRefresh: true, profileGen: ProfileGenInstalled,
-                museChat: MuseChatAvailable, museSend: MuseSendAvailable, openFile: true, endSession: true);
+                museChat: MuseChatAvailable, museSend: MuseSendAvailable, openFile: true, endSession: true, sendPictures: true);
 
         // CB-521 round 2 (frames-v21): `muse_chat` is this desk answering a watch on a Muse row with real windows right
         // now (the same condition the relay's host serves under), and `muse_send` is that and the desk's one send

@@ -22,6 +22,12 @@ namespace Orbweaver
         // option read off a screen can ever be mistaken for it.
         internal const string CommitKey = "commit";
 
+        // CB-585: the key of the "Dismiss" button every hook-reported card gets. It answers nothing: it only
+        // removes the card, so a card that can be neither answered (a background subagent's, whose helper has
+        // gone) nor ended by its question being over is never left for its whole 24 hours. Not a digit, like
+        // CommitKey, so no option read off a screen can be mistaken for it.
+        internal const string DismissKey = "dismiss";
+
         internal static ChatPrompt ToPrompt(AskForm form)
         {
             var ticked = form.Checked ?? System.Array.Empty<string>();

@@ -2955,7 +2955,7 @@ namespace Orbweaver
         // already on disk (see AttachImage), and the same decoded bitmap the
         // clipboard handed over, small enough at 40pt that reusing it as
         // its own thumbnail costs nothing worth a second decode.
-        private sealed record PendingImage(string Path, Bitmap Thumbnail);
+        internal sealed record PendingImage(string Path, Bitmap Thumbnail);
         // Only while the input's first word is still being typed and starts
         // with "/" — a slash command is the whole message, not something
         // that can appear after other text, so anything past the first space
@@ -3176,7 +3176,8 @@ namespace Orbweaver
             // send has actually told us whether it went anywhere.
             var session = _session;
 
-            var images = _pendingImages.Select(p => p.Path).ToList();
+            var held = _pendingImages.ToList();
+            var images = held.Select(p => p.Path).ToList();
             _pendingImages.Clear();
             Attachments.IsVisible = false;
 
@@ -3190,21 +3191,18 @@ namespace Orbweaver
             // raises TurnAdded for it, so one thing owns the transcript and a
             // failed send leaves nothing behind to clean up beyond the note it
             // writes itself.
-            _ = SendAndClearOnSuccessAsync(session, text, images);
+            _ = SendAndClearOnSuccessAsync(session, text, images, held);
         }
 
         // The part of Send() that has to wait for an answer before deciding
         // what happens to the box.
         //
-        // Pictures are cleared from the composer in Send() itself regardless
-        // of outcome, not held back the way text is: they are already written
-        // to disk (see AttachImageAsync), so nothing is lost by clearing the
-        // strip, and a failed image send still explains itself in the
-        // transcript the same way a failed text-only one does. Retrying a
-        // failed picture means pasting it again, which is unchanged from
-        // before this ticket and out of its scope — CB-35 is about the one
-        // thing that had no copy anywhere else once the box was cleared: the
-        // sentence itself.
+        // Pictures are cleared from the strip in Send() itself, as soon as the send starts, but
+        // they are no longer gone for good (CB-583, which reverses what this paragraph said
+        // before). They are already files on disk (see AttachImageAsync), so holding them back
+        // costs nothing, and a send that fails, or that goes without some of them, hands them
+        // back through ImageSendResult: RestorePictures puts them in the strip again, the way the
+        // text stays in the box.
         //
         // Not disabling Input while this is in flight, on purpose. Every
         // implementation's SendAsync returns as soon as the message has been
@@ -3246,8 +3244,22 @@ namespace Orbweaver
 
         private readonly List<SendInFlight> _sendsInFlight = new();
 
+        // CB-583: the pictures a send could not take go back in the strip (CB-35's rule, which
+        // used to be for the sentence alone, now covers them): every one when the send failed,
+        // and just the ones it names when the text went and some pictures did not. Only while the
+        // panel is still on that conversation; another one's strip is not this send's to fill.
+        // Whatever was pasted since goes after them, so nothing already there moves.
+        internal void RestorePictures(IRemoteChatSession session, IReadOnlyList<PendingImage> held, IReadOnlyList<string> kept)
+        {
+            if (!ReferenceEquals(_session, session) || kept.Count == 0) return;
+
+            var back = held.Where(h => kept.Contains(h.Path)).ToList();
+            for (var i = 0; i < back.Count; i++) _pendingImages.Insert(i, back[i]);
+            Attachments.IsVisible = _pendingImages.Count > 0;
+        }
+
         private async Task SendAndClearOnSuccessAsync(
-            IRemoteChatSession session, string text, List<string> images)
+            IRemoteChatSession session, string text, List<string> images, List<PendingImage> held)
         {
             var editsAtSend = _inputEdits;
             var flight = new SendInFlight { Session = session, EditsAtSend = editsAtSend };
@@ -3262,6 +3274,7 @@ namespace Orbweaver
                 if (images.Count > 0 && session is IRemoteChatSlashRunner && IsKnownSlashCommand(text))
                 {
                     OnTurnAdded(new ChatTurn { Role = ChatRole.System, Text = SlashCommandAndPictureNote });
+                    RestorePictures(session, held, images);
                     return;
                 }
 
@@ -3269,11 +3282,26 @@ namespace Orbweaver
                 // which routes it — control request, pass-through, or a refusal note
                 // with nothing sent. Anything else (a path, an unknown word, ordinary
                 // prose) sends as before.
-                var outcome = images.Count == 0 && session is IRemoteChatSlashRunner runner && IsKnownSlashCommand(text)
-                    ? await runner.RunSlashAsync(text)
-                    : images.Count > 0 && session is IRemoteChatImages { CanSendImages: true } withImages
-                        ? await withImages.SendWithImagesAsync(text, images)
-                        : await session.SendAsync(text);
+                IReadOnlyList<string> kept = Array.Empty<string>();
+                ChatSendOutcome outcome;
+                if (images.Count == 0 && session is IRemoteChatSlashRunner runner && IsKnownSlashCommand(text))
+                    outcome = await runner.RunSlashAsync(text);
+                else if (images.Count > 0 && session is IRemoteChatImages { CanSendImages: true } withImages)
+                {
+                    var result = await withImages.SendPicturesAsync(text, images);
+                    outcome = result.Outcome;
+                    kept = result.Kept;
+                }
+                else
+                {
+                    outcome = await session.SendAsync(text);
+
+                    // Pictures that went nowhere because this session cannot take them: they were
+                    // never sent, so they are still the person's.
+                    if (images.Count > 0) kept = images;
+                }
+
+                RestorePictures(session, held, kept);
 
                 if (flight.AbandonedDraft is not null)
                 {

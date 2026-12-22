@@ -98,6 +98,15 @@ namespace Orbweaver
             IAskRequests ask, AskRequest request, string stepHash, string? key, string? action, string? text,
             SessionStatus? status = null, AskKeyAnswer.Seams? keySeams = null, Action<string>? onWhy = null)
         {
+            // CB-585: Dismiss answers nothing. It only ends the request, whatever its step, so a card that
+            // nothing else can clear is never stuck. Withdraw leaves a request whose verdict is being written
+            // to its answer.
+            if (key == AskFormView.DismissKey && action is null && text is null)
+            {
+                try { ask.Withdraw(request.Id); }
+                catch (Exception) { return MirrorProtocol.ErrTypeFailed; }
+                return null;
+            }
             AskAnswer answer;
             if (action == MirrorProtocol.ActionCommit) answer = new AskAnswer(Commit: true);
             else if (action is not null || key is null) return MirrorProtocol.ErrBadKey;

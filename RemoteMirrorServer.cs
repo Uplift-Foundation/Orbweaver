@@ -216,7 +216,14 @@ namespace Orbweaver
             // writes no `end` on any entry, which is every server built
             // before this and any host with no end handler wired: the roster
             // then never advertises a capability nobody would answer.
-            Func<bool>? EndOffered = null);
+            Func<bool>? EndOffered = null,
+
+            // CB-583: where a picture that arrived with a message is kept (bytes, the kind
+            // PeerPictures.KindOf read off them), returning its path or null. Null means this
+            // server does not take pictures: HELLO does not say ps=1 and PICS is refused as
+            // unsupported, which is every harness built before this. LiveSeams wires
+            // ChatAttachments.SaveBytes, the directory a local paste writes to.
+            Func<byte[], string, string?>? SavePicture = null);
 
         // What running a slash line on the far machine came to: one of
         // MirrorProtocol.ViaTyped/ViaControl/ViaRefused, and for a refusal the
@@ -567,7 +574,8 @@ namespace Orbweaver
                 DialogCanRead: status => TerminalFocuser.CanReadPane(status) || ScreenReaders.For(status) is not null,
                 MuseSessions: LiveMuseSessions,
                 MuseHost: MuseHostProvider(),
-                ChatPictures: LiveChatPictures);
+                ChatPictures: LiveChatPictures,
+                SavePicture: ChatAttachments.SaveBytes);
         }
 
         // CB-552: one for the process, so its inline cache and ChatPictureSource's path cache are shared by every
@@ -700,6 +708,10 @@ namespace Orbweaver
 
                 case MirrorProtocol.ReadFile:
                     await FileAsync(fromPeer, frame).ConfigureAwait(false);
+                    break;
+
+                case MirrorProtocol.Pics:
+                    await PicsAsync(fromPeer, frame).ConfigureAwait(false);
                     break;
             }
         }
@@ -934,6 +946,9 @@ namespace Orbweaver
             // CB-556: and whether its own PATH could find tmux. A code, never text.
             entries = WithWarnField(entries, sessions);
 
+            // CB-583: and whether a picture pasted on the other machine can be handed to it.
+            if (_seams.SavePicture is not null) entries = WithPicField(entries, sessions);
+
             // CB-437: and whether a peer may end it.
             if (_seams.EndOffered?.Invoke() == true) entries = WithEndField(entries, sessions);
 
@@ -967,6 +982,7 @@ namespace Orbweaver
             var reply = new Dictionary<string, string> { [MirrorProtocol.RosterHashField] = hash };
             if (_seams.CapturePane is not null && _seams.PressKey is not null) reply[MirrorProtocol.PromptsField] = "1";
             if (_seams.Files is not null) reply[MirrorProtocol.FilesField] = "1";
+            if (_seams.SavePicture is not null) reply[MirrorProtocol.PicturesField] = "1";
 
             if (MirrorProtocol.RosterUnchanged(frame.Get(MirrorProtocol.RosterHashField), hash))
             {
@@ -1869,6 +1885,22 @@ namespace Orbweaver
                 entry.Route is not null && byRoute.TryGetValue(entry.Route, out var status)
                 && TmuxReach.Code(status) is { } code
                     ? entry with { Warn = code }
+                    : entry).ToList();
+        }
+
+        // CB-583: stamps `pic` on every entry whose session is a local CLI, by route: "desktop"
+        // for one Claude Desktop hosts (it has no terminal and takes no path), "yes" for the
+        // rest. An entry with no matching session (a Muse orb) keeps no `pic`, so it reads as no.
+        internal static List<MirrorProtocol.MirrorRosterEntry> WithPicField(
+            List<MirrorProtocol.MirrorRosterEntry> entries,
+            IReadOnlyList<(string SessionId, SessionStatus Status)> sessions)
+        {
+            var byRoute = new Dictionary<string, SessionStatus>(StringComparer.Ordinal);
+            foreach (var (sessionId, status) in sessions) byRoute[RouteFor(sessionId)] = status;
+
+            return entries.Select(entry =>
+                entry.Route is not null && byRoute.TryGetValue(entry.Route, out var status) && status.IsLocalCli
+                    ? entry with { Pic = PictureSendHandler.TakesPictures(status) ? MirrorProtocol.PicYes : MirrorProtocol.PicDesktop }
                     : entry).ToList();
         }
 

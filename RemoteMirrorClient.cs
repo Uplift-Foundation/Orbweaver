@@ -1120,6 +1120,9 @@ namespace Orbweaver
 
                 if (MirrorProtocol.SaysItServesFiles(reply.Fields)) _speaksFiles.Add(peer);
                 else _speaksFiles.Remove(peer);
+
+                if (MirrorProtocol.SaysItTakesPictures(reply.Fields)) _speaksPictures.Add(peer);
+                else _speaksPictures.Remove(peer);
             }
         }
 
@@ -1149,6 +1152,96 @@ namespace Orbweaver
                 var key = ExistingKey(name);
                 return key is not null && _servedBy.TryGetValue(key, out var relay) && _speaksFiles.Contains(relay);
             }
+        }
+
+        // --- pictures pasted into a remote chat (CB-583) -------------------------
+
+        private readonly HashSet<string> _speaksPictures = new(StringComparer.OrdinalIgnoreCase);
+
+        // Whether the machine serving this session said it takes PICS
+        // (MirrorProtocol.PicturesField). False before its first HELLO reply and false for a
+        // Buddy that predates the request, which never answers one: the panel then sends the
+        // text alone and says why, and no PICS goes out at all.
+        public bool SpeaksPictures(string name)
+        {
+            lock (_gate)
+            {
+                var key = ExistingKey(name);
+                return key is not null && _servedBy.TryGetValue(key, out var relay) && _speaksPictures.Contains(relay);
+            }
+        }
+
+        // What a PICS came to. Error is null when the line was delivered; Rejected names the
+        // pictures that did not arrive, by position, and Paths the far files that were kept.
+        internal readonly record struct PicturesOutcome(
+            string? Error, string? Via, string? AgentStatus, string? Why,
+            IReadOnlyList<(int Index, string Code)> Rejected, IReadOnlyList<string> Paths);
+
+        // Sends one message with its pictures, in PictureChunkBytes pieces under one id, and
+        // waits for the far side's single answer. The pieces are never acted on by the far side
+        // until the last has landed, so a send that stops part-way has delivered nothing and is
+        // reported as unsent, never as maybe-sent.
+        public async Task<PicturesOutcome> SendPicturesAsync(
+            string name, string caption, IReadOnlyList<byte[]> pictures, CancellationToken ct = default)
+        {
+            string relay;
+
+            lock (_gate)
+            {
+                var key = ExistingKey(name);
+                if (key is null || !_servedBy.TryGetValue(key, out var found))
+                {
+                    Log("pics", $"n={name} -> err code={MirrorProtocol.ErrNoSession}");
+                    return new PicturesOutcome(MirrorProtocol.ErrNoSession, null, null, null, [], []);
+                }
+                relay = found;
+            }
+
+            var id = MirrorProtocol.NewId();
+            var payload = PeerPictures.Encode(caption, pictures);
+            var pieces = MirrorProtocol.Split(payload, MirrorProtocol.PictureChunkBytes);
+            var whole = MirrorProtocol.Hash(payload);
+            var n = MirrorProtocol.Encode(name);
+
+            var frames = new List<string>(pieces.Count);
+            for (var seq = 0; seq < pieces.Count; seq++)
+            {
+                var fields = new Dictionary<string, string>
+                {
+                    ["n"] = n,
+                    ["seq"] = seq.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ["of"] = pieces.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                };
+                if (seq == pieces.Count - 1) fields["H"] = whole;
+                frames.Add(MirrorProtocol.BuildFrame(MirrorProtocol.Pics, id, fields, pieces[seq]));
+            }
+
+            var reply = await RequestAsync(relay, frames[0], id, TimeSpan.FromSeconds(MirrorProtocol.PicsTimeoutSeconds),
+                followOn: frames.Skip(1).ToList(), ct: ct).ConfigureAwait(false);
+
+            IReadOnlyList<(int Index, string Code)> rejected = reply.Fields is not null
+                && reply.Fields.TryGetValue(MirrorProtocol.RejectedField, out var rej)
+                    ? PeerPictures.ParseRejected(rej)
+                    : [];
+
+            if (!reply.Ok)
+            {
+                // The same reading of silence an INPUT gets (CB-406): no answer in time is not a
+                // refusal, because the far side may well have typed it.
+                var code = reply.ErrCode ?? (reply.Unsent ? MirrorProtocol.ErrUnsupported : MirrorProtocol.ErrNoReply);
+                Log("pics", $"n={name} -> err code={code} rejected={rejected.Count}");
+                return new PicturesOutcome(code, null, null,
+                    reply.Reason is { } reason && reason != code ? reason : null, rejected, []);
+            }
+
+            Log("pics", $"n={name} -> ok rejected={rejected.Count}");
+            return new PicturesOutcome(
+                null,
+                reply.Fields is not null && reply.Fields.TryGetValue("via", out var via) ? via : null,
+                reply.Fields is not null && reply.Fields.TryGetValue("agent", out var agent) ? agent : null,
+                null, rejected,
+                reply.Fields is not null && reply.Fields.TryGetValue(MirrorProtocol.PathsField, out var pth)
+                    ? PeerPictures.ParsePaths(pth) : []);
         }
 
         // The machine serving this session, as the cache keys it. Null when
@@ -1492,16 +1585,31 @@ namespace Orbweaver
         // scores zero, which is exactly the regression worth catching.
         internal int TimeoutExtensionsForTests { get; private set; }
 
-        private async Task<Reply> RequestAsync(
+        // A request whose frames are already built: the first, then each that follows under the
+        // same id. The reply is the far side's one answer to all of them.
+        private Task<Reply> RequestAsync(
+            string relay, string firstFrame, string id, TimeSpan timeout,
+            IReadOnlyList<string> followOn, CancellationToken ct) =>
+            RequestCoreAsync(relay, id, timeout, progress: null, ct, fileCap: null, firstFrame, followOn);
+
+        private Task<Reply> RequestAsync(
             string relay, string type,
             IReadOnlyDictionary<string, string>? fields, byte[]? payload,
             TimeSpan timeout, string? id = null, bool awaitReply = true,
             IProgress<(long Got, long Total)>? progress = null, CancellationToken ct = default,
             long? fileCap = null)
         {
-            if (TimeoutOverrideForTests is { } shorter) timeout = shorter;
-
             id ??= MirrorProtocol.NewId();
+            return RequestCoreAsync(relay, id, timeout, progress, ct, fileCap,
+                MirrorProtocol.BuildFrame(type, id, fields, payload), followOn: null, awaitReply);
+        }
+
+        private async Task<Reply> RequestCoreAsync(
+            string relay, string id, TimeSpan timeout,
+            IProgress<(long Got, long Total)>? progress, CancellationToken ct, long? fileCap,
+            string firstFrame, IReadOnlyList<string>? followOn, bool awaitReply = true)
+        {
+            if (TimeoutOverrideForTests is { } shorter) timeout = shorter;
 
             var waiter = new TaskCompletionSource<Reply>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1521,10 +1629,26 @@ namespace Orbweaver
 
             try
             {
-                var frame = MirrorProtocol.BuildFrame(type, id, fields, payload);
-
-                if (!await Send(relay, frame).ConfigureAwait(false))
+                if (!await Send(relay, firstFrame).ConfigureAwait(false))
                     return new Reply(false, null, null, null, "couldn't reach the other machine", Unsent: true);
+
+                // The rest of a multi-piece request. A piece that cannot be sent leaves the far
+                // side holding an unfinished message it will never act on, so it is unsent.
+                if (followOn is not null)
+                {
+                    foreach (var piece in followOn)
+                    {
+                        if (!await Send(relay, piece).ConfigureAwait(false))
+                            return new Reply(false, null, null, null, "couldn't reach the other machine", Unsent: true);
+                    }
+
+                    // The far side times a message from its last piece, so the wait for its
+                    // answer starts once the last piece has been handed to the link.
+                    lock (_gate)
+                    {
+                        if (_pending.TryGetValue(id, out var sent)) sent.Deadline = DateTime.UtcNow + timeout;
+                    }
+                }
 
                 if (!awaitReply) return new Reply(true, null, null, null, null);
 
