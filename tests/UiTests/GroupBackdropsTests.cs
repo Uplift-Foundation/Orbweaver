@@ -99,6 +99,66 @@ public class GroupBackdropsTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void AGroupsLastOrbEndingParksItsBackdropInTheSameRefresh()
+    {
+        var (a, _) = TwoGroups();
+        GroupBackdrops.Update(new[] { Spec("g-a", "heart", a) });
+        a.ForEach(o => o.Close());
+        GroupBackdrops.Refresh();
+        Assert.Equal(0, GroupBackdrops.ShownCount);
+    }
+
+    [AvaloniaFact]
+    public void AGroupsLastOrbMovingToAnotherGroupParksItsBackdrop()
+    {
+        var lone = new List<OrbWindow> { Orb("m1", 100, 100) };
+        var other = new List<OrbWindow> { Orb("o1", 500, 100) };
+        GroupBackdrops.Update(new[] { Spec("g-a", "circle", lone), Spec("g-b", "circle", other) });
+        Assert.Equal(2, GroupBackdrops.ShownCount);
+
+        GroupBackdrops.Update(new[] { Spec("g-a", "circle", new List<OrbWindow>()), Spec("g-b", "circle", other.Concat(lone).ToList()) });
+        Assert.False(GroupBackdrops.StateOf("g-a") is { Shown: true });
+        Assert.Equal(1, GroupBackdrops.ShownCount);
+    }
+
+    [AvaloniaFact]
+    public void AnOrbFadedToOpacityZeroIsNotOutlined()
+    {
+        var (a, _) = TwoGroups();
+        GroupBackdrops.Update(new[] { Spec("g-a", "heart", a) });
+        a.ForEach(o => o.Opacity = 0);
+        GroupBackdrops.Refresh();
+        Assert.Equal(0, GroupBackdrops.ShownCount);
+    }
+
+    [AvaloniaFact]
+    public void ATwoOrbGroupLosingOneKeepsItsOutlineAroundTheOther()
+    {
+        var pair = new List<OrbWindow> { Orb("p1", 100, 100), Orb("p2", 400, 100) };
+        GroupBackdrops.Update(new[] { Spec("g-p", "circle", pair) });
+        var before = GroupBackdrops.StateOf("g-p")!.Value.Width;
+        pair[1].Opacity = 0;
+        GroupBackdrops.Refresh();
+        Assert.Equal(1, GroupBackdrops.ShownCount);
+        Assert.True(GroupBackdrops.StateOf("g-p")!.Value.Width < before);
+    }
+
+    [AvaloniaFact]
+    public void TheCountingPredicateReadsVisibleHiddenFadedAndClosed()
+    {
+        var o = Orb("c1", 100, 100);
+        Assert.True(GroupBackdrops.CountsTowardOutline(o));
+        o.Opacity = 0;
+        Assert.False(GroupBackdrops.CountsTowardOutline(o));
+        o.Opacity = 1;
+        o.Hide();
+        Assert.False(GroupBackdrops.CountsTowardOutline(o));
+        o.Show();
+        o.Close();
+        Assert.False(GroupBackdrops.CountsTowardOutline(o));
+    }
+
+    [AvaloniaFact]
     public void AGroupWithNoVisibleOrbsHasNoBackdropAndAnEmptyUpdateParksEverything()
     {
         var (a, _) = TwoGroups();

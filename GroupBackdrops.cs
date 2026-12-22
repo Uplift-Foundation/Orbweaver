@@ -528,6 +528,12 @@ namespace Orbweaver
             }
         }
 
+        // CB-586: an orb is outlined only while it is drawn: shown, and not faded
+        // to nothing (the window or its body at opacity 0). A closed or hidden
+        // window is not visible. An outline never outlives the last such orb.
+        internal static bool CountsTowardOutline(OrbWindow orb) =>
+            orb.IsVisible && orb.Opacity > 0 && orb.BodyOpacity > 0;
+
         private static bool MeasureDiscs(
             IReadOnlyList<OrbWindow> orbs, out List<(double X, double Y, double R)> discs, out double scale,
             bool inMotionAtRest = false)
@@ -538,7 +544,7 @@ namespace Orbweaver
 
             foreach (var orb in orbs)
             {
-                if (!orb.IsVisible) continue;
+                if (!CountsTowardOutline(orb)) continue;
 
                 if (Measure(orb) is not { } m) continue;
 
