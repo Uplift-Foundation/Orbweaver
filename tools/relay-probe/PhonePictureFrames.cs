@@ -59,7 +59,10 @@ namespace Orbweaver
             var at = 0;
             while (at < p.Bytes.Length)
             {
-                var count = Math.Min(p.Bytes.Length - at, 40_000);
+                // Base64 turns n raw bytes into at least 4n/3 characters, so the room left after the frame's own text bounds
+                // the count from above; the loop below then only trims the last byte or two.
+                var room = PartPlaintextBytes - Encoding.UTF8.GetByteCount(Part(reference, p, at, 0));
+                var count = Math.Max(1, Math.Min(Math.Min(p.Bytes.Length - at, 40_000), room / 4 * 3));
                 while (Encoding.UTF8.GetByteCount(Part(reference, p, at, count)) > PartPlaintextBytes) count--;
                 yield return Part(reference, p, at, count);
                 at += count;
