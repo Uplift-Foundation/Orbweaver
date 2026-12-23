@@ -13,7 +13,7 @@ namespace Orbweaver
     //
     // While the menu is open this activates the owner, so the platform's own
     // light-dismiss and Escape can work, and in case that is not enough closes
-    // the menu itself on Escape, on the owner losing activation, and on a pointer
+    // the menu itself on Escape (whether the key reaches the menu or the activated owner), on the owner losing activation, and on a pointer
     // press landing on the owner (a click on the same orb, a right-click on it
     // again). A press inside the popup never reaches the owner, so a row that
     // stays open on click (End this session, remote) is untouched.
@@ -36,6 +36,7 @@ namespace Orbweaver
             menu.Opened += (_, _) =>
             {
                 menu.AddHandler(InputElement.KeyDownEvent, keyDown, RoutingStrategies.Tunnel, handledEventsToo: true);
+                owner.AddHandler(InputElement.KeyDownEvent, keyDown, RoutingStrategies.Tunnel, handledEventsToo: true);
                 owner.AddHandler(InputElement.PointerPressedEvent, pressed, RoutingStrategies.Tunnel, handledEventsToo: true);
                 owner.Deactivated += deactivated;
                 owner.Activate();
@@ -43,6 +44,7 @@ namespace Orbweaver
             menu.Closed += (_, _) =>
             {
                 menu.RemoveHandler(InputElement.KeyDownEvent, keyDown);
+                owner.RemoveHandler(InputElement.KeyDownEvent, keyDown);
                 owner.RemoveHandler(InputElement.PointerPressedEvent, pressed);
                 owner.Deactivated -= deactivated;
             };

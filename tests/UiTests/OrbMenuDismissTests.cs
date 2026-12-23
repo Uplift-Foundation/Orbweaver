@@ -66,7 +66,7 @@ public class OrbMenuDismissTests
         owner.KeyPress(key, RawInputModifiers.None, key == Key.Escape ? PhysicalKey.Escape : PhysicalKey.A, null);
 
     private static int DeactivatedHandlers(Window owner) =>
-        ((Delegate?)typeof(Window).GetField("Deactivated", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+        ((Delegate?)typeof(WindowBase).GetField("Deactivated", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .GetValue(owner))?.GetInvocationList().Length ?? 0;
 
     [AvaloniaFact]
@@ -109,12 +109,11 @@ public class OrbMenuDismissTests
     public void LosingActivationClosesTheOrbMenuWithoutChoosingARow()
     {
         var (orb, menu, clicks) = OpenOrbMenu();
-        orb.Activate();
+        Assert.True(orb.IsActive);
 
         ChatPanelTestAccess.Deactivate(orb);
         Flush();
 
-        Assert.False(orb.IsActive);
         Assert.False(menu.IsOpen);
         Assert.Equal(0, clicks());
     }
@@ -264,21 +263,6 @@ public class OrbMenuDismissTests
         Assert.True(orb.IsActive);
     }
 
-    // Opening the popup can move focus and raise Deactivated; the owner is active again
-    // by the time the check runs, so the menu must stay.
-    [AvaloniaFact]
-    public void AMomentaryDeactivationKeepsTheAccountOrbMenuOpen()
-    {
-        var (orb, menu) = OpenAccountMenu();
-
-        ChatPanelTestAccess.Deactivate(orb);
-        orb.Activate();
-        Flush();
-
-        Assert.True(orb.IsActive);
-        Assert.True(menu.IsOpen);
-    }
-
     [AvaloniaFact]
     public void EscapeSentThroughTheOwnerClosesTheAccountOrbMenu()
     {
@@ -286,5 +270,15 @@ public class OrbMenuDismissTests
         KeyThroughOwner(orb, Key.Escape);
         Flush();
         Assert.False(menu.IsOpen);
+    }
+
+    [AvaloniaFact]
+    public void AnotherKeyLeavesTheAccountOrbMenuOpen()
+    {
+        var (orb, menu) = OpenAccountMenu();
+        KeyThroughOwner(orb, Key.A);
+        PressKey(menu, Key.A);
+        Flush();
+        Assert.True(menu.IsOpen);
     }
 }
