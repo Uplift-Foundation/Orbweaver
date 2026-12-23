@@ -75,7 +75,8 @@ public class OrbMenuDismissTests
     {
         var (orb, menu, clicks) = OpenOrbMenu();
 
-        orb.MouseDown(new Point(28, 28), MouseButton.Right, RawInputModifiers.None);
+        orb.CaptureRenderedFrame();
+        orb.MouseDown(new Point(28, 28), MouseButton.Left, RawInputModifiers.None);
         Flush();
 
         Assert.False(menu.IsOpen);
@@ -111,7 +112,7 @@ public class OrbMenuDismissTests
         menu.Open(orb.FindControl<Grid>("Root")!);
         Flush();
 
-        Assert.Null(orb.ClickMenuItemForTest("End this session"));
+        Assert.Null(orb.ClickMenuItemForTest("end"));
         Flush();
 
         Assert.True(menu.IsOpen);
@@ -153,7 +154,8 @@ public class OrbMenuDismissTests
     public void APressOnTheAccountOrbClosesItsOpenMenu()
     {
         var (orb, menu) = OpenAccountMenu();
-        orb.MouseDown(new Point(28, 28), MouseButton.Right, RawInputModifiers.None);
+        orb.CaptureRenderedFrame();
+        orb.MouseDown(new Point(28, 28), MouseButton.Left, RawInputModifiers.None);
         Flush();
         Assert.False(menu.IsOpen);
     }
