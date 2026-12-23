@@ -165,7 +165,7 @@ public class OrbMenuDismissTests
     public void APressOnTheAccountOrbClosesItsOpenMenu()
     {
         var (orb, menu) = OpenAccountMenu();
-        PressOn(orb, orb.FindControl<Grid>("Root")!);
+        PressOn(orb, orb.FindControl<Canvas>("Root")!);
         Flush();
         Assert.False(menu.IsOpen);
     }
