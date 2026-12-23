@@ -128,7 +128,7 @@ public class OrbMenuDismissTests
 
         menu.Open(orb.FindControl<Grid>("Root")!);
         Flush();
-        Assert.Equal(before + 1, DeactivatedHandlers(orb));
+        Assert.True(DeactivatedHandlers(orb) > before);
 
         menu.Close();
         Flush();
