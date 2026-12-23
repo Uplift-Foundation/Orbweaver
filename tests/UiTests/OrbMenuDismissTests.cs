@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -52,11 +54,46 @@ public class OrbMenuDismissTests
             KeyModifiers.None));
     }
 
-    private static void PressEscape(ContextMenu menu) =>
+    private static void PressKey(ContextMenu menu, Key key) =>
         menu.RaiseEvent(new KeyEventArgs
         {
-            RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape, Source = menu,
+            RoutedEvent = InputElement.KeyDownEvent, Key = key, Source = menu,
         });
+
+    private static void PressEscape(ContextMenu menu) => PressKey(menu, Key.Escape);
+
+    // The key goes in through the owner window, the way the platform delivers it to
+    // whatever holds focus, so the menu's own built-in handling gets no head start.
+    private static void KeyThroughOwner(Window owner, Key key) =>
+        owner.KeyPress(key, RawInputModifiers.None, key == Key.Escape ? PhysicalKey.Escape : PhysicalKey.A, null);
+
+    private static int DeactivatedHandlers(Window owner) =>
+        ((Delegate?)typeof(Window).GetField("Deactivated", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(owner))?.GetInvocationList().Length ?? 0;
+
+    [AvaloniaFact]
+    public void EscapeSentThroughTheOwnerClosesTheOrbMenuWithoutChoosingARow()
+    {
+        var (orb, menu, clicks) = OpenOrbMenu();
+
+        KeyThroughOwner(orb, Key.Escape);
+        Flush();
+
+        Assert.False(menu.IsOpen);
+        Assert.Equal(0, clicks());
+    }
+
+    [AvaloniaFact]
+    public void AnotherKeyLeavesTheOrbMenuOpen()
+    {
+        var (orb, menu, _) = OpenOrbMenu();
+
+        KeyThroughOwner(orb, Key.A);
+        PressKey(menu, Key.A);
+        Flush();
+
+        Assert.True(menu.IsOpen);
+    }
 
     [AvaloniaFact]
     public void EscapeClosesTheOrbMenuWithoutChoosingARow()
@@ -74,12 +111,31 @@ public class OrbMenuDismissTests
     public void LosingActivationClosesTheOrbMenuWithoutChoosingARow()
     {
         var (orb, menu, clicks) = OpenOrbMenu();
+        orb.Activate();
 
         ChatPanelTestAccess.Deactivate(orb);
         Flush();
 
+        Assert.False(orb.IsActive);
         Assert.False(menu.IsOpen);
         Assert.Equal(0, clicks());
+    }
+
+    [AvaloniaFact]
+    public void TheOwnersDeactivatedHandlerIsRemovedWhenTheMenuCloses()
+    {
+        var orb = new OrbWindow(Guid.NewGuid().ToString());
+        orb.Show();
+        var menu = orb.FindControl<Grid>("Root")!.ContextMenu!;
+        var before = DeactivatedHandlers(orb);
+
+        menu.Open(orb.FindControl<Grid>("Root")!);
+        Flush();
+        Assert.Equal(before + 1, DeactivatedHandlers(orb));
+
+        menu.Close();
+        Flush();
+        Assert.Equal(before, DeactivatedHandlers(orb));
     }
 
     [AvaloniaFact]
@@ -100,6 +156,38 @@ public class OrbMenuDismissTests
         var (orb, _, _) = OpenOrbMenu();
 
         Assert.True(orb.IsActive);
+    }
+
+    // A press on the orb window that is not a close gesture is not tested here; the control
+    // below is the other half: a stay-open row clicked after the owner is active.
+    [AvaloniaFact]
+    public async Task ClickingAStayOpenRowAfterActivateKeepsTheMenuOpen()
+    {
+        var answer = new TaskCompletionSource<PeerEndResult>();
+        var orb = new OrbWindow("rc:.claude:sid:abc")
+        {
+            PeerOnline = machine => machine == "mini",
+            RemoteEndAction = (_, _, _) => answer.Task,
+        };
+        orb.UpdateFrom(new SessionStatus
+        {
+            Source = SessionSource.RemoteControl, RemoteCli = "claude", RemoteMachine = "mini",
+            RemoteRoute = "sid:abc", RemoteEnd = 1, State = "idle", Title = "job-hunter",
+        });
+        orb.Show();
+        var menu = orb.FindControl<Grid>("Root")!.ContextMenu!;
+        menu.Open(orb.FindControl<Grid>("Root")!);
+        Flush();
+        orb.Activate();
+        Flush();
+
+        Assert.Null(orb.ClickMenuItemForTest("end"));
+        Flush();
+
+        Assert.True(menu.IsOpen);
+        Assert.True(orb.IsActive);
+        answer.SetResult(new PeerEndResult(false, PeerEndCodes.EndFailed));
+        await Task.Yield();
     }
 
     // The control: a stay-open row (End this session, on a remote orb) keeps the
@@ -166,6 +254,38 @@ public class OrbMenuDismissTests
     {
         var (orb, menu) = OpenAccountMenu();
         PressOn(orb, orb.FindControl<Canvas>("Root")!);
+        Flush();
+        Assert.False(menu.IsOpen);
+    }
+
+    [AvaloniaFact]
+    public void OpeningTheMenuActivatesTheAccountOrbWindow()
+    {
+        var (orb, _) = OpenAccountMenu();
+
+        Assert.True(orb.IsActive);
+    }
+
+    // Opening the popup can move focus and raise Deactivated; the owner is active again
+    // by the time the check runs, so the menu must stay.
+    [AvaloniaFact]
+    public void AMomentaryDeactivationKeepsTheAccountOrbMenuOpen()
+    {
+        var (orb, menu) = OpenAccountMenu();
+
+        ChatPanelTestAccess.Deactivate(orb);
+        orb.Activate();
+        Flush();
+
+        Assert.True(orb.IsActive);
+        Assert.True(menu.IsOpen);
+    }
+
+    [AvaloniaFact]
+    public void EscapeSentThroughTheOwnerClosesTheAccountOrbMenu()
+    {
+        var (orb, menu) = OpenAccountMenu();
+        KeyThroughOwner(orb, Key.Escape);
         Flush();
         Assert.False(menu.IsOpen);
     }
