@@ -1,6 +1,4 @@
 using System;
-using System.Linq;
-using System.Reflection;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -68,7 +66,7 @@ public class OrbMenuDismissTests
         owner.KeyPress(key, RawInputModifiers.None, key == Key.Escape ? PhysicalKey.Escape : PhysicalKey.A, null);
 
     private static int DeactivatedHandlers(Window owner) =>
-        ((Delegate?)typeof(Window).GetField("Deactivated", BindingFlags.Instance | BindingFlags.NonPublic)!
+        ((Delegate?)typeof(Window).GetField("Deactivated", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .GetValue(owner))?.GetInvocationList().Length ?? 0;
 
     [AvaloniaFact]
