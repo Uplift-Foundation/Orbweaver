@@ -108,6 +108,7 @@ namespace Orbweaver
         {
             AccountKey = key;
             InitializeComponent();
+            if (Root.ContextMenu is { } accountMenu) OrbMenuDismissal.Attach(this, accountMenu);
 
             Closed += (_, _) => StopBreathingAll();
 
