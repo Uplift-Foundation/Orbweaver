@@ -434,7 +434,7 @@ public class PaperclipChatSessionTests : IDisposable
         var (s, f, _) = Make();
         Assert.Equal(1, _assignedReads);
         // Reads happen on a continuation; the answer is in once it has run.
-        SpinWait.SpinUntil(() => f.Calls.Contains("nudge"), 2000);
+        Assert.True(SpinWait.SpinUntil(() => f.Calls.Contains("nudge"), TimeSpan.FromSeconds(20)), "the assigned read never found the task");
         Assert.Equal("i5", s.Target().Task!.Id);
 
         _assignedReads = 0;
@@ -680,15 +680,18 @@ public class PaperclipChatSessionTests : IDisposable
         var f = new Feed();
         var a = new Actions();
         _actions = a;
+        var readAnswered = false;
         var s = new PaperclipChatSession("ag1", "Nova", "https://p/a", () => f, () => _actions, () => _roster, () => _view,
-            async ct => { _assignedReads++; await Task.Yield(); if (throwing) throw new InvalidOperationException("boom"); if (_assignedGate is { } g) await g.Task.WaitAsync(ct); return _assignedAnswer; },
+            async ct => { _assignedReads++; await Task.Yield(); if (throwing) throw new InvalidOperationException("boom"); if (_assignedGate is { } g) await g.Task.WaitAsync(ct); readAnswered = true; return _assignedAnswer; },
             () => _link, () => _now, act => act(), (after, run) => _scheduled.Add((after, run)), _assignedWait);
         s.PanelOpened();
 
-        var started = DateTime.UtcNow;
-        Assert.Equal(ChatSendOutcome.Failed, await s.SendAsync("hello"));      // the panel keeps the text in the box on Failed
+        // The 20 s is only a hang guard: a send that does not honour its bound waits on the gated read for ever.
+        // No shorter clock claim (CB-588): a loaded macOS runner took 4 s over a 60 ms bound.
+        var outcome = await s.SendAsync("hello").WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(ChatSendOutcome.Failed, outcome);                         // the panel keeps the text in the box on Failed
+        if (how == "bound") Assert.False(readAnswered);                        // so it was the send's own bound that ended it
         Assert.Empty(a.Sent);                                                  // no OpenTask, no comment
-        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(2));
         Assert.Equal("Can't reach Paperclip.", s.History[^1].Text);
         Assert.True(s.History[^1].IsError);
         s.PanelClosed();

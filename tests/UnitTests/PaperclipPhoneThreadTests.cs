@@ -41,6 +41,7 @@ public class PaperclipPhoneThreadTests : IDisposable
     private IReadOnlyList<PaperclipChat.AssignedIssue>? _assigned = Array.Empty<PaperclipChat.AssignedIssue>();
     private int _assignedReads;
     private bool _assignedThrows;
+    private bool _assignedAnswered;
     private PaperclipAgent[] _roster = [];
     private readonly Actions _actions = new();
 
@@ -54,6 +55,7 @@ public class PaperclipPhoneThreadTests : IDisposable
             await Task.Yield();
             if (_assignedGate is { } gate) await gate.Task.WaitAsync(ct);
             if (_assignedThrows) throw new InvalidOperationException("boom");
+            _assignedAnswered = true;
             return _assigned;
         },
         () => T0, assignedWait);
@@ -165,7 +167,7 @@ public class PaperclipPhoneThreadTests : IDisposable
     {
         _assigned = [new(new PaperclipChat.TaskRef("i5", "CB-5", "t", "todo"), T0, false)];
         var t = Host().Acquire(Agent, "Atlas")!;
-        SpinWait.SpinUntil(() => _feed.Nudges > 0, 2000);
+        Assert.True(SpinWait.SpinUntil(() => _feed.Nudges > 0, TimeSpan.FromSeconds(20)), "the assigned read never found the task");
         Assert.Equal((1, "i5"), (_assignedReads, t.Target().Task!.Id));
         await Task.CompletedTask;
 
@@ -287,12 +289,13 @@ public class PaperclipPhoneThreadTests : IDisposable
         _assigned = null;
         _assignedThrows = how == "throws";
         if (how == "bound") _assignedGate = new TaskCompletionSource();
-        var started = DateTime.UtcNow;
         var t = Host(how == "bound" ? TimeSpan.FromMilliseconds(60) : null).Acquire(Agent, "Atlas")!;
-        var (result, why) = await t.SendAsync("hello");
+        // The 20 s is only a hang guard: a send that does not honour its bound waits on the gated read for ever.
+        // No shorter clock claim (CB-588): a loaded runner can take seconds over a 60 ms bound.
+        var (result, why) = await t.SendAsync("hello").WaitAsync(TimeSpan.FromSeconds(20));
         Assert.Equal((PaperclipSendResult.Failed, "Can't reach Paperclip."), (result, why));
+        if (how == "bound") Assert.False(_assignedAnswered); // so it was the send's own bound that ended it
         Assert.Empty(_actions.Sent);                         // no OpenTask, no comment
-        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(2));
         Assert.DoesNotContain(t.Current().Rows, r => r.Role == ChatRole.User);
         t.Release();
     }
