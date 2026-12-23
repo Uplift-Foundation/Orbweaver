@@ -182,6 +182,7 @@ namespace Orbweaver
         {
             SessionId = sessionId;
             InitializeComponent();
+            if (Root.ContextMenu is { } sessionMenu) OrbMenuDismissal.Attach(this, sessionMenu);
 
             _colorTransition = new ColorTransition
             {
