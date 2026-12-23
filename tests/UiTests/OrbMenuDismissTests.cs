@@ -40,6 +40,18 @@ public class OrbMenuDismissTests
         return (orb, menu, () => clicks);
     }
 
+    // A press delivered to the owner window's own content, the way the platform does
+    // for a click on the orb. (The headless popup is an overlay inside the window, so a
+    // hit-tested MouseDown would land on the menu; a real popup is its own window.)
+    private static void PressOn(Window owner, Control target)
+    {
+        var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, true);
+        target.RaiseEvent(new PointerPressedEventArgs(
+            target, pointer, owner, new Point(28, 28), 0,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+            KeyModifiers.None));
+    }
+
     private static void PressEscape(ContextMenu menu) =>
         menu.RaiseEvent(new KeyEventArgs
         {
@@ -75,8 +87,7 @@ public class OrbMenuDismissTests
     {
         var (orb, menu, clicks) = OpenOrbMenu();
 
-        orb.CaptureRenderedFrame();
-        orb.MouseDown(new Point(28, 28), MouseButton.Left, RawInputModifiers.None);
+        PressOn(orb, orb.FindControl<Grid>("Root")!);
         Flush();
 
         Assert.False(menu.IsOpen);
@@ -154,8 +165,7 @@ public class OrbMenuDismissTests
     public void APressOnTheAccountOrbClosesItsOpenMenu()
     {
         var (orb, menu) = OpenAccountMenu();
-        orb.CaptureRenderedFrame();
-        orb.MouseDown(new Point(28, 28), MouseButton.Left, RawInputModifiers.None);
+        PressOn(orb, orb.FindControl<Grid>("Root")!);
         Flush();
         Assert.False(menu.IsOpen);
     }
