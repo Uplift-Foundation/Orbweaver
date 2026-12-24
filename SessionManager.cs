@@ -3014,6 +3014,17 @@ namespace Orbweaver
                     KeptRegardlessOfAge = session.KeptRegardlessOfAge,
                 };
 
+                // CB-591: a helper is drawn as a member of the session that
+                // started it, under its own name. Lead and Agent are the two
+                // fields teams already use, so links, hiding and grouping follow.
+                if (session.IsHelper)
+                {
+                    var name = OpenClawSessions.HelperNameOf("openclaw:" + session.Key) ?? session.Title;
+                    status.Title = name;
+                    status.Agent = name;
+                    status.Lead = session.LeadKey is null ? "" : "openclaw:" + session.LeadKey;
+                }
+
                 // Namespaced because these ids share a dictionary with Claude
                 // Code's UUIDs, and because a gateway key contains colons and
                 // slashes that ResetSessionToIdle would otherwise splice into a
