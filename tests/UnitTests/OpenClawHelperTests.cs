@@ -5,8 +5,8 @@ namespace Orbweaver.Tests;
 
 // CB-591: which rows are helpers, which are still running, where one hangs and
 // what its label calls it, and what Parse does with all of that. Rows are shaped
-// like the live sessions.list ones (2026.11.2), ids and text invented. The live
-// rows were all finished, so the running shape is assumed until captured.
+// like the live sessions.list ones (2026.11.2), ids and text invented, the
+// running shape as captured from a real run.
 [Collection("Settings")]
 public class OpenClawHelperTests : IDisposable
 {
@@ -74,7 +74,8 @@ public class OpenClawHelperTests : IDisposable
     [InlineData("""{"endedAt":1000}""", "Finished")]
     [InlineData("""{"subagentRunState":"historical"}""", "Finished")]
     [InlineData("""{"hasActiveSubagentRun":false,"hasActiveRun":false}""", "Finished")]
-    [InlineData("""{"status":"running","hasActiveSubagentRun":false,"hasActiveRun":false}""", "Finished")]
+    [InlineData("""{"status":"running","hasActiveSubagentRun":false,"hasActiveRun":false}""", "Running")]
+    [InlineData("""{"status":"running","endedAt":1000}""", "Finished")]
     [InlineData("""{"status":"Running"}""", "Running")]
     [InlineData("""{"status":"queued","hasActiveRun":false}""", "Running")]
     [InlineData("""{}""", "Unknown")]
@@ -83,27 +84,19 @@ public class OpenClawHelperTests : IDisposable
     public void TheRowSaysWhetherTheRunIsOver(string row, string expected) =>
         Assert.Equal(expected, OpenClawHelper.RowSays(Json(row)).ToString());
 
-    [Fact]
-    public void ALiveEventNewerThanTheRowsEndMeansItIsRunningAgain()
-    {
-        var row = Json($$"""{"status":"done","endedAt":{{Ms(Now)}}}""");
+    [Theory]
+    [InlineData("""{"status":"done","endedAt":1000}""", "Finished")]
+    [InlineData("""{"hasActiveRun":false}""", "Unknown")]
+    [InlineData("""{"status":"killed"}""", "Finished")]
+    [InlineData("""{"subagentRunState":"historical"}""", "Finished")]
+    [InlineData("""{"subagentRunState":"active"}""", "Unknown")]
+    [InlineData("""{}""", "Running")]
+    public void ALiveEventCountsOnlyForARowThatSaysNothing(string row, string expected) =>
+        Assert.Equal(expected, OpenClawHelper.StateOf(Json(row), Now).ToString());
 
-        Assert.Equal(OpenClawHelper.Run.Finished, OpenClawHelper.StateOf(row, null));
-        Assert.Equal(OpenClawHelper.Run.Finished, OpenClawHelper.StateOf(row, Now.AddSeconds(-1)));
-        Assert.Equal(OpenClawHelper.Run.Running, OpenClawHelper.StateOf(row, Now.AddSeconds(1)));
-    }
-
     [Fact]
-    public void WithoutAnEndTimeTheRowsOwnActivityDatesAndAnEventProvesAnUnknownRow()
-    {
-        Assert.Equal(OpenClawHelper.Run.Running, OpenClawHelper.StateOf(
-            Json($$"""{"status":"killed","lastActivityAt":{{Ms(Now)}}}"""), Now.AddSeconds(1)));
-        Assert.Equal(OpenClawHelper.Run.Running, OpenClawHelper.StateOf(
-            Json($$"""{"status":"killed","updatedAt":{{Ms(Now)}}}"""), Now.AddSeconds(1)));
-        Assert.Equal(OpenClawHelper.Run.Finished, OpenClawHelper.StateOf(Json("""{"status":"killed"}"""), Now));
+    public void WithNoEventTheRowIsAllThereIs() =>
         Assert.Equal(OpenClawHelper.Run.Unknown, OpenClawHelper.StateOf(Json("{}"), null));
-        Assert.Equal(OpenClawHelper.Run.Running, OpenClawHelper.StateOf(Json("{}"), Now));
-    }
 
     // --- the label ---
 
@@ -295,13 +288,39 @@ public class OpenClawHelperTests : IDisposable
     }
 
     [Fact]
-    public void AnEventNewerThanTheRowsEndKeepsItAndAnOlderOneDoesNot()
+    public void AStartEventNewerThanAFinishedRowDrawsNothing()
     {
-        OpenClawSessions.SetRunningForTests("agent:a:subagent:d", DateTime.UtcNow);
-        Assert.DoesNotContain(
-            Parse(rows: [Row("agent:a:subagent:d", Recent, $$""" "status":"done","endedAt":{{Ms(DateTime.UtcNow.AddHours(1))}} """)]),
-            s => s.IsHelper);
-        Assert.Contains(Parse(rows: [Done("agent:a:subagent:d", Parent)]), s => s.IsHelper);
+        OpenClawSessions.OnEvent("sessions.changed",
+            Json("""{"sessionKey":"agent:a:subagent:d","phase":"start","runId":"r1"}"""), DateTime.UtcNow);
+        Assert.Equal("generating", OpenClawSessions.StateFor("agent:a:subagent:d"));
+
+        Assert.DoesNotContain(Parse(rows: [Done("agent:a:subagent:d", Parent)]), s => s.IsHelper);
+    }
+
+    [Fact]
+    public void AHelperWaitingOnItsOwnRunningHelperStaysDrawn()
+    {
+        const string Child = "agent:a:subagent:c";
+        var sessions = Parse(rows:
+            [Row(Parent, Recent), Done(Helper, Parent), Running(Child, Helper)]);
+
+        Assert.Equal(Parent, sessions.Single(s => s.Key == Helper).LeadKey);
+        Assert.Equal(Helper, sessions.Single(s => s.Key == Child).LeadKey);
+
+        // Once the child finishes, both are gone.
+        Assert.Equal([Parent], Parse(rows:
+            [Row(Parent, Recent), Done(Helper, Parent), Done(Child, Helper)]).Select(s => s.Key));
+    }
+
+    [Fact]
+    public void ADroppedConnectionForgetsThePersonas()
+    {
+        OpenClawHelperPersonas.SetForTests("a", "mags", new(null, null, null));
+        OpenClawSessions.SetGatewayForTests(null);
+
+        OpenClawSessions.ReleaseGateway(null);
+
+        Assert.Null(OpenClawHelperPersonas.Get("a", "mags"));
     }
 
     [Theory]

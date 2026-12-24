@@ -36,10 +36,10 @@ namespace Orbweaver
         internal enum Run { Running, Unknown, Finished }
 
         // A true flag wins over everything, because an orchestrator's own turn
-        // can be "done" while its run waits on helpers of its own. Without one,
-        // anything that says the run ended is believed, two flags that are
-        // present and false are, and so is a status that is not an active one.
-        // An absent flag or status says nothing.
+        // can be "done" while its run waits on helpers of its own. Then an end
+        // time or a historical run state; then an active status, which is real
+        // evidence even beside two false flags; then those false flags, or any
+        // other status. An absent flag or status says nothing.
         internal static Run RowSays(JsonElement row)
         {
             var sub = Flag(row, "hasActiveSubagentRun");
@@ -49,31 +49,27 @@ namespace Orbweaver
             if (EndedAt(row) is not null) return Run.Finished;
             if (string.Equals(Str(row, "subagentRunState"), "historical", StringComparison.OrdinalIgnoreCase))
                 return Run.Finished;
+
+            var status = Str(row, "status")?.ToLowerInvariant();
+            if (status is "running" or "queued" or "pending" or "starting") return Run.Running;
             if (sub == false && run == false) return Run.Finished;
 
-            return Str(row, "status")?.ToLowerInvariant() switch
-            {
-                null => Run.Unknown,
-                "running" or "queued" or "pending" or "starting" => Run.Running,
-                _ => Run.Finished,
-            };
+            return status is null ? Run.Unknown : Run.Finished;
         }
 
         internal static DateTime? EndedAt(JsonElement row) => Time(row, "endedAt");
 
-        // The run tracker (fed by live events) may know better than the list. For
-        // a row with no evidence it is the evidence. Against a row that says
-        // finished, the newer of the two is right: an event after the row's end
-        // is a run that has started since.
-        internal static Run StateOf(JsonElement row, DateTime? lastWorkEvent)
-        {
-            var said = RowSays(row);
-            if (said == Run.Running || lastWorkEvent is not { } seen) return said;
-            if (said == Run.Unknown) return Run.Running;
+        // A live event counts only for a row that says nothing at all about its
+        // run. Otherwise the row alone decides: events are stamped by this
+        // desktop's clock and rows by the gateway's, so comparing the two kept a
+        // finished helper drawn when the clocks differed and its end event was
+        // missed. A helper started again shows on the next poll.
+        internal static Run StateOf(JsonElement row, DateTime? lastWorkEvent) =>
+            lastWorkEvent is not null && SaysNothing(row) ? Run.Running : RowSays(row);
 
-            var ended = EndedAt(row) ?? Time(row, "lastActivityAt") ?? Time(row, "updatedAt");
-            return ended is not null && seen > ended ? Run.Running : Run.Finished;
-        }
+        private static bool SaysNothing(JsonElement row) =>
+            Flag(row, "hasActiveSubagentRun") is null && Flag(row, "hasActiveRun") is null
+            && Str(row, "subagentRunState") is null && Str(row, "status") is null && EndedAt(row) is null;
 
         // "Mags: team check-in" -> ("Mags", "mags"). The part before the colon
         // is taken as a name only if it is letters, digits, spaces, hyphens and

@@ -67,10 +67,10 @@ public class OpenClawHelperScanTests : IDisposable
 
     private static string Initials(OrbWindow orb) => orb.FindControl<TextBlock>("Glyph")!.Text!;
 
-    private static byte[] Png()
+    private static byte[] Png(SKColor? colour = null)
     {
         using var bitmap = new SKBitmap(new SKImageInfo(8, 8, SKColorType.Bgra8888, SKAlphaType.Premul));
-        bitmap.Erase(SKColors.Orange);
+        bitmap.Erase(colour ?? SKColors.Orange);
         using var image = SKImage.FromBitmap(bitmap);
         using var data = image.Encode(SKEncodedImageFormat.Png, 100);
         return data.ToArray();
@@ -135,6 +135,26 @@ public class OpenClawHelperScanTests : IDisposable
         Assert.NotSame(SessionIdentity.For(Helper).Avatar, SessionIdentity.For(Parent).Avatar);
 
         Assert.Equal("Mags", panel.FindControl<TextBlock>("TitleText")!.Text);
+    }
+
+    // A reconnect drops the personas; the bitmap cache must not go on answering
+    // for a helper that no longer has a picture, nor with the one from before.
+    [AvaloniaFact]
+    public void AHelperNeverWearsAPictureItNoLongerHas()
+    {
+        Faces();
+        Publish(helperRunning: true);
+        OpenClawHelperPersonas.SetForTests("fern", "mags", new(null, null, Png()));
+        var before = OpenClawSessions.AvatarForSession(Helper);
+        Assert.NotNull(before);
+
+        OpenClawHelperPersonas.Clear();
+        Assert.Null(OpenClawSessions.AvatarForSession(Helper));
+        OpenClawHelperPersonas.SetForTests("fern", "mags", new(null, null, null));
+        Assert.Null(OpenClawSessions.AvatarForSession(Helper));
+
+        OpenClawHelperPersonas.SetForTests("fern", "mags", new(null, null, Png(SKColors.Teal)));
+        Assert.NotSame(before, OpenClawSessions.AvatarForSession(Helper));
     }
 
     [AvaloniaFact]

@@ -252,8 +252,14 @@ namespace Orbweaver
 
             // CB-591: a helper's picture is cached under its own name, never its
             // agent's, which would hand one the other's face.
-            var helper = HelperOf(sessionId);
-            return OpenClawAvatars.For(helper is null ? agent : helper.Value.CacheKey, identity.Avatar);
+            if (HelperOf(sessionId) is not { } helper) return OpenClawAvatars.For(agent, identity.Avatar);
+
+            // The cache answers for a key whatever bytes it is handed, so a
+            // helper's key carries the picture itself: no bytes is no face, and a
+            // picture read after a reconnect is never the one from before it.
+            return identity.Avatar is { Length: > 0 }
+                ? OpenClawAvatars.For(helper.CacheKey + "/" + OpenClawAvatars.PictureStamp(identity.Avatar), identity.Avatar)
+                : null;
         }
 
         // Minted by SessionManager.RoomId. Named here as well because this is
@@ -1886,6 +1892,14 @@ namespace Orbweaver
 
             // Only a helper with evidence of running holds its parents on screen.
             var held = OpenClawHelper.Ancestors(provenHelpers, helperParents);
+
+            // A helper waiting on its own running helper is not finished, whatever
+            // its own turn says.
+            foreach (var key in held.Where(finishedHelpers.Remove).ToList())
+            {
+                runningHelpers.Add(key);
+                provenHelpers.Add(key);
+            }
 
             foreach (var s in list.EnumerateArray())
             {
