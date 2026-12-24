@@ -773,14 +773,13 @@ test('a colour that is not six-digit hex gives the neutral scene', () => {
   expect(sceneFor('', 'AW').includes(NEUTRAL_ACCENT.toLowerCase())).toBe(true)
 })
 
-test('the monogram is escaped, cut to two graphemes, and absent with no initials', () => {
-  const svg = sceneFor('#2E7D32', ` <&>"' `)
-
-  expect(svg).toContain('>&lt;&amp;</text>')
-  // Two code points, as the module counts them: the emoji's base and its tone.
-  expect(sceneFor('#2E7D32', '👩🏽AB')).toContain(`>${[...'👩🏽AB'].slice(0, 2).join('')}</text>`)
-  expect(sceneFor('#2E7D32', '')).not.toContain('<text')
-  expect(sceneFor('#2E7D32', '   ')).not.toContain('<text')
+test('the monogram is the initials verbatim, escaped, and absent when empty or too long', () => {
   expect(sceneFor('#2E7D32', 'Q')).toContain('>Q</text>')
-  expect(sceneFor('#2E7D32', `'"`)).toContain('>&apos;&quot;</text>')
+  expect(sceneFor('#2E7D32', '👩🏽A')).toContain('>👩🏽A</text>')
+  expect(sceneFor('#2E7D32', '<&')).toContain('>&lt;&amp;</text>')
+  expect(sceneFor('#2E7D32', `'">`)).toContain('>&apos;&quot;&gt;</text>')
+  // Eight UTF-16 units is the most drawn; nine, or none, draws no monogram.
+  expect(sceneFor('#2E7D32', 'ABCDEFGH')).toContain('>ABCDEFGH</text>')
+  expect(sceneFor('#2E7D32', 'ABCDEFGHI')).not.toContain('<text')
+  expect(sceneFor('#2E7D32', '')).not.toContain('<text')
 })

@@ -49,13 +49,20 @@ function escapeXml(text: string): string {
     .replace(/'/g, '&apos;')
 }
 
-// At most two code points, trimmed, so a look file holding padding still sits
-// right. The contract says one or two graphemes; counting code points instead
-// cuts a grapheme built of several (a toned emoji) to its first two, which is
-// the honest limit of a module with no segmenter it can count on. Empty stays
-// empty and draws no monogram.
+// The monogram can be dropped in one line. It is a <text> in the generic
+// sans-serif family, which the engine's rules allow (they ban embedded fonts,
+// not text), but no Desktop has been seen drawing one yet. If a live run shows
+// a scene with text refused or left blank, set this to false and the scene is
+// the three discs alone.
+export const DRAW_MONOGRAM = true
+
+// The look file's writer guarantees one or two graphemes, so the initials are
+// drawn exactly as written. Empty, or longer than any two graphemes plausibly
+// are (8 UTF-16 units), draws no monogram rather than a word in the corner.
+const MONOGRAM_MAX_UNITS = 8
+
 function monogramOf(initials: string): string {
-  return [...initials.trim()].slice(0, 2).join('')
+  return DRAW_MONOGRAM && initials.length > 0 && initials.length <= MONOGRAM_MAX_UNITS ? initials : ''
 }
 
 export function sceneFor(accent: string, initials: string): string {
