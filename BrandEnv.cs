@@ -169,6 +169,13 @@ namespace Orbweaver
         // bootstrap sets it to a scratch file so nothing can touch a real one. New in CB-556, so no older spelling.
         internal const string Zshenv = "ZSHENV";
 
+        // CB-594: the look file Orbweaver names on the Claude Desktop it launches,
+        // read by the orbweaver-account-look mod inside that app's sessions. Not an
+        // override this app reads: it is set on another process, and its full
+        // spelling is fixed by the look contract (CB-580), so nothing reads it
+        // through Get and there is no older spelling.
+        internal const string DesktopLook = "DESKTOP_LOOK";
+
         internal static readonly IReadOnlyList<string> All =
         [
             SettingsDir, LogDir, StatusRoot, BundleRoot, ProfileRoot,
@@ -185,6 +192,7 @@ namespace Orbweaver
             TestStallSeconds, WatchdogSelftestHang, WatchdogReport,
             TeammateLiveProof, TeammateLivePane, TeammateLiveAnswer,
             Zshenv,
+            DesktopLook,
         ];
 
         // Pure: the environment is a parameter, so the precedence is a test

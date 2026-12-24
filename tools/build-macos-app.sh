@@ -149,6 +149,17 @@ mkdir -p "$CONTENTS/Resources/skills"
 cp -R skills/orbweaver-team "$CONTENTS/Resources/skills/"
 chmod +x "$CONTENTS/Resources/skills/orbweaver-team/orbweaver-team.sh"
 
+# The orbweaver-account-look mod (CB-594), which every Claude Desktop this app
+# launches loads through CLAUDE_CODE_PLUGIN_DIRS. DesktopLookLaunch.LocateMod
+# finds it here, as ../Resources/mods/<mod> from Contents/MacOS. Only what the
+# engine loads is shipped: the manifest and the hooks module with Anthropic's
+# generator beside it, not the mod's tests.
+MOD=orbweaver-account-look
+rm -rf "$CONTENTS/Resources/mods"
+mkdir -p "$CONTENTS/Resources/mods/$MOD"
+cp -R "mods/$MOD/.claude-plugin" "mods/$MOD/hooks" "$CONTENTS/Resources/mods/$MOD/"
+rm -rf "$CONTENTS/Resources/mods/$MOD/.claude-plugin/types"
+
 echo "==> Building icon"
 ICONSET="$DIST/$APP_NAME.iconset"
 rm -rf "$ICONSET"; mkdir -p "$ICONSET"

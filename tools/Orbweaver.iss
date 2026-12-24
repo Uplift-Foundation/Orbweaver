@@ -138,6 +138,12 @@ Source: "..\tools\install-grok-hooks.ps1"; DestDir: "{app}\tools"; Flags: ignore
 ; The orbweaver-team skill (CB-291). install-windows-hooks.ps1 resolves it as
 ; ..\skills\orbweaver-team from its own folder, the same relative layout the repo has.
 Source: "..\skills\orbweaver-team\*"; DestDir: "{app}\skills\orbweaver-team"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The orbweaver-account-look mod (CB-594), loaded by every Claude Desktop the app
+; launches through CLAUDE_CODE_PLUGIN_DIRS. DesktopLookLaunch.LocateMod finds it as
+; mods\orbweaver-account-look beside the exe. The manifest and the hooks module
+; only, not the mod's tests.
+Source: "..\mods\orbweaver-account-look\.claude-plugin\plugin.json"; DestDir: "{app}\mods\orbweaver-account-look\.claude-plugin"; Flags: ignoreversion
+Source: "..\mods\orbweaver-account-look\hooks\*"; DestDir: "{app}\mods\orbweaver-account-look\hooks"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
