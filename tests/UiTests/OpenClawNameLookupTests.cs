@@ -171,6 +171,72 @@ public class OpenClawNameLookupTests
         Assert.Null(OpenClawAvatars.For(agent, System.Array.Empty<byte>()));
     }
 
+    // ---- CB-589: a first lookup with no picture is not final ----
+
+    private static void Identities(string id, string name, byte[]? avatar) =>
+        OpenClawSessions.SetIdentitiesForTests(
+            new Dictionary<string, OpenClawSessions.AgentIdentity> { [id] = new(name, "🦊", avatar) },
+            new Dictionary<string, string> { [id] = name });
+
+    [AvaloniaFact]
+    public void AnAvatarThatArrivesAfterAnEmptyFirstLookupIsShown()
+    {
+        const string agent = "late-picture";
+        OpenClawAvatars.Forget(agent);
+
+        Identities(agent, "Late", null);
+        Assert.Null(OpenClawSessions.AvatarForAgentName("Late"));
+        Assert.Null(OpenClawSessions.AvatarForSession("openclaw:agent:" + agent + ":main"));
+
+        Identities(agent, "Late", Png());
+        Assert.NotNull(OpenClawSessions.AvatarForAgentName("Late"));
+        Assert.NotNull(OpenClawSessions.AvatarForSession("openclaw:agent:" + agent + ":main"));
+    }
+
+    [AvaloniaFact]
+    public void AGoodPictureReplacesOneThatFailedToDecode()
+    {
+        const string agent = "bad-then-good";
+        OpenClawAvatars.Forget(agent);
+
+        Identities(agent, "Bad", new byte[] { 9, 9, 9, 9 });
+        Assert.Null(OpenClawSessions.AvatarForAgentName("Bad"));
+
+        Identities(agent, "Bad", Png());
+        Assert.NotNull(OpenClawSessions.AvatarForAgentName("Bad"));
+    }
+
+    [AvaloniaFact]
+    public void ACompositeKeyedOnPictureStampsIsRecutWhenAPictureArrives()
+    {
+        // Composite directly, as RoomAvatar cuts it: the key carries the picture stamps.
+        var none = OpenClawAvatars.Composite("k|" + OpenClawAvatars.PictureStamp(null),
+            new[] { new OpenClawAvatars.Part(null, "#112233") });
+        Assert.Null(none);
+        var some = OpenClawAvatars.Composite("k|" + OpenClawAvatars.PictureStamp(Png()),
+            new[] { new OpenClawAvatars.Part(Png(), "#112233") });
+        Assert.NotNull(some);
+    }
+
+    [Fact]
+    public void TheAgentsListIsReaskedOnlyOnASlowCadenceAndOnlyWhenAPictureIsMissing()
+    {
+        OpenClawSessions.ResetAvatarReloadForTests();
+        Identities("p", "P", null);
+
+        Assert.False(OpenClawSessions.AvatarReloadDue(1000));                                         // starts the clock
+        Assert.False(OpenClawSessions.AvatarReloadDue(1000 + OpenClawSessions.AvatarReloadEveryMs - 1));
+        Assert.True(OpenClawSessions.AvatarReloadDue(1000 + OpenClawSessions.AvatarReloadEveryMs));
+        Assert.False(OpenClawSessions.AvatarReloadDue(1000 + OpenClawSessions.AvatarReloadEveryMs + 5));
+
+        OpenClawSessions.SetIdentitiesForTests(new Dictionary<string, OpenClawSessions.AgentIdentity>());
+        Assert.True(OpenClawSessions.AvatarReloadDue(1000 + 2 * OpenClawSessions.AvatarReloadEveryMs));  // failed load: empty table
+
+        Identities("p", "P", new byte[] { 1 });
+        Assert.False(OpenClawSessions.AvatarReloadDue(1000 + 4 * OpenClawSessions.AvatarReloadEveryMs)); // all pictured
+        OpenClawSessions.ResetAvatarReloadForTests();
+    }
+
     // ---- LastAssistantText ----------------------------------------------
 
     // What the orb's flyout speak button reads out. It has no panel open, so

@@ -51,15 +51,45 @@ namespace Orbweaver
         // Null when this agent has no picture, or when its picture couldn't be
         // read — both mean "fall back to the emoji", and neither is worth
         // failing over.
+        //
+        // CB-589: a null is remembered together with the bytes it was decided on, and is
+        // not final. When different bytes arrive for that agent (a later agents.list
+        // carried the picture the first one did not, or a good copy of a damaged one) they
+        // are decoded at once; the same bytes, or none, answer from the cache. So an orb
+        // asking on every poll tick still costs a lookup, and a decode happens once per
+        // distinct set of bytes, never once per tick.
         public static Avatar? For(string agentId, byte[]? bytes)
         {
             lock (Gate)
             {
-                if (Cache.TryGetValue(agentId, out var cached)) return cached;
+                if (Cache.TryGetValue(agentId, out var cached))
+                {
+                    if (cached is not null || bytes is null || bytes.Length == 0) return cached;
+                    if (GatewayFailed.TryGetValue(agentId, out var last) && SameBytes(last, bytes)) return null;
+                }
             }
 
             return Store(agentId, bytes);
         }
+
+        // What each cached null was decided on, so For can tell new bytes from the same ones.
+        private static readonly Dictionary<string, byte[]> GatewayFailed = new(StringComparer.OrdinalIgnoreCase);
+        private static int _decodes;
+        internal static int DecodeCount => Volatile.Read(ref _decodes);
+
+        private static bool SameBytes(byte[] last, byte[] bytes) =>
+            ReferenceEquals(last, bytes) || last.AsSpan().SequenceEqual(bytes);
+
+        // A short stand-in for a picture's content, worked out once per byte array. The room
+        // composite's cache key carries it, so a member whose picture arrives or changes
+        // gets a fresh composite instead of the stale emoji one, and an unchanged picture
+        // keeps its key across agents.list reloads.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], string> Stamps = new();
+
+        internal static string PictureStamp(byte[]? bytes) =>
+            bytes is null || bytes.Length == 0
+                ? "-"
+                : Stamps.GetValue(bytes, b => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b), 0, 6));
 
         // The same thing for a picture that is a file rather than bytes on the
         // wire, which is what a local persona's is.
@@ -112,17 +142,20 @@ namespace Orbweaver
         private static Avatar? Store(string cacheKey, byte[]? bytes)
         {
             var decoded = bytes is null || bytes.Length == 0 ? null : Decode(bytes);
+            if (bytes is { Length: > 0 }) Interlocked.Increment(ref _decodes);
 
             lock (Gate)
             {
                 Cache[cacheKey] = decoded;
+                if (decoded is null) GatewayFailed[cacheKey] = bytes ?? Array.Empty<byte>();
+                else GatewayFailed.Remove(cacheKey);
                 return decoded;
             }
         }
 
         public static void Forget(string agentId)
         {
-            lock (Gate) { Cache.Remove(agentId); Failures.Remove(agentId); }
+            lock (Gate) { Cache.Remove(agentId); Failures.Remove(agentId); GatewayFailed.Remove(agentId); }
         }
 
         // Re-attempts a decode for an agent that has never been cached, or
