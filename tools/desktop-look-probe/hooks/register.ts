@@ -10,9 +10,10 @@ let outDir = OUT_FALLBACK
 let sceneAccent = DEFAULT_ACCENT
 let profileLabel = ''
 
-async function attempt<T>(run: () => Promise<T>): Promise<T | { error: string }> {
+async function attempt<T>(run: () => Promise<T>): Promise<T | null | { error: string }> {
   try {
-    return await run()
+    // null, not undefined, so a value the session does not have still shows in the file.
+    return (await run()) ?? null
   } catch (error) {
     return { error: String(error) }
   }
@@ -170,6 +171,7 @@ async function record($: any, event: string, e: unknown): Promise<void> {
   profileLabel = typeof label === 'string' ? label : ''
   const identity = (await attempt(() => $.session.identity())) as Record<string, unknown>
   const row = {
+    probe: 3,
     event,
     at: new Date().toISOString(),
     input: e,
@@ -181,6 +183,8 @@ async function record($: any, event: string, e: unknown): Promise<void> {
       CLAUDE_CODE_PLUGIN_DIRS: await attempt(() => $.env.get('CLAUDE_CODE_PLUGIN_DIRS')),
       CLAUDE_CODE_HOST_SESSION_ID: await attempt(() => $.env.get('CLAUDE_CODE_HOST_SESSION_ID')),
       CLAUDE_CODE_DESKTOP_APP_VERSION: await attempt(() => $.env.get('CLAUDE_CODE_DESKTOP_APP_VERSION')),
+      // Set by the desktop app itself, and it sits inside the profile's own userData directory.
+      CLAUDE_CODE_DESKTOP_SKILLS_PLUGIN_DIR: await attempt(() => $.env.get('CLAUDE_CODE_DESKTOP_SKILLS_PLUGIN_DIR')),
       CB_LOOK_PROBE_PROFILE: await attempt(() => $.env.get('CB_LOOK_PROBE_PROFILE')),
       CB_LOOK_PROBE_ACCENT: accent,
     },

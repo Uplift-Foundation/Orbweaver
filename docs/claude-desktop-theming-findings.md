@@ -8,19 +8,19 @@ Every statement below belongs to one of three classes, and they are kept apart o
 - **Read, not run**: taken from Claude's own mod documentation and types (the `plugin-authoring` skill bundled with Claude Code 2.1.353) or from the shipped app's code (`app.asar` of 20.3155.1). Authoritative about intent, not a measurement.
 - **Assumed**: neither, with the harness that would close it.
 
-**The spike is not finished.** The one measurement the whole plan rests on, a look drawn by a session that a signed-in Claude Desktop profile started, has not been taken, because it needs a profile signed in to an Anthropic account and no agent should sign in to one (see "Why no agent signed in"). Everything short of that is below.
+**Stage 0 was run on the MacBook on 24 Dec 2026**, after the account's owner signed in once on a throwaway profile: a session that Claude Desktop started loaded the mod from the app's launch environment, a `desktop` client attached, and the whole look was taken and reported drawn. What is still unmeasured is listed under "Assumed": pixels, Windows with a signed-in profile, the phone, and an app update.
 
 ## The five questions, in brief
 
 | Question | Answer | Class |
 | --- | --- | --- |
-| 1. What are mods and theming, and where do they live? | A **mod** is a Claude Code plugin with a hooks module. A **look** is a theme that a mod sets for one *session* with `$.theme.set`, and only the desktop and mobile apps draw it. Mods live outside the app: in a Claude Code config directory (installed at user scope), in a folder named by `--plugin-dir` or `CLAUDE_CODE_PLUGIN_DIRS`, or, for account-synced plugins, inside each profile's own userData directory. | What a mod is and that it loads from a folder: confirmed. That the desktop app draws it: read. |
-| 2. Can it be scoped to one profile's `--user-data-dir`? | Not by where the mod is stored: a look is per session, not per userData directory. It can be scoped to a profile by which sessions load the mod or by what the mod is told. Two routes exist (launch environment, or one installed mod that looks up its host profile). Neither has been seen end to end. | Mechanisms: read. End to end: assumed. |
+| 1. What are mods and theming, and where do they live? | A **mod** is a Claude Code plugin with a hooks module. A **look** is a theme that a mod sets for one *session* with `$.theme.set`, and only the desktop and mobile apps draw it. Mods live outside the app: in a Claude Code config directory (installed at user scope), in a folder named by `--plugin-dir` or `CLAUDE_CODE_PLUGIN_DIRS`, or, for account-synced plugins, inside each profile's own userData directory. | What a mod is, that it loads from a folder, and that a Desktop session's `desktop` client attaches and reports the look drawn: confirmed. What it looks like: not captured. |
+| 2. Can it be scoped to one profile's `--user-data-dir`? | Not by where the mod is stored: a look is per session, not per userData directory. It is scoped to a profile by the environment that profile's app is launched with: the mod folder and a marker variable set on the app reached every session it started, and the same profile relaunched without them started sessions that loaded nothing. | Confirmed on the Mac. A second route, for an instance Orbweaver did not launch, is assumed. |
 | 3. Does it need a change inside the signed bundle? | No. Nothing in either route touches `Contents/`. A scratch profile ran from a byte-identical copy with an unchanged CDHash, and on Windows the package signature and `claude.exe` hash were identical before and after. | Confirmed (for launching; no look was drawn). |
 | 4. What can a look change? | About 100 design-system colours per mode, a window backdrop, the conversation's bubbles and type, and sound. A mod can also draw its own rows beside and above the prompt and a pane, with text, SVG and images, which is where an account name and picture would go. It cannot change the title bar text, the app icon, permission prompts, or the Chat and Cowork tabs. | Read. |
 | 5. Does it survive an app update? | The mod is outside the bundle, so an update cannot remove it. What an update can do is rename or retire a colour or trip Desktop's contrast check, after which Desktop ignores the whole palette without an error. So it survives on disk and must be re-validated per version. Clones update independently of each other and of `/Applications`. | Mod location and independent updates: confirmed. Colour drift: read. |
 
-The negative controls CB-580 asks for: the Default profile untouched and no modified bundle needed are **confirmed**. "Profile A's theme is not visible in profile B" is **not measured**, because no theme has been drawn in any profile yet.
+The negative controls CB-580 asks for: the Default profile untouched and no modified bundle needed are **confirmed**. "Profile A's theme is not visible in profile B" is confirmed in the form that one sign-in allows: the same profile, relaunched without the mod's environment, started sessions that loaded no mod and wrote nothing. Two signed-in profiles side by side were not run.
 
 ## Confirmed on a real machine
 
@@ -105,6 +105,30 @@ Negative controls for the launch, taken after it:
 
 **Windows**, same shape, by the Windows owner: a second instance on a scratch `--user-data-dir` under `%TEMP%`, started inside the disconnected desktop session with `schtasks /IT`. The package (`Get-AppxPackage`: 20.3155.1.0, `SignatureKind=Developer`, `Status=Ok`), the Authenticode signature of `claude.exe` and its SHA-256 were identical before and after, and the newest file in each idle real profile (`Claude-Profile-1`, `ClaudeBuddy`, the old `Claude Code` folder) did not move. The environment did reach the app there too; the Windows section below has how.
 
+### A session Claude Desktop starts loads the mod, and a desktop client draws the look
+
+The throwaway profile from the section above, relaunched the same way and signed in once by the account's owner. `open -a <scratch copy> "claude://code/new?q=<prompt>&folder=<scratch dir>"` started a session each time, five in all, and each ran its turn. The probe wrote, for every one of them:
+
+```
+session.start   cwd ~/.claude/spares/spare-…      surfaces []           isDrawn false ("the theme stands and draws when one attaches")
+session.start   cwd <the folder in the link>      surfaces []           isDrawn false
+render          AbovePrompt   surface desktop
+render          Backdrop      surface desktop     props { scene, glass: { blur: 16, opacity: 0.6 } }
+session.attach  surface desktop, clientId desktop-N, viewport …        surfaces ["desktop"]   isDrawn true
+```
+
+- **The app's launch environment reaches its sessions.** `CLAUDE_CODE_PLUGIN_DIRS` and both marker variables set on the app were in the session, with `CLAUDE_CODE_ENTRYPOINT=claude-desktop`, `CLAUDE_CODE_DESKTOP_APP_VERSION=20.3155.1` and a `CLAUDE_CODE_HOST_SESSION_ID`. Engine 2.1.358, the profile's own copy.
+- **The whole look was taken.** One `$.theme.set` carrying the palette, a backdrop scene, a message style and a sound cue was accepted with no refusal, and answered `isDrawn: true` once the desktop client attached. The app then asked the mod's hooks for the backdrop and the row above the prompt. `isDrawn` says a client that draws looks is attached and nothing about paint, so this is one step short of pixels.
+- **The app starts sessions before anyone asks for one.** It keeps a spare warmed, in a folder under `~/.claude/spares`, and `session.start` fires there first and again when the spare is given a real folder. A mod that sets the look only once, at the first `session.start`, has still set it; one that derives anything from the folder has to do it on the second.
+- **A mod is not told which profile it is in.** `CLAUDE_USER_DATA_DIR` was set on the app and is absent from the session (the same as the Windows read below). The session process's own environment does hold a path inside the profile, in a variable the app sets for its skills plugin, but `$.env.get` answers nothing for it. `$.session.identity()` is refused here as in a terminal. The process environment also carries the account's ids and address; the plan does not read them, since the engine refuses a mod the account's identity on purpose.
+- **The per-chat record lands late.** `<profile>/claude-code-sessions/<account>/<org>/local_<id>.json`, which names the session's host id, was written about four seconds after the second `session.start` (its own `createdAt` is two seconds before it). A mod that looks itself up there at `session.start` finds nothing.
+- **Desktop sessions run in the default Claude Code config directory.** Their transcripts went under `~/.claude/projects` and the spare under `~/.claude/spares`, so every profile on a machine shares one config directory, and a mod installed there at user scope is installed for all of them.
+- **The app turns Remote Control on for sessions as it warms them** (`Remote control enabled` beside the warm-up lines in `main.log`), so a harness run can show up in the account's session list.
+
+The control: the same signed-in profile, stopped and relaunched with `--user-data-dir` alone. The app started six session processes under that profile, each carrying a host session id and none of the mod's variables (`ps eww`, names only), and the probe wrote no file, where every session process had written one before. The link's own prompt did not run in the control instance, so the comparison is between warmed sessions, which is the earliest point the mod writes anything.
+
+Afterwards: zero files written in the three idle real profiles since the launch, and every real bundle's CDHash identical to the list taken before it. The throwaway profile, the app copy and the sessions' transcripts were removed.
+
 ### Account-synced plugins are already stored per profile
 
 Each signed-in profile keeps the plugins its account has from claude.ai inside its own userData directory, on both platforms:
@@ -159,23 +183,17 @@ So the base is Claude Desktop's own process environment, overlaid by the user's 
 
 ## Assumed, and the harness that would close each
 
-1. **A Code tab session in a signed-in profile loads the mod and Desktop paints the look.** Rests on the documentation quoted above. Harness: the scratch profile A above, signed in once; then `open -a <scratch copy> "claude://code/new?q=hi&folder=<scratch dir>"`, one Return, and the probe writes `surfaces`, `themeSet` and the `CLAUDE_*` variables the session actually has. That one run also settles items 2 and 3.
-2. **The launch environment reaches the session** (so `CLAUDE_CODE_PLUGIN_DIRS` on the app is enough, and a variable naming the profile can ride along). Read from the bundle, not seen. The probe records `CLAUDE_USER_DATA_DIR` and its own marker variable from inside the session.
-3. **`CLAUDE_CODE_HOST_SESSION_ID` and the per-chat record are there when `session.start` runs**, so an installed mod could find its host profile without any launch variable. The variable and the record are confirmed on a Mac (CB-265, CB-266). Their timing relative to `session.start` is not.
-4. **A's look is not visible in B.** Follows from a look being per session and from B's sessions not loading the mod or not being told a look. Harness: after item 1, relaunch the same scratch profile without the two variables. No probe file and no look means the look came from the environment and nothing was left in userData.
-5. **What the look covers on screen**: whether the sidebar, the title bar area and the window chrome take the palette, and what the Chat and Cowork tabs show beside a themed Code session. Needs pixels, and this shell cannot take them. Harness: a shell with Screen Recording permission, or a `tests/UiScreenshots`-style capture is not possible for a third-party app, so this one is a capture taken on a machine with a display and that permission.
-6. **Windows draws it the same.** Same engine and the same package version, and the probe ran there. No signed-in scratch profile there either, and the session is disconnected, so nothing renders.
-7. **The phone draws it.** Documented ("desktop and mobile apps"). Not measured.
-8. **An app update leaves the look painting.** The mod survives on disk by construction. Whether a given palette still passes after a design-system change is only known per version, which is why the plan has the mod report its own state.
+1. **What the look covers on screen**: whether the sidebar, the title bar area and the window chrome take the palette, how the scene and the bubbles actually look, and what the Chat and Cowork tabs show beside a themed Code session. The engine says a drawing client is attached; nothing here has seen a pixel, because this shell cannot capture the screen. Harness: the same run from a shell with Screen Recording permission.
+2. **An instance Orbweaver did not launch** (the Dock, the Start menu, Claude's own relaunch after an update) carries no launch variable. Two routes are open and neither was run: a mod installed at user scope in the shared config directory, which Claude documents as loading in Desktop's local sessions, and the mod finding its profile from the per-chat record. The record's timing is measured (about four seconds after start); a mod reading it with `$.fs.read` and retrying is not.
+3. **Two signed-in profiles side by side**, each with its own colour. One sign-in was available. The same-profile control above stands in for it.
+4. **Windows with a signed-in profile.** The engine, the package version and the launch environment are measured there; a session is not, and its console session is disconnected, so nothing renders. Harness: the probe and one sign-in on a throwaway profile there.
+5. **The phone draws it.** Documented ("desktop and mobile apps"). Not measured.
+6. **Sound.** The cue was accepted. The app plays a look's sound only after the person presses the speaker in the session's title bar, and nobody listened.
+7. **An app update leaves the look painting.** The mod survives on disk by construction. Whether a given palette or style still passes after a design-system change is only known per version, which is why the plan has the mod report its own state.
 
-## Why no agent signed in
+## Sign-in is the owner's step
 
-A session needs a signed-in profile, and the scratch profile is not. Two routes to sign it in without a person were looked at and deliberately not taken:
-
-- The emailed sign-in link. The mail connector withholds Anthropic's sign-in mail from an agent by design ("automated account e-mails from Anthropic, such as sign-in links or codes … the user can read them in their mail app"). Reading the same mail another way would be going round that.
-- Google sign-in, which needs clicks in the app and in the user's browser on a machine in use.
-
-Copying a signed-in profile was ruled out too: two copies of one login can rotate each other's tokens out (the Gmail lesson), and the ticket forbids touching a real profile's data. So sign-in is the one step here that belongs to the account's owner. It is one sign-in, in a throwaway profile, and everything after it is automatic.
+A session needs a signed-in profile. Two routes to sign a throwaway profile in without a person were looked at and deliberately not taken: the emailed sign-in link, which the mail connector withholds from an agent by design, and Google sign-in, which needs clicks in the app and in the owner's browser on a machine in use. Copying a signed-in profile was ruled out too: two copies of one login can rotate each other's tokens out, and the ticket forbids touching a real profile's data. So the owner signed in once, on the throwaway profile, and everything after it ran unattended. The profile was deleted afterwards.
 
 ## Windows
 
@@ -186,7 +204,7 @@ Measured by the Windows owner on the Windows PC; console session disconnected.
 - **The probe** ran under the box's `claude` 2.1.358 with the same result as the Mac.
 - **Launching a profile today** (`origin/develop` at f2f8bec34): `LaunchWindows` goes through `WindowsAppActivation.TryActivate` with arguments only. Nothing on Windows sets a per-process environment for Claude Desktop, and `ClaudeDesktopOverlay` and `ClaudeDesktopBundles` are macOS-only. So on Windows today a profile has **no** visible identity at all, not a weaker one.
 - **Starting an MSIX app with an environment works, through the execution alias.** The package exposes the AUMID `Claude_pzs8sxrjxfjjc!Claude` and an execution alias, `%LOCALAPPDATA%\Microsoft\WindowsApps\claude-desktop.exe`. A `.cmd` that set four variables and ran `start "" claude-desktop.exe --user-data-dir=<scratch>`, started inside the disconnected desktop session by `schtasks /IT`, produced a main process on the scratch `--user-data-dir` (`Get-CimInstance Win32_Process`). Its environment block, read out of the process with `ReadProcessMemory`, held `CLAUDE_CODE_PLUGIN_DIRS` and both marker variables. The control: the real instance's block, read the same way, held none of them. The AUMID and by-path forms were not tried.
-- **`CLAUDE_USER_DATA_DIR` was set on the wrapper and was not in the live process's block.** Not explained. On the Mac the same variable shows in `ps eww`, but that reads the environment the process was started with, and the Windows read is of the block as it is now, so an app that removes the variable from its own environment after start would produce exactly this pair. That is a hypothesis, not a finding. It matters for the plan: a mod cannot count on `CLAUDE_USER_DATA_DIR` to tell it which profile it is in.
+- **`CLAUDE_USER_DATA_DIR` was set on the wrapper and was not in the live process's block.** Not explained. On the Mac the same variable shows in `ps eww`, but that reads the environment the process was started with, and the Windows read is of the block as it is now, so an app that removes the variable from its own environment after start would produce exactly this pair. That is a hypothesis, not a finding, though the Mac agrees with its consequence: the variable was set on the app there too and no session had it. A mod cannot count on `CLAUDE_USER_DATA_DIR` to tell it which profile it is in.
 - **Not measured on Windows:** anything about a session. No Desktop-hosted Claude Code session was running, and the scratch instance was not signed in.
 - The scratch instance was stopped by pid after its command line was checked, and the scratch folder removed. The real instance was still running afterwards.
 
