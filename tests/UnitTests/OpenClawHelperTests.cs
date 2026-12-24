@@ -61,49 +61,57 @@ public class OpenClawHelperTests : IDisposable
     // --- whether it is running ---
 
     [Theory]
-    [InlineData("""{"hasActiveSubagentRun":true,"status":"done","endedAt":1000}""", true)]
-    [InlineData("""{"hasActiveRun":true,"status":"killed"}""", true)]
-    [InlineData("""{"status":"done","hasActiveSubagentRun":false,"hasActiveRun":false,"endedAt":1000}""", false)]
-    [InlineData("""{"status":"killed","hasActiveRun":false}""", false)]
-    [InlineData("""{"status":"interrupted"}""", false)]
-    [InlineData("""{"status":"failed"}""", false)]
-    [InlineData("""{"endedAt":1000}""", false)]
-    [InlineData("""{"subagentRunState":"historical"}""", false)]
-    [InlineData("""{"status":"running","hasActiveSubagentRun":false,"hasActiveRun":false}""", false)]
-    [InlineData("""{"status":"Running"}""", true)]
-    [InlineData("""{"status":"queued","hasActiveRun":false}""", true)]
-    [InlineData("""{}""", true)]
-    [InlineData("""{"endedAt":"soon","hasActiveRun":"yes"}""", true)]
-    public void TheRowSaysWhetherTheRunIsOver(string row, bool running) =>
-        Assert.Equal(running, OpenClawHelper.RowSaysRunning(Json(row)));
+    // The captured live shape of a running row, and of the sample after it ended.
+    [InlineData("""{"status":"running","subagentRunState":"active","hasActiveSubagentRun":true,"hasActiveRun":true}""", "Running")]
+    [InlineData("""{"status":"done","subagentRunState":"historical","hasActiveSubagentRun":false,"hasActiveRun":false,"activeRunIds":[],"endedAt":1000}""", "Finished")]
+    [InlineData("""{"hasActiveSubagentRun":true,"status":"done","endedAt":1000}""", "Running")]
+    [InlineData("""{"hasActiveRun":true,"status":"killed"}""", "Running")]
+    [InlineData("""{"status":"killed","hasActiveRun":false}""", "Finished")]
+    [InlineData("""{"status":"done"}""", "Finished")]
+    [InlineData("""{"status":"failed"}""", "Finished")]
+    [InlineData("""{"status":"interrupted"}""", "Finished")]
+    [InlineData("""{"status":"some-new-word"}""", "Finished")]
+    [InlineData("""{"endedAt":1000}""", "Finished")]
+    [InlineData("""{"subagentRunState":"historical"}""", "Finished")]
+    [InlineData("""{"hasActiveSubagentRun":false,"hasActiveRun":false}""", "Finished")]
+    [InlineData("""{"status":"running","hasActiveSubagentRun":false,"hasActiveRun":false}""", "Finished")]
+    [InlineData("""{"status":"Running"}""", "Running")]
+    [InlineData("""{"status":"queued","hasActiveRun":false}""", "Running")]
+    [InlineData("""{}""", "Unknown")]
+    [InlineData("""{"hasActiveRun":false}""", "Unknown")]
+    [InlineData("""{"endedAt":"soon","hasActiveRun":"yes"}""", "Unknown")]
+    public void TheRowSaysWhetherTheRunIsOver(string row, string expected) =>
+        Assert.Equal(expected, OpenClawHelper.RowSays(Json(row)).ToString());
 
     [Fact]
     public void ALiveEventNewerThanTheRowsEndMeansItIsRunningAgain()
     {
         var row = Json($$"""{"status":"done","endedAt":{{Ms(Now)}}}""");
 
-        Assert.False(OpenClawHelper.IsRunning(row, null));
-        Assert.False(OpenClawHelper.IsRunning(row, Now.AddSeconds(-1)));
-        Assert.True(OpenClawHelper.IsRunning(row, Now.AddSeconds(1)));
+        Assert.Equal(OpenClawHelper.Run.Finished, OpenClawHelper.StateOf(row, null));
+        Assert.Equal(OpenClawHelper.Run.Finished, OpenClawHelper.StateOf(row, Now.AddSeconds(-1)));
+        Assert.Equal(OpenClawHelper.Run.Running, OpenClawHelper.StateOf(row, Now.AddSeconds(1)));
     }
 
     [Fact]
-    public void WithoutAnEndTimeTheRowsOwnActivityDates()
+    public void WithoutAnEndTimeTheRowsOwnActivityDatesAndAnEventProvesAnUnknownRow()
     {
-        Assert.True(OpenClawHelper.IsRunning(
+        Assert.Equal(OpenClawHelper.Run.Running, OpenClawHelper.StateOf(
             Json($$"""{"status":"killed","lastActivityAt":{{Ms(Now)}}}"""), Now.AddSeconds(1)));
-        Assert.True(OpenClawHelper.IsRunning(
+        Assert.Equal(OpenClawHelper.Run.Running, OpenClawHelper.StateOf(
             Json($$"""{"status":"killed","updatedAt":{{Ms(Now)}}}"""), Now.AddSeconds(1)));
-        Assert.False(OpenClawHelper.IsRunning(Json("""{"status":"killed"}"""), Now));
-        Assert.True(OpenClawHelper.IsRunning(Json("{}"), null));
+        Assert.Equal(OpenClawHelper.Run.Finished, OpenClawHelper.StateOf(Json("""{"status":"killed"}"""), Now));
+        Assert.Equal(OpenClawHelper.Run.Unknown, OpenClawHelper.StateOf(Json("{}"), null));
+        Assert.Equal(OpenClawHelper.Run.Running, OpenClawHelper.StateOf(Json("{}"), Now));
     }
 
     // --- the label ---
 
     [Theory]
     [InlineData("Mags: team check-in", "Mags", "mags")]
-    [InlineData("Mary Jane Ó: x", "Mary Jane Ó", "mary-jane")]
-    [InlineData("../../etc: x", "../../etc", "etc")]
+    [InlineData("Mary Jane Ó: x", "Mary Jane Ó", "mary-jane-ó")]
+    [InlineData("O'Brien 2: x", "O'Brien 2", "o-brien-2")]
+    [InlineData("Jean-Luc: a: b", "Jean-Luc", "jean-luc")]
     [InlineData("  June  : x", "June", "june")]
     public void ALabelBeforeAColonIsASlug(string label, string name, string slug) =>
         Assert.Equal((name, slug), OpenClawHelper.NameFromLabel(label));
@@ -113,6 +121,12 @@ public class OpenClawHelperTests : IDisposable
     [InlineData("Research attorneys")]
     [InlineData(": x")]
     [InlineData("//: x")]
+    [InlineData("../x: y")]
+    [InlineData("a/b: y")]
+    [InlineData("..: y")]
+    [InlineData("[C]:\\x")]
+    [InlineData("Mags\0: y")]
+    [InlineData("--: y")]
     [InlineData("this is far too long to be anybody's name at all, so it is not one: x")]
     public void OtherLabelsNameNobody(string? label) => Assert.Null(OpenClawHelper.NameFromLabel(label));
 
@@ -178,6 +192,18 @@ public class OpenClawHelperTests : IDisposable
         Assert.Equal((false, "agent:a:subagent:mid"), Place(parents, shownHelpers: ["agent:a:subagent:mid"]));
         Assert.Equal(new HashSet<string> { "agent:a:subagent:mid", "agent:a:subagent:h" },
             OpenClawHelper.Ancestors(["agent:a:subagent:h"], parents));
+    }
+
+    [Fact]
+    public void AnOrbTheUserHidIsStillTheParentAndNeverTheFallback()
+    {
+        (string, DateTime)[] drawn = [("agent:a:main", Now), ("agent:a:dashboard:x", Now.AddHours(-1))];
+        var hidden = new HashSet<string> { "agent:a:main" };
+
+        Assert.Equal((false, "agent:a:main"), OpenClawHelper.Place("agent:a:subagent:h", Under("agent:a:main"),
+            new HashSet<string>(), new HashSet<string>(), new HashSet<string>(), drawn, hidden));
+        Assert.Equal((false, "agent:a:dashboard:x"), OpenClawHelper.Place("agent:a:subagent:h", Under("agent:a:cron:gone"),
+            new HashSet<string>(), new HashSet<string>(), new HashSet<string>(), drawn, hidden));
     }
 
     // --- Parse ---
@@ -278,6 +304,26 @@ public class OpenClawHelperTests : IDisposable
         Assert.Contains(Parse(rows: [Done("agent:a:subagent:d", Parent)]), s => s.IsHelper);
     }
 
+    [Theory]
+    [InlineData(60, false)]
+    [InlineData(OrbweaverSettings.OpenClawActiveWithinAll, true)]
+    public void ARowWithNoEvidenceEitherWayKeepsToTheWindowAndHoldsNobody(int within, bool drawn)
+    {
+        var sessions = Parse(within: within, rows:
+            [Row(Parent, Old), Row(Helper, Old, $$""" "classification":"subagent","parentSessionKey":"{{Parent}}" """)]);
+
+        Assert.Equal(drawn, sessions.Any(s => s.Key == Helper));
+        Assert.Equal(drawn, sessions.Any(s => s.Key == Parent));
+
+        var recent = Parse(within: 60, rows:
+            [Row(Parent, Old), Row(Helper, Recent, $$""" "classification":"subagent","parentSessionKey":"{{Parent}}" """)]);
+        var helper = Assert.Single(recent);
+        Assert.Equal(Helper, helper.Key);
+        Assert.False(helper.HelperProven);
+        Assert.False(helper.KeptRegardlessOfAge);
+        Assert.Equal("idle", helper.State);
+    }
+
     [Fact]
     public void AnArchivedHelperIsNeverAHelper()
     {
@@ -322,13 +368,13 @@ public class OpenClawHelperTests : IDisposable
             Assert.Equal("June: notes", OpenClawSessions.HelperNameOf("openclaw:agent:a:subagent:d"));
 
             OpenClawHelperPersonas.SetForTests("a", "mags",
-                new("Mags Delgado", "af_sky", 1.2, new byte[] { 2 }));
+                new("af_sky", 1.2, new byte[] { 2 }));
 
             var found = OpenClawSessions.IdentityForSession(Helper)!;
-            Assert.Equal("Mags Delgado", found.Name);
+            Assert.Equal("Mags", found.Name);
             Assert.Equal("af_sky", found.Voice);
             Assert.Equal(new byte[] { 2 }, found.Avatar);
-            Assert.Equal("Mags Delgado", OpenClawSessions.HelperNameOf(Helper));
+            Assert.Equal("Mags", OpenClawSessions.HelperNameOf(Helper));
 
             // A helper nobody has listed has no name and borrows nobody's.
             Assert.Null(OpenClawSessions.IdentityForSession("openclaw:agent:a:subagent:unknown"));

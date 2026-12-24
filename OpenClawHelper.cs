@@ -30,43 +30,56 @@ namespace Orbweaver
             return run > 0 ? key[..run] : key;
         }
 
-        // Whether the run is still going. A true flag wins over everything,
-        // because an orchestrator's own turn can be "done" while its run waits
-        // on helpers of its own. Without one, anything that says the run ended
-        // is believed, and two flags that are present and false are too. A row
-        // with none of that (the flags are not on every row) is taken as running,
-        // unless it names a status that is not an active one.
-        internal static bool RowSaysRunning(JsonElement row)
+        // What the row says about the run. Unknown is a row with no evidence
+        // either way: not every row carries the flags, and a gateway that sent
+        // none of them must not leave finished helpers on screen for ever.
+        internal enum Run { Running, Unknown, Finished }
+
+        // A true flag wins over everything, because an orchestrator's own turn
+        // can be "done" while its run waits on helpers of its own. Without one,
+        // anything that says the run ended is believed, two flags that are
+        // present and false are, and so is a status that is not an active one.
+        // An absent flag or status says nothing.
+        internal static Run RowSays(JsonElement row)
         {
             var sub = Flag(row, "hasActiveSubagentRun");
             var run = Flag(row, "hasActiveRun");
-            if (sub == true || run == true) return true;
+            if (sub == true || run == true) return Run.Running;
 
-            if (EndedAt(row) is not null) return false;
+            if (EndedAt(row) is not null) return Run.Finished;
             if (string.Equals(Str(row, "subagentRunState"), "historical", StringComparison.OrdinalIgnoreCase))
-                return false;
-            if (sub == false && run == false) return false;
+                return Run.Finished;
+            if (sub == false && run == false) return Run.Finished;
 
-            return Str(row, "status")?.ToLowerInvariant() is null or "running" or "queued" or "pending" or "starting";
+            return Str(row, "status")?.ToLowerInvariant() switch
+            {
+                null => Run.Unknown,
+                "running" or "queued" or "pending" or "starting" => Run.Running,
+                _ => Run.Finished,
+            };
         }
 
         internal static DateTime? EndedAt(JsonElement row) => Time(row, "endedAt");
 
-        // The run tracker (fed by live events) may still call a helper working
-        // while the list says it has finished. The newer of the two is right:
-        // an event after the row's end is a run that has started since.
-        internal static bool IsRunning(JsonElement row, DateTime? lastWorkEvent)
+        // The run tracker (fed by live events) may know better than the list. For
+        // a row with no evidence it is the evidence. Against a row that says
+        // finished, the newer of the two is right: an event after the row's end
+        // is a run that has started since.
+        internal static Run StateOf(JsonElement row, DateTime? lastWorkEvent)
         {
-            if (RowSaysRunning(row)) return true;
-            if (lastWorkEvent is not { } seen) return false;
+            var said = RowSays(row);
+            if (said == Run.Running || lastWorkEvent is not { } seen) return said;
+            if (said == Run.Unknown) return Run.Running;
 
             var ended = EndedAt(row) ?? Time(row, "lastActivityAt") ?? Time(row, "updatedAt");
-            return ended is not null && seen > ended;
+            return ended is not null && seen > ended ? Run.Running : Run.Finished;
         }
 
-        // "Mags: team check-in" -> ("Mags", "mags"). The slug goes into a path
-        // on the gateway, so it is letters, digits and hyphens and nothing else.
-        // A label with no colon, or nothing usable before it, names nobody.
+        // "Mags: team check-in" -> ("Mags", "mags"). The part before the colon
+        // is taken as a name only if it is letters, digits, spaces, hyphens and
+        // apostrophes; anything else keeps the whole label, rather than having
+        // the junk stripped and landing on somebody's persona. The slug goes into
+        // a path on the gateway, so it is letters, digits and hyphens.
         internal static (string Name, string Slug)? NameFromLabel(string? label)
         {
             if (label is null) return null;
@@ -75,10 +88,12 @@ namespace Orbweaver
             if (colon <= 0) return null;
 
             var name = label[..colon].Trim();
+            if (!name.All(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '\'' or '\u2019')) return null;
+
             var slug = new StringBuilder();
             foreach (var c in name.ToLowerInvariant())
             {
-                if (char.IsAsciiLetterOrDigit(c)) slug.Append(c);
+                if (char.IsLetterOrDigit(c)) slug.Append(c);
                 else if (slug.Length > 0 && slug[^1] != '-') slug.Append('-');
             }
 
@@ -93,6 +108,9 @@ namespace Orbweaver
         // user's heartbeat/cron/native settings keep off the board; `drawn` are
         // the non-helper sessions that have an orb.
         //
+        // `notVisible` are orbs the user hid by hand: still the parent to link to
+        // (the helper hides with its lead) but never the fallback.
+        //
         // Hidden anywhere up the chain hides the helper, because that setting is
         // the user's choice. Otherwise the nearest ancestor that is not a finished
         // helper, if it has an orb; otherwise that agent's most recently active
@@ -104,7 +122,8 @@ namespace Orbweaver
             IReadOnlySet<string> finished,
             IReadOnlySet<string> hidden,
             IReadOnlySet<string> runningHelpers,
-            IReadOnlyList<(string Key, DateTime Activity)> drawn)
+            IReadOnlyList<(string Key, DateTime Activity)> drawn,
+            IReadOnlySet<string>? notVisible = null)
         {
             var seen = new HashSet<string>(StringComparer.Ordinal) { key };
             string? link = null;
@@ -120,7 +139,7 @@ namespace Orbweaver
 
             var agent = OpenClawSessions.AgentIdOf(link ?? parents.GetValueOrDefault(key) ?? key);
             var fallback = drawn
-                .Where(d => OpenClawSessions.AgentIdOf(d.Key) == agent)
+                .Where(d => OpenClawSessions.AgentIdOf(d.Key) == agent && notVisible?.Contains(d.Key) != true)
                 .OrderByDescending(d => d.Activity)
                 .ThenBy(d => d.Key, StringComparer.Ordinal)
                 .Select(d => d.Key)

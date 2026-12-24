@@ -18,7 +18,7 @@ public class OpenClawHelperPersonasTests : IDisposable
 
     private static JsonElement Json(string text) => JsonDocument.Parse(text).RootElement;
 
-    private const string Identity = "# IDENTITY.md\n\n- **Name:** Mags Delgado\n- **Voice:** af_sky\n";
+    private const string Identity = "# IDENTITY.md\n\n- **Name:** Mags Delgado\n- **Voice:** af_sky\n- **Avatar:** avatars/mags.png\n";
 
     private sealed class Workspace
     {
@@ -26,6 +26,7 @@ public class OpenClawHelperPersonasTests : IDisposable
         public string[] Pictures { get; set; } = ["mags.png"];
         public bool PictureFails { get; set; }
         public bool Refuses { get; set; }
+        public bool Down { get; set; }
     }
 
     private static async Task<(FakeGatewaySocket Socket, OpenClawGateway Gateway)> ConnectedAsync(Workspace files)
@@ -45,7 +46,8 @@ public class OpenClawHelperPersonasTests : IDisposable
                     policy = new { tickIntervalMs = 15_000 }
                 });
 
-            if (files.Refuses) return FakeGatewaySocket.Error(request.Id, "INVALID_REQUEST", "no", null);
+            if (files.Down) return FakeGatewaySocket.Error(request.Id, "UNAVAILABLE", "try again", null);
+            if (files.Refuses) return No(request.Id);
 
             if (request.Method == "agents.workspace.list")
                 return FakeGatewaySocket.Ok(request.Id, new
@@ -57,14 +59,16 @@ public class OpenClawHelperPersonasTests : IDisposable
             if (path.EndsWith("IDENTITY.md", StringComparison.Ordinal))
                 return files.Identity is { } text
                     ? FakeGatewaySocket.Ok(request.Id, new { file = new { encoding = "utf8", content = text } })
-                    : FakeGatewaySocket.Error(request.Id, "INVALID_REQUEST", "workspace file not found", null);
+                    : No(request.Id);
 
-            return files.PictureFails
-                ? FakeGatewaySocket.Error(request.Id, "INVALID_REQUEST", "no", null)
-                : FakeGatewaySocket.Ok(request.Id, new
+            if (files.PictureFails) return FakeGatewaySocket.Error(request.Id, "UNAVAILABLE", "busy", null);
+
+            return files.Pictures.Any(n => path == "helpers/avatars/" + n)
+                ? FakeGatewaySocket.Ok(request.Id, new
                 {
                     file = new { encoding = "base64", content = Convert.ToBase64String([1, 2, 3]) }
-                });
+                })
+                : No(request.Id);
         };
 
         var gateway = new OpenClawGateway("gw.local", 4443, "gw-token",
@@ -76,75 +80,123 @@ public class OpenClawHelperPersonasTests : IDisposable
         return (socket, gateway);
     }
 
+    private static object No(string id) =>
+        FakeGatewaySocket.Error(id, "INVALID_REQUEST", "workspace file not found", null);
+
+    private static IEnumerable<string?> Paths(FakeGatewaySocket socket) =>
+        socket.Requests.Where(r => r.Method != "connect").Select(r => r.Params.GetProperty("path").GetString());
+
     private static int Asked(FakeGatewaySocket socket) => socket.Requests.Count(r => r.Method != "connect");
 
     private static Task Load(OpenClawGateway gateway, long now) =>
         OpenClawHelperPersonas.LoadAsync(gateway, "a", "mags", now, CancellationToken.None);
 
     [Fact]
-    public async Task APersonaAndItsPictureComeFromTheAgentsWorkspaceOnce()
+    public async Task APersonaAndThePictureItNamesAreReadFromTheWorkspaceOnce()
     {
-        var (socket, gateway) = await ConnectedAsync(new Workspace { Pictures = ["june.png", "mags.png"] });
+        var (socket, gateway) = await ConnectedAsync(new Workspace());
 
         await Load(gateway, 0);
 
         var persona = OpenClawHelperPersonas.Get("a", "mags")!;
-        Assert.Equal("Mags Delgado", persona.Name);
         Assert.Equal("af_sky", persona.Voice);
         Assert.Equal(new byte[] { 1, 2, 3 }, persona.Avatar);
-        Assert.Equal(["helpers/mags/IDENTITY.md", "helpers/avatars", "helpers/avatars/mags.png"],
-            socket.Requests.Where(r => r.Method != "connect").Select(r => r.Params.GetProperty("path").GetString()));
+        Assert.Equal(["helpers/mags/IDENTITY.md", "helpers/avatars/mags.png"], Paths(socket));
 
-        await Load(gateway, 10 * OpenClawHelperPersonas.RetryAfterMs);
-        Assert.Equal(3, Asked(socket));
-    }
-
-    [Fact]
-    public async Task AnUnnamedPersonaWithNoPictureIsAnAnswerToo()
-    {
-        var (socket, gateway) = await ConnectedAsync(new Workspace { Identity = "# IDENTITY.md\n", Pictures = [] });
-
-        await Load(gateway, 0);
-
-        var persona = OpenClawHelperPersonas.Get("a", "mags")!;
-        Assert.Equal("mags", persona.Name);
-        Assert.Null(persona.Avatar);
-        await Load(gateway, 10 * OpenClawHelperPersonas.RetryAfterMs);
+        await Load(gateway, 10 * OpenClawHelperPersonas.MissingRecheckMs);
         Assert.Equal(2, Asked(socket));
     }
 
     [Theory]
+    [InlineData("- **Avatar:** ../../secret.png")]
+    [InlineData("- **Avatar:** avatars/gone.png")]
+    [InlineData("")]
+    public async Task APictureThePersonaCannotNameIsLookedForByItsName(string avatarLine)
+    {
+        var (socket, gateway) = await ConnectedAsync(new Workspace { Identity = "# IDENTITY.md\n" + avatarLine });
+
+        await Load(gateway, 0);
+
+        Assert.NotNull(OpenClawHelperPersonas.Get("a", "mags")!.Avatar);
+        Assert.DoesNotContain(Paths(socket), p => p!.Contains("..", StringComparison.Ordinal));
+        Assert.Contains("helpers/avatars", Paths(socket));
+    }
+
+    [Fact]
+    public async Task APersonaWithNoPictureIsAnAnswerToo()
+    {
+        var (socket, gateway) = await ConnectedAsync(
+            new Workspace { Identity = "# IDENTITY.md\n- **Avatar:** avatars/mags.png\n", Pictures = [] });
+
+        await Load(gateway, 0);
+
+        Assert.Null(OpenClawHelperPersonas.Get("a", "mags")!.Avatar);
+        await Load(gateway, 10 * OpenClawHelperPersonas.MissingRecheckMs);
+        Assert.Equal(3, Asked(socket));
+    }
+
+    // No file and a refused (or unknown) method are the same answer: remembered,
+    // and looked at again only slowly, without end.
+    [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
-    public async Task AFailureIsAskedAgainLaterAFewTimes(bool noIdentity, bool refuses)
+    public async Task AMissingPersonaIsRememberedAndRecheckedSlowly(bool noIdentity, bool refuses)
     {
         var files = new Workspace { Refuses = refuses };
         if (noIdentity) files.Identity = null;
         var (socket, gateway) = await ConnectedAsync(files);
 
         await Load(gateway, 0);
-        await Load(gateway, OpenClawHelperPersonas.RetryAfterMs - 1);
+        await Load(gateway, OpenClawHelperPersonas.MissingRecheckMs - 1);
         Assert.Equal(1, Asked(socket));
         Assert.Null(OpenClawHelperPersonas.Get("a", "mags"));
+
+        for (var i = 1; i <= 8; i++) await Load(gateway, i * OpenClawHelperPersonas.MissingRecheckMs);
+        Assert.Equal(9, Asked(socket));
+    }
+
+    [Fact]
+    public async Task AFailedRequestIsRetriedSoonAFewTimes()
+    {
+        var (socket, gateway) = await ConnectedAsync(new Workspace { Down = true });
+
+        await Load(gateway, 0);
+        await Load(gateway, OpenClawHelperPersonas.RetryAfterMs - 1);
+        Assert.Equal(1, Asked(socket));
 
         for (var i = 1; i <= 8; i++) await Load(gateway, i * OpenClawHelperPersonas.RetryAfterMs);
         Assert.Equal(OpenClawHelperPersonas.MaxAttempts, Asked(socket));
     }
 
     [Fact]
-    public async Task APictureThatFailsKeepsTheNameAndIsAskedAgain()
+    public async Task APictureThatFailsKeepsThePersonaAndIsAskedAgain()
     {
         var files = new Workspace { PictureFails = true };
         var (_, gateway) = await ConnectedAsync(files);
 
         await Load(gateway, 0);
-        Assert.Equal("Mags Delgado", OpenClawHelperPersonas.Get("a", "mags")!.Name);
+        Assert.NotNull(OpenClawHelperPersonas.Get("a", "mags"));
         Assert.Null(OpenClawHelperPersonas.Get("a", "mags")!.Avatar);
 
         files.PictureFails = false;
         await Load(gateway, OpenClawHelperPersonas.RetryAfterMs);
         Assert.NotNull(OpenClawHelperPersonas.Get("a", "mags")!.Avatar);
     }
+
+    [Theory]
+    [InlineData("avatars/mags.png", "helpers/avatars/mags.png")]
+    [InlineData("./avatars\\mags.JPG", "helpers/avatars/mags.JPG")]
+    [InlineData("/etc/x.png", null)]
+    [InlineData("\\\\host\\x.png", null)]
+    [InlineData("C:\\x.png", null)]
+    [InlineData("~/x.png", null)]
+    [InlineData("avatars/../../x.png", null)]
+    [InlineData("avatars/x\u0001.png", null)]
+    [InlineData("avatars/notes.md", null)]
+    [InlineData("  ", null)]
+    [InlineData(null, null)]
+    public void ThePicturePathInIdentityIsUntrusted(string? named, string? expected) =>
+        Assert.Equal(expected, OpenClawHelperPersonas.PathFromIdentity(named));
 
     [Fact]
     public async Task OnlyRunningHelpersThatNameSomeoneAreLookedUp()
@@ -162,7 +214,7 @@ public class OpenClawHelperPersonasTests : IDisposable
             Session("agent:a:subagent:3", "Mags: x", true),
         ], 0, CancellationToken.None);
 
-        Assert.Equal(3, Asked(socket));
+        Assert.Equal(2, Asked(socket));
         Assert.NotNull(OpenClawHelperPersonas.Get("a", "mags"));
     }
 

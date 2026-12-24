@@ -116,21 +116,25 @@ public class OpenClawHelperScanTests : IDisposable
         var manager = Manager(_dir);
         manager.ScanAndUpdate();
 
-        OpenClawHelperPersonas.SetForTests("fern", "mags", new("Mags Delgado", null, null, Png()));
-        manager.ScanAndUpdate();
-
+        // A panel opened before the persona is found, then the persona lands.
         var orb = Field<Dictionary<string, OrbWindow>>(manager, "_windows")[Helper];
-        Assert.Equal("Mags Delgado", Field<Dictionary<string, SessionStatus>>(manager, "_statuses")[Helper].Agent);
+        ChatPanel.OpenFor(orb, new FakeChatSession(null) { SessionId = Helper, DisplayName = "Mags: team check-in" });
+        Dispatcher.UIThread.RunJobs();
+        var panel = ChatPanel.PanelFor(Helper)!;
+        Assert.Equal("Mags: team check-in", panel.FindControl<TextBlock>("TitleText")!.Text);
+
+        OpenClawHelperPersonas.SetForTests("fern", "mags", new(null, null, Png()));
+        manager.ScanAndUpdate();
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal("Mags", Field<Dictionary<string, SessionStatus>>(manager, "_statuses")[Helper].Agent);
         Assert.True(orb.FindControl<Image>("AvatarImage")!.IsVisible);
 
-        Assert.Equal("Mags Delgado", SessionIdentity.NameFor(Helper));
+        Assert.Equal("Mags", SessionIdentity.NameFor(Helper));
         Assert.NotNull(SessionIdentity.For(Helper).Avatar);
         Assert.NotSame(SessionIdentity.For(Helper).Avatar, SessionIdentity.For(Parent).Avatar);
 
-        ChatPanel.OpenFor(orb, new FakeChatSession(null) { SessionId = Helper, DisplayName = "Mags Delgado" });
-        Dispatcher.UIThread.RunJobs();
-        var panel = ChatPanel.PanelFor(Helper)!;
-        Assert.Equal("Mags Delgado", panel.FindControl<TextBlock>("TitleText")!.Text);
+        Assert.Equal("Mags", panel.FindControl<TextBlock>("TitleText")!.Text);
     }
 
     [AvaloniaFact]

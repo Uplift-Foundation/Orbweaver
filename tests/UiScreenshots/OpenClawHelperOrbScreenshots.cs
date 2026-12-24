@@ -66,14 +66,14 @@ public class OpenClawHelperOrbScreenshots
             ScreenshotHelper.Capture(pending, "openclaw-helper-orb-pending.png");
 
             OpenClawHelperPersonas.SetForTests("fern", "mags",
-                new("Mags Delgado", null, null, Face(new SKColor(0xD9, 0x7A, 0x2B))));
+                new(null, null, Face(new SKColor(0xD9, 0x7A, 0x2B))));
 
             var lead = new OrbWindow(Lead);
             lead.UpdateFrom(Status("Grace — Planning", ""));
             ScreenshotHelper.Capture(lead, "openclaw-helper-orb-lead.png");
 
             var member = new OrbWindow(Helper);
-            member.UpdateFrom(Status("Mags Delgado", Lead));
+            member.UpdateFrom(Status("Mags", Lead));
             ScreenshotHelper.Capture(member, "openclaw-helper-orb-member.png");
 
             Stitch("openclaw-helper-orbs.png", "openclaw-helper-orb-lead.png",

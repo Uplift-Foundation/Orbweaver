@@ -353,7 +353,7 @@ namespace Orbweaver
             if (HelperOf(sessionId) is { } helper)
             {
                 if (helper.Persona is { } persona)
-                    return new AgentIdentity(persona.Name, null, persona.Avatar, persona.Voice, persona.Rate);
+                    return new AgentIdentity(helper.Name!, null, persona.Avatar, persona.Voice, persona.Rate);
 
                 return helper.Label is null ? null : new AgentIdentity(helper.Label, null, null);
             }
@@ -367,7 +367,12 @@ namespace Orbweaver
         private static Dictionary<string, string?> _helperLabels = new(StringComparer.Ordinal);
 
         internal readonly record struct HelperRef(
-            string CacheKey, string? Label, OpenClawHelperPersonas.Persona? Persona);
+            string CacheKey, string? Label, OpenClawHelperPersonas.Persona? Persona)
+        {
+            // The label's name once a persona proves there is someone by it,
+            // the whole label until then.
+            internal string? Name => Persona is null ? Label : OpenClawHelper.NameFromLabel(Label)!.Value.Name;
+        }
 
         internal static HelperRef? HelperOf(string sessionId)
         {
@@ -386,10 +391,8 @@ namespace Orbweaver
             return new HelperRef($"helper:{agent}/{name?.Slug}", string.IsNullOrWhiteSpace(label) ? null : label, persona);
         }
 
-        // What a helper is called: its persona's name once there is one, its
-        // whole label until then. Null for a session that is not a helper.
-        internal static string? HelperNameOf(string sessionId) =>
-            HelperOf(sessionId) is { } helper ? helper.Persona?.Name ?? helper.Label : null;
+        // What a helper is called. Null for a session that is not a helper.
+        internal static string? HelperNameOf(string sessionId) => HelperOf(sessionId)?.Name;
 
         // Asks for the persona of every running helper that names one. Each
         // lookup is bounded and remembered, so calling this on every poll costs
@@ -603,11 +606,12 @@ namespace Orbweaver
             // hangs under (null when unlinked), and whether a running helper
             // hangs under this one, which keeps it on the board however quiet.
             bool IsHelper = false,
+            bool HelperProven = false,
             string? LeadKey = null,
             bool HoldsHelper = false)
         {
             public bool KeptRegardlessOfAge =>
-                IsHelper || HoldsHelper || OpenClawRetention.KeptRegardlessOfAge(GatewayPinned, Native);
+                HelperProven || HoldsHelper || OpenClawRetention.KeptRegardlessOfAge(GatewayPinned, Native);
         }
 
         // Where a reply in this session is supposed to end up. The gateway
@@ -1861,6 +1865,7 @@ namespace Orbweaver
             var helperParents = new Dictionary<string, string?>(StringComparer.Ordinal);
             var helperLabels = new Dictionary<string, string?>(StringComparer.Ordinal);
             var runningHelpers = new HashSet<string>(StringComparer.Ordinal);
+            var provenHelpers = new HashSet<string>(StringComparer.Ordinal);
             var finishedHelpers = new HashSet<string>(StringComparer.Ordinal);
 
             foreach (var s in list.EnumerateArray())
@@ -1872,11 +1877,15 @@ namespace Orbweaver
                 helperParents[key] = OpenClawHelper.ParentOf(s);
                 helperLabels[key] = Str(s, "label");
 
-                var running = StateFor(key) == "waiting" || OpenClawHelper.IsRunning(s, LastWorkOf(key));
-                (running ? runningHelpers : finishedHelpers).Add(key);
+                var run = StateFor(key) == "waiting"
+                    ? OpenClawHelper.Run.Running
+                    : OpenClawHelper.StateOf(s, LastWorkOf(key));
+                (run == OpenClawHelper.Run.Finished ? finishedHelpers : runningHelpers).Add(key);
+                if (run == OpenClawHelper.Run.Running) provenHelpers.Add(key);
             }
 
-            var held = OpenClawHelper.Ancestors(runningHelpers, helperParents);
+            // Only a helper with evidence of running holds its parents on screen.
+            var held = OpenClawHelper.Ancestors(provenHelpers, helperParents);
 
             foreach (var s in list.EnumerateArray())
             {
@@ -1951,7 +1960,8 @@ namespace Orbweaver
 
                 // A run in progress is working, whether or not this connection has
                 // seen one of its events yet.
-                if (isHelper && state == "idle") state = "generating";
+                var proven = provenHelpers.Contains(key);
+                if (proven && state == "idle") state = "generating";
 
                 // CB-329: the row is built once, before any filter, so the
                 // "Open existing" picker can list what the recency rule below is
@@ -1976,6 +1986,7 @@ namespace Orbweaver
                     pinned,
                     Str(s, "label"),
                     IsHelper: isHelper,
+                    HelperProven: proven,
                     HoldsHelper: held.Contains(key));
                 listed.Add(session);
 
@@ -2130,12 +2141,18 @@ namespace Orbweaver
             // A helper the settings hide itself is not something to link to.
             var shown = result.Where(s => s.IsHelper).Select(s => s.Key).ToHashSet(StringComparer.Ordinal);
 
+            var userHidden = OrbweaverSettings.HiddenOrbIds()
+                .Where(id => id.StartsWith("openclaw:", StringComparison.Ordinal))
+                .Select(id => id["openclaw:".Length..])
+                .ToHashSet(StringComparer.Ordinal);
+
             for (var i = result.Count - 1; i >= 0; i--)
             {
                 var helper = result[i];
                 if (!helper.IsHelper) continue;
 
-                var (gone, lead) = OpenClawHelper.Place(helper.Key, parents, finished, hidden, shown, drawn);
+                var (gone, lead) = OpenClawHelper.Place(
+                    helper.Key, parents, finished, hidden, shown, drawn, userHidden);
 
                 // CB-270: a helper asking for an approval stays, hidden parent or
                 // not, because a hidden orb cannot ask.
