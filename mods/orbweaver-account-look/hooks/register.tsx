@@ -1,6 +1,7 @@
 import type { EngineInterface, Register, RenderElement, RenderSurface, ThemeColors, ThemeSetArgs } from 'claude-code'
 
 import { makeColors } from './make-colors.js'
+import { sceneFor } from './scene.ts'
 
 // orbweaver-account-look (CB-594): the look Orbweaver hands one Claude Desktop
 // profile, applied from inside the profile's own sessions.
@@ -35,6 +36,7 @@ type Look = {
   dark: Anchors
   palette: boolean
   badge: boolean
+  backdrop: boolean
 }
 
 // The four layers a look sends through `$.theme.set`, in the order they are
@@ -81,6 +83,17 @@ let badgeDrawn = false
 // attach, before Desktop has asked for AbovePrompt, and nothing else would
 // ever correct its `not-asked`.
 let written: { path: string; state: State } | null = null
+
+// The scene the Backdrop hook draws, built once per apply rather than per draw
+// (the engine gives every hook run a time budget), and whether Desktop has asked
+// for it at all in this session.
+let scene: string | null = null
+let backdropAsked = false
+
+// Names the scene among this mod's; the Backdrop hook reads it back as
+// `e.props.scene` and draws only its own.
+const SCENE_NAME = 'orbweaver-account'
+const NOT_ASKED = 'backdrop accepted, but Desktop had not asked to draw it by session.attach'
 let tempCounter = 0
 
 // The same rule as Orbweaver's DesktopLookPaths.IsProfileId.
@@ -150,6 +163,7 @@ export function parseLook(text: string): Look | null {
     // Defaults are the contract's: palette and badge on.
     palette: switchOf(layers, 'palette', true),
     badge: switchOf(layers, 'badge', true),
+    backdrop: switchOf(layers, 'backdrop', true),
   }
 }
 
@@ -207,6 +221,13 @@ const LAYERS: readonly LayerSpec[] = [
 
       return colors === null ? { wontPaint } : { slice: { colors } }
     },
+  },
+  {
+    // A scene, drawn by the Backdrop hook below; the panels keep the app's
+    // default frosted glass over it.
+    key: 'backdrop',
+    isOn: look => look.backdrop,
+    build: () => ({ slice: { backdrop: { scene: SCENE_NAME } } }),
   },
 ]
 
@@ -338,9 +359,10 @@ async function setLayers(
   return { taken, problems, drawn }
 }
 
-async function apply($: EngineInterface): Promise<void> {
+async function apply($: EngineInterface, event: 'session.start' | 'session.attach'): Promise<void> {
   badge = null
   written = null
+  scene = null
 
   const found = await readLook($)
 
@@ -358,6 +380,20 @@ async function apply($: EngineInterface): Promise<void> {
 
   if (look.badge) {
     badge = { look, logo: await readLogo($, look) }
+  }
+
+  const problems = [...plan.problems, ...sent.problems]
+
+  if (verdicts.backdrop === 'set') {
+    scene = sceneFor(look.accent, look.initials)
+
+    // Desktop can leave blank a scene the engine accepted, and says so only in
+    // its own log. By the time a client has attached it has asked for the
+    // backdrop if it is going to (CB-581 saw the ask before the attach), so a
+    // scene nobody asked for by then is worth a line, not a layer value.
+    if (event === 'session.attach' && !backdropAsked) {
+      problems.push(NOT_ASKED)
+    }
   }
 
   const surfaces = (await optional(() => $.session.surfaces())) ?? []
@@ -381,7 +417,7 @@ async function apply($: EngineInterface): Promise<void> {
       style: verdicts.style,
       sound: verdicts.sound,
     },
-    problems: [...plan.problems, ...sent.problems],
+    problems,
   }
 
   await writeState($, path, state)
@@ -400,9 +436,9 @@ async function markBadgeDrawn($: EngineInterface): Promise<void> {
   await writeState($, written.path, state)
 }
 
-async function settle($: EngineInterface): Promise<void> {
+async function settle($: EngineInterface, event: 'session.start' | 'session.attach'): Promise<void> {
   try {
-    await apply($)
+    await apply($, event)
   } catch {
     // Never let the look stand in the way of the session starting.
   }
@@ -441,14 +477,24 @@ function drawBadge($: EngineInterface, surface: RenderSurface, e: Parameters<Eng
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await settle($)
+    await settle($, 'session.start')
 
     return next(e)
   })
   on('session.attach', async ($, e, next) => {
-    await settle($)
+    await settle($, 'session.attach')
 
     return next(e)
+  })
+  on('ui.render', { component: 'Backdrop' }, async ($, e, next) => {
+    if (scene === null || e.props.scene !== SCENE_NAME || (e.surface !== 'desktop' && e.surface !== 'mobile')) {
+      return next(e)
+    }
+    backdropAsked = true
+
+    const { Svg } = $.ui.resolve(e)
+
+    return <Svg source={scene} alt="Soft discs in the account colour, drifting slowly, with its initials in the corner" />
   })
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (badge === null) {

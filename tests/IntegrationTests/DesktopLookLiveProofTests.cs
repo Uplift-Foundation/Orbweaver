@@ -122,12 +122,17 @@ public class DesktopLookLiveProofTests : IDisposable
         var firstAfter = _clock.Elapsed - linkedAt;
         Log($"first state {firstAfter.TotalSeconds:F1}s after the link: {first!.Raw}");
         Assert.Equal("A", first.Profile);
+        Assert.Equal("set", first.Backdrop);
         Assert.Empty(first.Problems);
 
         var drawn = WaitForState(stateFile, s => s.Drawn, DrawnWindow);
         Log(drawn is null ? "no drawn state in the window" : "drawn state: " + drawn.Raw);
         Assert.NotNull(drawn);
         Assert.Equal("set", drawn!.Palette);
+        // CB-595: the scene was taken, and Desktop asked to draw it before the
+        // client attached (the mod adds a line to problems when it had not).
+        Assert.Equal("set", drawn.Backdrop);
+        Assert.Empty(drawn.Problems);
         Assert.Contains("desktop", drawn.Surfaces);
 
         // The badge's own rewrite, the first time Desktop asks for AbovePrompt.
@@ -191,7 +196,7 @@ public class DesktopLookLiveProofTests : IDisposable
         layers = new { palette = true, badge = true, backdrop = true, style = true, sound = false },
     });
 
-    private sealed record State(string Raw, string? Profile, string? Palette, string? Badge, bool Drawn, string[] Surfaces, string[] Problems);
+    private sealed record State(string Raw, string? Profile, string? Palette, string? Badge, string? Backdrop, bool Drawn, string[] Surfaces, string[] Problems);
 
     private static State? ReadState(string path)
     {
@@ -205,6 +210,7 @@ public class DesktopLookLiveProofTests : IDisposable
                 root.GetProperty("profile").GetString(),
                 root.GetProperty("layers").GetProperty("palette").GetString(),
                 root.GetProperty("layers").GetProperty("badge").GetString(),
+                root.GetProperty("layers").GetProperty("backdrop").GetString(),
                 root.GetProperty("drawn").GetBoolean(),
                 root.GetProperty("surfaces").EnumerateArray().Select(e => e.GetString() ?? "").ToArray(),
                 root.GetProperty("problems").EnumerateArray().Select(e => e.GetString() ?? "").ToArray());

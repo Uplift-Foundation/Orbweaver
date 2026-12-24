@@ -168,6 +168,7 @@ public class DesktopLookModFilesTests
                     "hooks/make-colors.d.ts",
                     "hooks/make-colors.js",
                     "hooks/register.tsx",
+                    "hooks/scene.ts",
                 },
                 files);
             Assert.False(Directory.Exists(Path.Combine(contents, "Resources", "mods", "stale")), "the mods folder is rebuilt, not added to");
