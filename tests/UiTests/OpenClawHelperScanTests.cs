@@ -157,6 +157,20 @@ public class OpenClawHelperScanTests : IDisposable
         Assert.NotSame(before, OpenClawSessions.AvatarForSession(Helper));
     }
 
+    [AvaloniaTheory]
+    [InlineData("Mags", "Mags", "Mags")]
+    [InlineData("MenuUX", "backlog check", "MenuUX · backlog check")]
+    public void TheMenuHeaderSaysANameOnce(string agent, string title, string expected)
+    {
+        var orb = new OrbWindow(Helper);
+        orb.UpdateFrom(new SessionStatus
+        {
+            Source = SessionSource.OpenClaw, State = "idle", Title = title, Agent = agent, Lead = Parent,
+        });
+
+        Assert.Equal(expected, orb.FindControl<MenuItem>("SessionInfoItem")!.Header);
+    }
+
     [AvaloniaFact]
     public void HidingTheParentOrbHidesItsHelper()
     {

@@ -27,6 +27,8 @@ public class OpenClawHelperPersonasTests : IDisposable
         public bool PictureFails { get; set; }
         public bool Refuses { get; set; }
         public bool Down { get; set; }
+        public bool EmptyNamedPicture { get; set; }
+        public bool NoAvatarFolder { get; set; }
     }
 
     private static async Task<(FakeGatewaySocket Socket, OpenClawGateway Gateway)> ConnectedAsync(Workspace files)
@@ -50,7 +52,7 @@ public class OpenClawHelperPersonasTests : IDisposable
             if (files.Refuses) return No(request.Id);
 
             if (request.Method == "agents.workspace.list")
-                return FakeGatewaySocket.Ok(request.Id, new
+                return files.NoAvatarFolder ? No(request.Id) : FakeGatewaySocket.Ok(request.Id, new
                 {
                     entries = files.Pictures.Select(n => new { name = n, path = "helpers/avatars/" + n, kind = "file" })
                 });
@@ -60,6 +62,13 @@ public class OpenClawHelperPersonasTests : IDisposable
                 return files.Identity is { } text
                     ? FakeGatewaySocket.Ok(request.Id, new { file = new { encoding = "utf8", content = text } })
                     : No(request.Id);
+
+            // Answered, with no content: the first time only, so the listing's read works.
+            if (files.EmptyNamedPicture)
+            {
+                files.EmptyNamedPicture = false;
+                return FakeGatewaySocket.Ok(request.Id, new { });
+            }
 
             if (files.PictureFails) return FakeGatewaySocket.Error(request.Id, "UNAVAILABLE", "busy", null);
 
@@ -120,6 +129,31 @@ public class OpenClawHelperPersonasTests : IDisposable
         Assert.NotNull(OpenClawHelperPersonas.Get("a", "mags")!.Avatar);
         Assert.DoesNotContain(Paths(socket), p => p!.Contains("..", StringComparison.Ordinal));
         Assert.Contains("helpers/avatars", Paths(socket));
+    }
+
+    [Fact]
+    public async Task ANamedPictureThatAnswersWithNothingIsLookedForByItsName()
+    {
+        var (socket, gateway) = await ConnectedAsync(new Workspace { EmptyNamedPicture = true });
+
+        await Load(gateway, 0);
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, OpenClawHelperPersonas.Get("a", "mags")!.Avatar);
+        Assert.Contains("helpers/avatars", Paths(socket));
+    }
+
+    [Fact]
+    public async Task NoPicturesFolderIsAPersonaWithoutAPicture()
+    {
+        var (socket, gateway) = await ConnectedAsync(
+            new Workspace { Identity = "# IDENTITY.md\n", NoAvatarFolder = true });
+
+        await Load(gateway, 0);
+        await Load(gateway, 10 * OpenClawHelperPersonas.MissingRecheckMs);
+
+        Assert.NotNull(OpenClawHelperPersonas.Get("a", "mags"));
+        Assert.Null(OpenClawHelperPersonas.Get("a", "mags")!.Avatar);
+        Assert.Equal(2, Asked(socket));
     }
 
     [Fact]
