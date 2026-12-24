@@ -198,18 +198,46 @@ public class OpenClawAvatarsTests
     }
 
     // "No picture" is cached too, so an agent without one is not re-decoded on
-    // every scan. This is the case a naive cache misses, because null reads as
-    // "not cached".
+    // every scan. CB-589: but it is not final. Bytes that arrive later are decoded.
     [AvaloniaFact]
-    public void HavingNoPictureIsRememberedRatherThanRetriedForever()
+    public void HavingNoPictureIsRememberedUntilBytesArrive()
     {
         var agent = Agent();
 
         Assert.Null(OpenClawAvatars.For(agent, null));
+        var before = OpenClawAvatars.DecodeCount;
+        Assert.Null(OpenClawAvatars.For(agent, null));
+        Assert.Null(OpenClawAvatars.For(agent, Array.Empty<byte>()));
+        Assert.Equal(before, OpenClawAvatars.DecodeCount);
 
-        // Real bytes now, and still null: the earlier answer was cached, which is
-        // exactly why Forget exists.
-        Assert.Null(OpenClawAvatars.For(agent, Png()));
+        Assert.NotNull(OpenClawAvatars.For(agent, Png()));
+    }
+
+    // CB-589: a failed decode is tried again on different bytes, not on the same ones.
+    [AvaloniaFact]
+    public void AFailedDecodeIsRetriedOnNewBytesButNotOnTheSameOnes()
+    {
+        var agent = Agent();
+        var bad = new byte[] { 1, 2, 3, 4, 5 };
+
+        Assert.Null(OpenClawAvatars.For(agent, bad));
+        var after = OpenClawAvatars.DecodeCount;
+
+        for (var i = 0; i < 20; i++) Assert.Null(OpenClawAvatars.For(agent, bad));
+        Assert.Null(OpenClawAvatars.For(agent, new byte[] { 1, 2, 3, 4, 5 }));   // equal content, new array
+        Assert.Equal(after, OpenClawAvatars.DecodeCount);
+
+        Assert.NotNull(OpenClawAvatars.For(agent, Png()));
+        Assert.Equal(after + 1, OpenClawAvatars.DecodeCount);
+    }
+
+    [AvaloniaFact]
+    public void PictureStampIsStablePerContent()
+    {
+        Assert.Equal("-", OpenClawAvatars.PictureStamp(null));
+        Assert.Equal("-", OpenClawAvatars.PictureStamp(Array.Empty<byte>()));
+        Assert.Equal(OpenClawAvatars.PictureStamp(Png()), OpenClawAvatars.PictureStamp(Png()));
+        Assert.NotEqual(OpenClawAvatars.PictureStamp(Png()), OpenClawAvatars.PictureStamp(Png(width: 9)));
     }
 
     [AvaloniaFact]

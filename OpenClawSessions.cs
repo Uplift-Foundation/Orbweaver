@@ -311,12 +311,15 @@ namespace Orbweaver
                 .Select((agent, i) => new OpenClawAvatars.Part(IdentityOf(agent)?.Avatar, colours[i]))
                 .ToList();
 
+            // CB-589: the pictures are in the key too, so a composite cut while a member's
+            // picture was missing is not served after it arrives.
+
             // The colours are in the cache key as well as the agents, because
             // the palette deals its colours across *every* agent the gateway
             // knows — so an agent joining a different channel can recolour a
             // wedge here without this room's membership changing at all.
             var cacheKey = RoomPrefix + roomKey + "|" + string.Join(
-                '|', agents.Select((agent, i) => agent + "=" + colours[i]));
+                '|', agents.Select((agent, i) => agent + "=" + colours[i] + "=" + OpenClawAvatars.PictureStamp(parts[i].Picture)));
 
             return OpenClawAvatars.Composite(cacheKey, parts);
         }
@@ -1694,8 +1697,38 @@ namespace Orbweaver
                     : $"Connected — showing {sessions.Count} of {total}. The rest have been quiet "
                       + "for longer than the window above.");
 
+                // CB-589: an agents.list that came back with no picture for some agent (or
+                // failed outright) is asked again, bounded, rather than at the next reconnect.
+                if (AvatarReloadDue(OpenClawAvatars.NowMs())) await LoadAgentNamesAsync(gateway, ct);
+
                 await Task.Delay(TimeSpan.FromSeconds(5), ct);
             }
+        }
+
+        // CB-589: how often the poll may ask agents.list again while some agent has no picture
+        // bytes. The reply is megabytes, and an agent that really has no picture would cause the
+        // request for ever, so this is a slow cadence, never every tick.
+        internal const long AvatarReloadEveryMs = 10 * 60 * 1000;
+        private static long _lastAvatarReloadMs;
+
+        // True at most once per AvatarReloadEveryMs, and only when the identity table is empty
+        // (the load failed) or holds an identity with no picture bytes. The first call after
+        // a (re)connect only starts the clock: that connect has just loaded the list itself.
+        internal static bool AvatarReloadDue(long nowMs)
+        {
+            lock (Gate)
+            {
+                if (_lastAvatarReloadMs == 0) { _lastAvatarReloadMs = Math.Max(1, nowMs); return false; }
+                if (nowMs - _lastAvatarReloadMs < AvatarReloadEveryMs) return false;
+                if (Identities.Count > 0 && Identities.Values.All(i => i.Avatar is { Length: > 0 })) return false;
+                _lastAvatarReloadMs = Math.Max(1, nowMs);
+                return true;
+            }
+        }
+
+        internal static void ResetAvatarReloadForTests()
+        {
+            lock (Gate) _lastAvatarReloadMs = 0;
         }
 
         // `now` is a parameter with the real clock as its default, so the recency
