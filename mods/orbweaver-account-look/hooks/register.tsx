@@ -1,4 +1,4 @@
-import type { EngineInterface, Register, RenderElement, RenderSurface, ThemeColors } from 'claude-code'
+import type { EngineInterface, Register, RenderElement, RenderSurface, ThemeColors, ThemeSetArgs } from 'claude-code'
 
 import { makeColors } from './make-colors.js'
 
@@ -37,7 +37,10 @@ type Look = {
   badge: boolean
 }
 
-type PaletteLayer = 'set' | 'off' | 'refused' | 'wont-paint'
+// The four layers a look sends through `$.theme.set`, in the order they are
+// tried, and what each one came to. `wont-paint` is the palette's alone.
+type ThemeLayer = 'palette' | 'backdrop' | 'style' | 'sound'
+type LayerVerdict = 'set' | 'off' | 'refused' | 'wont-paint'
 type BadgeLayer = 'drawn' | 'not-asked' | 'off'
 
 // The state file (contract section 3). Key order is the contract's.
@@ -50,11 +53,11 @@ type State = {
   surfaces: readonly string[]
   drawn: boolean
   layers: {
-    palette: PaletteLayer
+    palette: LayerVerdict
     badge: BadgeLayer
-    backdrop: 'off'
-    style: 'off'
-    sound: 'off'
+    backdrop: LayerVerdict
+    style: LayerVerdict
+    sound: LayerVerdict
   }
   problems: readonly string[]
 }
@@ -180,6 +183,66 @@ export function statePathFor(lookPath: string, profile: string): string {
   return `${directory}${separator}state${separator}${profile}.json`
 }
 
+// One layer's part of the theme, or the reason it has none. A layer is built
+// from the look file alone, so every rule about what a layer holds is pure and
+// tested without an engine; only setting it needs one.
+type Built = { slice: ThemeSetArgs } | { wontPaint: readonly string[] }
+
+type LayerSpec = {
+  key: ThemeLayer
+  isOn: (look: Look) => boolean
+  build: (look: Look) => Built
+}
+
+// The layers in the order a refusal is attributed in (see setLayers). Palette
+// first, because everything after it reads palette names; style after backdrop,
+// because a row over a scene needs a solid fill of its own. A layer not listed
+// here is reported off.
+const LAYERS: readonly LayerSpec[] = [
+  {
+    key: 'palette',
+    isOn: look => look.palette,
+    build: look => {
+      const { colors, wontPaint } = paletteFor(look)
+
+      return colors === null ? { wontPaint } : { slice: { colors } }
+    },
+  },
+]
+
+// What the look file asks for, before the engine is asked anything: the
+// verdict of each layer that cannot be sent (switched off, or won't paint),
+// and the slices of the ones that can, in table order.
+export function planLayers(look: Look): {
+  verdicts: Record<ThemeLayer, LayerVerdict>
+  slices: readonly [ThemeLayer, ThemeSetArgs][]
+  problems: readonly string[]
+} {
+  const verdicts: Record<ThemeLayer, LayerVerdict> = { palette: 'off', backdrop: 'off', style: 'off', sound: 'off' }
+  const slices: [ThemeLayer, ThemeSetArgs][] = []
+  const problems: string[] = []
+
+  for (const layer of LAYERS) {
+    if (!layer.isOn(look)) {
+      continue
+    }
+    const built = layer.build(look)
+
+    if ('wontPaint' in built) {
+      verdicts[layer.key] = 'wont-paint'
+      problems.push(...built.wontPaint)
+    } else {
+      slices.push([layer.key, built.slice])
+    }
+  }
+
+  return { verdicts, slices, problems }
+}
+
+function merged(slices: readonly [ThemeLayer, ThemeSetArgs][]): ThemeSetArgs {
+  return Object.assign({}, ...slices.map(([, slice]) => slice)) as ThemeSetArgs
+}
+
 async function optional<T>(run: () => Promise<T>): Promise<NonNullable<T> | null> {
   try {
     return (await run()) ?? null
@@ -229,6 +292,52 @@ async function writeState($: EngineInterface, lookPath: string, state: State): P
   }
 }
 
+// Sends the slices, attributing any refusal to exactly one layer.
+//
+// `$.theme.set` names the whole theme and refuses it whole: a value out of
+// range, or a build that does not know a layer, throws and sets nothing. So the
+// first try is every slice at once, which is the only call when nothing is
+// refused. If that throws, the slices are added back one at a time in table
+// order, each kept if the engine takes it and reported refused if not. Each set
+// replaces the last, so the last one that succeeded is the look that stands, and
+// a refused layer never takes the ones before it down with it.
+async function setLayers(
+  $: EngineInterface,
+  slices: readonly [ThemeLayer, ThemeSetArgs][],
+): Promise<{ taken: ReadonlySet<ThemeLayer>; problems: readonly string[]; drawn: boolean | null }> {
+  if (slices.length === 0) {
+    return { taken: new Set(), problems: [], drawn: null }
+  }
+  try {
+    const result = await $.theme.set(merged(slices))
+
+    return { taken: new Set(slices.map(([key]) => key)), problems: [], drawn: result.isDrawn }
+  } catch (error) {
+    if (slices.length === 1) {
+      return { taken: new Set(), problems: [`${slices[0]![0]} refused: ${String(error)}`], drawn: null }
+    }
+  }
+
+  const taken = new Set<ThemeLayer>()
+  const problems: string[] = []
+  const standing: [ThemeLayer, ThemeSetArgs][] = []
+  let drawn: boolean | null = null
+
+  for (const entry of slices) {
+    try {
+      const result = await $.theme.set(merged([...standing, entry]))
+
+      standing.push(entry)
+      taken.add(entry[0])
+      drawn = result.isDrawn
+    } catch (error) {
+      problems.push(`${entry[0]} refused: ${String(error)}`)
+    }
+  }
+
+  return { taken, problems, drawn }
+}
+
 async function apply($: EngineInterface): Promise<void> {
   badge = null
   written = null
@@ -239,27 +348,12 @@ async function apply($: EngineInterface): Promise<void> {
     return
   }
   const { path, look } = found
-  const problems: string[] = []
-  let palette: PaletteLayer = 'off'
-  let drawn: boolean | null = null
+  const plan = planLayers(look)
+  const sent = await setLayers($, plan.slices)
+  const verdicts = { ...plan.verdicts }
 
-  if (look.palette) {
-    const { colors, wontPaint } = paletteFor(look)
-
-    if (colors === null) {
-      palette = 'wont-paint'
-      problems.push(...wontPaint)
-    } else {
-      try {
-        const result = await $.theme.set({ colors })
-
-        palette = 'set'
-        drawn = result.isDrawn
-      } catch (error) {
-        palette = 'refused'
-        problems.push(`palette refused: ${String(error)}`)
-      }
-    }
+  for (const [key] of plan.slices) {
+    verdicts[key] = sent.taken.has(key) ? 'set' : 'refused'
   }
 
   if (look.badge) {
@@ -279,15 +373,15 @@ async function apply($: EngineInterface): Promise<void> {
     surfaces,
     // The engine's own answer when it took a theme; with no theme set, whether a
     // surface that draws looks is attached, which is what that answer means.
-    drawn: drawn ?? surfaces.some(surface => surface === 'desktop' || surface === 'mobile'),
+    drawn: sent.drawn ?? surfaces.some(surface => surface === 'desktop' || surface === 'mobile'),
     layers: {
-      palette,
+      palette: verdicts.palette,
       badge: !look.badge ? 'off' : badgeDrawn ? 'drawn' : 'not-asked',
-      backdrop: 'off',
-      style: 'off',
-      sound: 'off',
+      backdrop: verdicts.backdrop,
+      style: verdicts.style,
+      sound: verdicts.sound,
     },
-    problems,
+    problems: [...plan.problems, ...sent.problems],
   }
 
   await writeState($, path, state)
