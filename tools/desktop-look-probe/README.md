@@ -2,7 +2,7 @@
 
 The harness behind `docs/claude-desktop-theming-findings.md` (CB-581). It is a Claude Code mod, not part of the app: nothing here is built, shipped or run by a suite.
 
-It hooks `session.start` and `session.attach`, sets a look derived from one account colour, and writes one JSON file per event saying what the session could see: the surfaces attached, what `$.theme.set` answered, the `CLAUDE_*` variables that reached the session, the engine version, and any line that would stop Claude Desktop painting the palette.
+It hooks `session.start` and `session.attach`, sets a look derived from one account colour (palette, a backdrop scene, a message style and one sound cue, falling back a layer at a time if the engine refuses the set and recording each refusal), draws a row above the prompt, and writes one JSON file per event saying what the session could see: the surfaces attached, what `$.theme.set` answered, the `CLAUDE_*` variables that reached the session, the engine version, and any line that would stop Claude Desktop painting the palette. The first time the app asks it to draw the backdrop or the row above the prompt it writes a `render.<component>.json` too, so a run says which of them a surface actually asked for.
 
 ## Setup
 

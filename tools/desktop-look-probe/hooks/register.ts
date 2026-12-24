@@ -5,6 +5,11 @@ import { makeColors } from './make-colors.js'
 const OUT_FALLBACK = '/tmp/desktop-look-probe'
 const DEFAULT_ACCENT = '#875FD7'
 
+const seen = new Set<string>()
+let outDir = OUT_FALLBACK
+let sceneAccent = DEFAULT_ACCENT
+let profileLabel = ''
+
 async function attempt<T>(run: () => Promise<T>): Promise<T | { error: string }> {
   try {
     return await run()
@@ -88,12 +93,81 @@ function lookFor(accent: string): { look: ThemeSetArgs; problems: readonly strin
   }
 }
 
+// The scene the Backdrop hook draws: three soft discs in the account colour, drifting slowly.
+// Pure vector, quoted attributes, each disc resting where it would sit with motion taken out.
+function sceneFor(accent: string): string {
+  return [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">',
+    '<style>',
+    '.a{animation:drift 48s ease-in-out infinite alternate}',
+    '.b{animation:drift 64s ease-in-out infinite alternate-reverse}',
+    '@keyframes drift{from{transform:translate(0px,0px)}to{transform:translate(90px,-60px)}}',
+    '</style>',
+    `<circle class="a" cx="320" cy="260" r="340" fill="${accent}" opacity="0.16"></circle>`,
+    `<circle class="b" cx="1280" cy="760" r="420" fill="${accent}" opacity="0.12"></circle>`,
+    `<circle class="a" cx="1180" cy="180" r="180" fill="${accent}" opacity="0.10"></circle>`,
+    '</svg>',
+  ].join('')
+}
+
+// The full look in layers, widest first. A build that does not take a layer refuses the whole
+// set, so each refusal is recorded and the next narrower set is tried. The last one that the
+// engine takes is the look that stands.
+async function setLayers($: any, look: ThemeSetArgs, accent: string): Promise<unknown[]> {
+  const scene = { ...look, backdrop: { scene: 'account' } }
+  const style = {
+    ...scene,
+    style: {
+      Heading: { fontFamily: ['serif'] },
+      UserMessage: { backgroundColor: accent, radius: 14, paddingX: 14, paddingY: 10 },
+      AssistantMessage: { backgroundColor: 'surface-1', borderColor: accent, borderWidth: 1, radius: 10, padding: 12 },
+    },
+  }
+  const sound = {
+    ...style,
+    sound: { cues: { done: { layers: [{ wave: 'bell', notes: ['E5', 'G5'], step: 0.12 }] } } },
+  }
+  const tries: [string, unknown][] = [
+    ['palette+scene+style+sound', sound],
+    ['palette+scene+style', style],
+    ['palette+scene', scene],
+    ['palette+ground', look],
+  ]
+  const log: unknown[] = []
+
+  for (const [layers, args] of tries) {
+    try {
+      log.push({ layers, result: await $.theme.set(args) })
+
+      return log
+    } catch (error) {
+      log.push({ layers, error: String(error) })
+    }
+  }
+
+  return log
+}
+
+// One file the first time a component is asked for, so a run says which of them the app drew.
+async function drew($: any, component: string, e: any): Promise<void> {
+  if (seen.has(component)) {
+    return
+  }
+  seen.add(component)
+  await attempt(() => $.fs.write(`${outDir}/${Date.now()}-render.${component}.json`, JSON.stringify({ component, surface: e.surface, props: e.props }, null, 1)))
+}
+
 async function record($: any, event: string, e: unknown): Promise<void> {
   const out = (await attempt(() => $.env.get('CB_LOOK_PROBE_OUT'))) as string | undefined | { error: string }
   const dir = typeof out === 'string' && out !== '' ? out : OUT_FALLBACK
   const accent = await attempt(() => $.env.get('CB_LOOK_PROBE_ACCENT'))
   const hue = typeof accent === 'string' && /^#[0-9a-f]{6}$/i.test(accent) ? accent : DEFAULT_ACCENT
   const { look, problems } = lookFor(hue)
+  const label = await attempt(() => $.env.get('CB_LOOK_PROBE_PROFILE'))
+
+  outDir = dir
+  sceneAccent = hue
+  profileLabel = typeof label === 'string' ? label : ''
   const identity = (await attempt(() => $.session.identity())) as Record<string, unknown>
   const row = {
     event,
@@ -119,7 +193,7 @@ async function record($: any, event: string, e: unknown): Promise<void> {
     accentUsed: hue,
     wontPaint: problems.filter(line => line.startsWith("Desktop won't paint")),
     otherProblems: problems.length,
-    themeSet: await attempt(() => $.theme.set(look)),
+    themeSet: await setLayers($, look, hue),
   }
   const name = `${dir}/${Date.now()}-${event}.json`
 
@@ -131,6 +205,24 @@ export const register: Register = on => {
     await record($, 'session.start', e)
 
     return next(e)
+  })
+  on('ui.render', { component: 'Backdrop' }, async ($, e, next) => {
+    await drew($, 'Backdrop', e)
+
+    if (e.surface !== 'desktop' && e.surface !== 'mobile') {
+      return next(e)
+    }
+
+    const { Svg } = $.ui.resolve(e)
+
+    return h(Svg, { source: sceneFor(sceneAccent), alt: 'Soft discs in the account colour, drifting slowly' })
+  })
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    await drew($, 'AbovePrompt', e)
+
+    const { Text } = $.ui.resolve(e)
+
+    return h(Text, { color: sceneAccent, bold: true }, `Look probe · profile ${profileLabel === '' ? 'unnamed' : profileLabel}`)
   })
   on('session.attach', async ($, e, next) => {
     await record($, 'session.attach', e)

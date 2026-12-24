@@ -56,6 +56,8 @@ it loaded and recorded, on the Mac (engine 2.1.353) and on Windows (engine 2.1.3
 
 So `$.theme.set` exists on both platforms' current engines, a terminal session draws no look, and the look is held for a desktop or mobile client. That last clause is the engine's own wording, not an observation of a client drawing it.
 
+The same call carrying the whole of a look, a backdrop scene, a message style and a sound cue beside the palette, was taken by engine 2.1.353 without a refusal (`"layers": "palette+scene+style+sound"`, same answer). A build that does not know a layer refuses the whole set, so this says the engine knows all four. It says nothing about the app drawing them.
+
 ### A mod cannot ask who the account is
 
 The obvious design, one mod that asks the session which account it is and themes accordingly, is closed. `$.session.identity()` answered:
@@ -145,11 +147,11 @@ let { SSH_AUTH_SOCK, CLAUDE_CONFIG_DIR, ...shell } = await loginShellEnv();
 let env = merge(process.env /* PATH possibly replaced */, shell, extra);
 ```
 
-So the base is Claude Desktop's own process environment, overlaid by the user's login-shell environment ("[CCD] Resolved 69 login-shell env vars" in `main.log`), except that `CLAUDE_CONFIG_DIR` and `SSH_AUTH_SOCK` are never taken from the shell. A variable set on the Claude Desktop process at launch therefore reaches its sessions unless the login shell exports the same name. **Which call sites use this function, and whether anything later strips a variable, was not traced.** The same bundle blanks `CLAUDE_CODE_PLUGIN_DIRS` explicitly on at least three paths (a "managed" worktree hook run, and Cowork guest sessions), which says both that the variable is live in this app and that Cowork sessions are deliberately kept from it.
+So the base is Claude Desktop's own process environment, overlaid by the user's login-shell environment ("[CCD] Resolved 69 login-shell env vars" in `main.log`), except that `CLAUDE_CONFIG_DIR` and `SSH_AUTH_SOCK` are never taken from the shell. A variable set on the Claude Desktop process at launch therefore reaches its sessions unless the login shell exports the same name. **Which call sites use this function, and whether anything later strips a variable, was not traced.** The same bundle sets `CLAUDE_CODE_PLUGIN_DIRS` to the empty string on three code paths: plugin worktree hooks run in a mode it calls "managed", the settings it builds for a Cowork guest session (beside `strictPluginOnlyCustomization` and `syncClaudeAiPlugins: false`), and worktree hooks run on an SSH host. That says the variable is live in this app, and that a Cowork session is deliberately kept from local mod folders, which is why the plan does not count on a look there.
 
 ### Deep links (`app.asar`)
 
-`claude://code/new?q=<prompt>&folder=<path>` opens a Code tab draft, `claude://resume?session=<id>` imports a CLI session, and `claude://claude.ai/magic-link#<token>:<x>` completes an emailed sign-in with no nonce check, where the Google callback refuses a code the app did not start. These matter for a harness, not for the product.
+`claude://code/new?q=<prompt>&folder=<path>` opens a Code tab draft and `claude://resume?session=<id>` imports a CLI session. These matter for a harness, not for the product.
 
 ### A per-profile colour cache that is not a setting
 
@@ -180,7 +182,7 @@ Copying a signed-in profile was ruled out too: two copies of one login can rotat
 Measured by the Windows owner on the Windows PC; console session disconnected.
 
 - **Profiles**: `%APPDATA%\Claude` (in use, the only one running, started with no arguments by `sihost.exe`), `Claude-Profile-1` (last written 20 Aug), plus two non-profile folders (`ClaudeBuddy`, `Claude Code`). No Desktop-hosted Claude Code session was live, so no session command line could be read.
-- **Layout** matches the Mac except where the plugin copies sit (see above). The live profile holds engine 2.1.358.
+- **Layout** matches the Mac for the profile in use, except where the plugin copies sit (see above); it holds engine 2.1.358. The profile not opened since August has no `plugin-list` at all, so that directory arrives with a newer app and a sign-in, not with the profile.
 - **The probe** ran under the box's `claude` 2.1.358 with the same result as the Mac.
 - **Launching a profile today** (`origin/develop` at f2f8bec34): `LaunchWindows` goes through `WindowsAppActivation.TryActivate` with arguments only. Nothing on Windows sets a per-process environment for Claude Desktop, and `ClaudeDesktopOverlay` and `ClaudeDesktopBundles` are macOS-only. So on Windows today a profile has **no** visible identity at all, not a weaker one.
 - **Starting an MSIX app with an environment works, through the execution alias.** The package exposes the AUMID `Claude_pzs8sxrjxfjjc!Claude` and an execution alias, `%LOCALAPPDATA%\Microsoft\WindowsApps\claude-desktop.exe`. A `.cmd` that set four variables and ran `start "" claude-desktop.exe --user-data-dir=<scratch>`, started inside the disconnected desktop session by `schtasks /IT`, produced a main process on the scratch `--user-data-dir` (`Get-CimInstance Win32_Process`). Its environment block, read out of the process with `ReadProcessMemory`, held `CLAUDE_CODE_PLUGIN_DIRS` and both marker variables. The control: the real instance's block, read the same way, held none of them. The AUMID and by-path forms were not tried.
