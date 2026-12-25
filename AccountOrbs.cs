@@ -104,6 +104,18 @@ namespace Orbweaver
         internal static string PositionKey(string? configDir) =>
             "account:" + (configDir ?? "~");
 
+        // CB-592: each polled account's derived label by position key, for a
+        // Claude Desktop profile linked to it to wear the same name the orb
+        // does. Replaced whole on every Apply rather than edited, so a reader
+        // on another thread (the Dock retint runs on the pool) only ever sees a
+        // complete snapshot.
+        private static volatile IReadOnlyDictionary<string, string> _labels = new Dictionary<string, string>();
+
+        internal static string? LabelFor(string positionKey) => _labels.GetValueOrDefault(positionKey);
+
+        internal static void PublishLabels(IEnumerable<AccountUsage> readings) =>
+            _labels = readings.ToDictionary(r => PositionKey(r.ConfigDir), r => r.Label, StringComparer.Ordinal);
+
         internal IReadOnlyDictionary<string, AccountOrbWindow> Orbs => _orbs;
 
         // CB-287: the accounts that currently have an orb, as the editor and the
@@ -247,6 +259,7 @@ namespace Orbweaver
             // fast: the sources are read together, so there is no such thing as
             // polling one of them harder than the others.
             var changed = MergeReadings(_readings, readings);
+            PublishLabels(_readings.Values);
             _pump.Interval = UsagePollCadence.Next(_pump.Interval, changed);
 
             // Accounts that answered nothing keep the orb they had. A poll that

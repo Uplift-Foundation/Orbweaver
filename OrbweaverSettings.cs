@@ -242,6 +242,12 @@ namespace Orbweaver
             public bool ShowSwatch { get; set; } = true;
             public bool TintDockIcon { get; set; } = true;
             public bool TintWindow { get; set; } = true;
+
+            // CB-592: the usage account this profile wears the identity of, as
+            // AccountOrbs.PositionKey spells it, or null for none. Explicit
+            // only: nothing discovers it, so a file without the key (every
+            // file before CB-592) leaves the profile exactly as it was.
+            public string? Account { get; set; }
         }
 
         // How long an orb outlives its session's last hook write, in minutes,
@@ -2862,7 +2868,8 @@ namespace Orbweaver
                     Color = found.Color,
                     ShowSwatch = found.ShowSwatch,
                     TintDockIcon = found.TintDockIcon,
-                    TintWindow = found.TintWindow
+                    TintWindow = found.TintWindow,
+                    Account = found.Account
                 };
             }
         }
@@ -2896,6 +2903,18 @@ namespace Orbweaver
 
         public static void SetProfileShowSwatch(string folder, bool show) =>
             Update(folder, entry => entry.ShowSwatch = show);
+
+        // CB-592: blank links the profile to nothing.
+        public static void SetProfileAccount(string folder, string? positionKey) =>
+            Update(folder, entry => entry.Account = string.IsNullOrWhiteSpace(positionKey) ? null : positionKey);
+
+        // Every profile folder with an entry, for finding the ones linked to an
+        // account. A copy, taken under the lock.
+        internal static IReadOnlyList<string> ProfileFolders()
+        {
+            Load();
+            lock (Gate) return _model.Profiles.Keys.ToList();
+        }
 
         public static void Update(string folder, Action<ProfileSettings> change)
         {
@@ -3239,7 +3258,8 @@ namespace Orbweaver
                                 Color = entry["color"]?.GetValue<string>(),
                                 ShowSwatch = entry["showSwatch"]?.GetValue<bool>() ?? true,
                                 TintDockIcon = entry["tintDockIcon"]?.GetValue<bool>() ?? true,
-                                TintWindow = entry["tintWindow"]?.GetValue<bool>() ?? true
+                                TintWindow = entry["tintWindow"]?.GetValue<bool>() ?? true,
+                                Account = Text(entry["account"])
                             };
                         }
                     }
@@ -3346,7 +3366,9 @@ namespace Orbweaver
                                 Text(entry["initials"]), Text(entry["name"]), Text(entry["iconFile"]),
                                 // CB-340: absent in a file written before the
                                 // stamp existed; the phone is told 0 for it.
-                                Number(entry["updatedAt"]) is double stamp && stamp >= 0 ? (long)stamp : null).Normalise();
+                                Number(entry["updatedAt"]) is double stamp && stamp >= 0 ? (long)stamp : null,
+                                // CB-592: absent before the orb had a colour.
+                                Text(entry["color"])).Normalise();
 
                             // An entry that overrides nothing is dropped, as
                             // SetAccountOrbOverride would have on the way in.
@@ -3617,7 +3639,7 @@ namespace Orbweaver
                     var profiles = new JsonObject();
                     foreach (var (folder, entry) in _model.Profiles)
                     {
-                        profiles[folder] = new JsonObject
+                        var written = new JsonObject
                         {
                             ["name"] = entry.Name,
                             ["color"] = entry.Color,
@@ -3625,6 +3647,10 @@ namespace Orbweaver
                             ["tintDockIcon"] = entry.TintDockIcon,
                             ["tintWindow"] = entry.TintWindow
                         };
+                        // Only when linked, so a file written before CB-592 and
+                        // never linked stays what it was.
+                        if (entry.Account is { } account) written["account"] = account;
+                        profiles[folder] = written;
                     }
 
                     var positions = new JsonObject();
@@ -3695,6 +3721,8 @@ namespace Orbweaver
                         // Only when stamped, so a file nobody has edited since
                         // CB-340 stays byte for byte what it was.
                         if (o.UpdatedAt is { } at) written["updatedAt"] = at;
+                        // CB-592, the same rule: only when one is set.
+                        if (o.Color is { } colour) written["color"] = colour;
                         accountOverrides[key] = written;
                     }
 

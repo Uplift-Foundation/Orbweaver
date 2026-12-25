@@ -397,10 +397,9 @@ public class LastReachableArmsTests
     // fallback is excluded from coverage on the strength of exactly this — and
     // an invariant nothing checks is a comment, not a guarantee.
     //
-    // The palette is deliberately a copy of OrbWindow.AgentColors' values
-    // rather than a reference to them, so the two can drift; this is what
-    // catches a drift that leaves a profile with a colour the settings window
-    // cannot name.
+    // Since CB-592 the palette is looked up in OrbWindow.AgentColors by name
+    // rather than copied, so the two cannot drift; this still pins that every
+    // colour a profile can get is one the settings window can name.
     [Fact]
     public void EveryColourAProfileCanGetHasAName()
     {

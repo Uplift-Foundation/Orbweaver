@@ -31,6 +31,11 @@ namespace Orbweaver
         internal static void SetName(string positionKey, string? name) =>
             Write(positionKey, o => o with { Name = name });
 
+        // CB-592: a palette name, or blank to clear. Normalise drops a name
+        // that is not one of ours.
+        internal static void SetColour(string positionKey, string? colourName) =>
+            Write(positionKey, o => o with { Color = colourName });
+
         // Import the new file, point settings at it, and only then delete the
         // old one — so a failure at any step leaves the previous icon working.
         // A failed import changes nothing: no file, no setting, no event.
