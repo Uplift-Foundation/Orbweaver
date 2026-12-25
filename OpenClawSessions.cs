@@ -248,7 +248,18 @@ namespace Orbweaver
             if (identity is null) return null;
 
             var agent = AgentIdOf(sessionId);
-            return agent is null ? null : OpenClawAvatars.For(agent, identity.Avatar);
+            if (agent is null) return null;
+
+            // CB-591: a helper's picture is cached under its own name, never its
+            // agent's, which would hand one the other's face.
+            if (HelperOf(sessionId) is not { } helper) return OpenClawAvatars.For(agent, identity.Avatar);
+
+            // The cache answers for a key whatever bytes it is handed, so a
+            // helper's key carries the picture itself: no bytes is no face, and a
+            // picture read after a reconnect is never the one from before it.
+            return identity.Avatar is { Length: > 0 }
+                ? OpenClawAvatars.For(helper.CacheKey + "/" + OpenClawAvatars.PictureStamp(identity.Avatar), identity.Avatar)
+                : null;
         }
 
         // Minted by SessionManager.RoomId. Named here as well because this is
@@ -343,9 +354,62 @@ namespace Orbweaver
                 ? sessionId[Prefix.Length..]
                 : sessionId;
 
+            // CB-591: a helper is itself, never the agent that started it: its
+            // persona once found, otherwise its whole label and no face.
+            if (HelperOf(sessionId) is { } helper)
+            {
+                if (helper.Persona is { } persona)
+                    return new AgentIdentity(helper.Name!, null, persona.Avatar, persona.Voice, persona.Rate);
+
+                return helper.Label is null ? null : new AgentIdentity(helper.Label, null, null);
+            }
+
             var parts = key.Split(':');
             return parts.Length >= 2 && parts[0] == "agent" ? IdentityOf(parts[1]) : null;
         }
+
+        // CB-591: every helper row the last poll listed, finished ones included,
+        // by key: an open chat keeps its name after the orb has gone.
+        private static Dictionary<string, string?> _helperLabels = new(StringComparer.Ordinal);
+
+        internal readonly record struct HelperRef(
+            string CacheKey, string? Label, OpenClawHelperPersonas.Persona? Persona)
+        {
+            // The label's name once a persona proves there is someone by it,
+            // the whole label until then.
+            internal string? Name => Persona is null ? Label : OpenClawHelper.NameFromLabel(Label)!.Value.Name;
+        }
+
+        internal static HelperRef? HelperOf(string sessionId)
+        {
+            var key = sessionId.StartsWith("openclaw:", StringComparison.Ordinal)
+                ? sessionId["openclaw:".Length..]
+                : sessionId;
+            if (AgentIdOf(key) is not { } agent) return null;
+
+            string? label;
+            bool listed;
+            lock (Gate) listed = _helperLabels.TryGetValue(key, out label);
+            if (!listed && !OpenClawHelper.Is(key, null)) return null;
+
+            var name = OpenClawHelper.NameFromLabel(label);
+            var persona = name is { } n ? OpenClawHelperPersonas.Get(agent, n.Slug) : null;
+            return new HelperRef($"helper:{agent}/{name?.Slug}", string.IsNullOrWhiteSpace(label) ? null : label, persona);
+        }
+
+        // What a helper is called. Null for a session that is not a helper.
+        internal static string? HelperNameOf(string sessionId) => HelperOf(sessionId)?.Name;
+
+        // Asks for the persona of every running helper that names one. Each
+        // lookup is bounded and remembered, so calling this on every poll costs
+        // a dictionary read once the answer is in.
+        internal static Task LoadHelperPersonasAsync(
+            OpenClawGateway gateway, IReadOnlyList<Session> sessions, long nowMs, CancellationToken ct) =>
+            Task.WhenAll(sessions
+                .Where(s => s.IsHelper && AgentIdOf(s.Key) is not null
+                    && OpenClawHelper.NameFromLabel(s.Label) is not null)
+                .Select(s => OpenClawHelperPersonas.LoadAsync(
+                    gateway, AgentIdOf(s.Key)!, OpenClawHelper.NameFromLabel(s.Label)!.Value.Slug, nowMs, ct)));
 
         // Speech stays with the user's selected voice unless this agent named an
         // available voice in its workspace metadata. A missing (or rejected)
@@ -542,10 +606,18 @@ namespace Orbweaver
             // rules (see OpenClawRetention); the label is what Rename shows as
             // the current name.
             bool GatewayPinned = false,
-            string? Label = null)
+            string? Label = null,
+
+            // CB-591: a helper another session started, the key of the session it
+            // hangs under (null when unlinked), and whether a running helper
+            // hangs under this one, which keeps it on the board however quiet.
+            bool IsHelper = false,
+            bool HelperProven = false,
+            string? LeadKey = null,
+            bool HoldsHelper = false)
         {
             public bool KeptRegardlessOfAge =>
-                OpenClawRetention.KeptRegardlessOfAge(GatewayPinned, Native);
+                HelperProven || HoldsHelper || OpenClawRetention.KeptRegardlessOfAge(GatewayPinned, Native);
         }
 
         // Where a reply in this session is supposed to end up. The gateway
@@ -800,6 +872,7 @@ namespace Orbweaver
                     _gateway = null;
                     _commands = CommandCatalogue.None;
                     Running.Clear();
+                    OpenClawHelperPersonas.Clear();
                 }
             }
         }
@@ -1692,6 +1765,9 @@ namespace Orbweaver
 
                 _snapshot = sessions;
                 ListingLanded();
+
+                // CB-591: not awaited, so a slow read never holds up the orbs.
+                _ = LoadHelperPersonasAsync(gateway, sessions, OpenClawAvatars.NowMs(), ct);
                 Report(total == sessions.Count
                     ? $"Connected — {sessions.Count} session{(sessions.Count == 1 ? "" : "s")}."
                     : $"Connected — showing {sessions.Count} of {total}. The rest have been quiet "
@@ -1789,6 +1865,42 @@ namespace Orbweaver
             // conversation reads as a failure rather than as an absence.
             var everyAgent = new List<string>();
 
+            // CB-591: helpers are settled before anything is filtered, because a
+            // session with a running helper under it is exempt from the recency
+            // rule below.
+            var helperParents = new Dictionary<string, string?>(StringComparer.Ordinal);
+            var helperLabels = new Dictionary<string, string?>(StringComparer.Ordinal);
+            var runningHelpers = new HashSet<string>(StringComparer.Ordinal);
+            var provenHelpers = new HashSet<string>(StringComparer.Ordinal);
+            var finishedHelpers = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var s in list.EnumerateArray())
+            {
+                var key = Str(s, "key") ?? Str(s, "sessionKey");
+                if (string.IsNullOrEmpty(key) || Bool(s, "archived") == true) continue;
+                if (!OpenClawHelper.Is(key, Str(s, "classification"))) continue;
+
+                helperParents[key] = OpenClawHelper.ParentOf(s);
+                helperLabels[key] = Str(s, "label");
+
+                var run = StateFor(key) == "waiting"
+                    ? OpenClawHelper.Run.Running
+                    : OpenClawHelper.StateOf(s, LastWorkOf(key));
+                (run == OpenClawHelper.Run.Finished ? finishedHelpers : runningHelpers).Add(key);
+                if (run == OpenClawHelper.Run.Running) provenHelpers.Add(key);
+            }
+
+            // Only a helper with evidence of running holds its parents on screen.
+            var held = OpenClawHelper.Ancestors(provenHelpers, helperParents);
+
+            // A helper waiting on its own running helper is not finished, whatever
+            // its own turn says.
+            foreach (var key in held.Where(finishedHelpers.Remove).ToList())
+            {
+                runningHelpers.Add(key);
+                provenHelpers.Add(key);
+            }
+
             foreach (var s in list.EnumerateArray())
             {
                 var key = Str(s, "key") ?? Str(s, "sessionKey");
@@ -1856,6 +1968,15 @@ namespace Orbweaver
 
                 everyAgent.Add(AgentIdOf(key) ?? key);
 
+                // CB-591: a finished helper draws nothing and is not offered back.
+                if (finishedHelpers.Contains(key)) continue;
+                var isHelper = runningHelpers.Contains(key);
+
+                // A run in progress is working, whether or not this connection has
+                // seen one of its events yet.
+                var proven = provenHelpers.Contains(key);
+                if (proven && state == "idle") state = "generating";
+
                 // CB-329: the row is built once, before any filter, so the
                 // "Open existing" picker can list what the recency rule below is
                 // about to drop. Nothing here reads what the filters change, and
@@ -1877,7 +1998,10 @@ namespace Orbweaver
                     Bool(s, "isMain") == true,
                     native,
                     pinned,
-                    Str(s, "label"));
+                    Str(s, "label"),
+                    IsHelper: isHelper,
+                    HelperProven: proven,
+                    HoldsHelper: held.Contains(key));
                 listed.Add(session);
 
                 // A session mid-run is current whatever its timestamps say —
@@ -1890,7 +2014,7 @@ namespace Orbweaver
                 // mid-run, however quiet the gateway says it is: the orb that is
                 // asking for a person is the one that must not vanish.
                 if (state is not ("generating" or "waiting")
-                    && !OpenClawRetention.KeptRegardlessOfAge(pinned, native)
+                    && !session.KeptRegardlessOfAge
                     && within is { } limit && asOf - activity > limit) continue;
 
                 // Timer-driven sessions the user has asked not to see —
@@ -1973,6 +2097,8 @@ namespace Orbweaver
                 result.Add(session);
             }
 
+            PlaceHelpers(result, listed, helperParents, finishedHelpers, hiddenByCluster, runningHelpers);
+
             AssignColours(everyAgent);
 
             // Prefixed, so a room and an agent that happen to share a name are
@@ -2010,9 +2136,50 @@ namespace Orbweaver
                 _hiddenByCluster = hiddenByCluster;
                 _keptByApproval = keptByApproval;
                 _listed = listed;
+                _helperLabels = helperLabels;
             }
 
             return (result, list.GetArrayLength());
+        }
+
+        // CB-591: gives each running helper the session it hangs under, or takes
+        // it off the board with the session that hides it.
+        private static void PlaceHelpers(
+            List<Session> result, List<Session> listed,
+            IReadOnlyDictionary<string, string?> parents, IReadOnlySet<string> finished,
+            IReadOnlyDictionary<string, Session> hiddenByCluster, IReadOnlySet<string> running)
+        {
+            var hidden = new HashSet<string>(hiddenByCluster.Keys, StringComparer.Ordinal);
+            var drawn = result.Where(s => !s.IsHelper).Select(s => (s.Key, s.LastActivity)).ToList();
+
+            // A helper the settings hide itself is not something to link to.
+            var shown = result.Where(s => s.IsHelper).Select(s => s.Key).ToHashSet(StringComparer.Ordinal);
+
+            var userHidden = OrbweaverSettings.HiddenOrbIds()
+                .Where(id => id.StartsWith("openclaw:", StringComparison.Ordinal))
+                .Select(id => id["openclaw:".Length..])
+                .ToHashSet(StringComparer.Ordinal);
+
+            for (var i = result.Count - 1; i >= 0; i--)
+            {
+                var helper = result[i];
+                if (!helper.IsHelper) continue;
+
+                var (gone, lead) = OpenClawHelper.Place(
+                    helper.Key, parents, finished, hidden, shown, drawn, userHidden);
+
+                // CB-270: a helper asking for an approval stays, hidden parent or
+                // not, because a hidden orb cannot ask.
+                if (gone && !(helper.State == "waiting" && OrbweaverSettings.OpenClawApproveEnabled))
+                {
+                    result.RemoveAt(i);
+                    continue;
+                }
+
+                var placed = helper with { LeadKey = lead };
+                result[i] = placed;
+                listed[listed.IndexOf(helper)] = placed;
+            }
         }
 
         // What kind of thing this session is: a scheduled job, a private
@@ -2054,6 +2221,11 @@ namespace Orbweaver
         {
             var label = Str(session, "label");
             var parts = key.Split(':');
+
+            // CB-591: a helper is called by its own label. The agent's name
+            // belongs to the session that started it.
+            if (!string.IsNullOrWhiteSpace(label) && OpenClawHelper.Is(key, Str(session, "classification")))
+                return label!;
 
             if (parts.Length >= 3 && parts[0] == "agent")
             {
@@ -2203,6 +2375,13 @@ namespace Orbweaver
 
                 return "generating";
             }
+        }
+
+        // CB-591: when this connection last saw the session do something that
+        // counts as work, while it still counts.
+        private static DateTime? LastWorkOf(string key)
+        {
+            lock (Gate) return Running.TryGetValue(key, out var track) ? track.Last : null;
         }
 
         // The later of what the gateway claims and what we have watched happen.
