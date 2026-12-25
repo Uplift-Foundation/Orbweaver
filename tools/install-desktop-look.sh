@@ -36,11 +36,13 @@
 # environment. This script never exits non-zero for the mod's sake, so a hook
 # install is never reported failed because of it.
 #
-# Test seams, read through ORBWEAVER_ then CLAUDE_BUDDY_ like every other:
-#   ORBWEAVER_CLAUDE_BIN        the claude binary to run
-#   ORBWEAVER_MOD_MARKETPLACE   the marketplace folder (holds .claude-plugin/marketplace.json)
+# Test seams. The three CB_ knobs are test-only, so they take the CB_ prefix
+# and no legacy spelling; the settings directory is the app's own variable,
+# read through ORBWEAVER_ then CLAUDE_BUDDY_ like every other:
+#   CB_CLAUDE_BIN               the claude binary to run
+#   CB_MOD_MARKETPLACE          the marketplace folder (holds .claude-plugin/marketplace.json)
+#   CB_CLAUDE_CALL_SECONDS      how long one claude call may take (30)
 #   ORBWEAVER_SETTINGS_DIR      where Orbweaver's settings.json is
-#   ORBWEAVER_CLAUDE_CALL_SECONDS  how long one claude call may take (30)
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -61,7 +63,7 @@ esac
 # bundle, mods/ at the root of a checkout.
 find_marketplace() {
     local override candidate
-    override="$(brand_env MOD_MARKETPLACE)"
+    override="${CB_MOD_MARKETPLACE:-}"
     if [[ -n "$override" ]]; then
         [[ -f "$override/.claude-plugin/marketplace.json" ]] && { printf '%s' "$override"; return 0; }
         return 1
@@ -76,7 +78,7 @@ find_marketplace() {
 # put it, since the app runs this under launchd with a bare PATH.
 find_claude() {
     local override candidate
-    override="$(brand_env CLAUDE_BIN)"
+    override="${CB_CLAUDE_BIN:-}"
     if [[ -n "$override" ]]; then
         [[ -x "$override" ]] && { printf '%s' "$override"; return 0; }
         return 1
@@ -143,7 +145,7 @@ has_ours() {
 # How long one claude call may take, in seconds. A claude that waits (an auth
 # prompt, a stalled network) must never hold an install or the app's update:
 # a call past this is killed and the directory skipped, said so in one line.
-CALL_LIMIT="$(brand_env CLAUDE_CALL_SECONDS)"
+CALL_LIMIT="${CB_CLAUDE_CALL_SECONDS:-}"
 [[ "$CALL_LIMIT" =~ ^[0-9]+$ && "$CALL_LIMIT" -gt 0 ]] || CALL_LIMIT=30
 
 # Runs a command with output discarded, for at most CALL_LIMIT seconds. Exit

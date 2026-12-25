@@ -146,13 +146,13 @@ public sealed class DesktopLookInstallerTests : IDisposable
         psi.Environment["HOME"] = Home;
         psi.Environment["USERPROFILE"] = Home;
         psi.Environment["ORBWEAVER_SETTINGS_DIR"] = Settings;
-        psi.Environment["ORBWEAVER_MOD_MARKETPLACE"] = marketplace ?? Marketplace;
-        psi.Environment["ORBWEAVER_CLAUDE_BIN"] = claude == "fake" ? WriteFake(powershell) : claude ?? Path.Combine(_root, "no-such-claude");
+        psi.Environment["CB_MOD_MARKETPLACE"] = marketplace ?? Marketplace;
+        psi.Environment["CB_CLAUDE_BIN"] = claude == "fake" ? WriteFake(powershell) : claude ?? Path.Combine(_root, "no-such-claude");
         psi.Environment["FAKE_CLAUDE_LOG"] = Log;
         if (fail is not null) psi.Environment["FAKE_CLAUDE_FAIL"] = fail;
         if (failFrom is not null) psi.Environment["FAKE_CLAUDE_FAIL_FROM"] = failFrom;
         if (hang is not null) psi.Environment["FAKE_CLAUDE_HANG"] = hang;
-        if (callSeconds is not null) psi.Environment["ORBWEAVER_CLAUDE_CALL_SECONDS"] = callSeconds.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (callSeconds is not null) psi.Environment["CB_CLAUDE_CALL_SECONDS"] = callSeconds.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
         psi.Environment.Remove("CLAUDE_CONFIG_DIR");
         psi.Environment.Remove("CLAUDE_CODE_PLUGIN_DIRS");
         psi.Environment.Remove("CLAUDE_BUDDY_SETTINGS_DIR");
@@ -400,8 +400,8 @@ public sealed class DesktopLookInstallerTests : IDisposable
         psi.Environment["APPDATA"] = Path.Combine(_root, "roaming");
         psi.Environment["LOCALAPPDATA"] = Path.Combine(_root, "local");
         psi.Environment["ORBWEAVER_SETTINGS_DIR"] = Settings;
-        psi.Environment["ORBWEAVER_MOD_MARKETPLACE"] = Marketplace;
-        psi.Environment["ORBWEAVER_CLAUDE_BIN"] = WriteFake(powershell);
+        psi.Environment["CB_MOD_MARKETPLACE"] = Marketplace;
+        psi.Environment["CB_CLAUDE_BIN"] = WriteFake(powershell);
         psi.Environment["FAKE_CLAUDE_LOG"] = Log;
         // install-hooks.sh's keep-alive and ~/.zshenv halves, kept off this machine.
         psi.Environment["ORBWEAVER_LAUNCHAGENTS_DIR"] = Path.Combine(_root, "agents");

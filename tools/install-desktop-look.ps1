@@ -17,9 +17,10 @@ directory already holding this exact copy from this marketplace folder is left
 alone without starting claude. No claude binary means one line and a skip, and
 this script never exits non-zero for the mod's sake.
 
-Test seams: ORBWEAVER_CLAUDE_BIN, ORBWEAVER_MOD_MARKETPLACE,
-ORBWEAVER_SETTINGS_DIR and ORBWEAVER_CLAUDE_CALL_SECONDS (how long one claude
-call may take, 30 by default), each falling back to its CLAUDE_BUDDY_ spelling.
+Test seams: CB_CLAUDE_BIN, CB_MOD_MARKETPLACE and CB_CLAUDE_CALL_SECONDS (how
+long one claude call may take, 30 by default), test-only knobs with no legacy
+spelling; and ORBWEAVER_SETTINGS_DIR, which falls back to its CLAUDE_BUDDY_
+spelling like every app variable.
 
 .PARAMETER Uninstall
 Remove the mod and its marketplace from every config directory it was added to.
@@ -43,7 +44,7 @@ function Get-BrandEnv([string]$name) {
 }
 
 function Find-Marketplace {
-    $override = Get-BrandEnv 'MOD_MARKETPLACE'
+    $override = $env:CB_MOD_MARKETPLACE
     if ($override) {
         if (Test-Path -LiteralPath (Join-Path $override '.claude-plugin\marketplace.json')) { return $override }
         return $null
@@ -57,7 +58,7 @@ function Find-Marketplace {
 }
 
 function Find-Claude {
-    $override = Get-BrandEnv 'CLAUDE_BIN'
+    $override = $env:CB_CLAUDE_BIN
     if ($override) {
         if (Test-Path -LiteralPath $override) { return $override }
         return $null
@@ -150,7 +151,7 @@ function Test-HasOurs([string]$config) {
 # update, which runs this from Inno's [Run]: a call past this is killed and the
 # directory skipped, said so in one line.
 $CallLimit = 30
-$limitText = Get-BrandEnv 'CLAUDE_CALL_SECONDS'
+$limitText = $env:CB_CLAUDE_CALL_SECONDS
 if ($limitText -match '^[0-9]+$' -and [int]$limitText -gt 0) { $CallLimit = [int]$limitText }
 
 function Format-Argument([string]$value) {
