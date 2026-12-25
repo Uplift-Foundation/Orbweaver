@@ -982,7 +982,12 @@ namespace Orbweaver
             // during a dotnet run would SIGHUP every instance), and
             // have its privacy prompts attributed to Orbweaver,
             // whose ad-hoc signature changes on every build.
-            return Run("/usr/bin/open", LaunchArguments(clone, AppPath(), isDefault, directory));
+            //
+            // The look's two variables ride along as more --env pairs (CB-594):
+            // see DesktopLookLaunch. None when the mod is not beside the app,
+            // which leaves this command line exactly as it was before.
+            return Run("/usr/bin/open", LaunchArguments(
+                clone, AppPath(), isDefault, directory, DesktopLookLaunch.EnvironmentFor(directory)));
         }
 
         // The `open` command line for a profile launch. Pure so the rule can be
@@ -990,7 +995,8 @@ namespace Orbweaver
         // (which bundle, whether -n, whether the env var) are each a way to open
         // the wrong profile if they're wrong.
         internal static string[] LaunchArguments(
-            string? clone, string? installedApp, bool isDefault, string directory)
+            string? clone, string? installedApp, bool isDefault, string directory,
+            IReadOnlyList<KeyValuePair<string, string>>? environment = null)
         {
             // -n on every path. Without it, `open` does not start anything
             // when *any* instance of the bundle is already running —
@@ -1057,15 +1063,24 @@ namespace Orbweaver
             // The guard is here because ClaudeDesktopUrlRouter.Arguments already
             // has it, and two functions that build the same command line drifting
             // apart is how one of them quietly stops meaning what the other does.
+            //
+            // The look's variables (CB-594) go on every profile, Default
+            // included: they name a look file and a plugin folder, and neither
+            // is a selector, so they change nothing about which userData the
+            // app resolves. They sit before --args with the other --env pairs.
+            var look = (environment ?? Array.Empty<KeyValuePair<string, string>>())
+                .SelectMany(pair => new[] { "--env", pair.Key + "=" + pair.Value });
+
             return isDefault || directory is not { Length: > 0 }
-                ? open
-                : open.Concat(new[]
-                {
-                    "--env", "CLAUDE_USER_DATA_DIR=" + directory,
-                    // --args must come last: open(1) passes everything after
-                    // it to the application untouched.
-                    "--args", "--user-data-dir=" + directory
-                }).ToArray();
+                ? open.Concat(look).ToArray()
+                : open.Concat(new[] { "--env", "CLAUDE_USER_DATA_DIR=" + directory })
+                    .Concat(look)
+                    .Concat(new[]
+                    {
+                        // --args must come last: open(1) passes everything after
+                        // it to the application untouched.
+                        "--args", "--user-data-dir=" + directory
+                    }).ToArray();
         }
 
         // Default is launched with no arguments at all — passing
@@ -1081,6 +1096,29 @@ namespace Orbweaver
         [System.Runtime.Versioning.SupportedOSPlatform("windows")]
         private static bool LaunchWindows(string directory, bool isDefault)
         {
+            // CB-594: with the look mod beside the app, start the package's
+            // execution alias instead, because AUMID activation carries
+            // arguments only and the look needs two variables in the app's
+            // environment. No mod, no alias, or an alias that will not start:
+            // the activation below, unchanged, and no look.
+            var look = DesktopLookLaunch.EnvironmentFor(directory);
+            var alias = look.Count > 0
+                ? DesktopLookLaunch.WindowsAlias(Environment.GetEnvironmentVariable("LOCALAPPDATA"))
+                : null;
+            if (alias is not null)
+            {
+                try
+                {
+                    using var started = Process.Start(
+                        DesktopLookLaunch.WindowsStartInfo(alias, directory, isDefault, look));
+                    if (started is not null) return true;
+                }
+                catch
+                {
+                    // Fall through to activation.
+                }
+            }
+
             var aumid = WindowsAppLookup.ResolveAumid();
             if (aumid is null) return false;
 

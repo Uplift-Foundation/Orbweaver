@@ -27,3 +27,9 @@ tests/UnitTests/Fixtures/relay/*.json text eol=lf
 # CB-327: raw tmux captures, LF as tmux wrote them (trailing spaces and
 # no-break spaces are part of the screen).
 tests/TranscriptTests/Captures/** text eol=lf
+
+# CB-594: Anthropic's palette generator, vendored into the look mod unchanged.
+# Its header says to leave it as it is, so no checkout rewrites its line endings,
+# and DesktopLookModFilesTests pins its bytes.
+mods/orbweaver-account-look/hooks/make-colors.js -text
+mods/orbweaver-account-look/hooks/make-colors.d.ts -text

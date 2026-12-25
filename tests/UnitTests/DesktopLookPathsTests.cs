@@ -1,0 +1,72 @@
+using Xunit;
+
+namespace Orbweaver.Tests;
+
+// CB-594: where the look file and the mod's state file live. The paths are the
+// seam between Orbweaver and a mod running inside Claude Desktop's sessions, and
+// a wrong one fails silently on both sides, so each rule has a case.
+public class DesktopLookPathsTests
+{
+    private static readonly string Settings = Path.Combine(Path.GetTempPath(), "cb594-settings");
+
+    [Fact]
+    public void TheDirectoryIsDesktopLookUnderTheSettingsDirectory()
+    {
+        Assert.Equal(Path.Combine(Settings, "desktop-look"), DesktopLookPaths.Directory(Settings));
+    }
+
+    [Fact]
+    public void TheLookFileIsTheProfileIdDotJsonInThatDirectory()
+    {
+        Assert.Equal(
+            Path.Combine(Settings, "desktop-look", "Claude-Profile-2.json"),
+            DesktopLookPaths.LookFile(Settings, "Claude-Profile-2"));
+    }
+
+    [Fact]
+    public void TheStateFileIsUnderState()
+    {
+        Assert.Equal(
+            Path.Combine(Settings, "desktop-look", "state", "Claude.json"),
+            DesktopLookPaths.StateFile(Settings, "Claude"));
+    }
+
+    [Fact]
+    public void TheOverloadsWithoutADirectoryReadTheSettingsDirectoryTheOverrideNames()
+    {
+        // TestBootstrap points ORBWEAVER_SETTINGS_DIR at a scratch directory, so
+        // this is the override being honoured, not the real settings folder.
+        var settings = OrbweaverSettings.Directory;
+
+        Assert.Equal(Path.Combine(settings, "desktop-look"), DesktopLookPaths.Directory());
+        Assert.Equal(Path.Combine(settings, "desktop-look", "A.json"), DesktopLookPaths.LookFile("A"));
+        Assert.Equal(Path.Combine(settings, "desktop-look", "state", "A.json"), DesktopLookPaths.StateFile("A"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("a/b")]
+    [InlineData("..\\up")]
+    public void AnIdThatIsNotAFolderNameIsRefused(string id)
+    {
+        Assert.Throws<ArgumentException>(() => DesktopLookPaths.LookFile(Settings, id));
+        Assert.Throws<ArgumentException>(() => DesktopLookPaths.StateFile(Settings, id));
+    }
+
+    [Theory]
+    [InlineData("A", true)]
+    [InlineData("Claude-Work", true)]
+    [InlineData("", false)]
+    [InlineData("  ", false)]
+    [InlineData(".", false)]
+    [InlineData("..", false)]
+    [InlineData("a/b", false)]
+    [InlineData("a\\b", false)]
+    public void IsProfileIdAgreesWithWhatCheckedIdAccepts(string id, bool expected)
+    {
+        Assert.Equal(expected, DesktopLookPaths.IsProfileId(id));
+    }
+}

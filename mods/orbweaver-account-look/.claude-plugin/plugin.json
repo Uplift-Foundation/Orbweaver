@@ -1,0 +1,5 @@
+{
+  "name": "orbweaver-account-look",
+  "version": "0.1.0",
+  "description": "Orbweaver's per-account look for Claude Desktop: sets the profile's palette, draws its badge above the prompt, and reports what took"
+}
