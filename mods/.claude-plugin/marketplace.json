@@ -1,0 +1,11 @@
+{
+  "name": "orbweaver",
+  "owner": { "name": "Uplift Foundation" },
+  "plugins": [
+    {
+      "name": "orbweaver-account-look",
+      "source": "./orbweaver-account-look",
+      "description": "Each Claude Desktop profile Orbweaver manages wears its account's colour, initials and look."
+    }
+  ]
+}

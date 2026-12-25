@@ -109,6 +109,18 @@ function Test-Grok {
 if (Test-Grok) { Invoke-One 'Grok Build' 'install-grok-hooks.ps1' @{} }
 else { $skipped += 'Grok Build' }
 
+# CB-597: the account-look mod at user scope in each Claude Code config
+# directory Orbweaver manages, so a Claude Desktop started without Orbweaver
+# still wears its profile's look. Independent of the hook wiring above and never
+# a failure of this script; install-desktop-look.ps1 says why it skipped.
+$desktopLook = Resolve-Installer 'install-desktop-look.ps1'
+if ($desktopLook) {
+    if ($Uninstall) { & $desktopLook -Uninstall } else { & $desktopLook }
+    Write-Host ''
+} else {
+    Write-Host "=== Desktop look mod: couldn't find install-desktop-look.ps1, skipping."
+}
+
 foreach ($one in $skipped) {
     Write-Host "=== ${one}: not installed on this machine, nothing to wire."
     Write-Host '    Install it and run this again - that is all it takes.'

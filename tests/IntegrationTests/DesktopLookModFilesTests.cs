@@ -141,6 +141,34 @@ public class DesktopLookModFilesTests
         Assert.DoesNotContain(code, l => l.Contains(@"orbweaver-account-look\tests"));
     }
 
+    // CB-597: the marketplace the user-scope install comes from, its installer,
+    // and a [Run] line that refreshes it on every install and silent update.
+    [Fact]
+    public void TheWindowsInstallerShipsTheMarketplaceAndRunsTheModInstaller()
+    {
+        var code = InstallerScriptTests.CodeLines(File.ReadAllText(Path.Combine(RepoRoot, "tools", "Orbweaver.iss"))).ToArray();
+
+        Assert.Contains(code, l =>
+            l.Contains(@"Source: ""..\mods\.claude-plugin\marketplace.json""")
+            && l.Contains(@"DestDir: ""{app}\mods\.claude-plugin"""));
+        Assert.Contains(code, l =>
+            l.Contains(@"Source: ""..\tools\install-desktop-look.ps1""") && l.Contains(@"DestDir: ""{app}\tools"""));
+        Assert.Contains(code, l => l.Contains(@"-File """"{app}\tools\install-desktop-look.ps1"""""));
+    }
+
+    // The marketplace names exactly the plugin the installers install, at the
+    // folder beside it.
+    [Fact]
+    public void TheMarketplaceNamesTheModBesideIt()
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepoRoot, "mods", ".claude-plugin", "marketplace.json")));
+        Assert.Equal("orbweaver", doc.RootElement.GetProperty("name").GetString());
+        var plugin = Assert.Single(doc.RootElement.GetProperty("plugins").EnumerateArray());
+        Assert.Equal("orbweaver-account-look", plugin.GetProperty("name").GetString());
+        Assert.Equal("./orbweaver-account-look", plugin.GetProperty("source").GetString());
+        Assert.True(File.Exists(Path.Combine(RepoRoot, "mods", "orbweaver-account-look", ".claude-plugin", "plugin.json")));
+    }
+
     [UnixFact]
     public void TheMacBuildCopiesTheModIntoResourcesWithoutItsTests()
     {
@@ -187,6 +215,7 @@ public class DesktopLookModFilesTests
                 },
                 files);
             Assert.False(Directory.Exists(Path.Combine(contents, "Resources", "mods", "stale")), "the mods folder is rebuilt, not added to");
+            Assert.True(File.Exists(Path.Combine(contents, "Resources", "mods", ".claude-plugin", "marketplace.json")), "the marketplace ships beside the mod");
             Assert.Equal(Path.GetFullPath(shipped),
                 DesktopLookLaunch.LocateMod(Path.Combine(contents, "MacOS")));
         }

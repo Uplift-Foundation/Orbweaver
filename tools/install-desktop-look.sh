@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# Installs Orbweaver's account-look mod at user scope in every Claude Code
+# config directory Orbweaver manages, or takes it out again (CB-597).
+#
+#   install-desktop-look.sh              # add, or refresh if it is stale
+#   install-desktop-look.sh --uninstall  # remove it, everywhere it was added
+#
+# Why user scope. A Claude Desktop that Orbweaver launches is handed the mod in
+# its launch environment (CB-594), but one started from the Dock, a login item
+# or a deep link is not, and a profile started that way is still the person's
+# profile and should still look like it. The mod at user scope loads in every
+# session that config directory runs, finds its own profile through Orbweaver's
+# index.json, and stays out of the way of every session it does not belong to
+# (a terminal session returns at once).
+#
+# Why a plugin install from a local marketplace, not a folder named in the
+# config directory's settings.json. Both load (CB-597 stage 1 measured both).
+# The settings route means writing an absolute path into an environment
+# variable the person may set for themselves and keeping it right by hand;
+# the install route goes through Claude Code's own commands, which exist on
+# both platforms, and leaves the person's own plugins and settings alone. The
+# marketplace is the mods/ folder that ships beside this script.
+#
+# Which directories. Only the ones Orbweaver already manages: ~/.claude when it
+# exists, and the bare directory names under $HOME listed in Orbweaver's
+# settings as claudeCodeProfileDirs. Nothing is discovered.
+#
+# Cheap to re-run. Every Orbweaver install and update runs this, and a config
+# directory already holding this exact copy, from this marketplace folder, is
+# left untouched without starting claude at all. Anything else is refreshed:
+# the marketplace removed and added again (which also moves it when the app
+# has moved) and the plugin installed.
+#
+# No claude binary is not a failure: one line says the mod was skipped, and
+# profiles Orbweaver launches still get their look through the launch
+# environment. This script never exits non-zero for the mod's sake, so a hook
+# install is never reported failed because of it.
+#
+# Test seams, read through ORBWEAVER_ then CLAUDE_BUDDY_ like every other:
+#   ORBWEAVER_CLAUDE_BIN        the claude binary to run
+#   ORBWEAVER_MOD_MARKETPLACE   the marketplace folder (holds .claude-plugin/marketplace.json)
+#   ORBWEAVER_SETTINGS_DIR      where Orbweaver's settings.json is
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+MARKETPLACE_NAME="orbweaver"
+PLUGIN_NAME="orbweaver-account-look"
+PLUGIN_ID="$PLUGIN_NAME@$MARKETPLACE_NAME"
+
+brand_env() { local n="ORBWEAVER_$1" l="CLAUDE_BUDDY_$1"; printf '%s' "${!n:-${!l:-}}"; }
+
+UNINSTALL=0
+case "${1:-}" in
+  "") ;;
+  --uninstall) UNINSTALL=1 ;;
+  *) echo "unknown option: $1 (this takes --uninstall and nothing else)" >&2; exit 2 ;;
+esac
+
+# The marketplace beside this script: Contents/Resources/mods in the app
+# bundle, mods/ at the root of a checkout.
+find_marketplace() {
+    local override candidate
+    override="$(brand_env MOD_MARKETPLACE)"
+    if [[ -n "$override" ]]; then
+        [[ -f "$override/.claude-plugin/marketplace.json" ]] && { printf '%s' "$override"; return 0; }
+        return 1
+    fi
+    for candidate in "$HERE/mods" "$(dirname "$HERE")/mods"; do
+        [[ -f "$candidate/.claude-plugin/marketplace.json" ]] && { (cd "$candidate" && pwd); return 0; }
+    done
+    return 1
+}
+
+# The claude binary. PATH first, then the places Claude Code's own installers
+# put it, since the app runs this under launchd with a bare PATH.
+find_claude() {
+    local override candidate
+    override="$(brand_env CLAUDE_BIN)"
+    if [[ -n "$override" ]]; then
+        [[ -x "$override" ]] && { printf '%s' "$override"; return 0; }
+        return 1
+    fi
+    candidate="$(command -v claude 2>/dev/null)" && [[ -n "$candidate" ]] && { printf '%s' "$candidate"; return 0; }
+    for candidate in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" /opt/homebrew/bin/claude /usr/local/bin/claude; do
+        [[ -x "$candidate" ]] && { printf '%s' "$candidate"; return 0; }
+    done
+    return 1
+}
+
+# Orbweaver's listed profile directories, one per line, in the same way
+# install-macos-hooks.sh reads them: the override alone when set, else the
+# Orbweaver folder, then the pre-rename one.
+listed_profiles() {
+    local settings override
+    override="$(brand_env SETTINGS_DIR)"
+    if [[ -n "$override" ]]; then
+        settings="$override/settings.json"
+    else
+        local support="$HOME/Library/Application Support"
+        settings="$support/Orbweaver/settings.json"
+        [[ -f "$settings" ]] || settings="$support/ClaudeBuddy/settings.json"
+    fi
+    [[ -f "$settings" ]] || return 0
+    osascript -l JavaScript -e '
+      ObjC.import("Foundation");
+      function run(a) {
+        const s = $.NSString.stringWithContentsOfFileEncodingError(a[0], $.NSUTF8StringEncoding, null);
+        if (s.isNil()) return "";
+        let parsed;
+        try { parsed = JSON.parse(ObjC.unwrap(s)); } catch (e) { return ""; }
+        const dirs = parsed.claudeCodeProfileDirs;
+        if (!Array.isArray(dirs)) return "";
+        return dirs.filter(function (d) { return typeof d === "string" && d.length > 0; }).join("\n");
+      }' "$settings" 2>/dev/null || true
+}
+
+# The plugin's version, out of the shipped plugin.json.
+shipped_version() {
+    sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/$PLUGIN_NAME/.claude-plugin/plugin.json" | head -1
+}
+
+# Whether `config` already holds this exact copy from this marketplace folder:
+# the marketplace recorded at this location, the plugin recorded installed, and
+# the installed files the same as the shipped ones.
+up_to_date() {
+    local config="$1" marketplace="$2" version installed
+    version="$(shipped_version "$marketplace")"
+    installed="$config/plugins/cache/$MARKETPLACE_NAME/$PLUGIN_NAME/$version"
+    grep -qF "\"installLocation\": \"$marketplace\"" "$config/plugins/known_marketplaces.json" 2>/dev/null || return 1
+    grep -qF "\"$PLUGIN_ID\"" "$config/plugins/installed_plugins.json" 2>/dev/null || return 1
+    diff -rq -x types "$marketplace/$PLUGIN_NAME/.claude-plugin" "$installed/.claude-plugin" >/dev/null 2>&1 || return 1
+    diff -rq "$marketplace/$PLUGIN_NAME/hooks" "$installed/hooks" >/dev/null 2>&1 || return 1
+}
+
+# Whether `config` holds any trace of ours worth removing.
+has_ours() {
+    local config="$1"
+    grep -qF "\"$PLUGIN_ID\"" "$config/plugins/installed_plugins.json" 2>/dev/null ||
+        grep -qF "\"$MARKETPLACE_NAME\":" "$config/plugins/known_marketplaces.json" 2>/dev/null
+}
+
+# Runs claude against one config directory: the default one with
+# CLAUDE_CONFIG_DIR unset (setting it, even to ~/.claude, moves Claude Code's
+# global config file), any other with it set.
+claude_in() {
+    local config="$1"; shift
+    if [[ "$config" == "$HOME/.claude" ]]; then
+        env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_DIRS "$CLAUDE" "$@"
+    else
+        env -u CLAUDE_CODE_PLUGIN_DIRS CLAUDE_CONFIG_DIR="$config" "$CLAUDE" "$@"
+    fi
+}
+
+install_one() {
+    local config="$1" label="$2"
+    if up_to_date "$config" "$MARKETPLACE"; then
+        echo "=== Desktop look mod: $label up to date"
+        return 0
+    fi
+    # Removing the marketplace uninstalls the plugin with it; both are allowed
+    # to fail, since on a first install neither is there.
+    claude_in "$config" plugin marketplace remove "$MARKETPLACE_NAME" >/dev/null 2>&1 || true
+    if claude_in "$config" plugin marketplace add "$MARKETPLACE" >/dev/null 2>&1 &&
+        claude_in "$config" plugin install "$PLUGIN_ID" --scope user >/dev/null 2>&1; then
+        echo "=== Desktop look mod: $label installed"
+    else
+        echo "=== Desktop look mod: $label could not be installed, left as it was" >&2
+    fi
+}
+
+uninstall_one() {
+    local config="$1" label="$2"
+    has_ours "$config" || return 0
+    claude_in "$config" plugin uninstall "$PLUGIN_ID" --scope user >/dev/null 2>&1 || true
+    claude_in "$config" plugin marketplace remove "$MARKETPLACE_NAME" >/dev/null 2>&1 || true
+    echo "=== Desktop look mod: $label removed"
+}
+
+if ! CLAUDE="$(find_claude)"; then
+    echo "=== Desktop look mod: no claude binary found, skipped (launched profiles still get their look)."
+    exit 0
+fi
+if [[ $UNINSTALL -eq 0 ]] && ! MARKETPLACE="$(find_marketplace)"; then
+    echo "=== Desktop look mod: the mod's marketplace is not beside this script, skipped."
+    exit 0
+fi
+
+configs=()
+labels=()
+if [[ -d "$HOME/.claude" ]]; then
+    configs+=("$HOME/.claude"); labels+=("~/.claude")
+fi
+while IFS= read -r profile; do
+    [[ -z "$profile" ]] && continue
+    # A bare name under $HOME, as the hook installers take it; anything with a
+    # slash, or a directory that is not there, is not one Orbweaver manages.
+    [[ "$profile" == */* || "$profile" == "." || "$profile" == ".." ]] && continue
+    [[ -d "$HOME/$profile" ]] || continue
+    configs+=("$HOME/$profile"); labels+=("~/$profile")
+done <<< "$(listed_profiles)"
+
+for i in "${!configs[@]}"; do
+    if [[ $UNINSTALL -eq 1 ]]; then
+        uninstall_one "${configs[$i]}" "${labels[$i]}"
+    else
+        install_one "${configs[$i]}" "${labels[$i]}"
+    fi
+done
+exit 0
