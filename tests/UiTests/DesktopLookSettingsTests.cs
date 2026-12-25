@@ -29,11 +29,15 @@ public class DesktopLookSettingsTests : IDisposable
     private readonly Func<IReadOnlyList<ProfileView>> _wasProfiles = SettingsWindow.LookProfilesSource;
     private readonly string _id = "Claude-cb598ui-" + Guid.NewGuid().ToString("N")[..8];
     private readonly List<string> _ids = new();
+    private readonly List<string> _accounts = new();
+    private readonly Action<string, bool> _wasRepaint = ClaudeDesktopManager.RepaintProfile;
+    private readonly List<string> _repainted = new();
 
     public DesktopLookSettingsTests()
     {
         SettingsWindow.LookStateSource = _state;
         SettingsWindow.LookPlatformSupported = () => true;
+        ClaudeDesktopManager.RepaintProfile = (folder, _) => _repainted.Add(folder);
         Publish(_id);
     }
 
@@ -43,6 +47,8 @@ public class DesktopLookSettingsTests : IDisposable
         SettingsWindow.LookPlatformSupported = _wasPlatform;
         SettingsWindow.LookProfilesSource = _wasProfiles;
         foreach (var id in _ids) OrbweaverSettings.RemoveProfile(id);
+        ClaudeDesktopManager.RepaintProfile = _wasRepaint;
+        foreach (var key in _accounts) AccountOrbCustomization.Reset(key);
         var dir = DesktopLookPaths.Directory();
         if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         else if (File.Exists(dir)) File.Delete(dir);
@@ -201,17 +207,32 @@ public class DesktopLookSettingsTests : IDisposable
     // ---- Re-apply ------------------------------------------------------------------
 
     [AvaloniaFact]
-    public void ReapplyWritesAMissingFileAndThenSaysItIsUpToDate()
+    public void ReapplyWritesTheFileEvenWhenItsTextIsUnchanged()
     {
         var window = NewWindow();
         Reapply(Rows(window)).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-
-        Assert.True(File.Exists(DesktopLookPaths.LookFile(_id)));
-        Assert.Contains("The look file was written.", Texts(Rows(window)));
+        var file = DesktopLookPaths.LookFile(_id);
+        var before = File.ReadAllText(file);
+        var old = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(file, old);
 
         Reapply(Rows(window)).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
 
-        Assert.Contains("The look file was already up to date.", Texts(Rows(window)));
+        Assert.Equal(before, File.ReadAllText(file));
+        Assert.True(File.GetLastWriteTimeUtc(file) > old);
+        Assert.Contains("The look file was written. The change takes effect in the next session", Texts(Rows(window)));
+    }
+
+    [AvaloniaFact]
+    public void ReapplyNeverTouchesTheStateFile()
+    {
+        var state = DesktopLookPaths.StateFile(_id);
+        Directory.CreateDirectory(Path.GetDirectoryName(state)!);
+        File.WriteAllText(state, "the mod's");
+
+        Reapply(Rows()).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+        Assert.Equal("the mod's", File.ReadAllText(state));
     }
 
     [AvaloniaFact]
@@ -236,6 +257,121 @@ public class DesktopLookSettingsTests : IDisposable
         Reapply(Rows(window)).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
 
         Assert.Contains("The look file could not be written:", Texts(Rows(window)));
+    }
+
+    // ---- colour: one store, two doors -----------------------------------------------
+
+    private static ComboBox ColourPicker(IEnumerable<Control> rows, string id) =>
+        Of<ComboBox>(rows).Single(c => c.Name == "LookColour-" + id);
+
+    private static int IndexOf(string colour) => ClaudeDesktopColors.Names.ToList().IndexOf(colour) + 1;
+
+    private string AccentOnDisk(string id) =>
+        DesktopLookPreview.Parse(File.ReadAllText(DesktopLookPaths.LookFile(id)))!.Accent;
+
+    [AvaloniaFact]
+    public void AnUnlinkedProfilesPickerSetsItsOwnColourAndFileOnly()
+    {
+        var other = "Claude-cb598ui-" + Guid.NewGuid().ToString("N")[..8];
+        Publish(_id, other);
+        var window = NewWindow();
+        var otherBefore = DesktopLookLayerStore.For(other);
+
+        ColourPicker(Rows(window), _id).SelectedIndex = IndexOf("red");
+
+        Assert.Equal("red", OrbweaverSettings.For(_id).Color);
+        Assert.Equal(AccountLookPalette.Hex(ClaudeDesktopColors.ByName("red")), AccentOnDisk(_id));
+        Assert.NotEqual(AccountLookPalette.Hex(ClaudeDesktopColors.ByName("red")), AccentOnDisk(other));
+        Assert.Null(OrbweaverSettings.For(other).Color);
+        Assert.Equal(new[] { _id }, _repainted);
+        Assert.Equal(otherBefore, DesktopLookLayerStore.For(other));
+        Assert.DoesNotContain("belongs to the account", Texts(Rows(window)));
+    }
+
+    [AvaloniaFact]
+    public void PickingAutoClearsAnUnlinkedProfilesColour()
+    {
+        OrbweaverSettings.SetProfileColor(_id, "red");
+
+        ColourPicker(Rows(), _id).SelectedIndex = 0;
+
+        Assert.Null(OrbweaverSettings.For(_id).Color);
+    }
+
+    [AvaloniaFact]
+    public void ALinkedProfilesPickerSetsTheAccountsColourAndEveryLinkedFile()
+    {
+        var other = "Claude-cb598ui-" + Guid.NewGuid().ToString("N")[..8];
+        var loner = "Claude-cb598ui-" + Guid.NewGuid().ToString("N")[..8];
+        var key = AccountOrbs.PositionKey("/tmp/cb598-ui-" + Guid.NewGuid().ToString("N")[..8]);
+        _accounts.Add(key);
+        Publish(_id, other, loner);
+        OrbweaverSettings.SetProfileAccount(_id, key);
+        OrbweaverSettings.SetProfileAccount(other, key);
+        AccountOrbCustomization.SetColour(key, "blue");
+        var window = NewWindow();
+        var rows = Rows(window);
+        var red = AccountLookPalette.Hex(ClaudeDesktopColors.ByName("red"));
+        // The loner's file as the writer makes it before the pick.
+        window.ReapplyDesktopLook(Profile("/tmp/" + loner));
+        var lonerBefore = File.ReadAllText(DesktopLookPaths.LookFile(loner));
+
+        ColourPicker(rows, _id).SelectedIndex = IndexOf("red");
+
+        Assert.Equal("red", AccountOrbCustomization.Current(key)!.Color);
+        Assert.Null(OrbweaverSettings.For(_id).Color);
+        Assert.Equal(red, AccentOnDisk(_id));
+        Assert.Equal(red, AccentOnDisk(other));
+        Assert.Equal(lonerBefore, File.ReadAllText(DesktopLookPaths.LookFile(loner)));
+    }
+
+    [AvaloniaFact]
+    public void ALinkedProfilesColourRowSaysWhoseItIsAndWhoSharesIt()
+    {
+        var other = "Claude-cb598ui-" + Guid.NewGuid().ToString("N")[..8];
+        var key = AccountOrbs.PositionKey("/tmp/cb598-ui-" + Guid.NewGuid().ToString("N")[..8]);
+        _accounts.Add(key);
+        Publish(_id, other);
+        OrbweaverSettings.SetProfileAccount(_id, key);
+        OrbweaverSettings.SetProfileAccount(other, key);
+        AccountOrbCustomization.SetName(key, "Acme Corp");
+
+        var text = Texts(Rows());
+
+        Assert.Contains("This colour belongs to the account Acme Corp. Changing it changes the account's orb and "
+            + AccountLooks.FolderDisplayName(other) + " too.", text);
+        Assert.Contains("This account has no logo. A logo is set in the account's orb editor.", text);
+    }
+
+    [AvaloniaFact]
+    public void ALinkedProfileAloneOnItsAccountSaysOnlyTheOrb()
+    {
+        var key = AccountOrbs.PositionKey("/tmp/cb598-ui-" + Guid.NewGuid().ToString("N")[..8]);
+        _accounts.Add(key);
+        OrbweaverSettings.SetProfileAccount(_id, key);
+
+        Assert.Contains("Changing it changes the account's orb too.", Texts(Rows()));
+    }
+
+    [AvaloniaFact]
+    public void ALinkedAccountWithALogoSaysWhereItIsSet()
+    {
+        var key = AccountOrbs.PositionKey("/tmp/cb598-ui-" + Guid.NewGuid().ToString("N")[..8]);
+        _accounts.Add(key);
+        OrbweaverSettings.SetProfileAccount(_id, key);
+        var src = Path.Combine(Path.GetTempPath(), "cb598-src-" + Guid.NewGuid().ToString("N")[..6] + ".png");
+        File.WriteAllBytes(src, Png);
+        try
+        {
+            Assert.NotNull(AccountOrbCustomization.SetIcon(key, src).FileName);
+
+            Assert.Contains("The logo is set in the account's orb editor.", Texts(Rows()));
+        }
+        finally
+        {
+            AccountOrbCustomization.RemoveIcon(key);
+            File.Delete(src);
+        }
     }
 
     // ---- the preview follows a colour changed elsewhere --------------------------------

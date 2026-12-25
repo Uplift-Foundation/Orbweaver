@@ -98,6 +98,8 @@ namespace Orbweaver
                 rows.Add(NoteRow(PreviewPair(view, id)));
             }
 
+            rows.AddRange(ColourRows(profile, id, entry));
+
             var line = DesktopLookStateText.For(LookStateSource.Read(id));
             var state = Note(line.Text);
             state.Name = "LookState-" + id;
@@ -120,7 +122,8 @@ namespace Orbweaver
             var reapply = new Button { Content = "Re-apply", HorizontalAlignment = HorizontalAlignment.Left };
             AutomationProperties.SetName(reapply, LookReapplyName);
             reapply.Click += (_, _) => ReapplyDesktopLook(profile);
-            var hint = "Writes this profile's look file again. Open sessions pick it up the next time they start.";
+            var hint = "Writes this profile's look file again. A change takes effect in the next session; "
+                + "the state line above describes the last one.";
             rows.Add(Row("", reapply, hint));
 
             if (_lookNotes.TryGetValue(id, out var note)) rows.Add(NoteRow(Note(note)));
@@ -136,26 +139,97 @@ namespace Orbweaver
             ReapplyDesktopLook(profile);
         }
 
-        // Rewrites every profile's look file from what is stored now (the index
-        // and the other profiles' files stay as they are when nothing changed
-        // for them), and says what happened.
+        // Rewrites the profile's look file whether or not its text changed (the
+        // state file is the mod's and is never touched), and brings the index
+        // and the other profiles' files up to date.
         internal void ReapplyDesktopLook(ProfileView profile)
         {
             var id = Path.GetFileName(profile.Directory);
             try
             {
-                var changed = DesktopLookWriter.Sync(
-                    OrbweaverSettings.Directory,
-                    DesktopLookWriter.EntriesFor(LookProfiles(), AccountOrbIcons.IconsDirectory, DesktopLookLayerStore.For));
-                _lookNotes[id] = changed == 0
-                    ? "The look file was already up to date."
-                    : "The look file was written. The next session in this profile picks it up.";
+                var entries = DesktopLookWriter.EntriesFor(LookProfiles(), AccountOrbIcons.IconsDirectory, DesktopLookLayerStore.For);
+                DesktopLookWriter.Sync(OrbweaverSettings.Directory, entries);
+                foreach (var entry in entries.Where(e => e.Id == id))
+                    WriteLookFile(DesktopLookPaths.LookFile(OrbweaverSettings.Directory, id), DesktopLookFiles.LookJson(entry));
+                _lookNotes[id] = "The look file was written. The change takes effect in the next session in this profile.";
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 _lookNotes[id] = "The look file could not be written: " + e.Message;
             }
             Rebuild();
+        }
+
+        // The writer's own atomic write (a temp file in the same folder, then a
+        // rename), without its skip-when-unchanged: Re-apply means write.
+        private static void WriteLookFile(string path, string content)
+        {
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, content, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(temp, path, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+        }
+
+        // ---- colour and logo -------------------------------------------------
+
+        private const string LookAuto = "auto";
+
+        // One store, two doors: the picker sets what the profile's own picker and
+        // the usage orb's editor set (StoreProfileColour), so a linked profile
+        // changes its account's colour, and every profile linked to it follows.
+        private IEnumerable<Control> ColourRows(ProfileView profile, string id, DesktopLookEntry entry)
+        {
+            var settings = OrbweaverSettings.For(id);
+            var linkedKey = settings.Account is { Length: > 0 } key ? key : null;
+            var options = new List<string> { LookAuto };
+            options.AddRange(ClaudeDesktopColors.Names);
+            var stored = linkedKey is null ? settings.Color : AccountOrbCustomization.Current(linkedKey)?.Color;
+            var selected = Math.Max(0, options.FindIndex(o => string.Equals(o, stored, StringComparison.OrdinalIgnoreCase)));
+
+            var combo = new ComboBox
+            {
+                ItemsSource = options.Select(n => n == LookAuto
+                    ? SwatchItem(LookAuto, ClaudeDesktopColors.For(id, profile.IsDefault))
+                    : SwatchItem(n, ClaudeDesktopColors.ByName(n))).ToList(),
+                SelectedIndex = selected,
+                Name = "LookColour-" + id
+            };
+            combo.SelectionChanged += (_, _) =>
+            {
+                if (combo.SelectedIndex >= 0) OnLookColourPicked(profile, ChosenProfileColour(options, combo.SelectedIndex));
+            };
+
+            string? help = null;
+            if (linkedKey is not null)
+            {
+                var others = AccountLooks.FoldersLinkedTo(linkedKey).Where(f => f != id)
+                    .Select(AccountLooks.FolderDisplayName).OrderBy(n => n, StringComparer.Ordinal).ToList();
+                help = "This colour belongs to the account " + entry.Look.Name + ". Changing it changes the account's orb"
+                    + (others.Count > 0 ? " and " + string.Join(", ", others) + " too." : " too.");
+            }
+            yield return Row("Colour", combo, help);
+
+            if (linkedKey is not null)
+            {
+                yield return NoteRow(Note(entry.Logo is null
+                    ? "This account has no logo. A logo is set in the account's orb editor."
+                    : "The logo is set in the account's orb editor."));
+            }
+        }
+
+        internal void OnLookColourPicked(ProfileView profile, string? colour)
+        {
+            var id = Path.GetFileName(profile.Directory);
+            StoreProfileColour(id, colour);
+            // A linked profile's repaint comes from the account's change event.
+            if (LinkedAccount(id) is null) ClaudeDesktopManager.Repaint(id);
+            ReapplyDesktopLook(profile);
         }
 
         // ---- the picture -----------------------------------------------------

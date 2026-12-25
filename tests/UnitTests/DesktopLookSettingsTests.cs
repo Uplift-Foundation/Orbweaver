@@ -102,6 +102,16 @@ public class DesktopLookSettingsTests
     }
 
     [Fact]
+    public void AReadingThatIsRecheckingStillListsWhatWasDropped()
+    {
+        var line = DesktopLookStateText.For(Reading(DesktopLookStatus.Rechecking, "the app was updated", dropped: ["badge"]));
+
+        Assert.StartsWith("App updated, re-checking.", line.Text);
+        Assert.EndsWith(" Dropped: badge.", line.Text);
+        Assert.Equal("the app was updated", line.Detail);
+    }
+
+    [Fact]
     public void AStatusNoOneDefinedIsRefused() =>
         Assert.Throws<ArgumentOutOfRangeException>(() => DesktopLookStateText.For(Reading((DesktopLookStatus)99)));
 

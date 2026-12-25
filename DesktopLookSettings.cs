@@ -62,7 +62,18 @@ namespace Orbweaver
         // The reading (DesktopLookState, CB-598 PR 1) as words. Pure, one branch
         // per status; the engine's own layer names are shown as the page names
         // them ("colours", not "palette") where it has a name for them.
-        internal static DesktopLookStateLine For(DesktopLookReading reading) => reading.Status switch
+        internal static DesktopLookStateLine For(DesktopLookReading reading)
+        {
+            var line = Base(reading);
+
+            // A reading can be Rechecking (or waiting) and still carry layers
+            // the engine refused; LayerDropped already names them.
+            return reading.DroppedLayers.Count > 0 && reading.Status != DesktopLookStatus.LayerDropped
+                ? line with { Text = line.Text + " Dropped: " + string.Join(", ", reading.DroppedLayers.Select(Named)) + "." }
+                : line;
+        }
+
+        private static DesktopLookStateLine Base(DesktopLookReading reading) => reading.Status switch
         {
             DesktopLookStatus.Applied => new("Applied. Claude Desktop is showing this look.", DesktopLookTone.Good, null),
             DesktopLookStatus.WaitingForSession => new(
