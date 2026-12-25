@@ -1,6 +1,7 @@
-import type { EngineInterface, Register, RenderElement, RenderSurface, ThemeColors } from 'claude-code'
+import type { EngineInterface, Register, RenderElement, RenderSurface, ThemeColors, ThemeSetArgs } from 'claude-code'
 
 import { makeColors } from './make-colors.js'
+import { sceneFor } from './scene.ts'
 
 // orbweaver-account-look (CB-594): the look Orbweaver hands one Claude Desktop
 // profile, applied from inside the profile's own sessions.
@@ -35,9 +36,13 @@ type Look = {
   dark: Anchors
   palette: boolean
   badge: boolean
+  backdrop: boolean
 }
 
-type PaletteLayer = 'set' | 'off' | 'refused' | 'wont-paint'
+// The four layers a look sends through `$.theme.set`, in the order they are
+// tried, and what each one came to. `wont-paint` is the palette's alone.
+type ThemeLayer = 'palette' | 'backdrop' | 'style' | 'sound'
+type LayerVerdict = 'set' | 'off' | 'refused' | 'wont-paint'
 type BadgeLayer = 'drawn' | 'not-asked' | 'off'
 
 // The state file (contract section 3). Key order is the contract's.
@@ -50,11 +55,11 @@ type State = {
   surfaces: readonly string[]
   drawn: boolean
   layers: {
-    palette: PaletteLayer
+    palette: LayerVerdict
     badge: BadgeLayer
-    backdrop: 'off'
-    style: 'off'
-    sound: 'off'
+    backdrop: LayerVerdict
+    style: LayerVerdict
+    sound: LayerVerdict
   }
   problems: readonly string[]
 }
@@ -78,6 +83,22 @@ let badgeDrawn = false
 // attach, before Desktop has asked for AbovePrompt, and nothing else would
 // ever correct its `not-asked`.
 let written: { path: string; state: State } | null = null
+
+// The scene the Backdrop hook draws, built once per apply rather than per draw
+// (the engine gives every hook run a time budget), and whether Desktop has asked
+// for it at all in this session.
+let scene: string | null = null
+let backdropAsked = false
+
+// The one timer that adds NOT_ASKED, set at session.attach and replaced by the
+// next one, so the line is in the state file only while it is true.
+let notAskedTimer: { cancel: () => void } | null = null
+const NOT_ASKED_AFTER_MS = 10_000
+
+// Names the scene among this mod's; the Backdrop hook reads it back as
+// `e.props.scene` and draws only its own.
+const SCENE_NAME = 'orbweaver-account'
+const NOT_ASKED = 'backdrop accepted, but Desktop had not asked to draw it 10 s after session.attach'
 let tempCounter = 0
 
 // The same rule as Orbweaver's DesktopLookPaths.IsProfileId.
@@ -147,6 +168,7 @@ export function parseLook(text: string): Look | null {
     // Defaults are the contract's: palette and badge on.
     palette: switchOf(layers, 'palette', true),
     badge: switchOf(layers, 'badge', true),
+    backdrop: switchOf(layers, 'backdrop', true),
   }
 }
 
@@ -178,6 +200,73 @@ export function statePathFor(lookPath: string, profile: string): string {
   const directory = cut >= 0 ? lookPath.slice(0, cut) : '.'
 
   return `${directory}${separator}state${separator}${profile}.json`
+}
+
+// One layer's part of the theme, or the reason it has none. A layer is built
+// from the look file alone, so every rule about what a layer holds is pure and
+// tested without an engine; only setting it needs one.
+type Built = { slice: ThemeSetArgs } | { wontPaint: readonly string[] }
+
+type LayerSpec = {
+  key: ThemeLayer
+  isOn: (look: Look) => boolean
+  build: (look: Look) => Built
+}
+
+// The layers in the order a refusal is attributed in (see setLayers). Palette
+// first, because everything after it reads palette names; style after backdrop,
+// because a row over a scene needs a solid fill of its own. A layer not listed
+// here is reported off.
+const LAYERS: readonly LayerSpec[] = [
+  {
+    key: 'palette',
+    isOn: look => look.palette,
+    build: look => {
+      const { colors, wontPaint } = paletteFor(look)
+
+      return colors === null ? { wontPaint } : { slice: { colors } }
+    },
+  },
+  {
+    // A scene, drawn by the Backdrop hook below; the panels keep the app's
+    // default frosted glass over it.
+    key: 'backdrop',
+    isOn: look => look.backdrop,
+    build: () => ({ slice: { backdrop: { scene: SCENE_NAME } } }),
+  },
+]
+
+// What the look file asks for, before the engine is asked anything: the
+// verdict of each layer that cannot be sent (switched off, or won't paint),
+// and the slices of the ones that can, in table order.
+export function planLayers(look: Look): {
+  verdicts: Record<ThemeLayer, LayerVerdict>
+  slices: readonly [ThemeLayer, ThemeSetArgs][]
+  problems: readonly string[]
+} {
+  const verdicts: Record<ThemeLayer, LayerVerdict> = { palette: 'off', backdrop: 'off', style: 'off', sound: 'off' }
+  const slices: [ThemeLayer, ThemeSetArgs][] = []
+  const problems: string[] = []
+
+  for (const layer of LAYERS) {
+    if (!layer.isOn(look)) {
+      continue
+    }
+    const built = layer.build(look)
+
+    if ('wontPaint' in built) {
+      verdicts[layer.key] = 'wont-paint'
+      problems.push(...built.wontPaint)
+    } else {
+      slices.push([layer.key, built.slice])
+    }
+  }
+
+  return { verdicts, slices, problems }
+}
+
+function merged(slices: readonly [ThemeLayer, ThemeSetArgs][]): ThemeSetArgs {
+  return Object.assign({}, ...slices.map(([, slice]) => slice)) as ThemeSetArgs
 }
 
 async function optional<T>(run: () => Promise<T>): Promise<NonNullable<T> | null> {
@@ -229,9 +318,56 @@ async function writeState($: EngineInterface, lookPath: string, state: State): P
   }
 }
 
+// Sends the slices, attributing any refusal to exactly one layer.
+//
+// `$.theme.set` names the whole theme and refuses it whole: a value out of
+// range, or a build that does not know a layer, throws and sets nothing. So the
+// first try is every slice at once, which is the only call when nothing is
+// refused. If that throws, the slices are added back one at a time in table
+// order, each kept if the engine takes it and reported refused if not. Each set
+// replaces the last, so the last one that succeeded is the look that stands, and
+// a refused layer never takes the ones before it down with it.
+async function setLayers(
+  $: EngineInterface,
+  slices: readonly [ThemeLayer, ThemeSetArgs][],
+): Promise<{ taken: ReadonlySet<ThemeLayer>; problems: readonly string[]; drawn: boolean | null }> {
+  if (slices.length === 0) {
+    return { taken: new Set(), problems: [], drawn: null }
+  }
+  try {
+    const result = await $.theme.set(merged(slices))
+
+    return { taken: new Set(slices.map(([key]) => key)), problems: [], drawn: result.isDrawn }
+  } catch (error) {
+    if (slices.length === 1) {
+      return { taken: new Set(), problems: [`${slices[0]![0]} refused: ${String(error)}`], drawn: null }
+    }
+  }
+
+  const taken = new Set<ThemeLayer>()
+  const problems: string[] = []
+  const standing: [ThemeLayer, ThemeSetArgs][] = []
+  let drawn: boolean | null = null
+
+  for (const entry of slices) {
+    try {
+      const result = await $.theme.set(merged([...standing, entry]))
+
+      standing.push(entry)
+      taken.add(entry[0])
+      drawn = result.isDrawn
+    } catch (error) {
+      problems.push(`${entry[0]} refused: ${String(error)}`)
+    }
+  }
+
+  return { taken, problems, drawn }
+}
+
 async function apply($: EngineInterface): Promise<void> {
   badge = null
   written = null
+  scene = null
 
   const found = await readLook($)
 
@@ -239,31 +375,22 @@ async function apply($: EngineInterface): Promise<void> {
     return
   }
   const { path, look } = found
-  const problems: string[] = []
-  let palette: PaletteLayer = 'off'
-  let drawn: boolean | null = null
+  const plan = planLayers(look)
+  const sent = await setLayers($, plan.slices)
+  const verdicts = { ...plan.verdicts }
 
-  if (look.palette) {
-    const { colors, wontPaint } = paletteFor(look)
-
-    if (colors === null) {
-      palette = 'wont-paint'
-      problems.push(...wontPaint)
-    } else {
-      try {
-        const result = await $.theme.set({ colors })
-
-        palette = 'set'
-        drawn = result.isDrawn
-      } catch (error) {
-        palette = 'refused'
-        problems.push(`palette refused: ${String(error)}`)
-      }
-    }
+  for (const [key] of plan.slices) {
+    verdicts[key] = sent.taken.has(key) ? 'set' : 'refused'
   }
 
   if (look.badge) {
     badge = { look, logo: await readLogo($, look) }
+  }
+
+  const problems = [...plan.problems, ...sent.problems]
+
+  if (verdicts.backdrop === 'set') {
+    scene = sceneFor(look.accent, look.initials)
   }
 
   const surfaces = (await optional(() => $.session.surfaces())) ?? []
@@ -279,13 +406,13 @@ async function apply($: EngineInterface): Promise<void> {
     surfaces,
     // The engine's own answer when it took a theme; with no theme set, whether a
     // surface that draws looks is attached, which is what that answer means.
-    drawn: drawn ?? surfaces.some(surface => surface === 'desktop' || surface === 'mobile'),
+    drawn: sent.drawn ?? surfaces.some(surface => surface === 'desktop' || surface === 'mobile'),
     layers: {
-      palette,
+      palette: verdicts.palette,
       badge: !look.badge ? 'off' : badgeDrawn ? 'drawn' : 'not-asked',
-      backdrop: 'off',
-      style: 'off',
-      sound: 'off',
+      backdrop: verdicts.backdrop,
+      style: verdicts.style,
+      sound: verdicts.sound,
     },
     problems,
   }
@@ -300,10 +427,38 @@ async function markBadgeDrawn($: EngineInterface): Promise<void> {
   if (written === null || written.state.layers.badge !== 'not-asked') {
     return
   }
-  const state: State = { ...written.state, at: new Date().toISOString(), layers: { ...written.state.layers, badge: 'drawn' } }
+  await rewriteState($, state => ({ ...state, layers: { ...state.layers, badge: 'drawn' } }))
+}
+
+// Rewrites the last state file with one change and a fresh `at`.
+async function rewriteState($: EngineInterface, change: (state: State) => State): Promise<void> {
+  if (written === null) {
+    return
+  }
+  const state: State = { ...change(written.state), at: new Date().toISOString() }
 
   written = { path: written.path, state }
   await writeState($, written.path, state)
+}
+
+// Desktop can leave blank a scene the engine accepted, and says so only in its
+// own log. So once a client has attached, a scene Desktop has still not asked
+// to draw 10 s later is worth a line in problems (not a layer value); the first
+// draw takes the line out again. Measured on 20.3155.1 (CB-597): the attach
+// comes about 0.14 s after session.start, before the ask, so a check at the
+// attach itself would report a scene that is about to draw.
+function watchForBackdrop($: EngineInterface): void {
+  notAskedTimer?.cancel()
+  notAskedTimer = null
+  if (scene === null || backdropAsked) {
+    return
+  }
+  notAskedTimer = $.clock.after(NOT_ASKED_AFTER_MS, () => {
+    notAskedTimer = null
+    if (!backdropAsked && written !== null && !written.state.problems.includes(NOT_ASKED)) {
+      void rewriteState($, state => ({ ...state, problems: [...state.problems, NOT_ASKED] }))
+    }
+  })
 }
 
 async function settle($: EngineInterface): Promise<void> {
@@ -353,8 +508,24 @@ export const register: Register = on => {
   })
   on('session.attach', async ($, e, next) => {
     await settle($)
+    watchForBackdrop($)
 
     return next(e)
+  })
+  on('ui.render', { component: 'Backdrop' }, async ($, e, next) => {
+    if (scene === null || e.props.scene !== SCENE_NAME || (e.surface !== 'desktop' && e.surface !== 'mobile')) {
+      return next(e)
+    }
+    if (!backdropAsked) {
+      backdropAsked = true
+      notAskedTimer?.cancel()
+      notAskedTimer = null
+      await rewriteState($, state => ({ ...state, problems: state.problems.filter(line => line !== NOT_ASKED) }))
+    }
+
+    const { Svg } = $.ui.resolve(e)
+
+    return <Svg source={scene} alt="Soft discs in the account colour, drifting slowly, with its initials in the corner" />
   })
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (badge === null) {

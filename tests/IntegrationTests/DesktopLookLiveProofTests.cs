@@ -62,6 +62,8 @@ public class DesktopLookLiveProofTests : IDisposable
     // settle is the wait between the process appearing and the link, so the
     // link reaches a window that can take it.
     private static readonly TimeSpan Settle = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LinkChatWindow = TimeSpan.FromSeconds(10);
+    private const int LinkAttempts = 2;
     private static readonly TimeSpan FirstStateWindow = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan DrawnWindow = TimeSpan.FromSeconds(180);
 
@@ -113,27 +115,39 @@ public class DesktopLookLiveProofTests : IDisposable
         Thread.Sleep(Settle);
 
         var link = "claude://code/new?q=" + Uri.EscapeDataString(Prompt) + "&folder=" + Uri.EscapeDataString(Work);
-        Log("open " + link);
-        var linkedAt = _clock.Elapsed;
-        Assert.True(Open(new[] { "-g", "-a", App, link }), "open refused the link");
+        var (_, linkedAt) = OpenLinkUntilChat(link, "positive");
 
         var first = WaitForState(stateFile, s => s.Palette == "set", FirstStateWindow);
         Assert.NotNull(first);
         var firstAfter = _clock.Elapsed - linkedAt;
         Log($"first state {firstAfter.TotalSeconds:F1}s after the link: {first!.Raw}");
         Assert.Equal("A", first.Profile);
+        Assert.Equal("set", first.Backdrop);
         Assert.Empty(first.Problems);
 
         var drawn = WaitForState(stateFile, s => s.Drawn, DrawnWindow);
         Log(drawn is null ? "no drawn state in the window" : "drawn state: " + drawn.Raw);
         Assert.NotNull(drawn);
         Assert.Equal("set", drawn!.Palette);
+        // CB-595: the scene was taken. Whether Desktop asked to draw it is read
+        // after the badge, past the mod's 10 s "not asked" timer.
+        Assert.Equal("set", drawn.Backdrop);
+        Assert.Empty(drawn.Problems);
         Assert.Contains("desktop", drawn.Surfaces);
 
         // The badge's own rewrite, the first time Desktop asks for AbovePrompt.
         var badge = WaitForState(stateFile, s => s.Badge == "drawn", DrawnWindow);
         Log(badge is null ? "badge never reported drawn in the window" : "badge drawn state: " + badge.Raw);
         Assert.NotNull(badge);
+
+        // The mod adds a line 10 s after the attach if Desktop never asked to draw
+        // the scene, and the first draw takes it out: past that, no line means
+        // the scene was asked for.
+        Thread.Sleep(TimeSpan.FromSeconds(12));
+        var settled = ReadState(stateFile);
+        Log("settled state: " + settled?.Raw);
+        Assert.NotNull(settled);
+        Assert.Empty(settled!.Problems);
         Stop();
 
         // ---- control ----
@@ -148,19 +162,10 @@ public class DesktopLookLiveProofTests : IDisposable
 
         // The control has to run a session, or "no state file" says nothing:
         // the same link, and a per-chat record that was not there before it.
-        var chatsBefore = ChatRecords();
-        Log($"control: open {link} ({chatsBefore.Count} chat records before)");
-        var controlLinkedAt = _clock.Elapsed;
-        Assert.True(Open(new[] { "-g", "-a", App, link }), "open refused the control link");
-        string? newChat = null;
-        while (_clock.Elapsed - controlLinkedAt < controlWindow)
-        {
-            newChat ??= ChatRecords().Except(chatsBefore, StringComparer.Ordinal).FirstOrDefault();
-            Thread.Sleep(500);
-        }
-        Log($"control: new chat record {(newChat is null ? "NONE" : Path.GetFileName(newChat))}; " +
+        var (newChat, controlLinkedAt) = OpenLinkUntilChat(link, "control");
+        while (_clock.Elapsed - controlLinkedAt < controlWindow) Thread.Sleep(500);
+        Log($"control: new chat record {Path.GetFileName(newChat)}; " +
             $"state file after {controlWindow.TotalSeconds:F0}s: {(File.Exists(stateFile) ? "PRESENT" : "absent")}");
-        Assert.NotNull(newChat);
         Assert.False(File.Exists(stateFile), "a launch without the mod's variables wrote a state file");
     }
 
@@ -191,7 +196,7 @@ public class DesktopLookLiveProofTests : IDisposable
         layers = new { palette = true, badge = true, backdrop = true, style = true, sound = false },
     });
 
-    private sealed record State(string Raw, string? Profile, string? Palette, string? Badge, bool Drawn, string[] Surfaces, string[] Problems);
+    private sealed record State(string Raw, string? Profile, string? Palette, string? Badge, string? Backdrop, bool Drawn, string[] Surfaces, string[] Problems);
 
     private static State? ReadState(string path)
     {
@@ -205,6 +210,7 @@ public class DesktopLookLiveProofTests : IDisposable
                 root.GetProperty("profile").GetString(),
                 root.GetProperty("layers").GetProperty("palette").GetString(),
                 root.GetProperty("layers").GetProperty("badge").GetString(),
+                root.GetProperty("layers").GetProperty("backdrop").GetString(),
                 root.GetProperty("drawn").GetBoolean(),
                 root.GetProperty("surfaces").EnumerateArray().Select(e => e.GetString() ?? "").ToArray(),
                 root.GetProperty("problems").EnumerateArray().Select(e => e.GetString() ?? "").ToArray());
@@ -221,6 +227,34 @@ public class DesktopLookLiveProofTests : IDisposable
         {
             return null;
         }
+    }
+
+    // Opens the session link until it starts a chat, at most twice. Measured on
+    // 20.3155.1 (CB-597): the link started no chat in 4 of 8 launches, opening
+    // a draft instead, so one more try is part of the procedure; two misses fail
+    // with a message that says so, never as if the mod had failed. Returns the
+    // new chat record and when the open that made it happened.
+    private (string Chat, TimeSpan OpenedAt) OpenLinkUntilChat(string link, string label)
+    {
+        var before = ChatRecords();
+        for (var attempt = 1; attempt <= LinkAttempts; attempt++)
+        {
+            Log($"{label}: open {link} (try {attempt}, {before.Count} chat records before)");
+            var openedAt = _clock.Elapsed;
+            Assert.True(Open(new[] { "-g", "-a", App, link }), $"open refused the {label} link");
+            while (_clock.Elapsed - openedAt < LinkChatWindow)
+            {
+                var chat = ChatRecords().Except(before, StringComparer.Ordinal).FirstOrDefault();
+                if (chat is not null)
+                {
+                    Log($"{label}: chat record {Path.GetFileName(chat)} after {(_clock.Elapsed - openedAt).TotalSeconds:F1}s");
+                    return (chat, openedAt);
+                }
+                Thread.Sleep(500);
+            }
+        }
+        Assert.Fail($"{label}: the claude://code/new link opened no chat in {LinkAttempts} tries; this is the link, not the mod");
+        throw new InvalidOperationException("unreachable");
     }
 
     // Desktop's record of each chat in this profile, one local_<id>.json under

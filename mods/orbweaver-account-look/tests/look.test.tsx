@@ -2,6 +2,7 @@ import type { On, RenderSurface } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { statePathFor } from '../hooks/register.tsx'
+import { NEUTRAL_ACCENT, sceneFor } from '../hooks/scene.ts'
 
 // Each test builds the world beneath the mod by hand: the variable, the files
 // on disk, and what the engine answers for a theme, the surfaces and the
@@ -49,7 +50,8 @@ type World = {
   files?: Record<string, string>
   bytes?: Record<string, string>
   surfaces?: readonly RenderSurface[]
-  refuseTheme?: string
+  // Theme attributes the engine refuses: a set holding any of them throws.
+  refuse?: readonly string[]
   failRename?: boolean
 }
 
@@ -113,8 +115,10 @@ function world(on: On, w: World): Seen {
     return { value: undefined }
   })
   on('theme.set', (_, e) => {
-    if (w.refuseTheme !== undefined) {
-      throw new Error(w.refuseTheme)
+    const refused = (w.refuse ?? []).find(key => key in e)
+
+    if (refused !== undefined) {
+      throw new Error(`this build does not take ${refused}`)
     }
     seen.themes.push(e)
     const isDrawn = (w.surfaces ?? []).includes('desktop')
@@ -127,6 +131,11 @@ function world(on: On, w: World): Seen {
   })
 
   return seen
+}
+
+// Whether any theme the engine took carried a palette.
+function colorsSent(seen: Seen): boolean {
+  return seen.themes.some(theme => 'colors' in (theme as object))
 }
 
 function stateOf(seen: Seen): Record<string, unknown> {
@@ -213,7 +222,8 @@ test('a good look sets the palette and writes the state file atomically, in the 
   expect(seen.themes).toHaveLength(1)
   const theme = seen.themes[0] as Record<string, unknown>
 
-  expect(Object.keys(theme)).toEqual(['colors'])
+  expect(Object.keys(theme)).toEqual(['colors', 'backdrop'])
+  expect(theme.backdrop).toEqual({ scene: 'orbweaver-account' })
   expect(theme.colors).toBeDefined()
 
   // Written under a temporary name beside the target, then moved over it.
@@ -242,7 +252,7 @@ test('a good look sets the palette and writes the state file atomically, in the 
   expect(state.engineVersion).toBe('2.1.358')
   expect(state.surfaces).toEqual(['desktop'])
   expect(state.drawn).toBe(true)
-  expect(state.layers).toEqual({ palette: 'set', badge: 'not-asked', backdrop: 'off', style: 'off', sound: 'off' })
+  expect(state.layers).toEqual({ palette: 'set', badge: 'not-asked', backdrop: 'set', style: 'off', sound: 'off' })
   expect(Object.keys(state.layers as object)).toEqual(['palette', 'badge', 'backdrop', 'style', 'sound'])
   expect(state.problems).toEqual([])
 })
@@ -288,7 +298,7 @@ test('a palette Desktop will not paint is withheld and reported won\'t-paint wit
 
   await $.session.start(START)
 
-  expect(seen.themes).toHaveLength(0)
+  expect(colorsSent(seen)).toBe(false)
   const state = stateOf(seen)
 
   expect((state.layers as Record<string, string>).palette).toBe('wont-paint')
@@ -310,7 +320,7 @@ test('a colour the generator cannot use at all counts as won\'t-paint', async ($
 
   await $.session.start(START)
 
-  expect(seen.themes).toHaveLength(0)
+  expect(colorsSent(seen)).toBe(false)
   const state = stateOf(seen)
 
   expect((state.layers as Record<string, string>).palette).toBe('wont-paint')
@@ -321,7 +331,7 @@ test('an engine refusal is caught, reported refused, and never thrown', async ($
   const seen = world(on, {
     env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
     files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
-    refuseTheme: 'this build does not take colors',
+    refuse: ['colors'],
   })
 
   await expect($.session.start(START)).resolves.toEqual({ cwd: '/work' })
@@ -331,14 +341,17 @@ test('an engine refusal is caught, reported refused, and never thrown', async ($
   // A hook that throws is skipped under the kit, so the call reaches the
   // bottom and rejects there: a rejection from $.theme.set either way.
   expect((state.layers as Record<string, string>).palette).toBe('refused')
+  expect((state.layers as Record<string, string>).backdrop).toBe('set')
   expect(state.problems).toHaveLength(1)
   expect(String((state.problems as string[])[0])).toMatch(/^palette refused: /)
+  // The look that stands is the backdrop alone.
+  expect(seen.themes.at(-1)).toEqual({ backdrop: { scene: 'orbweaver-account' } })
 })
 
-test('the palette switched off sets no theme and says off', async ($, on) => {
+test('every layer switched off sets no theme and says off', async ($, on) => {
   const seen = world(on, {
     env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
-    files: { [LOOK_PATH]: withLook({ layers: { palette: false, badge: false } }) },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: false, badge: false, backdrop: false } }) },
   })
 
   await $.session.start(START)
@@ -567,7 +580,7 @@ test('anchors that are not an object reach the generator as none, and its verdic
 
   await $.session.start(START)
 
-  expect(seen.themes).toHaveLength(0)
+  expect(colorsSent(seen)).toBe(false)
   expect((stateOf(seen).layers as Record<string, string>).palette).toBe('wont-paint')
 })
 
@@ -584,4 +597,238 @@ test('a logo over the engine\'s picture limit draws the initials instead', async
   expect(await ui.find({ type: 'Image' })).toBeUndefined()
   expect((await ui.find({ type: 'Text', text: 'AW' }))?.text).toBe('AW')
   await ui.unmount()
+})
+
+// ---- CB-595: the backdrop layer ----
+
+const BACKDROP = {
+  plugin: 'orbweaver-account-look',
+  component: 'Backdrop',
+  requestId: 'backdrop',
+  props: { scene: 'orbweaver-account', plugin: 'orbweaver-account-look', glass: { blur: 16, opacity: 0.6 } },
+} as const
+
+const NOT_ASKED = 'backdrop accepted, but Desktop had not asked to draw it 10 s after session.attach'
+
+test('the backdrop alone refused leaves the palette standing and names the backdrop', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    refuse: ['backdrop'],
+  })
+
+  await $.session.start(START)
+
+  const state = stateOf(seen)
+
+  expect((state.layers as Record<string, string>).palette).toBe('set')
+  expect((state.layers as Record<string, string>).backdrop).toBe('refused')
+  expect(state.problems).toHaveLength(1)
+  expect(String((state.problems as string[])[0])).toMatch(/^backdrop refused: /)
+  expect(Object.keys(seen.themes.at(-1) as object)).toEqual(['colors'])
+})
+
+test('both refused are both named, and no theme stands', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    refuse: ['colors', 'backdrop'],
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+
+  const state = stateOf(seen)
+
+  expect(seen.themes).toHaveLength(0)
+  expect((state.layers as Record<string, string>).palette).toBe('refused')
+  expect((state.layers as Record<string, string>).backdrop).toBe('refused')
+  expect((state.problems as string[]).map(line => line.split(':')[0])).toEqual(['palette refused', 'backdrop refused'])
+  // No theme was taken: drawn falls back to the attached surfaces.
+  expect(state.drawn).toBe(true)
+})
+
+test('the backdrop switched off sends the palette alone and says off', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true, badge: true, backdrop: false } }) },
+  })
+
+  await $.session.start(START)
+
+  expect(seen.themes).toHaveLength(1)
+  expect(Object.keys(seen.themes[0] as object)).toEqual(['colors'])
+  expect((stateOf(seen).layers as Record<string, string>).backdrop).toBe('off')
+})
+
+test('the Backdrop hook draws the scene on desktop and mobile, and leaves the terminal to the engine', async ($, on) => {
+  engineRow(on)
+  world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+  })
+  await $.session.start(START)
+
+  for (const surface of ['desktop', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...BACKDROP, surface })
+    const svg = await ui.find({ type: 'Svg' })
+
+    expect(svg).toBeDefined()
+    await ui.unmount()
+  }
+
+  const terminal = await $.ui.mount({ ...BACKDROP, surface: 'terminal' })
+
+  expect((await terminal.find({ type: 'Text', text: /engine/ }))?.text).toBe('engine')
+  await terminal.unmount()
+})
+
+test('another scene name, or no backdrop set, is left to the engine', async ($, on) => {
+  engineRow(on)
+  world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true, badge: true, backdrop: false } }) },
+  })
+  await $.session.start(START)
+
+  let ui = await $.ui.mount({ ...BACKDROP, surface: 'desktop' })
+
+  expect(await ui.find({ type: 'Svg' })).toBeUndefined()
+  await ui.unmount()
+
+  ui = await $.ui.mount({ ...BACKDROP, props: { scene: 'someone-else', plugin: 'other', glass: false }, surface: 'desktop' })
+  expect(await ui.find({ type: 'Svg' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a scene not asked for 10 s after attach gets the line, and the first draw takes it out', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  // Nothing at the attach itself: Desktop asks for the scene just after it.
+  expect(stateOf(seen).problems).toEqual([])
+
+  await clock.advance(9_999)
+  expect(stateOf(seen).problems).toEqual([])
+  await clock.advance(1)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+  expect((stateOf(seen).layers as Record<string, string>).backdrop).toBe('set')
+
+  const ui = await $.ui.mount({ ...BACKDROP, surface: 'desktop' })
+
+  await ui.unmount()
+  expect(stateOf(seen).problems).toEqual([])
+})
+
+test('a scene drawn before the 10 s are up never gets the line', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  const ui = await $.ui.mount({ ...BACKDROP, surface: 'desktop' })
+
+  await ui.unmount()
+  const writes = seen.writes.length
+
+  await clock.advance(20_000)
+  expect(stateOf(seen).problems).toEqual([])
+  // The first draw rewrote the file once; the timer wrote nothing after it.
+  expect(seen.writes.length).toBe(writes)
+})
+
+test('a second attach replaces the timer, so the line is written once', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  await clock.advance(5_000)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-2' })
+  await clock.advance(5_000)
+  expect(stateOf(seen).problems).toEqual([])
+  await clock.advance(5_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+  await clock.advance(30_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+})
+
+test('with the backdrop off no timer is set and the draw writes nothing more', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true, badge: false, backdrop: false } }) },
+  })
+
+  await $.session.start(START)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  const writes = seen.writes.length
+
+  await clock.advance(20_000)
+  expect(seen.writes.length).toBe(writes)
+  expect(stateOf(seen).problems).toEqual([])
+})
+
+// ---- the scene builder, pure ----
+
+// The nine colours a profile can have today (ClaudeDesktopColors' eight and the
+// default slate), plus one arbitrary pick.
+const PROFILE_COLOURS = ['#2E7D32', '#1565C0', '#AD1457', '#00838F', '#EF6C00', '#6A1B9A', '#F9A825', '#C62828', '#64748B', '#875FD7']
+
+test('the scene keeps the engine\'s rules for every profile colour', () => {
+  for (const accent of PROFILE_COLOURS) {
+    const svg = sceneFor(accent, 'AW')
+
+    expect(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">')).toBe(true)
+    expect(svg.endsWith('</svg>')).toBe(true)
+    expect(svg.length).toBeLessThan(5_000)
+    expect(svg.includes(accent.toLowerCase())).toBe(true)
+    // Pure vector, no comments, no embedded pictures or fonts.
+    for (const banned of ['<image', '<!--', 'href', '@font-face', 'url(', 'CDATA', '<pattern', '<mask', '<filter', '<clipPath']) {
+      expect(svg.includes(banned)).toBe(false)
+    }
+    // Every attribute value quoted.
+    expect(/\s[a-z-]+=[^"]/i.test(svg)).toBe(false)
+    // Every moving disc carries its resting place and opacity in the markup.
+    const discs = svg.match(/<circle [^>]*>/g) ?? []
+
+    expect(discs).toHaveLength(3)
+    for (const disc of discs) {
+      expect(disc).toMatch(/ cx="\d+" cy="\d+" r="\d+" fill="#[0-9a-f]{6}" opacity="0\.\d+"/)
+    }
+  }
+})
+
+test('the scene is the same bytes for the same inputs', () => {
+  expect(sceneFor('#2E7D32', 'AW')).toBe(sceneFor('#2e7d32', 'AW'))
+})
+
+test('a colour that is not six-digit hex gives the neutral scene', () => {
+  expect(sceneFor('green', 'AW')).toBe(sceneFor(NEUTRAL_ACCENT, 'AW'))
+  expect(sceneFor('', 'AW').includes(NEUTRAL_ACCENT.toLowerCase())).toBe(true)
+})
+
+test('the monogram is the initials verbatim, escaped, and absent when empty or too long', () => {
+  expect(sceneFor('#2E7D32', 'Q')).toContain('>Q</text>')
+  expect(sceneFor('#2E7D32', '👩🏽A')).toContain('>👩🏽A</text>')
+  expect(sceneFor('#2E7D32', '<&')).toContain('>&lt;&amp;</text>')
+  expect(sceneFor('#2E7D32', `'">`)).toContain('>&apos;&quot;&gt;</text>')
+  // Eight UTF-16 units is the most drawn; nine, or none, draws no monogram.
+  expect(sceneFor('#2E7D32', 'ABCDEFGH')).toContain('>ABCDEFGH</text>')
+  expect(sceneFor('#2E7D32', 'ABCDEFGHI')).not.toContain('<text')
+  expect(sceneFor('#2E7D32', '')).not.toContain('<text')
 })
