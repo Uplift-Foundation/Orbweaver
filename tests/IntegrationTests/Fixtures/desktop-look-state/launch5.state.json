@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "profile": "A",
+  "at": "2026-12-25T02:24:00.362Z",
+  "appVersion": "20.3155.1",
+  "engineVersion": "2.1.358",
+  "surfaces": [
+    "desktop"
+  ],
+  "drawn": true,
+  "layers": {
+    "palette": "set",
+    "badge": "drawn",
+    "backdrop": "set",
+    "style": "off",
+    "sound": "off"
+  },
+  "problems": []
+}

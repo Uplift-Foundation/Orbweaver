@@ -116,8 +116,9 @@ namespace Orbweaver
         // The state reader's outcome per profile, read at most every couple of
         // seconds: TintTarget runs on a 33 ms tick while a window is moving,
         // and the state file changes at a session's start and attach, not
-        // between frames. App version and last launch are not known here yet
-        // (CB-600 brings them), so the reader is asked without them.
+        // between frames. Read through DesktopLookNow, with the profile's app
+        // version and last launch (CB-600), so a file from an earlier launch
+        // or an older app does not read Applied and hide the overlay.
         internal sealed class LookStatusCache
         {
             private readonly Func<string, DesktopLookReading> _read;
@@ -155,7 +156,7 @@ namespace Orbweaver
         }
 
         internal static readonly LookStatusCache LookStatuses = new(
-            folder => DesktopLookState.Read(folder, null, null),
+            folder => DesktopLookNow.For(folder),
             () => DateTimeOffset.UtcNow,
             TimeSpan.FromSeconds(2));
 
