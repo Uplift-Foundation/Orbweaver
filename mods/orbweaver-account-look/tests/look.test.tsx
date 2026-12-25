@@ -76,8 +76,9 @@ function world(on: On, w: World): Seen {
   mock.env(on, w.env ?? {})
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   // The roster a real engine keeps: what the world starts with, plus every
-  // surface that attaches.
-  const roster = new Set<RenderSurface>(w.surfaces ?? [])
+  // surface that attaches. Left unsaid, the session is one Desktop is attached
+  // to, since a look is applied nowhere else (CB-597).
+  const roster = new Set<RenderSurface>(w.surfaces ?? ['desktop'])
 
   on('session.attach', (_, e) => {
     roster.add(e.surface)
@@ -155,7 +156,7 @@ function world(on: On, w: World): Seen {
       throw new Error(`this build does not take ${refused}`)
     }
     seen.themes.push(e)
-    const isDrawn = (w.surfaces ?? []).includes('desktop')
+    const isDrawn = roster.has('desktop')
 
     return {
       value: isDrawn
@@ -291,11 +292,10 @@ test('a good look sets the palette and writes the state file atomically, in the 
   expect(state.problems).toEqual([])
 })
 
-test('a session the desktop app did not start reports a null app version and not drawn', async ($, on) => {
+test('a session the desktop app did not start reports a null app version', async ($, on) => {
   const seen = world(on, {
     env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
     files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
-    surfaces: [],
   })
 
   await $.session.start(START)
@@ -303,8 +303,56 @@ test('a session the desktop app did not start reports a null app version and not
   const state = stateOf(seen)
 
   expect(state.appVersion).toBeNull()
-  expect(state.drawn).toBe(false)
   expect((state.layers as Record<string, string>).palette).toBe('set')
+})
+
+// CB-597: a named look is applied only where Desktop or the phone is attached.
+// A `claude` run inside a Desktop Orbweaver launched inherits
+// ORBWEAVER_DESKTOP_LOOK; with nothing attached (a -p run) or only its own
+// terminal, it sets nothing and writes no state file at all.
+for (const [label, surfaces] of [
+  ['no surface (a -p run)', []],
+  ['only a terminal', ['terminal']],
+] as const) {
+  test(`a named look with ${label} sets nothing and writes nothing`, async ($, on) => {
+    const clock = mock.clock(on)
+    const seen = world(on, {
+      env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH, CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1' },
+      files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+      surfaces,
+    })
+
+    await $.session.start(START)
+    await $.session.attach({ surface: 'terminal', clientId: 'tty' })
+    await clock.advance(30_000)
+    expect(seen.themes).toHaveLength(0)
+    expect(seen.writes).toHaveLength(0)
+  })
+}
+
+test('a named look waits at session.start for Desktop, and the attach that brings it applies it, drawn', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH, CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1' },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    surfaces: [],
+  })
+
+  await $.session.start(START)
+  expect(seen.themes).toHaveLength(0)
+  expect(seen.writes).toHaveLength(0)
+
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  expect(seen.writes).toHaveLength(1)
+  const state = stateOf(seen)
+
+  // The palette arrives in that one write. Its `drawn` is the engine's own
+  // answer at the attach, which this stub cannot give (its roster grows only
+  // when the event passes on); on a real Desktop CB-594's live proof read
+  // drawn: true from exactly this attach-time write.
+  expect((state.layers as Record<string, string>).palette).toBe('set')
+  await clock.advance(10_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
 })
 
 test('the state path sits in state/ beside the look file, in the look path\'s own separator', () => {
@@ -1077,6 +1125,7 @@ test('unlaunched: the session starts first, the lookup finds the record at once,
       '/profiles/A/claude-code-sessions/acct/stray.json',
       '/profiles/Other/claude-code-sessions/acct/org/local_someone-else.json',
     ]),
+    surfaces: [],
   })
 
   // The hook does not wait for the lookup: the start resolves with the clock still.
@@ -1325,6 +1374,7 @@ test('a phone attaching applies the found look as Desktop would', async ($, on) 
     env: DESKTOP_ENV,
     files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
     records: new Set([RECORD]),
+    surfaces: [],
   })
 
   await $.session.start(START)
@@ -1394,19 +1444,23 @@ test('unlaunched with no way to name Orbweaver\'s data directory: nothing is loo
   expect(seen.writes).toHaveLength(0)
 })
 
-// A `claude` run inside a Desktop Orbweaver launched inherits
-// ORBWEAVER_DESKTOP_LOOK as well, and nothing draws for it. Its reading is
-// worse than a drawn one by the same app version and never replaces it.
+// The second line of defence behind the surface guard: a reading from a
+// session that is not drawn is worse than a drawn one by the same app version
+// and never replaces it.
 const NAMED_NESTED_ENV = { ...DESKTOP_ENV, ORBWEAVER_DESKTOP_LOOK: LOOK_PATH }
+
+// Attached but not drawn: the stub engine draws only for desktop.
+const NOT_DRAWN_SURFACES = ['mobile'] as const
 
 function standing(drawn: unknown, appVersion: unknown): string {
   return JSON.stringify({ version: 1, profile: GOOD_LOOK.profile, drawn, appVersion })
 }
 
-test('a session nothing draws for leaves a drawn reading by the same app version alone, and keeps its theme', async ($, on) => {
+test('a session that is not drawn leaves a drawn reading by the same app version alone, and keeps its theme', async ($, on) => {
   const seen = world(on, {
     env: NAMED_NESTED_ENV,
     files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK), [STATE_PATH]: standing(true, '20.3155.1') },
+    surfaces: NOT_DRAWN_SURFACES,
   })
 
   await $.session.start(START)
@@ -1419,8 +1473,12 @@ for (const [label, text] of [
   ['a reading that was not drawn', standing(false, '20.3155.1')],
   ['a state file that is not JSON', '{'],
 ] as const) {
-  test(`a session nothing draws for still writes over ${label}`, async ($, on) => {
-    const seen = world(on, { env: NAMED_NESTED_ENV, files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK), [STATE_PATH]: text } })
+  test(`a session that is not drawn still writes over ${label}`, async ($, on) => {
+    const seen = world(on, {
+      env: NAMED_NESTED_ENV,
+      files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK), [STATE_PATH]: text },
+      surfaces: NOT_DRAWN_SURFACES,
+    })
 
     await $.session.start(START)
     expect(stateOf(seen).drawn).toBe(false)

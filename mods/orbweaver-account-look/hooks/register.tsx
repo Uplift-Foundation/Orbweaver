@@ -609,10 +609,12 @@ async function indexEntries($: EngineInterface, directory: string): Promise<Inde
 }
 
 // Whether Desktop (or the phone) is attached: the one thing a nested run lacks.
-async function desktopAttached($: EngineInterface): Promise<boolean> {
+// `joining` is the surface of the attach being handled, which the roster may
+// not list until the event has passed on.
+async function desktopAttached($: EngineInterface, joining: RenderSurface | null = null): Promise<boolean> {
   const surfaces = (await optional(() => $.session.surfaces())) ?? []
 
-  return surfaces.some(surface => surface === 'desktop' || surface === 'mobile')
+  return [...surfaces, joining].some(surface => surface === 'desktop' || surface === 'mobile')
 }
 
 // Applies a found look where Desktop draws it, with the backdrop watch an
@@ -661,13 +663,24 @@ function startLookup($: EngineInterface, lookup: Lookup, attached: boolean): voi
 // What a session event does: with a named look, apply it before passing the
 // event on, as CB-594 does; without one, pass it on first and look the
 // profile up behind it.
-async function onSessionEvent<T>($: EngineInterface, event: 'session.start' | 'session.attach', pass: () => Promise<T>): Promise<T> {
+async function onSessionEvent<T>(
+  $: EngineInterface,
+  event: 'session.start' | 'session.attach',
+  pass: () => Promise<T>,
+  joining: RenderSurface | null = null,
+): Promise<T> {
   const named = await namedLook($)
 
   if (named !== null) {
-    await settle($, named)
-    if (event === 'session.attach') {
-      watchForBackdrop($)
+    // Named by the launch, applied before the event passes, as CB-594 does,
+    // but only where Desktop (or the phone) is attached: a `claude` run inside
+    // a Desktop Orbweaver launched inherits the variable and must set nothing.
+    // At session.start nothing is attached yet; the attach brings it.
+    if (await desktopAttached($, joining)) {
+      await settle($, named)
+      if (event === 'session.attach') {
+        watchForBackdrop($)
+      }
     }
 
     return pass()
@@ -692,7 +705,7 @@ async function onSessionEvent<T>($: EngineInterface, event: 'session.start' | 's
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => onSessionEvent($, 'session.start', () => next(e)))
-  on('session.attach', async ($, e, next) => onSessionEvent($, 'session.attach', () => next(e)))
+  on('session.attach', async ($, e, next) => onSessionEvent($, 'session.attach', () => next(e), e.surface))
   on('ui.render', { component: 'Backdrop' }, async ($, e, next) => {
     if (scene === null || e.props.scene !== SCENE_NAME || (e.surface !== 'desktop' && e.surface !== 'mobile')) {
       return next(e)
