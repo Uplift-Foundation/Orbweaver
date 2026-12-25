@@ -4,7 +4,10 @@ namespace Orbweaver
     // the name for the tooltip and card, and an icon file name when one is set
     // and well-formed. Whether the icon file still exists and decodes is decided
     // by AccountOrbIcons.Load at draw time; this only carries the name.
-    internal sealed record AccountOrbLook(string Glyph, string DisplayName, string? IconFile);
+    //
+    // CB-592: RimHex is the account's colour as "#RRGGBB", drawn on the orb's
+    // rim, or null for an account with no colour, which draws exactly as before.
+    internal sealed record AccountOrbLook(string Glyph, string DisplayName, string? IconFile, string? RimHex = null);
 
     // Override precedence, pure so it can be asserted without a window or a
     // settings file. The override is applied at draw time and never written
@@ -26,7 +29,8 @@ namespace Orbweaver
             else glyph = OrbGlyph.For(derivedLabel, twoLetter);
 
             var icon = AccountOrbIcons.IsSafeFileName(o?.IconFile) ? o!.IconFile : null;
-            return new AccountOrbLook(glyph, o?.Name ?? derivedLabel, icon);
+            var rim = o?.Color is { } colour ? ClaudeDesktopColors.HashHexOf(colour) : null;
+            return new AccountOrbLook(glyph, o?.Name ?? derivedLabel, icon, rim);
         }
 
         internal static AccountOrbLook For(AccountUsage usage) =>

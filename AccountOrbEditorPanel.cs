@@ -51,6 +51,10 @@ namespace Orbweaver
         // CB-592: the account's colour, worn by every Claude Desktop profile
         // linked to it. Entry 0 is "none", a null stored colour.
         internal ComboBox ColourBox { get; }
+
+        // The preview's rim, in the account's colour once it has one, as the orb's.
+        internal Ellipse PreviewRim { get; }
+        private static readonly IBrush PlainRim = new SolidColorBrush(Color.Parse("#B8FFFFFF"));
         internal const string NoColour = "none";
         internal static IReadOnlyList<string> ColourOptions { get; } =
             new[] { NoColour }.Concat(ClaudeDesktopColors.Names).ToArray();
@@ -84,12 +88,13 @@ namespace Orbweaver
                 Clip = new EllipseGeometry(new Rect(0, 0, PreviewSize, PreviewSize))
             };
             var disc = new Grid { Width = PreviewSize, Height = PreviewSize };
-            disc.Children.Add(new Ellipse
+            PreviewRim = new Ellipse
             {
                 Fill = new SolidColorBrush(Color.Parse("#F51C1C1E")),
-                Stroke = new SolidColorBrush(Color.Parse("#B8FFFFFF")),
+                Stroke = PlainRim,
                 StrokeThickness = 1.5
-            });
+            };
+            disc.Children.Add(PreviewRim);
             disc.Children.Add(PreviewImage);
             disc.Children.Add(PreviewGlyph);
 
@@ -294,6 +299,7 @@ namespace Orbweaver
 
                 var look = AccountOrbCustomization.Preview(_account);
                 PreviewGlyph.Text = look.Glyph;
+                PreviewRim.Stroke = look.RimHex is { } rim ? new SolidColorBrush(Color.Parse(rim)) : PlainRim;
 
                 var bitmap = LoadPreview(look.IconFile);
                 PreviewImage.Source = bitmap;

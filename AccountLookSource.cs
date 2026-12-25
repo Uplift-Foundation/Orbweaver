@@ -21,11 +21,14 @@ namespace Orbweaver
     // with nothing else to keep in step. A profile linked to nothing wears
     // exactly what it wore before CB-592.
     //
-    // Colour has its own precedence because the orb had no colour before
-    // CB-592: the account's colour, then the colour this profile was given in
-    // Settings, then the folder-derived one. So linking a profile keeps its
-    // colour until somebody picks one for the account, and an existing profile
-    // keeps the colour it has with no action at all.
+    // One store: a linked profile's colour is the account's. Linking a profile
+    // to an account that has no colour copies the profile's colour into the
+    // account at that moment (SettingsWindow.ApplyProfileAccount), so linking
+    // changes nothing on screen and the orb gains that colour as its rim. An
+    // account whose colour was later cleared falls back to the folder-derived
+    // colour, never to the profile's old one: two answers for one question is
+    // what the link exists to end. An unlinked profile is exactly what it was
+    // before CB-592, so an existing profile keeps its colour with no action.
     internal static class AccountLookSource
     {
         internal static AccountLook Resolve(
@@ -33,8 +36,9 @@ namespace Orbweaver
             string? accountKey, string? derivedLabel, AccountOrbOverride? over, bool twoLetter)
         {
             var linked = accountKey is { Length: > 0 };
-            var accountColour = linked ? ClaudeDesktopColors.Canonical(over?.Normalise().Color) : null;
-            var chosen = accountColour ?? ClaudeDesktopColors.Canonical(profileColour);
+            var chosen = linked
+                ? ClaudeDesktopColors.Canonical(over?.Normalise().Color)
+                : ClaudeDesktopColors.Canonical(profileColour);
             var colourName = chosen ?? ClaudeDesktopColors.DerivedName(folder, isDefault);
             var colour = ClaudeDesktopColors.ByName(colourName);
 

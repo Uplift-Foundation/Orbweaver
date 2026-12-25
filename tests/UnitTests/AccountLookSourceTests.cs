@@ -83,13 +83,17 @@ public class AccountLookSourceTests
         Assert.Equal(Key, look.AccountKey);
     }
 
+    // One store: once linked, the profile's own colour is not an answer. (The
+    // link copies it into the account when the account has none; see
+    // AccountLookUiTests. An account whose colour was cleared afterwards falls
+    // to the folder colour, never back to the profile's old one.)
     [Fact]
-    public void LinkedWithNoAccountColour_KeepsTheColourItHad()
+    public void LinkedWithNoAccountColour_WearsTheFolderColourNotItsOwn()
     {
         var look = Resolve(profileColour: "red", accountKey: Key, derivedLabel: "acme");
 
-        Assert.Equal("red", look.ColourName);
-        Assert.True(look.ColourChosen);
+        Assert.Equal("teal", look.ColourName);
+        Assert.False(look.ColourChosen);
     }
 
     [Fact]
@@ -102,11 +106,17 @@ public class AccountLookSourceTests
     }
 
     [Fact]
-    public void LinkedWithAnAccountColourNotOffered_FallsToTheProfileColour()
+    public void LinkedWithAnAccountColourNotOffered_WearsTheFolderColour()
     {
         var look = Resolve(profileColour: "red", accountKey: Key, over: new AccountOrbOverride(null, "Acme", null, Color: "vantablack"));
 
-        Assert.Equal("red", look.ColourName);
+        Assert.Equal("teal", look.ColourName);
+    }
+
+    [Fact]
+    public void ALinkedDefaultProfileWithNoAccountColourWearsSlate()
+    {
+        Assert.Equal("slate", Resolve(accountKey: Key, isDefault: true).ColourName);
     }
 
     [Fact]
@@ -227,5 +237,34 @@ public class AccountLookSourceTests
         Assert.Null(AccountOrbs.LabelFor("account:/tmp/never-polled"));
 
         AccountOrbs.PublishLabels(Array.Empty<AccountUsage>());
+    }
+
+    // ---- the orb's rim -------------------------------------------------------
+
+    [Fact]
+    public void TheOrbsRimIsTheAccountColourAndAbsentWithoutOne()
+    {
+        Assert.Equal("#875FD7", AccountOrbLooks.Resolve("acme", new AccountOrbOverride(null, null, null, Color: "purple"), true).RimHex);
+        Assert.Null(AccountOrbLooks.Resolve("acme", new AccountOrbOverride("AC", null, null), true).RimHex);
+        Assert.Null(AccountOrbLooks.Resolve("acme", null, true).RimHex);
+    }
+
+    [Fact]
+    public void HashHexIsUppercaseWithAHash()
+    {
+        Assert.Equal("#00AFAF", ClaudeDesktopColors.HashHexOf("teal"));
+        Assert.Equal("#5B7A94", ClaudeDesktopColors.HashHexOf("slate"));
+    }
+
+    // ---- the Dock clone at launch ------------------------------------------------
+
+    [Theory]
+    [InlineData(true, false, false, true)]  // a created profile always runs from its clone
+    [InlineData(true, true, false, false)]  // Default with no chosen colour runs the installed app
+    [InlineData(true, true, true, true)]    // Default with a chosen colour (its own or its account's)
+    [InlineData(false, false, true, false)] // tinting switched off: never a clone
+    public void WantsCloneFollowsTheTintSwitchAndAChosenColour(bool tint, bool isDefault, bool chosen, bool expected)
+    {
+        Assert.Equal(expected, ClaudeDesktopManager.WantsClone(tint, isDefault, chosen));
     }
 }

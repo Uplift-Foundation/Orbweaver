@@ -62,6 +62,14 @@ namespace Orbweaver
         internal static IReadOnlyList<Color> NamedColours =>
             Named.Select(entry => entry.Color).ToArray();
 
+        // A named colour as "#RRGGBB", uppercase: the rim, and the relay's
+        // `color` key, whose grammar the phone checks (^#[0-9A-F]{6}$).
+        internal static string HashHexOf(string colourName)
+        {
+            var c = ByName(colourName);
+            return $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+        }
+
         public static string HexFor(string folderName, bool isDefault)
         {
             var c = For(folderName, isDefault);

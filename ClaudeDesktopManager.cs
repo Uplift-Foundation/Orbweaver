@@ -929,6 +929,13 @@ namespace Orbweaver
 
         // Excluded from coverage: see Launch. Runs /usr/bin/open.
         [ExcludeFromCodeCoverage]
+        // Whether a launch runs from a tinted clone. Default runs the installed
+        // bundle unless somebody chose its colour; CB-592 made that "its look
+        // has a chosen colour", which includes a colour it wears through a
+        // linked account, not only the profile's own.
+        internal static bool WantsClone(bool tintDockIcon, bool isDefault, bool colourChosen) =>
+            tintDockIcon && (!isDefault || colourChosen);
+
         private static bool LaunchMac(string directory, bool isDefault)
         {
             // The Default profile is launched without *either* selector —
@@ -959,8 +966,7 @@ namespace Orbweaver
             // the bundle you installed, with Anthropic's icon — changing
             // that unasked would be presumptuous, and it's also what you
             // see when you launch Claude from the Dock yourself.
-            var wantsClone = profileSettings.TintDockIcon
-                             && (!isDefault || profileSettings.Color is { Length: > 0 });
+            var wantsClone = WantsClone(profileSettings.TintDockIcon, isDefault, AccountLooks.ForProfile(folder, isDefault).ColourChosen);
 
             var clone = wantsClone
                 ? ClaudeDesktopBundles.Ensure(

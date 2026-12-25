@@ -1,0 +1,404 @@
+{
+ "version": 32,
+ "note": "CB-592 vectors: plaintext, no sealing (the relay never sees these bytes).",
+ "account_order": [
+  "name",
+  "cli",
+  "plan",
+  "window_5h_pct",
+  "resets_at",
+  "weekly_pct",
+  "weekly_resets_at",
+  "as_of",
+  "account_id",
+  "display_name",
+  "initials",
+  "icon_hash",
+  "override_updated_at",
+  "color"
+ ],
+ "frames": [
+  {
+   "name": "no_color",
+   "accounts": [
+    {
+     "name": "Quillwork Studio",
+     "cli": "claude",
+     "plan": "max",
+     "window_5h_pct": 62,
+     "resets_at": 1794100000,
+     "weekly_pct": 31,
+     "weekly_resets_at": 1794600000,
+     "as_of": 1794090000
+    }
+   ],
+   "plaintext": "{\"t\":\"usage\",\"accounts\":[{\"name\":\"Quillwork Studio\",\"cli\":\"claude\",\"plan\":\"max\",\"window_5h_pct\":62,\"resets_at\":1794100000,\"weekly_pct\":31,\"weekly_resets_at\":1794600000,\"as_of\":1794090000}]}"
+  },
+  {
+   "name": "color_last_after_all_v12_keys",
+   "accounts": [
+    {
+     "name": "Quillwork Studio",
+     "cli": "claude",
+     "plan": "max",
+     "window_5h_pct": 62,
+     "resets_at": 1794100000,
+     "weekly_pct": 31,
+     "weekly_resets_at": 1794600000,
+     "as_of": 1794090000,
+     "account_id": "0123456789abcdef0123456789abcdef",
+     "display_name": "Quillwork Studio",
+     "initials": "QS",
+     "override_updated_at": 1794080000,
+     "icon_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "color": "#3B82F6"
+    }
+   ],
+   "plaintext": "{\"t\":\"usage\",\"accounts\":[{\"name\":\"Quillwork Studio\",\"cli\":\"claude\",\"plan\":\"max\",\"window_5h_pct\":62,\"resets_at\":1794100000,\"weekly_pct\":31,\"weekly_resets_at\":1794600000,\"as_of\":1794090000,\"account_id\":\"0123456789abcdef0123456789abcdef\",\"display_name\":\"Quillwork Studio\",\"initials\":\"QS\",\"icon_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"override_updated_at\":1794080000,\"color\":\"#3B82F6\"}]}"
+  },
+  {
+   "name": "two_accounts_one_coloured",
+   "accounts": [
+    {
+     "name": "Quillwork Studio",
+     "cli": "claude",
+     "plan": "max",
+     "window_5h_pct": 62,
+     "resets_at": 1794100000,
+     "weekly_pct": 31,
+     "weekly_resets_at": 1794600000,
+     "as_of": 1794090000,
+     "color": "#E11D48"
+    },
+    {
+     "name": "Studio Team",
+     "cli": "claude",
+     "plan": "team",
+     "window_5h_pct": 62,
+     "resets_at": 1794100000,
+     "weekly_pct": 31,
+     "weekly_resets_at": 1794600000,
+     "as_of": 1794090000
+    }
+   ],
+   "plaintext": "{\"t\":\"usage\",\"accounts\":[{\"name\":\"Quillwork Studio\",\"cli\":\"claude\",\"plan\":\"max\",\"window_5h_pct\":62,\"resets_at\":1794100000,\"weekly_pct\":31,\"weekly_resets_at\":1794600000,\"as_of\":1794090000,\"color\":\"#E11D48\"},{\"name\":\"Studio Team\",\"cli\":\"claude\",\"plan\":\"team\",\"window_5h_pct\":62,\"resets_at\":1794100000,\"weekly_pct\":31,\"weekly_resets_at\":1794600000,\"as_of\":1794090000}]}"
+  }
+ ],
+ "grammar": [
+  {
+   "value": "#3B82F6",
+   "used": true,
+   "why": "canonical"
+  },
+  {
+   "value": "#000000",
+   "used": true,
+   "why": "all zero"
+  },
+  {
+   "value": "#FFFFFF",
+   "used": true,
+   "why": "all F"
+  },
+  {
+   "value": "#0A1B2C",
+   "used": true,
+   "why": "digits and letters"
+  },
+  {
+   "value": "#3b82f6",
+   "used": false,
+   "why": "lower case is outside the grammar"
+  },
+  {
+   "value": "#3B82f6",
+   "used": false,
+   "why": "mixed case"
+  },
+  {
+   "value": "3B82F6",
+   "used": false,
+   "why": "no #"
+  },
+  {
+   "value": "#3B82F",
+   "used": false,
+   "why": "five digits"
+  },
+  {
+   "value": "#3B82F66",
+   "used": false,
+   "why": "seven digits"
+  },
+  {
+   "value": "#FFF",
+   "used": false,
+   "why": "three-digit shorthand"
+  },
+  {
+   "value": "#3B82G6",
+   "used": false,
+   "why": "not a hex digit"
+  },
+  {
+   "value": "##3B82F",
+   "used": false,
+   "why": "two #"
+  },
+  {
+   "value": " #3B82F6",
+   "used": false,
+   "why": "leading space"
+  },
+  {
+   "value": "#3B82F6\n",
+   "used": false,
+   "why": "trailing newline"
+  },
+  {
+   "value": "",
+   "used": false,
+   "why": "empty"
+  },
+  {
+   "value": "red",
+   "used": false,
+   "why": "a colour name"
+  },
+  {
+   "value": "#３Ｂ８２Ｆ６",
+   "used": false,
+   "why": "full-width digits"
+  },
+  {
+   "value": 3882822,
+   "used": false,
+   "why": "a number"
+  },
+  {
+   "value": true,
+   "used": false,
+   "why": "a boolean"
+  },
+  {
+   "value": null,
+   "used": false,
+   "why": "null"
+  },
+  {
+   "value": [
+    "#3B82F6"
+   ],
+   "used": false,
+   "why": "an array"
+  },
+  {
+   "value": {
+    "hex": "#3B82F6"
+   },
+   "used": false,
+   "why": "an object"
+  }
+ ],
+ "merge": [
+  {
+   "name": "one reading, one colour",
+   "readings": [
+    {
+     "desk": "d1",
+     "account": {
+      "name": "Quillwork Studio",
+      "cli": "claude",
+      "plan": "max",
+      "window_5h_pct": 62,
+      "resets_at": 1794100000,
+      "weekly_pct": 31,
+      "weekly_resets_at": 1794600000,
+      "as_of": 100,
+      "account_id": "0123456789abcdef0123456789abcdef",
+      "color": "#3B82F6"
+     }
+    }
+   ],
+   "color": "#3B82F6"
+  },
+  {
+   "name": "no reading has a colour",
+   "readings": [
+    {
+     "desk": "d1",
+     "account": {
+      "name": "Quillwork Studio",
+      "cli": "claude",
+      "plan": "max",
+      "window_5h_pct": 62,
+      "resets_at": 1794100000,
+      "weekly_pct": 31,
+      "weekly_resets_at": 1794600000,
+      "as_of": 100,
+      "account_id": "0123456789abcdef0123456789abcdef"
+     }
+    },
+    {
+     "desk": "d2",
+     "account": {
+      "name": "Quillwork Studio",
+      "cli": "claude",
+      "plan": "max",
+      "window_5h_pct": 62,
+      "resets_at": 1794100000,
+      "weekly_pct": 31,
+      "weekly_resets_at": 1794600000,
+      "as_of": 200,
+      "account_id": "0123456789abcdef0123456789abcdef"
+     }
+    }
+   ],
+   "color": null
+  },
+  {
+   "name": "the freshest reading with a colour wins",
+   "readings": [
+    {
+     "desk": "d1",
+     "account": {
+      "name": "Quillwork Studio",
+      "cli": "claude",
+      "plan": "max",
+      "window_5h_pct": 62,
+      "resets_at": 1794100000,
+      "weekly_pct": 31,
+      "weekly_resets_at": 1794600000,
+      "as_of": 100,
+      "account_id": "0123456789abcdef0123456789abcdef",
+      "color": "#111111"
+     }
+    },
+    {
+     "desk": "d2",
+     "account": {
+      "name": "Quillwork Studio",
+      "cli": "claude",
+      "plan": "max",
+      "window_5h_pct": 62,
+      "resets_at": 1794100000,
+      "weekly_pct": 31,
+      "weekly_resets_at": 1794600000,
+      "as_of": 200,
+      "account_id": "0123456789abcdef0123456789abcdef",
+      "color": "#222222"
+     }
+    }
+   ],
+   "color": "#222222"
+  },
+  {
+   "name": "a fresher reading without a colour does not erase it",
+   "readings": [
+    {
+     "desk": "d1",
+     "account": {
+      "name": "Quillwork Studio",
+      "cli": "claude",
+      "plan": "max",
+      "window_5h_pct": 62,
+      "resets_at": 1794100000,
+      "weekly_pct": 31,
+      "weekly_resets_at": 1794600000,
+      "as_of": 100,
+      "account_id": "0123456789abcdef0123456789abcdef",
+      "color": "#111111"
+     }
+    },
+    {
+     "desk": "d2",
+     "account": {
+      "name": "Quillwork Studio",
+      "cli": "claude",
+      "plan": "max",
+      "window_5h_pct": 62,
+      "resets_at": 1794100000,
+      "weekly_pct": 31,
+      "weekly_resets_at": 1794600000,
+      "as_of": 200,
+      "account_id": "0123456789abcdef0123456789abcdef"
+     }
+    }
+   ],
+   "color": "#111111"
+  },
+  {
+   "name": "a tie in as_of goes to the lower desk id",
+   "readings": [
+    {
+     "desk": "d2",
+     "account": {
+      "name": "Quillwork Studio",
+      "cli": "claude",
+      "plan": "max",
+      "window_5h_pct": 62,
+      "resets_at": 1794100000,
+      "weekly_pct": 31,
+      "weekly_resets_at": 1794600000,
+      "as_of": 100,
+      "account_id": "0123456789abcdef0123456789abcdef",
+      "color": "#222222"
+     }
+    },
+    {
+     "desk": "d1",
+     "account": {
+      "name": "Quillwork Studio",
+      "cli": "claude",
+      "plan": "max",
+      "window_5h_pct": 62,
+      "resets_at": 1794100000,
+      "weekly_pct": 31,
+      "weekly_resets_at": 1794600000,
+      "as_of": 100,
+      "account_id": "0123456789abcdef0123456789abcdef",
+      "color": "#111111"
+     }
+    }
+   ],
+   "color": "#111111"
+  },
+  {
+   "name": "a bad value on the fresher reading is as absent",
+   "readings": [
+    {
+     "desk": "d1",
+     "account": {
+      "name": "Quillwork Studio",
+      "cli": "claude",
+      "plan": "max",
+      "window_5h_pct": 62,
+      "resets_at": 1794100000,
+      "weekly_pct": 31,
+      "weekly_resets_at": 1794600000,
+      "as_of": 100,
+      "account_id": "0123456789abcdef0123456789abcdef",
+      "color": "#111111"
+     }
+    },
+    {
+     "desk": "d2",
+     "account": {
+      "name": "Quillwork Studio",
+      "cli": "claude",
+      "plan": "max",
+      "window_5h_pct": 62,
+      "resets_at": 1794100000,
+      "weekly_pct": 31,
+      "weekly_resets_at": 1794600000,
+      "as_of": 200,
+      "account_id": "0123456789abcdef0123456789abcdef",
+      "color": "#2222"
+     }
+    }
+   ],
+   "color": "#111111",
+   "note": "the generator writes it raw; the phone drops it at decode"
+  }
+ ]
+}

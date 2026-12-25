@@ -5266,17 +5266,28 @@ namespace Orbweaver
         // The accounts a profile can be linked to: the Claude Code usage
         // accounts that have an orb, plus whatever the profile is already
         // linked to if that one has not answered a poll yet, so opening
-        // Settings never silently unlinks it. Index 0 is "none".
+        // Settings never silently unlinks it. Index 0 is "none". An account
+        // another profile already wears says so in its label, before the
+        // link is made: linking this one too gives it that same look.
         internal const string NoAccount = "none";
 
-        internal static IReadOnlyList<(string? Key, string Label)> ProfileAccountOptions(string? linked)
+        internal const string LinkHint = "Wears the account's name, colour and logo.";
+
+        internal static IReadOnlyList<(string? Key, string Label)> ProfileAccountOptions(string folder, string? linked)
         {
             var options = new List<(string? Key, string Label)> { (null, NoAccount) };
             foreach (var account in UsageAccounts())
             {
                 if (account.Source != AccountUsageSource.ClaudeCode) continue;
                 var over = AccountOrbCustomization.Current(account.PositionKey);
-                options.Add((account.PositionKey, over?.Name ?? account.DerivedLabel));
+                var label = over?.Name ?? account.DerivedLabel;
+                var others = AccountLooks.FoldersLinkedTo(account.PositionKey)
+                    .Where(f => f != folder)
+                    .Select(AccountLooks.FolderDisplayName)
+                    .OrderBy(n => n, StringComparer.Ordinal)
+                    .ToList();
+                if (others.Count > 0) label += " (shared with " + string.Join(", ", others) + ")";
+                options.Add((account.PositionKey, label));
             }
 
             if (linked is { Length: > 0 } && options.All(o => o.Key != linked))
@@ -5285,9 +5296,14 @@ namespace Orbweaver
         }
 
         // Linking writes the setting and repaints the profile: its Dock icon
-        // and tray entry change to the account's look at once.
-        internal static void ApplyProfileAccount(string folder, string? positionKey)
+        // and tray entry change to the account's look at once. An account with
+        // no colour first takes this profile's, as it is resolved right now, so
+        // linking changes no colour on screen and the account's orb gains it
+        // as a rim (one store from then on: see AccountLookSource).
+        internal static void ApplyProfileAccount(string folder, bool isDefault, string? positionKey)
         {
+            if (positionKey is { Length: > 0 } && AccountOrbCustomization.Current(positionKey)?.Color is null)
+                AccountOrbCustomization.SetColour(positionKey, ClaudeDesktopColors.NameFor(folder, isDefault));
             OrbweaverSettings.SetProfileAccount(folder, positionKey);
             ClaudeDesktopManager.Repaint(folder);
         }
@@ -5413,7 +5429,7 @@ namespace Orbweaver
             // CB-592: which usage account's identity this profile wears, on a
             // line of its own under the columns.
             grid.RowDefinitions = new RowDefinitions("Auto,Auto");
-            var accounts = ProfileAccountOptions(settings.Account);
+            var accounts = ProfileAccountOptions(folder, settings.Account);
             var account = new ComboBox
             {
                 ItemsSource = accounts.Select(o => o.Label).ToList(),
@@ -5423,7 +5439,7 @@ namespace Orbweaver
             };
             account.SelectionChanged += (_, _) =>
             {
-                if (account.SelectedIndex >= 0) ApplyProfileAccount(folder, accounts[account.SelectedIndex].Key);
+                if (account.SelectedIndex >= 0) ApplyProfileAccount(folder, profile.IsDefault, accounts[account.SelectedIndex].Key);
             };
             var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             line.Children.Add(new TextBlock
@@ -5435,8 +5451,16 @@ namespace Orbweaver
                 Margin = new Thickness(0, 6, 0, 0)
             });
             line.Children.Add(account);
+            line.Children.Add(new TextBlock
+            {
+                Text = LinkHint,
+                FontSize = 11,
+                Opacity = 0.55,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 6, 0, 0)
+            });
             Grid.SetRow(line, 1);
-            Grid.SetColumnSpan(line, 2);
+            Grid.SetColumnSpan(line, 6);
             grid.Children.Add(line);
 
             return grid;

@@ -120,7 +120,9 @@ public class AccountLooksSettingsTests : IDisposable
         ClaudeDesktopManager.Repaint(folder);
         OrbweaverSettings.SetAccountOrbOverride(key, new AccountOrbOverride(null, "Renamed", null));
         ClaudeDesktopManager.Repaint(folder);
-        OrbweaverSettings.SetAccountOrbOverride(key, new AccountOrbOverride(null, "Renamed", null, Color: "orange"));
+        // A colour the folder does not already derive, or this would be no move.
+        var other = ClaudeDesktopColors.DerivedName(folder, isDefault: false) == "orange" ? "purple" : "orange";
+        OrbweaverSettings.SetAccountOrbOverride(key, new AccountOrbOverride(null, "Renamed", null, Color: other));
         ClaudeDesktopManager.Repaint(folder);
 
         Assert.Equal(new[] { true, false, true }, _repainted.Select(r => r.ColourMoved));

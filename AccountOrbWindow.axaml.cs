@@ -108,6 +108,7 @@ namespace Orbweaver
         {
             AccountKey = key;
             InitializeComponent();
+            _plainRim = DiscRim.Stroke;
             if (Root.ContextMenu is { } accountMenu) OrbMenuDismissal.Attach(this, accountMenu);
 
             Closed += (_, _) => StopBreathingAll();
@@ -223,6 +224,20 @@ namespace Orbweaver
         // staleness rules can be driven to their boundaries in a test without
         // waiting a quarter of an hour, which is the same reason AccountUsage
         // takes it.
+        // CB-592: the rim wears the account's colour when it has one. Without
+        // one it gets back the very brush the XAML gave it, not a copy of its
+        // value, so an account with no colour draws exactly as it always did.
+        private readonly IBrush? _plainRim;
+
+        internal string? RimHex { get; private set; }
+
+        private void ApplyRim(string? hex)
+        {
+            if (hex == RimHex) return;
+            RimHex = hex;
+            DiscRim.Stroke = hex is null ? _plainRim : new SolidColorBrush(Color.Parse(hex));
+        }
+
         internal void UpdateFrom(AccountUsage usage, DateTimeOffset now) =>
             UpdateFrom(usage, AccountOrbLooks.For(usage), now);
 
@@ -232,6 +247,7 @@ namespace Orbweaver
         {
             Glyph.Text = look.Glyph;
             ApplyIcon(look.IconFile);
+            ApplyRim(look.RimHex);
 
             IsDimmed = usage.IsStale(now);
             Root.Opacity = IsDimmed ? StaleOpacity : 1;

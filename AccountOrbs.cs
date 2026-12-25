@@ -332,7 +332,8 @@ namespace Orbweaver
             var icon = AccountOrbIcons.IsSafeFileName(o?.IconFile)
                 ? offer(System.IO.Path.Combine(iconsDir, o!.IconFile!))
                 : null;
-            return new RelayUsage.Look(o?.Name, glyph, icon, o is null ? null : o.UpdatedAt ?? 0);
+            return new RelayUsage.Look(o?.Name, glyph, icon, o is null ? null : o.UpdatedAt ?? 0,
+                o?.Color is { } colour ? ClaudeDesktopColors.HashHexOf(colour) : null);
         }
 
         internal void Redraw(DateTimeOffset now)
