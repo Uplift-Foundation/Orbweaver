@@ -5240,8 +5240,72 @@ namespace Orbweaver
         [ExcludeFromCodeCoverage]
         private static void ApplyProfileName(string folder, string? typed)
         {
-            OrbweaverSettings.Update(folder, entry => entry.Name = ChosenProfileName(typed));
+            StoreProfileName(folder, typed);
             ClaudeDesktopManager.KickRefresh();
+        }
+
+        // CB-592: a profile linked to a usage account wears that account's
+        // identity, so its name and colour are the account's and are written
+        // there (where the orb and every other linked profile read them). A
+        // profile linked to nothing keeps its own, as before.
+        internal static void StoreProfileName(string folder, string? typed)
+        {
+            if (LinkedAccount(folder) is { } key) AccountOrbCustomization.SetName(key, ChosenProfileName(typed));
+            else OrbweaverSettings.Update(folder, entry => entry.Name = ChosenProfileName(typed));
+        }
+
+        internal static void StoreProfileColour(string folder, string? colour)
+        {
+            if (LinkedAccount(folder) is { } key) AccountOrbCustomization.SetColour(key, colour);
+            else OrbweaverSettings.SetProfileColor(folder, colour);
+        }
+
+        private static string? LinkedAccount(string folder) =>
+            OrbweaverSettings.For(folder).Account is { Length: > 0 } key ? key : null;
+
+        // The accounts a profile can be linked to: the Claude Code usage
+        // accounts that have an orb, plus whatever the profile is already
+        // linked to if that one has not answered a poll yet, so opening
+        // Settings never silently unlinks it. Index 0 is "none". An account
+        // another profile already wears says so in its label, before the
+        // link is made: linking this one too gives it that same look.
+        internal const string NoAccount = "none";
+
+        internal const string LinkHint = "Wears the account's name, colour and logo.";
+
+        internal static IReadOnlyList<(string? Key, string Label)> ProfileAccountOptions(string folder, string? linked)
+        {
+            var options = new List<(string? Key, string Label)> { (null, NoAccount) };
+            foreach (var account in UsageAccounts())
+            {
+                if (account.Source != AccountUsageSource.ClaudeCode) continue;
+                var over = AccountOrbCustomization.Current(account.PositionKey);
+                var label = over?.Name ?? account.DerivedLabel;
+                var others = AccountLooks.FoldersLinkedTo(account.PositionKey)
+                    .Where(f => f != folder)
+                    .Select(AccountLooks.FolderDisplayName)
+                    .OrderBy(n => n, StringComparer.Ordinal)
+                    .ToList();
+                if (others.Count > 0) label += " (shared with " + string.Join(", ", others) + ")";
+                options.Add((account.PositionKey, label));
+            }
+
+            if (linked is { Length: > 0 } && options.All(o => o.Key != linked))
+                options.Add((linked, linked["account:".Length..]));
+            return options;
+        }
+
+        // Linking writes the setting and repaints the profile: its Dock icon
+        // and tray entry change to the account's look at once. An account with
+        // no colour first takes this profile's, as it is resolved right now, so
+        // linking changes no colour on screen and the account's orb gains it
+        // as a rim (one store from then on: see AccountLookSource).
+        internal static void ApplyProfileAccount(string folder, bool isDefault, string? positionKey)
+        {
+            if (positionKey is { Length: > 0 } && AccountOrbCustomization.Current(positionKey)?.Color is null)
+                AccountOrbCustomization.SetColour(positionKey, ClaudeDesktopColors.NameFor(folder, isDefault));
+            OrbweaverSettings.SetProfileAccount(folder, positionKey);
+            ClaudeDesktopManager.Repaint(folder);
         }
 
         // Excluded from coverage: reaches ApplyProfileColour, which rebuilds a
@@ -5284,7 +5348,7 @@ namespace Orbweaver
         {
             if (index < 0) return;
 
-            OrbweaverSettings.SetProfileColor(folder, ChosenProfileColour(options, index));
+            StoreProfileColour(folder, ChosenProfileColour(options, index));
 
             // The Dock icon was tinted when its clone was built, so it needs
             // regenerating; the swatch and window tint just re-read the colour.
@@ -5304,12 +5368,15 @@ namespace Orbweaver
         {
             var folder = Path.GetFileName(profile.Directory);
             var settings = OrbweaverSettings.For(folder);
+            var linked = settings.Account is { Length: > 0 }
+                ? AccountOrbCustomization.Current(settings.Account)
+                : null;
             var grid = RowGrid();
             grid.SearchText = SettingsFilter.TextOf(profile.DisplayName, folder);
 
             var name = new TextBox
             {
-                Text = settings.Name ?? "",
+                Text = (settings.Account is { Length: > 0 } ? linked?.Name : settings.Name) ?? "",
                 Watermark = profile.DisplayName,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 10, 0)
@@ -5325,7 +5392,7 @@ namespace Orbweaver
             var options = new List<string> { AutoColour };
             options.AddRange(ClaudeDesktopColors.Names);
 
-            var stored = settings.Color;
+            var stored = linked?.Color ?? settings.Color;
             var selected = 0;
             if (stored is { Length: > 0 })
             {
@@ -5358,6 +5425,43 @@ namespace Orbweaver
                 OrbweaverSettings.Update(folder, entry => entry.TintWindow = value)));
 
             Add(grid, 5, DeleteProfileButton(profile));
+
+            // CB-592: which usage account's identity this profile wears, on a
+            // line of its own under the columns.
+            grid.RowDefinitions = new RowDefinitions("Auto,Auto");
+            var accounts = ProfileAccountOptions(folder, settings.Account);
+            var account = new ComboBox
+            {
+                ItemsSource = accounts.Select(o => o.Label).ToList(),
+                SelectedIndex = Math.Max(0, accounts.ToList().FindIndex(o => o.Key == settings.Account)),
+                MinWidth = 160,
+                Margin = new Thickness(0, 6, 10, 0)
+            };
+            account.SelectionChanged += (_, _) =>
+            {
+                if (account.SelectedIndex >= 0) ApplyProfileAccount(folder, profile.IsDefault, accounts[account.SelectedIndex].Key);
+            };
+            var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            line.Children.Add(new TextBlock
+            {
+                Text = "Account",
+                FontSize = 11,
+                Opacity = 0.6,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 6, 0, 0)
+            });
+            line.Children.Add(account);
+            line.Children.Add(new TextBlock
+            {
+                Text = LinkHint,
+                FontSize = 11,
+                Opacity = 0.55,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 6, 0, 0)
+            });
+            Grid.SetRow(line, 1);
+            Grid.SetColumnSpan(line, 6);
+            grid.Children.Add(line);
 
             return grid;
         }

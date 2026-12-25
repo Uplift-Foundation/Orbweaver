@@ -10,13 +10,20 @@ namespace Orbweaver
     // seconds, so a phone that hears from two PCs can tell whose edit is newer.
     // It is not part of what the override *is*: IsEmpty ignores it, and null
     // means a file that predates the stamp, which the phone is told as 0.
-    internal sealed record AccountOrbOverride(string? Initials, string? Name, string? IconFile, long? UpdatedAt = null)
+    //
+    // CB-592: Color is a palette name (AccountColourNames.All), the colour a
+    // Claude Desktop profile linked to this account wears. Anything else
+    // normalises to null, so a hand-edited "chartreuse" is no choice rather
+    // than a colour nothing can draw.
+    internal sealed record AccountOrbOverride(
+        string? Initials, string? Name, string? IconFile, long? UpdatedAt = null, string? Color = null)
     {
         // Trims every field and turns blank into null. Applied on the way in
         // and on load, so a hand-edited file and a UI write reach the same
         // shape and "nothing set" is spelled exactly one way.
         internal AccountOrbOverride Normalise() =>
-            new(Empty(OrbGlyph.Clip(Initials, twoLetter: true)), Empty(OrbGlyph.ClipText(Blank(Name), MaxNameElements).Trim()), Blank(IconFile), UpdatedAt);
+            new(Empty(OrbGlyph.Clip(Initials, twoLetter: true)), Empty(OrbGlyph.ClipText(Blank(Name), MaxNameElements).Trim()), Blank(IconFile), UpdatedAt,
+                AccountColourNames.Canonical(Color));
 
         // Whether two overrides draw the same thing, whatever either's stamp
         // says. A write that changes nothing must not be re-stamped, or merely
@@ -41,7 +48,7 @@ namespace Orbweaver
             get
             {
                 var n = Normalise();
-                return n.Initials is null && n.Name is null && n.IconFile is null;
+                return n.Initials is null && n.Name is null && n.IconFile is null && n.Color is null;
             }
         }
 

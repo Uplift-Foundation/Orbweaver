@@ -48,6 +48,17 @@ namespace Orbweaver
         internal Button ResetButton { get; }
         internal TextBlock ErrorText { get; }
 
+        // CB-592: the account's colour, worn by every Claude Desktop profile
+        // linked to it. Entry 0 is "none", a null stored colour.
+        internal ComboBox ColourBox { get; }
+
+        // The preview's rim, in the account's colour once it has one, as the orb's.
+        internal Ellipse PreviewRim { get; }
+        private static readonly IBrush PlainRim = new SolidColorBrush(Color.Parse("#B8FFFFFF"));
+        internal const string NoColour = "none";
+        internal static IReadOnlyList<string> ColourOptions { get; } =
+            new[] { NoColour }.Concat(ClaudeDesktopColors.Names).ToArray();
+
         private string _committedInitials = "";
         private string _committedName = "";
         private bool _refreshing;
@@ -77,14 +88,25 @@ namespace Orbweaver
                 Clip = new EllipseGeometry(new Rect(0, 0, PreviewSize, PreviewSize))
             };
             var disc = new Grid { Width = PreviewSize, Height = PreviewSize };
-            disc.Children.Add(new Ellipse
+            PreviewRim = new Ellipse
             {
                 Fill = new SolidColorBrush(Color.Parse("#F51C1C1E")),
-                Stroke = new SolidColorBrush(Color.Parse("#B8FFFFFF")),
+                Stroke = PlainRim,
                 StrokeThickness = 1.5
-            });
+            };
+            disc.Children.Add(PreviewRim);
             disc.Children.Add(PreviewImage);
             disc.Children.Add(PreviewGlyph);
+
+            ColourBox = new ComboBox
+            {
+                ItemsSource = ColourOptions
+                    .Select(name => name == NoColour
+                        ? (Control)new TextBlock { Text = NoColour, VerticalAlignment = VerticalAlignment.Center }
+                        : SettingsWindow.SwatchItem(name, ClaudeDesktopColors.ByName(name)))
+                    .ToList(),
+                MinWidth = 110
+            };
 
             ChooseIconButton = new Button { Content = "Choose icon…" };
             RemoveIconButton = new Button { Content = "Remove icon" };
@@ -101,6 +123,7 @@ namespace Orbweaver
             top.Children.Add(disc);
             top.Children.Add(Labelled("Initials", InitialsBox));
             top.Children.Add(Labelled("Name", NameBox));
+            top.Children.Add(Labelled("Colour", ColourBox));
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             buttons.Children.Add(ChooseIconButton);
@@ -125,6 +148,7 @@ namespace Orbweaver
             ChooseIconButton.Click += async (_, _) => await ChooseIconAsync();
             RemoveIconButton.Click += (_, _) => RemoveIcon();
             ResetButton.Click += (_, _) => Reset();
+            ColourBox.SelectionChanged += (_, _) => CommitColour();
 
             Refresh();
 
@@ -187,6 +211,16 @@ namespace Orbweaver
             if (_refreshing || (NameBox.Text ?? "") == _committedName) return;
             _committedName = NameBox.Text ?? "";
             AccountOrbCustomization.SetName(_account.PositionKey, NameBox.Text);
+            Refresh();
+        }
+
+        // A selection Refresh made is what is stored already, not a choice.
+        internal void CommitColour()
+        {
+            if (_refreshing || ColourBox.SelectedIndex < 0) return;
+            var chosen = ColourBox.SelectedIndex == 0 ? null : ColourOptions[ColourBox.SelectedIndex];
+            if (chosen == AccountOrbCustomization.Current(_account.PositionKey)?.Color) return;
+            AccountOrbCustomization.SetColour(_account.PositionKey, chosen);
             Refresh();
         }
 
@@ -259,8 +293,13 @@ namespace Orbweaver
                     NameBox.Text = _committedName;
                 }
 
+                ColourBox.SelectedIndex = over?.Color is { } colour
+                    ? ColourOptions.ToList().IndexOf(colour)
+                    : 0;
+
                 var look = AccountOrbCustomization.Preview(_account);
                 PreviewGlyph.Text = look.Glyph;
+                PreviewRim.Stroke = look.RimHex is { } rim ? new SolidColorBrush(Color.Parse(rim)) : PlainRim;
 
                 var bitmap = LoadPreview(look.IconFile);
                 PreviewImage.Source = bitmap;

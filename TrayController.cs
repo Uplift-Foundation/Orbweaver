@@ -106,6 +106,9 @@ namespace Orbweaver
             // Owns its own timer; nothing else here depends on it.
             ClaudeDesktopOverlay.Start();
 
+            // CB-592: an account's look changing repaints the profiles linked to it.
+            ClaudeDesktopManager.WatchAccountLooks();
+
             Rebuild(Array.Empty<SessionEntry>());
         }
 

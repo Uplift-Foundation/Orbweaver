@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
@@ -314,7 +315,12 @@ namespace Orbweaver
                 orphans.TryGetValue(name, out var orphanPid);
 
                 views.Add(new ProfileView(
-                    chosenName is { Length: > 0 } ? chosenName : DisplayNameFor(name),
+                    // CB-592: the name the profile's look gives it, which for a
+                    // profile linked to a usage account is that account's name.
+                    AccountLooks.ForProfile(
+                        name,
+                        string.Equals(directory, defaultDirectory, StringComparison.Ordinal),
+                        chosenName is { Length: > 0 } ? chosenName : DisplayNameFor(name)).Name,
                     directory,
                     string.Equals(directory, defaultDirectory, StringComparison.Ordinal),
                     isRunning,
@@ -923,6 +929,13 @@ namespace Orbweaver
 
         // Excluded from coverage: see Launch. Runs /usr/bin/open.
         [ExcludeFromCodeCoverage]
+        // Whether a launch runs from a tinted clone. Default runs the installed
+        // bundle unless somebody chose its colour; CB-592 made that "its look
+        // has a chosen colour", which includes a colour it wears through a
+        // linked account, not only the profile's own.
+        internal static bool WantsClone(bool tintDockIcon, bool isDefault, bool colourChosen) =>
+            tintDockIcon && (!isDefault || colourChosen);
+
         private static bool LaunchMac(string directory, bool isDefault)
         {
             // The Default profile is launched without *either* selector —
@@ -953,8 +966,7 @@ namespace Orbweaver
             // the bundle you installed, with Anthropic's icon — changing
             // that unasked would be presumptuous, and it's also what you
             // see when you launch Claude from the Dock yourself.
-            var wantsClone = profileSettings.TintDockIcon
-                             && (!isDefault || profileSettings.Color is { Length: > 0 });
+            var wantsClone = WantsClone(profileSettings.TintDockIcon, isDefault, AccountLooks.ForProfile(folder, isDefault).ColourChosen);
 
             var clone = wantsClone
                 ? ClaudeDesktopBundles.Ensure(
@@ -1404,6 +1416,50 @@ namespace Orbweaver
             });
         }
 
+        // CB-592: a change to a usage account's look (a colour, a name, a logo,
+        // from Settings or the orb's own editor) repaints every profile linked
+        // to that account: its Dock icon, and the tray, whose rebuild re-reads
+        // the look. The overlay re-reads it on its own next tick.
+        private static int _watchingLooks;
+
+        internal static void WatchAccountLooks()
+        {
+            if (Interlocked.Exchange(ref _watchingLooks, 1) != 0) return;
+            AccountOrbCustomization.Changed += OnAccountLookChanged;
+        }
+
+        // What repainting one profile does, told whether its colour moved. A seam
+        // because the real one rebuilds a tinted clone of Claude.app and rescans
+        // every profile directory, which no test may do; the decisions of which
+        // profiles, and whether the icon needs rebuilding, are made before it.
+        internal static Action<string, bool> RepaintProfile { get; set; } = RepaintProfileForReal;
+
+        // The colour each profile was last repainted in, so a rename, which
+        // changes no colour, does not rebuild a Dock icon on every keystroke.
+        // A profile not in here has an icon of unknown colour and is rebuilt.
+        private static readonly ConcurrentDictionary<string, string> PaintedColours = new(StringComparer.Ordinal);
+
+        internal static void OnAccountLookChanged(string positionKey)
+        {
+            foreach (var folder in AccountLooks.FoldersLinkedTo(positionKey)) Repaint(folder);
+        }
+
+        internal static void Repaint(string folder)
+        {
+            var colour = ClaudeDesktopColors.NameFor(folder, isDefault: folder == DefaultProfileFolder);
+            var before = PaintedColours.GetValueOrDefault(folder);
+            PaintedColours[folder] = colour;
+            RepaintProfile(folder, before != colour);
+        }
+
+        // Excluded from coverage: both calls are the real work described above.
+        [ExcludeFromCodeCoverage]
+        private static void RepaintProfileForReal(string folder, bool colourMoved)
+        {
+            if (colourMoved) RecolourDockIcon(folder);
+            KickRefresh();
+        }
+
         // Called when a profile's colour changes: the clone's Dock icon was baked
         // at creation time and would otherwise keep the old colour until the next
         // rebuild.
@@ -1415,8 +1471,23 @@ namespace Orbweaver
         {
             if (!OperatingSystem.IsMacOS()) return;
 
+            // CB-592: one rebuild per folder at a time, each reading the colour
+            // only once it holds the folder, and none when the clone already
+            // wears it. Two changes in quick succession (linking a profile and
+            // then picking its account's colour, or two picks in Settings) each
+            // start one of these; unserialised, both deleted and re-copied the
+            // same bundle at once and whichever finished last won, which the
+            // CB-592 live proof caught leaving the Dock icon in the old colour.
             Task.Run(() =>
             {
+                lock (DockRecolour.GateFor(folder))
+                    RecolourNow(folder);
+            });
+        }
+
+        [ExcludeFromCodeCoverage]
+        private static void RecolourNow(string folder)
+        {
                 var source = AppPath();
                 if (source is null) return;
 
@@ -1438,15 +1509,16 @@ namespace Orbweaver
 
                 // On "auto" there is nothing to tint Default with — it goes back
                 // to the installed bundle, so drop any clone it had.
-                if (isDefault && OrbweaverSettings.For(folder).Color is not { Length: > 0 })
+                if (isDefault && !AccountLooks.ForProfile(folder, isDefault: true).ColourChosen)
                 {
                     ClaudeDesktopBundles.Remove(folder);
                     return;
                 }
 
-                ClaudeDesktopBundles.Retint(
-                    folder, source, ClaudeDesktopColors.For(folder, isDefault));
-            });
+                DockRecolour.Run(folder,
+                    () => ClaudeDesktopColors.For(folder, isDefault),
+                    ClaudeDesktopBundles.ColourMatches,
+                    (f, tint) => ClaudeDesktopBundles.Retint(f, source, tint));
         }
 
         // Excluded from coverage: opens a Finder window on the machine running

@@ -13,7 +13,7 @@ namespace Orbweaver
             int? WindowPct, long? ResetsAt, int? WeeklyPct, long? WeeklyResetsAt,
             long AsOf, bool Available,
             string? AccountId = null, string? DisplayName = null, string? Initials = null,
-            string? IconHash = null, long? OverrideUpdatedAt = null)
+            string? IconHash = null, long? OverrideUpdatedAt = null, string? Color = null)
         {
             // What a change means for "send again" (frames-v4: any integer
             // percent, resets_at or availability): as_of is deliberately not
@@ -25,8 +25,9 @@ namespace Orbweaver
             // availability, and frames-v12's shape vectors pin `plan_only` as
             // sends:false): a plan change alone reaches the phone with the next
             // frame that is sent for another reason.
+            // CB-592 (frames-v32) adds the account's colour, for the same reason.
             internal object Shape => (Name, Cli, WindowPct, ResetsAt, WeeklyPct, WeeklyResetsAt, Available,
-                AccountId, DisplayName, Initials, IconHash, OverrideUpdatedAt);
+                AccountId, DisplayName, Initials, IconHash, OverrideUpdatedAt, Color);
         }
 
         // frames-v12 limits.
@@ -49,7 +50,9 @@ namespace Orbweaver
         // orb draws, the offered icon's hash (null until its bundle is built)
         // and the override's stamp (null without an override, 0 for one that
         // predates the stamp).
-        internal sealed record Look(string? DisplayName, string? Initials, string? IconHash, long? OverrideUpdatedAt);
+        // CB-592 (frames-v32): and the account's colour as "#RRGGBB", null
+        // when it has none.
+        internal sealed record Look(string? DisplayName, string? Initials, string? IconHash, long? OverrideUpdatedAt, string? Color = null);
 
         internal static Account From(AccountUsage r, string? email = null, Look? look = null)
         {
@@ -66,7 +69,7 @@ namespace Orbweaver
                 pct, resets, weekly, weeklyResets,
                 (r.ObservedAt ?? r.ReadAt).ToUnixTimeSeconds(),
                 r.Available,
-                r.AccountId, look?.DisplayName, look?.Initials, look?.IconHash, look?.OverrideUpdatedAt);
+                r.AccountId, look?.DisplayName, look?.Initials, look?.IconHash, look?.OverrideUpdatedAt, look?.Color);
         }
 
         // Claude, Codex, Grok, and by name within each, so two readings of the
@@ -92,8 +95,16 @@ namespace Orbweaver
             if (!string.IsNullOrWhiteSpace(a.Initials) && a.Initials.Length <= MaxInitials) j.Str("initials", a.Initials);
             if (PersonaFrames.IsHash(a.IconHash)) j.Str("icon_hash", a.IconHash!);
             if (a.OverrideUpdatedAt is >= 0 and var at) j.Num("override_updated_at", at);
+            // CB-592 (frames-v32), last: the account's colour, which the phone's
+            // account card wears. Uppercase only, as the phone accepts it.
+            if (IsColor(a.Color)) j.Str("color", a.Color!);
             return j.ToString();
         }
+
+        // frames-v32's grammar for `color`: ^#[0-9A-F]{6}$. A lowercase or
+        // three-digit value is left off, not sent to be dropped.
+        internal static bool IsColor(string? color) =>
+            color is { Length: 7 } && color[0] == '#' && color.Skip(1).All(c => c is (>= '0' and <= '9') or (>= 'A' and <= 'F'));
 
         // 32 lowercase hex: the shape AccountIdentity produces and the phone
         // accepts. Anything else is left off rather than sent to be ignored.
