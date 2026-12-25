@@ -1,0 +1,113 @@
+namespace Orbweaver
+{
+    // CB-598: where a profile's five layer switches live and how they reach its
+    // look file. The switches sit on the profile's own settings entry, so one
+    // profile's choice never touches another's, and the look file is rewritten
+    // through DesktopLookWriter (CB-593), never by hand.
+    internal static class DesktopLookLayerStore
+    {
+        internal static DesktopLookLayers From(OrbweaverSettings.ProfileSettings settings) =>
+            new(settings.LookPalette, settings.LookBadge, settings.LookBackdrop, settings.LookStyle, settings.LookSound);
+
+        // The layers for a profile id. DesktopLookWriter.LayersFor is pointed at
+        // this so a tray refresh writes what the page stored.
+        internal static DesktopLookLayers For(string profileId) => From(OrbweaverSettings.For(profileId));
+
+        internal static void Set(string profileId, DesktopLookLayers layers) =>
+            OrbweaverSettings.Update(profileId, entry =>
+            {
+                entry.LookPalette = layers.Palette;
+                entry.LookBadge = layers.Badge;
+                entry.LookBackdrop = layers.Backdrop;
+                entry.LookStyle = layers.Style;
+                entry.LookSound = layers.Sound;
+            });
+
+        // The five layers in the order the page lists them: the name on the
+        // switch, the contract's key, and a line saying what it changes.
+        internal static readonly (string Key, string Label, string Help)[] Layers =
+        {
+            ("palette", "Colours", "Tints the app's surfaces and text with this account's colour."),
+            ("badge", "Badge", "Shows the account's name and logo above the message box."),
+            ("backdrop", "Backdrop", "Draws soft discs and the account's initials behind the conversation."),
+            ("style", "Message style", "Restyles message bubbles, headings and tool rows."),
+            ("sound", "Sound", "Plays one soft cue when a reply finishes. Also needs the speaker switched on in the session."),
+        };
+
+        internal static bool IsOn(DesktopLookLayers layers, string key) => key switch
+        {
+            "palette" => layers.Palette,
+            "badge" => layers.Badge,
+            "backdrop" => layers.Backdrop,
+            "style" => layers.Style,
+            "sound" => layers.Sound,
+            _ => throw new ArgumentOutOfRangeException(nameof(key), key, "not a look layer"),
+        };
+
+        internal static DesktopLookLayers With(DesktopLookLayers layers, string key, bool on) => key switch
+        {
+            "palette" => layers with { Palette = on },
+            "badge" => layers with { Badge = on },
+            "backdrop" => layers with { Backdrop = on },
+            "style" => layers with { Style = on },
+            "sound" => layers with { Sound = on },
+            _ => throw new ArgumentOutOfRangeException(nameof(key), key, "not a look layer"),
+        };
+    }
+
+    internal enum DesktopLookTone { Good, Waiting, Warning }
+
+    // The one line under a profile's preview: what its look is doing right now.
+    internal sealed record DesktopLookStateLine(string Text, DesktopLookTone Tone, string? Detail);
+
+    internal static class DesktopLookStateText
+    {
+        // The reading (DesktopLookState, CB-598 PR 1) as words. Pure, one branch
+        // per status; the engine's own layer names are shown as the page names
+        // them ("colours", not "palette") where it has a name for them.
+        internal static DesktopLookStateLine For(DesktopLookReading reading) => reading.Status switch
+        {
+            DesktopLookStatus.Applied => new("Applied. Claude Desktop is showing this look.", DesktopLookTone.Good, null),
+            DesktopLookStatus.WaitingForSession => new(
+                "Waiting for a session. The look appears the next time Claude Desktop starts a chat in this profile.",
+                DesktopLookTone.Waiting, reading.Reason),
+            DesktopLookStatus.Rechecking => new(
+                "App updated, re-checking. The look is confirmed again in the next session.",
+                DesktopLookTone.Waiting, reading.Reason),
+            DesktopLookStatus.NotSupported => new(
+                "Not supported on this version of Claude Desktop. The app is showing its own colours.",
+                DesktopLookTone.Warning, reading.Problems.FirstOrDefault()),
+            DesktopLookStatus.LayerDropped => new(
+                "Applied, but this version dropped: " + string.Join(", ", reading.DroppedLayers.Select(Named)) + ".",
+                DesktopLookTone.Warning, reading.Problems.FirstOrDefault()),
+            _ => throw new ArgumentOutOfRangeException(nameof(reading), reading.Status, "unknown look status"),
+        };
+
+        internal static string Named(string layer) =>
+            DesktopLookLayerStore.Layers.FirstOrDefault(l => l.Key == layer).Label?.ToLowerInvariant() ?? layer;
+    }
+
+    // Where the page gets a reading from. The real one asks DesktopLookState;
+    // a test hands the page a fake and never waits on a file or a clock.
+    internal interface IDesktopLookStateSource
+    {
+        DesktopLookReading Read(string profileId);
+    }
+
+    internal sealed class DiskDesktopLookStateSource : IDesktopLookStateSource
+    {
+        // The profile's app version and last launch are not known to Orbweaver
+        // yet (CB-600 owns the version-change rule), so both are null: no
+        // "re-checking" from a version difference, no older-than-launch rule.
+        public DesktopLookReading Read(string profileId) => DesktopLookState.Read(profileId, null, null);
+    }
+
+    // Which platforms the look controls exist on: wherever Claude Desktop does.
+    // Orbweaver's installers are macOS and Windows only, and Claude Desktop has
+    // no Linux build, so elsewhere the page is not drawn at all (hidden, not
+    // greyed).
+    internal static class DesktopLookPlatform
+    {
+        internal static bool Supported => OperatingSystem.IsMacOS() || OperatingSystem.IsWindows();
+    }
+}
