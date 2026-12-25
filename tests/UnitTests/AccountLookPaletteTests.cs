@@ -125,6 +125,20 @@ public class AccountLookPaletteTests
         Assert.True(root["layers"]!["sound"]!.GetValue<bool>());
     }
 
+    // Palette off is the mod's to act on: the file still carries the anchors,
+    // so turning it back on needs no other change.
+    [Fact]
+    public void PaletteOffStillWritesTheAnchors()
+    {
+        var root = JsonNode.Parse(DesktopLookFiles.LookJson(Entry(), new DesktopLookLayers(Palette: false)))!;
+        Assert.False(root["layers"]!["palette"]!.GetValue<bool>());
+        Assert.NotEmpty(root["anchors"]!["light"]!.AsObject());
+        Assert.NotEmpty(root["anchors"]!["dark"]!.AsObject());
+        Assert.Equal(DesktopLookFiles.LookJson(Entry(), new DesktopLookLayers())
+                .Replace("\"palette\": true", "\"palette\": false"),
+            DesktopLookFiles.LookJson(Entry(), new DesktopLookLayers(Palette: false)));
+    }
+
     // The entry carries its own profile's switches; an entry with none writes
     // the contract's defaults.
     [Fact]

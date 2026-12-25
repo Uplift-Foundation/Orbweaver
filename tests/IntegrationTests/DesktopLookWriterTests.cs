@@ -237,6 +237,104 @@ public class DesktopLookWriterTests
         }
     }
 
+    // ---- failures, case and crashed temps (CB-593 QA) --------------------------------
+
+    // One profile's file that cannot be written costs that file only: the
+    // others, the index and the sweep still happen, the failure is reported,
+    // and the next sync writes it once it can.
+    [Fact]
+    public void OneUnwritableProfileDoesNotStopTheOthersOrTheIndex()
+    {
+        var settings = NewDir();
+        Directory.CreateDirectory(DesktopLookPaths.Directory(settings));
+        var stale = Path.Combine(DesktopLookPaths.Directory(settings), "Claude-gone.json");
+        File.WriteAllText(stale, "{}");
+        var blocked = DesktopLookPaths.LookFile(settings, "Claude-b");
+        Directory.CreateDirectory(blocked); // a directory where b's file goes: no write can land
+        var entries = new[] { Entry("Claude-a", Color.Parse("#00AFAF")), Entry("Claude-b", Color.Parse("#D75F5F")), Entry("Claude-c", Color.Parse("#875FD7")) };
+
+        var failures = new List<Exception>();
+        void Report(Exception e) => failures.Add(e);
+        DesktopLookWriter.SyncFailed += Report;
+        try
+        {
+            DesktopLookWriter.Sync(settings, entries);
+        }
+        finally
+        {
+            DesktopLookWriter.SyncFailed -= Report;
+        }
+
+        Assert.True(File.Exists(DesktopLookPaths.LookFile(settings, "Claude-a")));
+        Assert.True(File.Exists(DesktopLookPaths.LookFile(settings, "Claude-c")));
+        Assert.Equal(3, JsonNode.Parse(File.ReadAllText(Path.Combine(DesktopLookPaths.Directory(settings), "index.json")))!["profiles"]!.AsArray().Count);
+        Assert.False(File.Exists(stale));
+        Assert.Single(failures);
+        Assert.Empty(Directory.EnumerateFiles(DesktopLookPaths.Directory(settings), "*.tmp"));
+
+        Directory.Delete(blocked);
+        Assert.Equal(1, DesktopLookWriter.Sync(settings, entries));
+        Assert.True(File.Exists(blocked));
+    }
+
+    // APFS and NTFS ignore case, so a file left as claude-work.json is the one
+    // Claude-Work writes to. The sweep must not delete it straight after; a
+    // differently named stale file still goes.
+    [Fact]
+    public void AFileDifferingOnlyInCaseIsNotSweptAway()
+    {
+        var settings = NewDir();
+        var dir = DesktopLookPaths.Directory(settings);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "claude-work.json"), "{ \"old\": true }");
+        File.WriteAllText(Path.Combine(dir, "Claude-gone.json"), "{}");
+        var entry = Entry("Claude-Work", Color.Parse("#00AFAF"));
+
+        DesktopLookWriter.Sync(settings, new[] { entry });
+
+        var written = Directory.EnumerateFiles(dir, "*.json").Select(Path.GetFileName)
+            .Where(n => n != "index.json").ToList();
+        var look = Assert.Single(written);
+        Assert.Equal("claude-work.json", look!.ToLowerInvariant());
+        Assert.Equal(DesktopLookFiles.LookJson(entry), File.ReadAllText(Path.Combine(dir, look)));
+        Assert.Equal(0, DesktopLookWriter.Sync(settings, new[] { entry })); // and it stays
+    }
+
+    [Fact]
+    public void ATempFileACrashLeftIsSweptOnceItIsOld()
+    {
+        var settings = NewDir();
+        var dir = DesktopLookPaths.Directory(settings);
+        Directory.CreateDirectory(dir);
+        var hex = new string('a', 32);
+        var old = Path.Combine(dir, "Claude-a.json." + hex + ".tmp");
+        var fresh = Path.Combine(dir, "index.json." + new string('b', 32) + ".tmp");
+        var notOurs = Path.Combine(dir, "notes.tmp");
+        foreach (var f in new[] { old, fresh, notOurs }) File.WriteAllText(f, "{");
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddMinutes(-2));
+        File.SetLastWriteTimeUtc(notOurs, DateTime.UtcNow.AddMinutes(-2));
+
+        DesktopLookWriter.Sync(settings, new[] { Entry("Claude-a", Color.Parse("#00AFAF")) });
+
+        Assert.False(File.Exists(old));
+        Assert.True(File.Exists(fresh));   // another sync may be mid-write
+        Assert.True(File.Exists(notOurs)); // not a name this writer makes
+    }
+
+    [Theory]
+    [InlineData("Claude-a.json.0123456789abcdef0123456789abcdef.tmp", true)]
+    [InlineData("index.json.0123456789abcdef0123456789abcdef.tmp", true)]
+    [InlineData("Claude-a.json.0123456789ABCDEF0123456789abcdef.tmp", false)]
+    [InlineData("Claude-a.json.0123456789abcdef0123456789abcde.tmp", false)]
+    [InlineData("Claude-a.txt.0123456789abcdef0123456789abcdef.tmp", false)]
+    [InlineData("Claude-a.json-0123456789abcdef0123456789abcdef.tmp", false)]
+    [InlineData("notes.tmp", false)]
+    [InlineData("Claude-a.json", false)]
+    public void WriterTempNamesAreRecognisedExactly(string name, bool expected)
+    {
+        Assert.Equal(expected, DesktopLookWriter.IsWriterTemp(name));
+    }
+
     // ---- the generator's verdict ----------------------------------------------
 
     // Every colour a profile can have, an arbitrary picked one, and the
@@ -255,19 +353,44 @@ public class DesktopLookWriterTests
         var verdicts = RunGenerator(entries.Select(e => DesktopLookPaths.LookFile(settings, e.Id)).ToList());
 
         Assert.Equal(entries.Count, verdicts.Count);
-        foreach (var (path, wontPaint) in verdicts)
-            Assert.True(wontPaint.Count == 0, $"{path}: {string.Join(" | ", wontPaint)}");
+        foreach (var (path, verdict) in verdicts)
+        {
+            Assert.Null(verdict.Threw);
+            Assert.True(verdict.Lines.Count == 0, $"{path}: {string.Join(" | ", verdict.Lines)}");
+        }
 
         // The fallback is in the files, not only in the C#.
         var grey = JsonNode.Parse(File.ReadAllText(DesktopLookPaths.LookFile(settings, "Claude-c" + (colours.Count - 3))))!;
         Assert.True(grey["neutral"]!.GetValue<bool>());
     }
 
-    // The control: the same harness must report a palette the generator does
-    // refuse, or a zero above would mean nothing. Page and text one shade apart
-    // cannot meet any contrast floor.
+    // The real control: anchors in the right order but too close to read. The
+    // generator does not throw on these; it returns "won't paint" lines in
+    // `problems`, which is exactly what the filter above must see. Built from a
+    // file the writer wrote, with only dark text-muted moved onto dark
+    // surface-3, so it differs from a passing palette by one anchor.
     [Fact]
-    public void TheGeneratorHarnessReportsARefusal()
+    public void TheGeneratorHarnessSeesAContrastRefusalInProblems()
+    {
+        var settings = NewDir();
+        DesktopLookWriter.Sync(settings, new[] { Entry("Claude-blue", ClaudeDesktopColors.ByName("blue")) });
+        var path = DesktopLookPaths.LookFile(settings, "Claude-blue");
+        var look = JsonNode.Parse(File.ReadAllText(path))!;
+        var dark = look["anchors"]!["dark"]!;
+        dark["text-muted"] = dark["surface-3"]!.GetValue<string>();
+        File.WriteAllText(path, look.ToJsonString());
+
+        var verdict = RunGenerator(new[] { path })[path];
+
+        Assert.Null(verdict.Threw);
+        Assert.NotEmpty(verdict.Lines);
+        Assert.All(verdict.Lines, l => Assert.StartsWith("Desktop won't paint this theme", l));
+    }
+
+    // The other control: a palette makeColors throws on (text lighter than its
+    // page) is reported too, as the mod reports it.
+    [Fact]
+    public void TheGeneratorHarnessReportsAThrowAsARefusal()
     {
         var dir = NewDir();
         var path = Path.Combine(dir, "bad.json");
@@ -277,9 +400,10 @@ public class DesktopLookWriterTests
                            "dark":  { "surface-0": "#777777", "text-primary": "#787878" } } }
             """);
 
-        var verdicts = RunGenerator(new[] { path });
+        var verdict = RunGenerator(new[] { path })[path];
 
-        Assert.NotEmpty(verdicts[path]);
+        Assert.NotNull(verdict.Threw);
+        Assert.NotEmpty(verdict.Lines);
     }
 
     private static readonly string RepoRoot = FindRepoRoot();
@@ -292,7 +416,9 @@ public class DesktopLookWriterTests
     }
 
     // The mod's own call (register.tsx paletteFor), over each file. A throw is
-    // the mod's verdict too: it reports it as a won't-paint line.
+    // the mod's verdict too: it reports it as a won't-paint line. Which of the
+    // two it was comes back as well, so a control can show that the filter on
+    // `problems` sees a real contrast refusal and not only a throw.
     private const string Script = """
         import { readFileSync } from 'node:fs'
         import { pathToFileURL } from 'node:url'
@@ -308,15 +434,17 @@ public class DesktopLookWriterTests
               light: { gray: { anchors: look.anchors.light } },
               dark: { gray: { anchors: look.anchors.dark } },
             })
-            out[file] = made.problems.filter(l => l.startsWith("Desktop won't paint this theme"))
+            out[file] = { lines: made.problems.filter(l => l.startsWith("Desktop won't paint this theme")), threw: null }
           } catch (e) {
-            out[file] = ["Desktop won't paint this theme: makeColors refused it: " + String(e)]
+            out[file] = { lines: ["Desktop won't paint this theme: makeColors refused it: " + String(e)], threw: String(e) }
           }
         }
         process.stdout.write(JSON.stringify(out))
         """;
 
-    private static Dictionary<string, List<string>> RunGenerator(IReadOnlyList<string> files)
+    private sealed record Verdict(List<string> Lines, string? Threw);
+
+    private static Dictionary<string, Verdict> RunGenerator(IReadOnlyList<string> files)
     {
         var script = Path.Combine(NewDir(), "judge.mjs");
         File.WriteAllText(script, Script);
@@ -339,7 +467,9 @@ public class DesktopLookWriterTests
         Assert.True(node.ExitCode == 0, "node failed: " + stderr.Result);
 
         var result = JsonNode.Parse(stdout.Result)!.AsObject();
-        return result.ToDictionary(p => p.Key, p => p.Value!.AsArray().Select(l => l!.GetValue<string>()).ToList());
+        return result.ToDictionary(p => p.Key, p => new Verdict(
+            p.Value!["lines"]!.AsArray().Select(l => l!.GetValue<string>()).ToList(),
+            p.Value!["threw"]?.GetValue<string>()));
     }
 
     // Node from PATH. Both CI runner images carry it; a machine without it

@@ -257,6 +257,18 @@ namespace Orbweaver
             public bool LookBackdrop { get; set; } = true;
             public bool LookStyle { get; set; } = true;
             public bool LookSound { get; set; }
+
+            // Keys in this profile's entry that this build does not write,
+            // carried through a save unchanged: the per-profile twin of
+            // _unknownKeys, so a newer build's per-profile setting survives an
+            // edit made here. Not copied by For(); only Save reads it.
+            internal Dictionary<string, JsonNode?> UnknownKeys { get; } = new(StringComparer.Ordinal);
+
+            internal static readonly HashSet<string> WrittenKeys = new(StringComparer.Ordinal)
+            {
+                "name", "color", "showSwatch", "tintDockIcon", "tintWindow", "account",
+                "lookPalette", "lookBadge", "lookBackdrop", "lookStyle", "lookSound"
+            };
         }
 
         // How long an orb outlives its session's last hook write, in minutes,
@@ -3266,7 +3278,7 @@ namespace Orbweaver
                         {
                             if (node is not JsonObject entry) continue;
 
-                            model.Profiles[folder] = new ProfileSettings
+                            var profile = model.Profiles[folder] = new ProfileSettings
                             {
                                 Name = entry["name"]?.GetValue<string>(),
                                 Color = entry["color"]?.GetValue<string>(),
@@ -3280,6 +3292,8 @@ namespace Orbweaver
                                 LookStyle = Bool(entry["lookStyle"], true),
                                 LookSound = Bool(entry["lookSound"], false)
                             };
+                            foreach (var (k, v) in entry)
+                                if (!ProfileSettings.WrittenKeys.Contains(k)) profile.UnknownKeys[k] = v?.DeepClone();
                         }
                     }
 
@@ -3676,6 +3690,7 @@ namespace Orbweaver
                         if (!entry.LookBackdrop) written["lookBackdrop"] = false;
                         if (!entry.LookStyle) written["lookStyle"] = false;
                         if (entry.LookSound) written["lookSound"] = true;
+                        foreach (var (k, v) in entry.UnknownKeys) written[k] = v?.DeepClone();
                         profiles[folder] = written;
                     }
 

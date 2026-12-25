@@ -99,6 +99,77 @@ public class LookLayerSettingsTests : IDisposable
         Assert.False(on["sound"]!.GetValue<bool>());
     }
 
+    // Each switch alone: only that key flips, only in that profile's file, and
+    // only that file is rewritten; flipping it back gives the same bytes as
+    // before; a sync with nothing changed writes nothing.
+    [Theory]
+    [InlineData("palette")]
+    [InlineData("badge")]
+    [InlineData("backdrop")]
+    [InlineData("style")]
+    [InlineData("sound")]
+    public void EachSwitchFlipsOnlyItsOwnKeyInOnlyItsOwnProfilesFile(string layer)
+    {
+        Load("""{ "profiles": {} }""");
+        var views = new[] { View("Claude-cb593-one"), View("Claude-cb593-two") };
+        DesktopLookWriter.SyncProfiles(views);
+        string Text(string id) => File.ReadAllText(DesktopLookPaths.LookFile(_dir, id));
+        var oneBefore = Text("Claude-cb593-one");
+        var twoBefore = Text("Claude-cb593-two");
+
+        OrbweaverSettings.Update("Claude-cb593-one", p => Flip(p, layer));
+        Assert.Equal(1, DesktopLookWriter.SyncProfiles(views));
+
+        var before = JsonNode.Parse(oneBefore)!.AsObject();
+        var after = JsonNode.Parse(Text("Claude-cb593-one"))!.AsObject();
+        foreach (var (key, value) in before)
+            if (key != "layers") Assert.True(JsonNode.DeepEquals(value, after[key]), key);
+        foreach (var (key, value) in before["layers"]!.AsObject())
+            Assert.Equal(key == layer, !JsonNode.DeepEquals(value, after["layers"]![key]));
+        Assert.Equal(twoBefore, Text("Claude-cb593-two"));
+
+        OrbweaverSettings.Update("Claude-cb593-one", p => Flip(p, layer));
+        Assert.Equal(1, DesktopLookWriter.SyncProfiles(views));
+        Assert.Equal(oneBefore, Text("Claude-cb593-one"));
+        Assert.Equal(0, DesktopLookWriter.SyncProfiles(views));
+    }
+
+    private static void Flip(OrbweaverSettings.ProfileSettings p, string layer)
+    {
+        switch (layer)
+        {
+            case "palette": p.LookPalette = !p.LookPalette; break;
+            case "badge": p.LookBadge = !p.LookBadge; break;
+            case "backdrop": p.LookBackdrop = !p.LookBackdrop; break;
+            case "style": p.LookStyle = !p.LookStyle; break;
+            default: p.LookSound = !p.LookSound; break;
+        }
+    }
+
+    // A key inside a profile's entry that this build does not know survives a
+    // switch edit and the save it causes, as an unknown top-level key does.
+    [Fact]
+    public void AnUnknownKeyInsideAProfileSurvivesASwitchEdit()
+    {
+        Load("""
+            { "cb593Top": 7,
+              "profiles": { "Claude-work": { "showSwatch": true, "tintDockIcon": true, "tintWindow": true, "fromANewerBuild": { "x": [1, 2] } } } }
+            """);
+
+        OrbweaverSettings.Update("Claude-work", p => p.LookBadge = false);
+
+        var saved = Saved();
+        Assert.Equal(7, saved["cb593Top"]!.GetValue<int>());
+        var entry = saved["profiles"]!["Claude-work"]!;
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "x": [1, 2] }"""), entry["fromANewerBuild"]));
+        Assert.False(entry["lookBadge"]!.GetValue<bool>());
+
+        OrbweaverSettings.ReloadForTests(); // and a second round trip keeps it
+        OrbweaverSettings.Update("Claude-work", p => p.LookBadge = true);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "x": [1, 2] }"""), Saved()["profiles"]!["Claude-work"]!["fromANewerBuild"]));
+        Assert.Null(Saved()["profiles"]!["Claude-work"]!["lookBadge"]);
+    }
+
     private static ProfileView View(string folder) =>
         new(DisplayName: folder, Directory: "/tmp/profiles/" + folder, IsDefault: false, IsRunning: false,
             Pid: 0, Activity: ProfileActivity.None, Message: null, ThemeMode: "system");

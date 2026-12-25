@@ -100,6 +100,13 @@ namespace Orbweaver
     internal static class DesktopLookWriter
     {
         // Returns how many files were written or removed, 0 for a no-op sync.
+        //
+        // One file that cannot be written (an editor or a virus scanner holding
+        // it) costs that file and nothing else: every other profile's file, the
+        // index and the sweep still happen, and each failure is reported through
+        // SyncFailed. Throwing out of the loop instead left every later profile
+        // without its look until the lock cleared (CB-593 QA). Only a folder that
+        // cannot be made at all stops the sync, and SyncProfiles reports that.
         internal static int Sync(string settingsDirectory, IReadOnlyList<DesktopLookEntry> entries)
         {
             var directory = DesktopLookPaths.Directory(settingsDirectory);
@@ -111,26 +118,62 @@ namespace Orbweaver
             var changes = 0;
 
             foreach (var entry in entries)
-            {
-                if (WriteIfChanged(DesktopLookPaths.LookFile(settingsDirectory, entry.Id),
-                        DesktopLookFiles.LookJson(entry)))
-                    changes++;
-            }
+                changes += Try(() => WriteIfChanged(DesktopLookPaths.LookFile(settingsDirectory, entry.Id), DesktopLookFiles.LookJson(entry)));
 
-            if (WriteIfChanged(Path.Combine(directory, DesktopLookFiles.IndexFileName),
-                    DesktopLookFiles.IndexJson(settingsDirectory, entries)))
-                changes++;
+            changes += Try(() => WriteIfChanged(Path.Combine(directory, DesktopLookFiles.IndexFileName),
+                DesktopLookFiles.IndexJson(settingsDirectory, entries)));
 
-            var ids = entries.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+            // Ignoring case, because APFS and NTFS do: on those, `claude-work.json`
+            // left from an earlier profile IS `Claude-Work`'s file. Written over,
+            // it keeps the old name's case, and an ordinal comparison then swept
+            // away the file just written, so the profile had no look until the
+            // next refresh. On a case-sensitive volume the cost of this is a
+            // stale file left behind, which hides nothing anybody reads.
+            var ids = entries.Select(e => e.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var file in Directory.EnumerateFiles(directory, "*.json"))
             {
                 var name = Path.GetFileName(file);
-                if (name == DesktopLookFiles.IndexFileName || ids.Contains(Path.GetFileNameWithoutExtension(name))) continue;
-                File.Delete(file);
-                changes++;
+                if (string.Equals(name, DesktopLookFiles.IndexFileName, StringComparison.OrdinalIgnoreCase)
+                    || ids.Contains(Path.GetFileNameWithoutExtension(name))) continue;
+                changes += Try(() => { File.Delete(file); return true; });
+            }
+
+            // A crash between writing a temp file and renaming it leaves the temp
+            // behind for ever. Only this writer's own names, and only once they
+            // are older than any write takes, because another sync may be
+            // between those two steps right now.
+            foreach (var file in Directory.EnumerateFiles(directory, "*.tmp"))
+            {
+                if (!IsWriterTemp(Path.GetFileName(file))) continue;
+                if (DateTime.UtcNow - File.GetLastWriteTimeUtc(file) < OrphanedTempAge) continue;
+                changes += Try(() => { File.Delete(file); return true; });
             }
 
             return changes;
+        }
+
+        internal static readonly TimeSpan OrphanedTempAge = TimeSpan.FromMinutes(1);
+
+        // "<name>.json.<32 hex>.tmp", the shape WriteIfChanged gives its temp files.
+        internal static bool IsWriterTemp(string fileName) =>
+            fileName.EndsWith(".tmp", StringComparison.Ordinal)
+            && fileName.Length > ".json.".Length + 32 + ".tmp".Length
+            && fileName[..^".tmp".Length] is var stem
+            && stem[^33] == '.'
+            && stem[^32..].All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'))
+            && stem[..^33].EndsWith(".json", StringComparison.Ordinal);
+
+        private static int Try(Func<bool> step)
+        {
+            try
+            {
+                return step() ? 1 : 0;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                SyncFailed?.Invoke(e);
+                return 0;
+            }
         }
 
         internal static bool WriteIfChanged(string path, string content)
@@ -174,21 +217,23 @@ namespace Orbweaver
         // What a refresh calls with the profiles it just published. A failure
         // to write (a full disk, a read-only folder) must never take the tray
         // scan down with it; the next refresh tries again.
-        internal static void SyncProfiles(IReadOnlyList<ProfileView> profiles)
+        internal static int SyncProfiles(IReadOnlyList<ProfileView> profiles)
         {
             try
             {
-                Sync(OrbweaverSettings.Directory, EntriesFor(profiles, AccountOrbIcons.IconsDirectory,
+                return Sync(OrbweaverSettings.Directory, EntriesFor(profiles, AccountOrbIcons.IconsDirectory,
                     id => DesktopLookLayers.From(OrbweaverSettings.For(id))));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 SyncFailed?.Invoke(e);
+                return 0;
             }
         }
 
-        // Raised when SyncProfiles swallowed a write failure; a test hook, and
-        // the place a log line would go.
+        // Raised once for each file Sync could not write or remove, and when
+        // SyncProfiles could not sync at all; a test hook, and the place a log
+        // line would go.
         internal static event Action<Exception>? SyncFailed;
     }
 }
