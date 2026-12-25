@@ -109,8 +109,30 @@ const NOT_ASKED = 'backdrop accepted, but Desktop had not asked to draw it 10 s 
 let tempCounter = 0
 
 // The same rule as Orbweaver's DesktopLookPaths.IsProfileId.
-function isProfileId(value: unknown): value is string {
-  return typeof value === 'string' && value.trim() !== '' && value !== '.' && value !== '..' && !/[/\\]/.test(value)
+// Whether `value` can name a profile's state file, the same rule as
+// Orbweaver's DesktopLookPaths.IsProfileId (a test runs both over one table).
+// It exists to keep a path inside state/ and nothing else, so a folder name the
+// system can hold always passes there. Refused everywhere: empty, `.` and
+// `..`, a control character, either separator. Refused on Windows only:
+// `: * ? " < > |` (and "C:x" would root the path) and a trailing space or dot,
+// which Windows strips, so two ids would name one file.
+export function isProfileId(value: unknown, windows: boolean): value is string {
+  if (typeof value !== 'string' || value === '' || value === '.' || value === '..') {
+    return false
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f/\\]/.test(value)) {
+    return false
+  }
+
+  return !windows || (!/[:*?"<>|]/.test(value) && !/[ .]$/.test(value))
+}
+
+// Whether a look path is a Windows one. Orbweaver hands the mod absolute
+// paths, a drive or a UNC share there and a leading slash everywhere else, so
+// the path says which rule its profile ids answer to.
+export function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
 }
 
 function isHex(value: unknown): value is Hex {
@@ -145,8 +167,8 @@ function switchOf(layers: Record<string, unknown>, key: string, fallback: boolea
 // no look at all.
 // The colours themselves are not judged here: makeColors judges them, and its
 // verdict is reported in the state file rather than silently dropped.
-export function parseLook(text: string): Look | null {
-  const checked = checkLook(text)
+export function parseLook(text: string, windows = false): Look | null {
+  const checked = checkLook(text, windows)
 
   return 'look' in checked ? checked.look : null
 }
@@ -160,7 +182,7 @@ export function withoutBom(text: string): string {
 }
 
 // The look, or why the text is not one, in words for the state file's problems.
-export function checkLook(text: string): { look: Look } | { reason: string } {
+export function checkLook(text: string, windows = false): { look: Look } | { reason: string } {
   let raw: unknown
 
   try {
@@ -176,7 +198,7 @@ export function checkLook(text: string): { look: Look } | { reason: string } {
   if (file.version !== 1) {
     return { reason: 'the look file is not look contract version 1' }
   }
-  if (!isProfileId(file.profile)) {
+  if (!isProfileId(file.profile, windows)) {
     return { reason: 'the look file names no usable profile id' }
   }
   const anchors = (file.anchors ?? {}) as Record<string, unknown>
@@ -340,7 +362,7 @@ async function readLook(
   if (typeof text !== 'string') {
     return null
   }
-  const checked = checkLook(text)
+  const checked = checkLook(text, isWindowsPath(path))
 
   return 'look' in checked ? { path, look: checked.look } : { path, reason: checked.reason }
 }
@@ -356,7 +378,7 @@ export function profileFromLookPath(lookPath: string): string | null {
   }
   const id = name.slice(0, -'.json'.length)
 
-  return isProfileId(id) ? id : null
+  return isProfileId(id, isWindowsPath(lookPath)) ? id : null
 }
 
 async function readLogo($: EngineInterface, look: Look): Promise<string | null> {

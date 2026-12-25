@@ -1,7 +1,7 @@
 import type { On, RenderSurface } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { statePathFor } from '../hooks/register.tsx'
+import { checkLook, isProfileId, isWindowsPath, profileFromLookPath, statePathFor } from '../hooks/register.tsx'
 import { NEUTRAL_ACCENT, sceneFor } from '../hooks/scene.ts'
 import { soundFor } from '../hooks/sound.ts'
 import { styleFor } from '../hooks/style.ts'
@@ -597,7 +597,7 @@ test('a badge draw with the badge layer off writes nothing more', async ($, on) 
   expect(seen.writes).toHaveLength(1)
 })
 
-for (const profile of ['../x', 'a/b', 'a\\b', '.', '..', '  ']) {
+for (const profile of ['../x', 'a/b', 'a\\b', '.', '..', '', 'a\u0000b', 'a\nb']) {
   test(`a profile of ${JSON.stringify(profile)} is no look: nothing set, and the report lands by the file's own name`, async ($, on) => {
     const seen = world(on, {
       env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
@@ -613,6 +613,56 @@ for (const profile of ['../x', 'a/b', 'a\\b', '.', '..', '  ']) {
     expect((stateOf(seen).layers as Record<string, string>).palette).toBe('unreadable')
   })
 }
+
+// The same rule as Orbweaver's DesktopLookPaths.IsProfileId; IntegrationTests
+// runs this function and that one over one table and wants one verdict.
+test('a profile id is refused only where it could leave state/ or name a second file', () => {
+  for (const id of ['A', 'Claude', 'Claude-My Work', 'Claude-José', 'Claude-日本語', 'Claude-Bob\u2019s', 'Claude-Wait\u2026', 'Claude-A\u00b7B', 'Claude-No\u00a0Break', '  ', 'Claude-👩‍💻']) {
+    expect(isProfileId(id, false)).toBe(true)
+    expect(isProfileId(id, true)).toBe(id !== '  ')
+  }
+  for (const id of ['', '.', '..', 'a/b', 'a\\b', '../x', 'a\u0000b', 'a\tb', 'a\u007fb', 'a\u0085b']) {
+    expect(isProfileId(id, false)).toBe(false)
+    expect(isProfileId(id, true)).toBe(false)
+  }
+  // Legal in a macOS folder name, impossible in a Windows one.
+  for (const id of ['Claude-Q&A?', 'C:x', 'a*b', 'a"b', 'a<b', 'a>b', 'a|b', 'trailing.', 'trailing ']) {
+    expect(isProfileId(id, false)).toBe(true)
+    expect(isProfileId(id, true)).toBe(false)
+  }
+  expect(isProfileId(42, false)).toBe(false)
+})
+
+test('a look path says which system its ids answer to', () => {
+  expect(isWindowsPath('C:\\Users\\u\\desktop-look\\A.json')).toBe(true)
+  expect(isWindowsPath('c:/o/A.json')).toBe(true)
+  expect(isWindowsPath('\\\\server\\share\\A.json')).toBe(true)
+  expect(isWindowsPath('/data/desktop-look/A.json')).toBe(false)
+  expect(isWindowsPath('C:x.json')).toBe(false)
+})
+
+// On Windows the same rule reaches the look's own profile and the file's name.
+// The test engine treats a drive path as relative on a Mac, so these call the
+// functions apply uses rather than running a session over a Windows path.
+test('on Windows a profile Windows cannot hold is no look and a file name it cannot hold reports nowhere', () => {
+  expect(checkLook(withLook({ profile: 'Claude-Q&A?' }), true)).toEqual({ reason: 'the look file names no usable profile id' })
+  expect('look' in checkLook(withLook({ profile: 'Claude-Q&A?' }), false)).toBe(true)
+  expect(profileFromLookPath('C:\\o\\desktop-look\\Claude-Q&A?.json')).toBeNull()
+  expect(profileFromLookPath('/o/desktop-look/Claude-Q&A?.json')).toBe('Claude-Q&A?')
+  expect(profileFromLookPath('C:\\o\\desktop-look\\Claude-Profile-2.json')).toBe('Claude-Profile-2')
+})
+
+test('on macOS a profile with a character only Windows refuses is a look', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ profile: 'Claude-Q&A?' }) },
+  })
+
+  await $.session.start(START)
+
+  expect(seen.themes.length).toBeGreaterThan(0)
+  expect(seen.renames.at(-1)?.to).toBe('/data/desktop-look/state/Claude-Q&A?.json')
+})
 
 test('a plain profile name beside those is a look, and its state lands under state/', async ($, on) => {
   const seen = world(on, {
