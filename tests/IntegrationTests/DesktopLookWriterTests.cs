@@ -321,6 +321,50 @@ public class DesktopLookWriterTests
         Assert.True(File.Exists(notOurs)); // not a name this writer makes
     }
 
+    // Rewrite writes even when nothing changed: the file's write time moves and
+    // its text stays, through the writer's own temp naming.
+    [Fact]
+    public void RewriteTouchesTheFileEvenWhenTheTextIsTheSame()
+    {
+        var dir = NewDir();
+        var path = Path.Combine(dir, "Claude-a.json");
+        File.WriteAllText(path, "{ \"same\": true }\n");
+        var past = DateTime.UtcNow.AddHours(-1);
+        File.SetLastWriteTimeUtc(path, past);
+
+        Assert.False(DesktopLookWriter.WriteIfChanged(path, "{ \"same\": true }\n")); // the control: unchanged is skipped
+        Assert.Equal(past, File.GetLastWriteTimeUtc(path));
+
+        Assert.True(DesktopLookWriter.Rewrite(path, "{ \"same\": true }\n"));
+
+        Assert.True(File.GetLastWriteTimeUtc(path) > past.AddMinutes(30));
+        Assert.Equal("{ \"same\": true }\n", File.ReadAllText(path));
+        Assert.Empty(Directory.EnumerateFiles(dir, "*.tmp"));
+    }
+
+    [Fact]
+    public void ARewriteThatFailsIsReportedLikeASyncFailure()
+    {
+        var dir = NewDir();
+        var path = Path.Combine(dir, "Claude-a.json");
+        Directory.CreateDirectory(path); // nothing can be written here
+
+        var failures = new List<Exception>();
+        void Report(Exception e) => failures.Add(e);
+        DesktopLookWriter.SyncFailed += Report;
+        try
+        {
+            Assert.False(DesktopLookWriter.Rewrite(path, "{}"));
+        }
+        finally
+        {
+            DesktopLookWriter.SyncFailed -= Report;
+        }
+
+        Assert.Single(failures);
+        Assert.Empty(Directory.EnumerateFiles(dir, "*.tmp"));
+    }
+
     [Theory]
     [InlineData("Claude-a.json.0123456789abcdef0123456789abcdef.tmp", true)]
     [InlineData("index.json.0123456789abcdef0123456789abcdef.tmp", true)]

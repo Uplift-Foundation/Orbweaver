@@ -179,7 +179,32 @@ namespace Orbweaver
         internal static bool WriteIfChanged(string path, string content)
         {
             if (File.Exists(path) && File.ReadAllText(path) == content) return false;
+            WriteAtomically(path, content);
+            return true;
+        }
 
+        // An unconditional write, for a caller that must touch the file even
+        // when its text is unchanged: CB-598's Re-apply, which the mod notices
+        // by the write itself. The same temp-then-rename as every write here,
+        // so the temp files keep the one naming scheme the crash sweep knows.
+        // A failure is reported through SyncFailed, like a sync's, and answered
+        // false rather than thrown.
+        internal static bool Rewrite(string path, string content)
+        {
+            try
+            {
+                WriteAtomically(path, content);
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                SyncFailed?.Invoke(e);
+                return false;
+            }
+        }
+
+        private static void WriteAtomically(string path, string content)
+        {
             var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
@@ -190,7 +215,6 @@ namespace Orbweaver
             {
                 if (File.Exists(temp)) File.Delete(temp);
             }
-            return true;
         }
 
         // The profiles as the tray knows them, turned into entries. A folder name
