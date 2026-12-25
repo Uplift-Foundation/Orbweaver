@@ -5201,7 +5201,7 @@ namespace Orbweaver
             Add(grid, 1, Label("Colour"));
             Add(grid, 2, Label("Swatch"));
             Add(grid, 3, Label("Dock"));
-            Add(grid, 4, Label("Tint"));
+            Add(grid, 4, Label("Overlay"));
             return grid;
 
             static TextBlock Label(string text) => new()
@@ -5215,7 +5215,7 @@ namespace Orbweaver
 
         internal static SettingsRow RowGrid() => new()
         {
-            ColumnDefinitions = new ColumnDefinitions("*,130,64,54,44,84"),
+            ColumnDefinitions = new ColumnDefinitions("*,130,64,54,104,84"),
             Margin = new Thickness(14, 8)
         };
 
@@ -5421,8 +5421,7 @@ namespace Orbweaver
             Add(grid, 3, Check(settings.TintDockIcon, value =>
                 OrbweaverSettings.Update(folder, entry => entry.TintDockIcon = value)));
 
-            Add(grid, 4, Check(settings.TintWindow, value =>
-                OrbweaverSettings.Update(folder, entry => entry.TintWindow = value)));
+            Add(grid, 4, OverlayChoice(folder, settings.Overlay));
 
             Add(grid, 5, DeleteProfileButton(profile));
 
@@ -5582,6 +5581,33 @@ namespace Orbweaver
                     new TextBlock { Text = colourName, VerticalAlignment = VerticalAlignment.Center }
                 }
             };
+        }
+
+        // The window overlay for one profile (CB-599): fallback draws it only
+        // where Claude Desktop's own look is not drawn, always and off mean
+        // what they say. In DesktopOverlayMode's order, which is the index.
+        internal static readonly string[] OverlayChoices = { "Fallback", "Always", "Off" };
+
+        internal static ComboBox OverlayChoice(string folder, DesktopOverlayMode mode)
+        {
+            var box = new ComboBox
+            {
+                ItemsSource = OverlayChoices,
+                SelectedIndex = (int)mode,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            ToolTip.SetTip(box, "Fallback: the overlay only where Claude Desktop's own look is not drawn. Always: whatever the look. Off: never.");
+            box.SelectionChanged += (_, _) =>
+            {
+                if (box.SelectedIndex is >= 0 and < 3)
+                {
+                    var chosen = (DesktopOverlayMode)box.SelectedIndex;
+                    OrbweaverSettings.Update(folder, entry => entry.Overlay = chosen);
+                }
+            };
+            return box;
         }
 
         internal static CheckBox Check(bool value, Action<bool> onChange)

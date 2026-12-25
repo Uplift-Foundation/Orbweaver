@@ -285,6 +285,84 @@ public class SettingsListsAndProfilesTests
         Assert.False(saved.TintWindow);
     }
 
+    // CB-599: a settings.json written by the released build (1.0.26), whose
+    // profile entries carry exactly name, color, showSwatch, tintDockIcon and
+    // tintWindow (the key set read off a real 1.0.26 file, values invented).
+    // Upgrading maps tintWindow onto the overlay mode with nobody's screen
+    // changing: on becomes fallback, off becomes off. Every other setting and
+    // an unknown top-level key survive the first save, and the file keeps
+    // tintWindow beside the new key so a downgrade loses only "overlay".
+    private const string ReleasedSettings = """
+        {
+          "tintActiveWindow": true,
+          "someKeyFromTheFuture": { "kept": [1, 2] },
+          "profiles": {
+            "Claude": { "name": null, "color": null, "showSwatch": true, "tintDockIcon": true, "tintWindow": true },
+            "Claude-Work": { "name": "Work", "color": "green", "showSwatch": false, "tintDockIcon": true, "tintWindow": false },
+            "Claude-Old": { "name": "Old", "color": "blue", "showSwatch": true, "tintDockIcon": false }
+          }
+        }
+        """;
+
+    [Fact]
+    public void AReleasedSettingsFileMigratesTheOverlaySwitchAndLosesNothing()
+    {
+        FreshSettings();
+        var dir = Environment.GetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR")!;
+        var file = Path.Combine(dir, "settings.json");
+        File.WriteAllText(file, ReleasedSettings);
+        OrbweaverSettings.ReloadForTests();
+
+        Assert.Equal(DesktopOverlayMode.Fallback, OrbweaverSettings.For("Claude").Overlay);
+        Assert.Equal(DesktopOverlayMode.Off, OrbweaverSettings.For("Claude-Work").Overlay);
+        // A released entry with no tintWindow at all read it as on.
+        Assert.Equal(DesktopOverlayMode.Fallback, OrbweaverSettings.For("Claude-Old").Overlay);
+        Assert.Equal("Work", OrbweaverSettings.For("Claude-Work").Name);
+        Assert.False(OrbweaverSettings.For("Claude-Work").ShowSwatch);
+
+        // The first save, and a reload of what it wrote.
+        OrbweaverSettings.Update("Claude", p => p.Overlay = DesktopOverlayMode.Always);
+        var written = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+
+        Assert.Equal("""{"kept":[1,2]}""", written["someKeyFromTheFuture"]!.ToJsonString());
+        Assert.True(written["tintActiveWindow"]!.GetValue<bool>());
+        var profiles = written["profiles"]!.AsObject();
+        Assert.Equal("always", profiles["Claude"]!["overlay"]!.GetValue<string>());
+        Assert.True(profiles["Claude"]!["tintWindow"]!.GetValue<bool>());
+        Assert.Equal("off", profiles["Claude-Work"]!["overlay"]!.GetValue<string>());
+        Assert.False(profiles["Claude-Work"]!["tintWindow"]!.GetValue<bool>());
+        Assert.Equal("fallback", profiles["Claude-Old"]!["overlay"]!.GetValue<string>());
+        Assert.Equal("green", profiles["Claude-Work"]!["color"]!.GetValue<string>());
+
+        OrbweaverSettings.ReloadForTests();
+        Assert.Equal(DesktopOverlayMode.Always, OrbweaverSettings.For("Claude").Overlay);
+        Assert.Equal(DesktopOverlayMode.Off, OrbweaverSettings.For("Claude-Work").Overlay);
+    }
+
+    // What a build from before CB-599 does with that file, by its own reading:
+    // it reads tintWindow and nothing else, so dropping "overlay" from an entry
+    // (as its save does) leaves each profile's overlay on or off as it was.
+    [Fact]
+    public void ADowngradeReadsTheOverlayAsTheOldSwitchAndAnUpgradeAgainKeepsIt()
+    {
+        FreshSettings();
+        var dir = Environment.GetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR")!;
+        var file = Path.Combine(dir, "settings.json");
+        OrbweaverSettings.Update("Claude-A", p => p.Overlay = DesktopOverlayMode.Always);
+        OrbweaverSettings.Update("Claude-B", p => p.Overlay = DesktopOverlayMode.Off);
+
+        // The old build's save drops the key it does not know.
+        var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+        foreach (var (_, entry) in root["profiles"]!.AsObject()) entry!.AsObject().Remove("overlay");
+        Assert.True(root["profiles"]!["Claude-A"]!["tintWindow"]!.GetValue<bool>());
+        Assert.False(root["profiles"]!["Claude-B"]!["tintWindow"]!.GetValue<bool>());
+        File.WriteAllText(file, root.ToJsonString());
+
+        OrbweaverSettings.ReloadForTests();
+        Assert.Equal(DesktopOverlayMode.Fallback, OrbweaverSettings.For("Claude-A").Overlay);
+        Assert.Equal(DesktopOverlayMode.Off, OrbweaverSettings.For("Claude-B").Overlay);
+    }
+
     // For hands out a copy, per its own comment. Mutating what it returned must
     // not change the store — otherwise a caller that edited it without calling
     // Update would see its change until the next restart and then lose it, which

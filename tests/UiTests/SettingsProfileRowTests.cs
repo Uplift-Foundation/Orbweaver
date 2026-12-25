@@ -11,7 +11,7 @@ using Xunit;
 namespace Orbweaver.UiTests;
 
 // One row of the Claude Desktop profiles table: its name box, its colour picker,
-// and the three switches beside them.
+// and the two switches and the overlay choice beside them.
 //
 // Two of those handlers cannot be driven here and two can, and the difference is
 // worth stating because it is not about the UI. Changing a profile's colour or
@@ -107,7 +107,7 @@ public class SettingsProfileRowTests
         var row = NewWindow().Row(Profile());
 
         var boxes = row.GetLogicalDescendants().OfType<CheckBox>().ToList();
-        Assert.True(boxes.Count >= 3, $"expected three switches, got {boxes.Count}");
+        Assert.True(boxes.Count >= 2, $"expected two switches, got {boxes.Count}");
 
         // Column 3 is "Tint the Dock icon" — see Row()'s Add(grid, 3, ...).
         boxes[1].IsChecked = !boxes[1].IsChecked;
@@ -116,19 +116,55 @@ public class SettingsProfileRowTests
         Assert.Equal(boxes[1].IsChecked, stored.TintDockIcon);
     }
 
+    // CB-599: column 4 is the window overlay's mode, not a switch.
     [AvaloniaFact]
-    public void TheWindowTintSwitchWritesItsSetting()
+    public void TheOverlayChoiceWritesItsSetting()
     {
         OrbweaverSettings.ReloadForTests();
         var row = NewWindow().Row(Profile("Claude-Profile-2"));
 
-        var boxes = row.GetLogicalDescendants().OfType<CheckBox>().ToList();
-        Assert.True(boxes.Count >= 3);
+        var overlay = row.GetLogicalDescendants().OfType<ComboBox>().Single(c => Grid.GetColumn(c) == 4);
+        Assert.Equal(0, overlay.SelectedIndex);
+        Assert.Equal(new[] { "Fallback", "Always", "Off" }, overlay.ItemsSource!.Cast<string>());
 
-        boxes[2].IsChecked = !boxes[2].IsChecked;
+        overlay.SelectedIndex = 1;
+        Assert.Equal(DesktopOverlayMode.Always, OrbweaverSettings.For("Claude-Profile-2").Overlay);
 
-        var stored = OrbweaverSettings.For("Claude-Profile-2");
-        Assert.Equal(boxes[2].IsChecked, stored.TintWindow);
+        overlay.SelectedIndex = 2;
+        Assert.Equal(DesktopOverlayMode.Off, OrbweaverSettings.For("Claude-Profile-2").Overlay);
+        Assert.False(OrbweaverSettings.For("Claude-Profile-2").TintWindow);
+
+        overlay.SelectedIndex = 0;
+        Assert.Equal(DesktopOverlayMode.Fallback, OrbweaverSettings.For("Claude-Profile-2").Overlay);
+
+        // No selection (a cleared box) writes nothing.
+        overlay.SelectedIndex = -1;
+        Assert.Equal(DesktopOverlayMode.Fallback, OrbweaverSettings.For("Claude-Profile-2").Overlay);
+    }
+
+    // CB-599, end to end from the control to the decision: the mode chosen in
+    // the real row decides whether the overlay is drawn over that profile's
+    // window, given the native look's reading.
+    [AvaloniaFact]
+    public void TheChosenModeDecidesTheOverlayOverAnAppliedAndAnUnappliedLook()
+    {
+        OrbweaverSettings.ReloadForTests();
+        const string folder = "Claude-Profile-5";
+        var running = new ProfileView(folder, "/tmp/" + folder, false, true, 4242, ProfileActivity.None, null, "system");
+        var overlay = NewWindow().Row(Profile(folder)).GetLogicalDescendants().OfType<ComboBox>().Single(c => Grid.GetColumn(c) == 4);
+
+        bool Drawn(DesktopLookStatus status) =>
+            ClaudeDesktopOverlay.TintTarget(new[] { running }, 4242, _ => status) is not null;
+
+        // The default: absent over an applied look, present otherwise.
+        Assert.False(Drawn(DesktopLookStatus.Applied));
+        Assert.True(Drawn(DesktopLookStatus.WaitingForSession));
+
+        overlay.SelectedIndex = (int)DesktopOverlayMode.Always;
+        Assert.True(Drawn(DesktopLookStatus.Applied));
+
+        overlay.SelectedIndex = (int)DesktopOverlayMode.Off;
+        Assert.False(Drawn(DesktopLookStatus.WaitingForSession));
     }
 
     // ---- the row's own shape -----------------------------------------------

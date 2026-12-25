@@ -86,18 +86,78 @@ namespace Orbweaver
         //   - the profile is frontmost but has opted out of the window tint while
         //     keeping its swatch and Dock icon, which is a real setting and not
         //     the same thing as the feature being off.
+        //
+        // And since CB-599 a fourth: the profile's overlay mode says no for its
+        // native-look reading (DesktopOverlayRule), most often fallback on a
+        // profile whose look Claude Desktop is already drawing. `lookStatus`
+        // is the reading's outcome for a profile folder; tests hand one in,
+        // the app reads the state file through LookStatuses.
         internal static ProfileView? TintTarget(
-            IEnumerable<ProfileView> profiles, int frontmostPid)
+            IEnumerable<ProfileView> profiles, int frontmostPid,
+            Func<string, DesktopLookStatus?>? lookStatus = null)
         {
             var profile = profiles.FirstOrDefault(
                 p => p.IsRunning && p.Pid == frontmostPid && p.Pid != 0);
 
             if (profile is null) return null;
 
-            return OrbweaverSettings.For(Path.GetFileName(profile.Directory)).TintWindow
+            var folder = Path.GetFileName(profile.Directory);
+            var mode = OrbweaverSettings.For(folder).Overlay;
+
+            // Off and always need no reading, so none is taken for them.
+            if (mode == DesktopOverlayMode.Off) return null;
+            if (mode == DesktopOverlayMode.Always) return profile;
+
+            return DesktopOverlayRule.Shows(mode, (lookStatus ?? LookStatuses.StatusFor)(folder))
                 ? profile
                 : null;
         }
+
+        // The state reader's outcome per profile, read at most every couple of
+        // seconds: TintTarget runs on a 33 ms tick while a window is moving,
+        // and the state file changes at a session's start and attach, not
+        // between frames. App version and last launch are not known here yet
+        // (CB-600 brings them), so the reader is asked without them.
+        internal sealed class LookStatusCache
+        {
+            private readonly Func<string, DesktopLookStatus> _read;
+            private readonly Func<DateTimeOffset> _now;
+            private readonly TimeSpan _lifetime;
+            private readonly Dictionary<string, (DesktopLookStatus Status, DateTimeOffset At)> _seen = new(StringComparer.Ordinal);
+            private readonly object _gate = new();
+
+            internal LookStatusCache(Func<string, DesktopLookStatus> read, Func<DateTimeOffset> now, TimeSpan lifetime)
+            {
+                _read = read;
+                _now = now;
+                _lifetime = lifetime;
+            }
+
+            internal DesktopLookStatus? StatusFor(string folder)
+            {
+                var now = _now();
+                lock (_gate)
+                {
+                    if (_seen.TryGetValue(folder, out var seen) && now - seen.At < _lifetime)
+                    {
+                        return seen.Status;
+                    }
+                }
+
+                var status = _read(folder);
+                lock (_gate)
+                {
+                    _seen[folder] = (status, now);
+                }
+
+                return status;
+            }
+        }
+
+        internal static readonly LookStatusCache LookStatuses = new(
+            folder => DesktopLookState.Read(folder, null, null).Status,
+            () => DateTimeOffset.UtcNow,
+            TimeSpan.FromSeconds(2));
 
         public static void SetEnabled(bool enabled)
         {
