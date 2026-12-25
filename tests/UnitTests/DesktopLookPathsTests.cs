@@ -55,4 +55,18 @@ public class DesktopLookPathsTests
         Assert.Throws<ArgumentException>(() => DesktopLookPaths.LookFile(Settings, id));
         Assert.Throws<ArgumentException>(() => DesktopLookPaths.StateFile(Settings, id));
     }
+
+    [Theory]
+    [InlineData("A", true)]
+    [InlineData("Claude-Work", true)]
+    [InlineData("", false)]
+    [InlineData("  ", false)]
+    [InlineData(".", false)]
+    [InlineData("..", false)]
+    [InlineData("a/b", false)]
+    [InlineData("a\\b", false)]
+    public void IsProfileIdAgreesWithWhatCheckedIdAccepts(string id, bool expected)
+    {
+        Assert.Equal(expected, DesktopLookPaths.IsProfileId(id));
+    }
 }

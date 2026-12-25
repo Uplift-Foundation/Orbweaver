@@ -393,6 +393,69 @@ test('the badge draws initials and name in the accent, and the next state says d
   expect((stateOf(seen).layers as Record<string, string>).badge).toBe('drawn')
 })
 
+test('the first badge draw rewrites the state file to say drawn, once, without waiting for an attach', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  expect((stateOf(seen).layers as Record<string, string>).badge).toBe('not-asked')
+  const before = stateOf(seen)
+
+  for (let draw = 0; draw < 2; draw += 1) {
+    const ui = await $.ui.mount({ ...ABOVE, surface: 'desktop' })
+
+    await ui.unmount()
+  }
+
+  const after = stateOf(seen)
+
+  // One write from session.start and exactly one from the first draw.
+  expect(seen.writes).toHaveLength(2)
+  expect(after.layers).toEqual({ ...(before.layers as object), badge: 'drawn' })
+  expect({ ...after, at: null, layers: null }).toEqual({ ...before, at: null, layers: null })
+})
+
+test('a badge draw with the badge layer off writes nothing more', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true, badge: false } }) },
+  })
+
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...ABOVE, surface: 'desktop' })
+
+  await ui.unmount()
+  expect(seen.writes).toHaveLength(1)
+})
+
+for (const profile of ['../x', 'a/b', 'a\\b', '.', '..', '  ']) {
+  test(`a profile of ${JSON.stringify(profile)} is no look: nothing set, nothing written`, async ($, on) => {
+    const seen = world(on, {
+      env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+      files: { [LOOK_PATH]: withLook({ profile }) },
+    })
+
+    await $.session.start(START)
+
+    expect(seen.themes).toHaveLength(0)
+    expect(seen.writes).toHaveLength(0)
+  })
+}
+
+test('a plain profile name beside those is a look, and its state lands under state/', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ profile: 'Claude-Work' }) },
+  })
+
+  await $.session.start(START)
+
+  expect(seen.renames.at(-1)?.to).toBe(LOOK_PATH.replace(/[^/]+$/, 'state/Claude-Work.json'))
+})
+
 test('with no initials the badge falls back to the name\'s first letter', async ($, on) => {
   world(on, {
     env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },

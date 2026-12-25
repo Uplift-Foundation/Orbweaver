@@ -38,12 +38,16 @@ namespace Orbweaver.Tests;
 // CLAUDE_CODE_PLUGIN_DIRS starts empty here; the keep-and-append rule is covered by
 // DesktopLookLaunchTests.
 //
-// THE PAIR. The positive: launch with the look, wait for the mod's state file to say
-// the palette was set, start a session with a claude://code/new link, and wait for a
-// state file that says drawn. The control: the same profile, relaunched with the same
-// command line minus the look's variables, must write no state file in three times the
-// positive's time to its first one. Each instance is stopped by pid after its command
-// line is checked for the test profile's --user-data-dir.
+// THE PAIR. The positive: launch with the look, open a claude://code/new link once
+// the instance is up (a fresh instance starts no session by itself, so nothing runs
+// the mod until one is opened, which QA measured), wait for the mod's state file to
+// say the palette was set, then for one that says drawn, then for the badge drawn.
+// The control: the same profile, relaunched with the same command line minus the
+// look's variables and the same link opened, must show a session really started (a
+// new per-chat record in the profile's claude-code-sessions) while writing no state
+// file, over three times the positive's link-to-first-state time. Each instance is
+// stopped by pid after its command line is checked for the test profile's
+// --user-data-dir.
 //
 // WHAT IT CANNOT SHOW. Pixels. `drawn` is the engine's word that a client that draws
 // looks is attached, not that it painted the palette, and no agent shell on that Mac
@@ -53,11 +57,13 @@ public class DesktopLookLiveProofTests : IDisposable
     private const string Gate = "CB_LOOK_LIVE_PROOF";
     private const string Prompt = "Reply with the single word ok.";
 
-    // The spike's measured cadence: session.start for the warmed spare within
-    // seconds of launch, and the link's session attached within about ten. Three
-    // times a generous reading of each.
-    private static readonly TimeSpan FirstStateWindow = TimeSpan.FromSeconds(90);
-    private static readonly TimeSpan DrawnWindow = TimeSpan.FromSeconds(120);
+    // QA's measured cadence on the MacBook: the first state 3 s after the link,
+    // the attach with drawn about 50 s later. Generous multiples of each; the
+    // settle is the wait between the process appearing and the link, so the
+    // link reaches a window that can take it.
+    private static readonly TimeSpan Settle = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan FirstStateWindow = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan DrawnWindow = TimeSpan.FromSeconds(180);
 
     private readonly string _root = Environment.GetEnvironmentVariable("CB_LOOK_TEST_ROOT") is { Length: > 0 } root
         ? root
@@ -102,25 +108,32 @@ public class DesktopLookLiveProofTests : IDisposable
         Assert.Equal(2, environment.Count);
         var arguments = ClaudeDesktopManager.LaunchArguments(App, installedApp: null, isDefault: false, Profile, environment);
         Log("open " + string.Join(' ', arguments));
-        var launchedAt = _clock.Elapsed;
         Assert.True(Open(new[] { "-g" }.Concat(arguments)), "open refused the launch");
-
-        var first = WaitForState(stateFile, s => s.Palette == "set", FirstStateWindow);
-        Assert.NotNull(first);
-        var firstAfter = _clock.Elapsed - launchedAt;
-        Log($"first state after {firstAfter.TotalSeconds:F1}s: {first!.Raw}");
-        Assert.Equal("A", first.Profile);
-        Assert.Empty(first.Problems);
+        WaitForProcess(TimeSpan.FromSeconds(30));
+        Thread.Sleep(Settle);
 
         var link = "claude://code/new?q=" + Uri.EscapeDataString(Prompt) + "&folder=" + Uri.EscapeDataString(Work);
         Log("open " + link);
+        var linkedAt = _clock.Elapsed;
         Assert.True(Open(new[] { "-g", "-a", App, link }), "open refused the link");
+
+        var first = WaitForState(stateFile, s => s.Palette == "set", FirstStateWindow);
+        Assert.NotNull(first);
+        var firstAfter = _clock.Elapsed - linkedAt;
+        Log($"first state {firstAfter.TotalSeconds:F1}s after the link: {first!.Raw}");
+        Assert.Equal("A", first.Profile);
+        Assert.Empty(first.Problems);
 
         var drawn = WaitForState(stateFile, s => s.Drawn, DrawnWindow);
         Log(drawn is null ? "no drawn state in the window" : "drawn state: " + drawn.Raw);
         Assert.NotNull(drawn);
         Assert.Equal("set", drawn!.Palette);
         Assert.Contains("desktop", drawn.Surfaces);
+
+        // The badge's own rewrite, the first time Desktop asks for AbovePrompt.
+        var badge = WaitForState(stateFile, s => s.Badge == "drawn", DrawnWindow);
+        Log(badge is null ? "badge never reported drawn in the window" : "badge drawn state: " + badge.Raw);
+        Assert.NotNull(badge);
         Stop();
 
         // ---- control ----
@@ -131,8 +144,23 @@ public class DesktopLookLiveProofTests : IDisposable
         Log("control: open " + string.Join(' ', bare));
         Assert.True(Open(new[] { "-g" }.Concat(bare)), "open refused the control launch");
         WaitForProcess(TimeSpan.FromSeconds(30));
-        Thread.Sleep(controlWindow);
-        Log($"control: state file after {controlWindow.TotalSeconds:F0}s: {(File.Exists(stateFile) ? "PRESENT" : "absent")}");
+        Thread.Sleep(Settle);
+
+        // The control has to run a session, or "no state file" says nothing:
+        // the same link, and a per-chat record that was not there before it.
+        var chatsBefore = ChatRecords();
+        Log($"control: open {link} ({chatsBefore.Count} chat records before)");
+        var controlLinkedAt = _clock.Elapsed;
+        Assert.True(Open(new[] { "-g", "-a", App, link }), "open refused the control link");
+        string? newChat = null;
+        while (_clock.Elapsed - controlLinkedAt < controlWindow)
+        {
+            newChat ??= ChatRecords().Except(chatsBefore, StringComparer.Ordinal).FirstOrDefault();
+            Thread.Sleep(500);
+        }
+        Log($"control: new chat record {(newChat is null ? "NONE" : Path.GetFileName(newChat))}; " +
+            $"state file after {controlWindow.TotalSeconds:F0}s: {(File.Exists(stateFile) ? "PRESENT" : "absent")}");
+        Assert.NotNull(newChat);
         Assert.False(File.Exists(stateFile), "a launch without the mod's variables wrote a state file");
     }
 
@@ -163,7 +191,7 @@ public class DesktopLookLiveProofTests : IDisposable
         layers = new { palette = true, badge = true, backdrop = true, style = true, sound = false },
     });
 
-    private sealed record State(string Raw, string? Profile, string? Palette, bool Drawn, string[] Surfaces, string[] Problems);
+    private sealed record State(string Raw, string? Profile, string? Palette, string? Badge, bool Drawn, string[] Surfaces, string[] Problems);
 
     private static State? ReadState(string path)
     {
@@ -176,6 +204,7 @@ public class DesktopLookLiveProofTests : IDisposable
                 raw.ReplaceLineEndings(" "),
                 root.GetProperty("profile").GetString(),
                 root.GetProperty("layers").GetProperty("palette").GetString(),
+                root.GetProperty("layers").GetProperty("badge").GetString(),
                 root.GetProperty("drawn").GetBoolean(),
                 root.GetProperty("surfaces").EnumerateArray().Select(e => e.GetString() ?? "").ToArray(),
                 root.GetProperty("problems").EnumerateArray().Select(e => e.GetString() ?? "").ToArray());
@@ -192,6 +221,16 @@ public class DesktopLookLiveProofTests : IDisposable
         {
             return null;
         }
+    }
+
+    // Desktop's record of each chat in this profile, one local_<id>.json under
+    // claude-code-sessions/<account>/<org>/; names only, never contents.
+    private HashSet<string> ChatRecords()
+    {
+        var sessions = Path.Combine(Profile, "claude-code-sessions");
+        return Directory.Exists(sessions)
+            ? new HashSet<string>(Directory.EnumerateFiles(sessions, "local_*.json", SearchOption.AllDirectories), StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
     }
 
     private State? WaitForState(string path, Func<State, bool> done, TimeSpan window)

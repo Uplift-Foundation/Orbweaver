@@ -92,6 +92,22 @@ public class DesktopLookLaunchTests
         Assert.Empty(DesktopLookLaunch.EnvironmentFor("/p/Claude", null, "/s", null));
     }
 
+    [Theory]
+    [InlineData("/p/..")]
+    [InlineData("/p/  ")]
+    [InlineData("/p/.")]
+    public void EnvironmentForAFolderNameTheContractRefusesIsNothingAndDoesNotThrow(string directory)
+    {
+        Assert.Empty(DesktopLookLaunch.EnvironmentFor(directory, Mod, "/s", null));
+    }
+
+    [Fact]
+    public void EnvironmentForANormalFolderNameNextToThoseStillCarriesTheLook()
+    {
+        // The control for the case above: same mod and settings, a plain name.
+        Assert.Equal(2, DesktopLookLaunch.EnvironmentFor("/p/A", Mod, "/s", null).Count);
+    }
+
     [Fact]
     public void TheMachineOverloadFindsTheRepositoryModAndTheScratchSettings()
     {

@@ -107,8 +107,11 @@ namespace Orbweaver
             string settingsDirectory,
             string? existingPluginDirs)
         {
+            // A folder named "..", or a blank name, has no look file under the
+            // contract; such a launch carries nothing and goes ahead as today
+            // rather than throwing out of CheckedId.
             var id = ProfileId(directory);
-            if (id.Length == 0) return Array.Empty<KeyValuePair<string, string>>();
+            if (!DesktopLookPaths.IsProfileId(id)) return Array.Empty<KeyValuePair<string, string>>();
 
             return Environment(
                 modFolder,

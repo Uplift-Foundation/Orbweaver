@@ -72,7 +72,18 @@ const LOGO_BASE64_LIMIT = Math.floor((2 * 1024 * 1024 * 4) / 3)
 // the render hook, and a hot reload runs session hooks again anyway.
 let badge: { look: Look; logo: string | null } | null = null
 let badgeDrawn = false
+
+// The last state file written, so the first time the badge actually draws the
+// file can be rewritten to say so: the state is written at session.start and
+// attach, before Desktop has asked for AbovePrompt, and nothing else would
+// ever correct its `not-asked`.
+let written: { path: string; state: State } | null = null
 let tempCounter = 0
+
+// The same rule as Orbweaver's DesktopLookPaths.IsProfileId.
+function isProfileId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && value !== '.' && value !== '..' && !/[/\\]/.test(value)
+}
 
 function isHex(value: unknown): value is Hex {
   return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
@@ -101,6 +112,9 @@ function switchOf(layers: Record<string, unknown>, key: string, fallback: boolea
 
 // The look file's text to a Look, or null for anything the mod should treat as
 // "no look": not JSON, not version 1, no profile id to name the state file by.
+// The profile id is a folder name, never a path: one holding a separator or
+// naming "." or ".." would put the state file outside state/, so it counts as
+// no look at all.
 // The colours themselves are not judged here: makeColors judges them, and its
 // verdict is reported in the state file rather than silently dropped.
 export function parseLook(text: string): Look | null {
@@ -116,7 +130,7 @@ export function parseLook(text: string): Look | null {
   }
   const file = raw as Record<string, unknown>
 
-  if (file.version !== 1 || typeof file.profile !== 'string' || file.profile === '') {
+  if (file.version !== 1 || !isProfileId(file.profile)) {
     return null
   }
   const anchors = (file.anchors ?? {}) as Record<string, unknown>
@@ -217,6 +231,7 @@ async function writeState($: EngineInterface, lookPath: string, state: State): P
 
 async function apply($: EngineInterface): Promise<void> {
   badge = null
+  written = null
 
   const found = await readLook($)
 
@@ -255,7 +270,7 @@ async function apply($: EngineInterface): Promise<void> {
   const version = await optional(() => $.session.version())
   const appVersion = await optional(() => $.env.get('CLAUDE_CODE_DESKTOP_APP_VERSION'))
 
-  await writeState($, path, {
+  const state: State = {
     version: 1,
     profile: look.profile,
     at: new Date().toISOString(),
@@ -273,7 +288,22 @@ async function apply($: EngineInterface): Promise<void> {
       sound: 'off',
     },
     problems,
-  })
+  }
+
+  await writeState($, path, state)
+  written = { path, state }
+}
+
+// Rewrites the last state file with the badge drawn, once, from the render
+// hook. writeState swallows a failure, so the badge still draws.
+async function markBadgeDrawn($: EngineInterface): Promise<void> {
+  if (written === null || written.state.layers.badge !== 'not-asked') {
+    return
+  }
+  const state: State = { ...written.state, at: new Date().toISOString(), layers: { ...written.state.layers, badge: 'drawn' } }
+
+  written = { path: written.path, state }
+  await writeState($, written.path, state)
 }
 
 async function settle($: EngineInterface): Promise<void> {
@@ -331,6 +361,7 @@ export const register: Register = on => {
       return next(e)
     }
     badgeDrawn = true
+    await markBadgeDrawn($)
 
     return drawBadge($, e.surface, e)
   })
