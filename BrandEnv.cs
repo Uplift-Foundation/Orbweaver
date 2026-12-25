@@ -36,6 +36,8 @@ namespace Orbweaver
         internal const string StatusRoot = "STATUS_ROOT";
         internal const string BundleRoot = "BUNDLE_ROOT";
         internal const string ProfileRoot = "PROFILE_ROOT";
+        // CB-601: "0" turns the Windows taskbar identity service off.
+        internal const string TaskbarIdentity = "TASKBAR_IDENTITY";
         internal const string NoCredentialStore = "NO_CREDENTIAL_STORE";
         internal const string PersonaWalkCeiling = "PERSONA_WALK_CEILING";
         internal const string MirrorLog = "MIRROR_LOG";
@@ -178,7 +180,7 @@ namespace Orbweaver
 
         internal static readonly IReadOnlyList<string> All =
         [
-            SettingsDir, LogDir, StatusRoot, BundleRoot, ProfileRoot,
+            SettingsDir, LogDir, StatusRoot, BundleRoot, ProfileRoot, TaskbarIdentity,
             NoCredentialStore, PersonaWalkCeiling, MirrorLog, LocalGateShadow,
             LiveBridgeTests, LaunchTests, LiveDaemonTests,
             KeepAliveDryRun, LaunchAgentsDir, KeepAliveAppCandidates, StopGraceSeconds,

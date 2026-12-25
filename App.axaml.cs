@@ -139,6 +139,10 @@ namespace Orbweaver
                 // fewer than two profiles, where there is nothing to route.
                 ClaudeDesktopUrlRouter.Start();
 
+                // CB-601: one taskbar button, icon and name per Claude Desktop profile
+                // on Windows. A no-op on every other platform and when switched off.
+                TaskbarIdentityService.Start();
+
                 // The other half of that: the links themselves. Avalonia
                 // surfaces macOS protocol activation here, so no Apple Event
                 // plumbing of our own is needed.

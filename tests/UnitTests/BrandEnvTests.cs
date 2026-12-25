@@ -44,10 +44,11 @@ namespace Orbweaver.Tests
         // CB-568 adds TEAMMATE_LIVE_PROOF, _PANE and _ANSWER, the opt-in gate on the desk-panel teammate live proof and its two inputs.
         // CB-556 adds ZSHENV, the file the ~/.zshenv block's writer targets in tests.
         // CB-594 adds DESKTOP_LOOK, set on the Claude Desktop the app launches for the look mod to read.
+        // CB-601 adds TASKBAR_IDENTITY, the off switch for the Windows taskbar identity service.
         [Fact]
-        public void TheListHoldsFiftySixDistinctVariables()
+        public void TheListHoldsFiftySevenDistinctVariables()
         {
-            Assert.Equal(56, BrandEnv.All.Count);
+            Assert.Equal(57, BrandEnv.All.Count);
             Assert.Equal(BrandEnv.All.Count, BrandEnv.All.Distinct().Count());
         }
 
