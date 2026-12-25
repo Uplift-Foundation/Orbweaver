@@ -169,6 +169,7 @@ public class DesktopLookModFilesTests
                     "hooks/make-colors.js",
                     "hooks/register.tsx",
                     "hooks/scene.ts",
+                    "hooks/sound.ts",
                     "hooks/style.ts",
                 },
                 files);

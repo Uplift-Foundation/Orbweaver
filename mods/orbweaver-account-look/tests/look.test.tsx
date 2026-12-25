@@ -3,6 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { statePathFor } from '../hooks/register.tsx'
 import { NEUTRAL_ACCENT, sceneFor } from '../hooks/scene.ts'
+import { soundFor } from '../hooks/sound.ts'
 import { styleFor } from '../hooks/style.ts'
 
 // Each test builds the world beneath the mod by hand: the variable, the files
@@ -934,4 +935,82 @@ test('the reply and tool rows read palette names', () => {
     padding: 12,
   })
   expect(style.ToolUse).toEqual({ backgroundColor: 'surface-2', color: 'text-secondary', radius: 8, paddingX: 8, paddingY: 4 })
+})
+
+// ---- CB-596: the sound layer ----
+
+test('sound is off by default and nothing of it is sent', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+  })
+
+  await $.session.start(START)
+
+  expect('sound' in (seen.themes[0] as object)).toBe(false)
+  expect((stateOf(seen).layers as Record<string, string>).sound).toBe('off')
+})
+
+test('sound left out of the layers is off too', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true } }) },
+  })
+
+  await $.session.start(START)
+
+  expect((stateOf(seen).layers as Record<string, string>).sound).toBe('off')
+})
+
+test('sound switched on is sent last and reported set', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true, badge: true, backdrop: true, style: true, sound: true } }) },
+  })
+
+  await $.session.start(START)
+
+  const theme = seen.themes[0] as Record<string, unknown>
+
+  expect(Object.keys(theme)).toEqual(['colors', 'backdrop', 'style', 'sound'])
+  expect(theme.sound).toEqual(soundFor())
+  expect(stateOf(seen).layers).toEqual({ palette: 'set', badge: 'not-asked', backdrop: 'set', style: 'set', sound: 'set' })
+})
+
+test('a build that refuses sound keeps the rest of the look and names the sound', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true, badge: true, backdrop: true, style: true, sound: true } }) },
+    refuse: ['sound'],
+  })
+
+  await $.session.start(START)
+
+  const state = stateOf(seen)
+
+  expect(state.layers).toEqual({ palette: 'set', badge: 'not-asked', backdrop: 'set', style: 'set', sound: 'refused' })
+  expect(String((state.problems as string[])[0])).toMatch(/^sound refused: /)
+  expect(Object.keys(seen.themes.at(-1) as object)).toEqual(['colors', 'backdrop', 'style'])
+})
+
+test('the sound is one done cue inside ThemeSound\'s ranges, and nothing else', () => {
+  const sound = soundFor()
+
+  expect(sound.ambience).toBeUndefined()
+  expect(Object.keys(sound.cues ?? {})).toEqual(['done'])
+  const done = sound.cues?.done
+
+  expect(done?.reverb).toBeUndefined()
+  for (const layer of done?.layers ?? []) {
+    const tone = layer as { notes: readonly (string | number)[]; step?: number; gain?: number; attack?: number; release?: number }
+
+    expect(tone.notes.length >= 1 && tone.notes.length <= 16).toBe(true)
+    expect(inRange(tone.step, 0, 2)).toBe(true)
+    expect(inRange(tone.gain, 0, 1)).toBe(true)
+    expect(inRange(tone.attack, 0.002, 2)).toBe(true)
+    expect(inRange(tone.release, 0.01, 4)).toBe(true)
+    for (const note of tone.notes) {
+      expect(String(note)).toMatch(/^[A-G][#b]?[0-8]$/)
+    }
+  }
 })
