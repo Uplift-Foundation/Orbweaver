@@ -151,6 +151,24 @@ public class AccountLookUiTests : IDisposable
         Assert.Equal("acme-work", own[1]);
     }
 
+    // Two profiles already wearing the account are both named, in ordinal
+    // order whichever was linked first, and a profile linked to some other
+    // account is not named at all.
+    [AvaloniaFact]
+    public void EveryOtherProfileWearingTheAccountIsNamedInOrder()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..6];
+        var zed = "Claude-zed-" + suffix;
+        var abe = "Claude-abe-" + suffix;
+        OrbweaverSettings.SetProfileAccount(zed, _work.PositionKey);
+        OrbweaverSettings.SetProfileAccount(abe, _work.PositionKey);
+        OrbweaverSettings.SetProfileAccount(Folder(), "account:/tmp/cb592-elsewhere-" + suffix);
+
+        var items = AccountPicker(NewWindow().Row(Profile(Folder()))).ItemsSource!.Cast<string>().ToList();
+
+        Assert.Equal("acme-work (shared with abe-" + suffix + ", zed-" + suffix + ")", items[1]);
+    }
+
     // Unlinking leaves the account's colour where it is: the orb keeps its rim.
     [AvaloniaFact]
     public void UnlinkingLeavesTheAccountsColour()
