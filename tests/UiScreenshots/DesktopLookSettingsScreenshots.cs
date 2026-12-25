@@ -1,0 +1,135 @@
+using System.Reflection;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.LogicalTree;
+using Avalonia.Media;
+using Xunit;
+
+namespace Orbweaver.Tests;
+
+// CB-598: the Claude Desktop look block of Settings, one capture per state the
+// state line can be in, drawn through real Skia. The state reader is a fake and
+// the profiles are the test's own, so a capture depends on nothing on the
+// machine; each case is written out by hand, as this project's screenshot
+// cases are.
+[Collection("Settings")]
+public class DesktopLookSettingsScreenshots : IDisposable
+{
+    private const string Folder = "Claude-cb598-shot";
+
+    private sealed class FakeState(DesktopLookReading reading) : IDesktopLookStateSource
+    {
+        public DesktopLookReading Read(string profileId) => reading;
+    }
+
+    private readonly IDesktopLookStateSource _state = SettingsWindow.LookStateSource;
+    private readonly Func<IReadOnlyList<ProfileView>> _profiles = SettingsWindow.LookProfilesSource;
+
+    public DesktopLookSettingsScreenshots()
+    {
+        OrbweaverSettings.SetProfileColor(Folder, "purple");
+        SettingsWindow.LookProfilesSource = () => [Profile()];
+    }
+
+    public void Dispose()
+    {
+        SettingsWindow.LookStateSource = _state;
+        SettingsWindow.LookProfilesSource = _profiles;
+        OrbweaverSettings.RemoveProfile(Folder);
+    }
+
+    private static ProfileView Profile() =>
+        new(DisplayName: "Acme Corp", Directory: "/tmp/" + Folder, IsDefault: false, IsRunning: false,
+            Pid: 0, Activity: ProfileActivity.None, Message: null, ThemeMode: "system");
+
+    private static DesktopLookReading Reading(
+        DesktopLookStatus status, string? reason = null, string[]? dropped = null, string[]? problems = null) =>
+        new(Folder, status, reason, "20.3155.1", "2.1.358", status == DesktopLookStatus.Applied, ["desktop"],
+            new Dictionary<string, string>(), dropped ?? [], problems ?? [], [], null);
+
+    private static SettingsWindow NewWindow() =>
+        (SettingsWindow)typeof(SettingsWindow)
+            .GetConstructor(BindingFlags.NonPublic | BindingFlags.Instance, Type.EmptyTypes)!
+            .Invoke(null);
+
+    private static void Capture(DesktopLookReading reading, string file)
+    {
+        SettingsWindow.LookStateSource = new FakeState(reading);
+        var card = NewWindow().DesktopLookCard()!;
+        var window = new Window
+        {
+            Content = new Border { Child = card, Width = 640, Margin = new Thickness(12) },
+            Background = new SolidColorBrush(Color.Parse("#2B2B2E")),
+            SizeToContent = SizeToContent.WidthAndHeight
+        };
+        window.Show();
+        try
+        {
+            ScreenshotHelper.Flush();
+            ScreenshotHelper.CaptureAlreadyShown(window, file);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheLookAppliedToAProfile() =>
+        Capture(Reading(DesktopLookStatus.Applied), "claude-desktop-look-applied.png");
+
+    [AvaloniaFact]
+    public void TheLookWaitingForASession() =>
+        Capture(Reading(DesktopLookStatus.WaitingForSession, "no state file yet"), "claude-desktop-look-waiting.png");
+
+    [AvaloniaFact]
+    public void TheLookRecheckingAfterAnAppUpdate() =>
+        Capture(Reading(DesktopLookStatus.Rechecking, "the app was updated to 20.3200.0"), "claude-desktop-look-rechecking.png");
+
+    [AvaloniaFact]
+    public void TheLookNotSupportedOnThisVersion() =>
+        Capture(Reading(DesktopLookStatus.NotSupported, problems: ["palette: refused"]), "claude-desktop-look-not-supported.png");
+
+    [AvaloniaFact]
+    public void TheLookOnAnAppTooOldForMods() =>
+        Capture(Reading(DesktopLookStatus.AppPredatesMods, "Claude Desktop 20.1 is older than the first build with mods"), "claude-desktop-look-app-too-old.png");
+
+    [AvaloniaFact]
+    public void TheLookWithALayerDropped() =>
+        Capture(Reading(DesktopLookStatus.LayerDropped, dropped: ["badge"], problems: ["badge: refused"]), "claude-desktop-look-layer-dropped.png");
+
+    [AvaloniaFact]
+    public void TheLookWithEveryLayerSwitchedOff()
+    {
+        DesktopLookLayerStore.Set(Folder, new DesktopLookLayers(Palette: false, Badge: false, Backdrop: false, Style: false, Sound: false));
+        Capture(Reading(DesktopLookStatus.Applied), "claude-desktop-look-layers-off.png");
+    }
+
+    // The preview's badge reads a logo file through Skia: a file that is not a
+    // picture must fall back to the initials rather than throw. Headless
+    // Avalonia's null renderer does not decode, so only this project can say.
+    [AvaloniaFact]
+    public void ABadgeWhoseLogoIsNotAPictureFallsBackToTheInitials()
+    {
+        var file = Path.Combine(Path.GetTempPath(), "cb598-notapng-" + Guid.NewGuid().ToString("N") + ".png");
+        File.WriteAllText(file, "not a picture");
+        try
+        {
+            var frame = DesktopLookPreview.Compose(
+                DesktopLookPreview.Parse(DesktopLookFiles.LookJson(new DesktopLookEntry(
+                    "Claude-Acme", "/tmp/x", new AccountLook("Acme", "blue", Color.Parse("#3B82F6"), "AB", null, null, false), file)))!,
+                dark: false);
+
+            var canvas = (Canvas)SettingsWindow.PreviewOf(frame, "p");
+            var badge = canvas.Children.Single(c => c.Name == "LookBadge");
+
+            Assert.Empty(badge.GetLogicalDescendants().OfType<Image>());
+            Assert.Equal("AB", badge.GetLogicalDescendants().OfType<TextBlock>().First().Text);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+}

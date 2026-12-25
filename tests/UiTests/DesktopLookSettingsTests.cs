@@ -1,0 +1,338 @@
+using System.Reflection;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Headless.XUnit;
+using Avalonia.LogicalTree;
+using Avalonia.Media;
+using Xunit;
+
+namespace Orbweaver.UiTests;
+
+// CB-598: the Claude Desktop look block of Settings, driven through the
+// controls a person uses. The state reader is a fake, so no test waits on a
+// file or a clock; the look file is real, in the test's scratch settings
+// directory, and every switch is asserted on what was written there.
+[Collection("Settings")]
+public class DesktopLookSettingsTests : IDisposable
+{
+    private sealed class FakeState : IDesktopLookStateSource
+    {
+        public Dictionary<string, DesktopLookReading> Readings { get; } = new();
+        public DesktopLookReading Read(string profileId) =>
+            Readings.TryGetValue(profileId, out var r) ? r : Reading(profileId, DesktopLookStatus.WaitingForSession, "no state file yet");
+    }
+
+    private readonly FakeState _state = new();
+    private readonly IDesktopLookStateSource _was = SettingsWindow.LookStateSource;
+    private readonly Func<bool> _wasPlatform = SettingsWindow.LookPlatformSupported;
+    private readonly Func<IReadOnlyList<ProfileView>> _wasProfiles = SettingsWindow.LookProfilesSource;
+    private readonly string _id = "Claude-cb598ui-" + Guid.NewGuid().ToString("N")[..8];
+    private readonly List<string> _ids = new();
+
+    public DesktopLookSettingsTests()
+    {
+        SettingsWindow.LookStateSource = _state;
+        SettingsWindow.LookPlatformSupported = () => true;
+        Publish(_id);
+    }
+
+    public void Dispose()
+    {
+        SettingsWindow.LookStateSource = _was;
+        SettingsWindow.LookPlatformSupported = _wasPlatform;
+        SettingsWindow.LookProfilesSource = _wasProfiles;
+        foreach (var id in _ids) OrbweaverSettings.RemoveProfile(id);
+        var dir = DesktopLookPaths.Directory();
+        if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        else if (File.Exists(dir)) File.Delete(dir);
+    }
+
+    private static DesktopLookReading Reading(
+        string id, DesktopLookStatus status, string? reason = null, string[]? dropped = null, string[]? problems = null) =>
+        new(id, status, reason, null, null, false, [], new Dictionary<string, string>(),
+            dropped ?? [], problems ?? [], [], null);
+
+    private static ProfileView Profile(string directory) =>
+        new(DisplayName: "Acme", Directory: directory, IsDefault: false, IsRunning: false,
+            Pid: 0, Activity: ProfileActivity.None, Message: null, ThemeMode: "system");
+
+    private void Publish(params string[] ids)
+    {
+        _ids.AddRange(ids);
+        SettingsWindow.LookProfilesSource = () => ids.Select(i => Profile("/tmp/" + i)).ToList();
+    }
+
+    private static SettingsWindow NewWindow() =>
+        (SettingsWindow)typeof(SettingsWindow)
+            .GetConstructor(BindingFlags.NonPublic | BindingFlags.Instance, Type.EmptyTypes)!
+            .Invoke(null);
+
+    private static IEnumerable<T> Of<T>(IEnumerable<Control> rows) where T : class =>
+        rows.SelectMany(r => new[] { r }.Concat(r.GetLogicalDescendants().OfType<Control>())).OfType<T>();
+
+    private static string Texts(IEnumerable<Control> rows) => string.Join("\n", Of<TextBlock>(rows).Select(t => t.Text));
+
+    private Control[] Rows(SettingsWindow? window = null) =>
+        (window ?? NewWindow()).DesktopLookRows(Profile("/tmp/" + _id));
+
+    private static ToggleButton[] Switches(IEnumerable<Control> rows) => Of<ToggleButton>(rows).ToArray();
+
+    private static Button Reapply(IEnumerable<Control> rows) =>
+        Of<Button>(rows).Single(b => (string?)b.Content == "Re-apply");
+
+    private string LookText() => File.ReadAllText(DesktopLookPaths.LookFile(_id));
+
+    private DesktopLookLayers WrittenLayers() => DesktopLookPreview.Parse(LookText())!.Layers;
+
+    // ---- where the block exists ------------------------------------------------
+
+    [AvaloniaFact]
+    public void TheBlockIsNotDrawnWhereClaudeDesktopDoesNotExist()
+    {
+        SettingsWindow.LookPlatformSupported = () => false;
+
+        Assert.Null(NewWindow().DesktopLookCard());
+    }
+
+    [AvaloniaFact]
+    public void TheBlockIsNotDrawnWithNoProfile()
+    {
+        SettingsWindow.LookProfilesSource = () => [];
+
+        Assert.Null(NewWindow().DesktopLookCard());
+    }
+
+    [AvaloniaFact]
+    public void AFolderThatIsNotAProfileIdIsSkipped()
+    {
+        SettingsWindow.LookProfilesSource = () => [Profile("/tmp/..")];
+
+        Assert.Null(NewWindow().DesktopLookCard());
+    }
+
+    [AvaloniaFact]
+    public void TheCardHoldsEachProfilesBlockAndTheNoteAboutStandIns()
+    {
+        var second = "Claude-cb598ui-" + Guid.NewGuid().ToString("N")[..8];
+        Publish(_id, second);
+
+        var text = Texts([NewWindow().DesktopLookCard()!]);
+
+        Assert.Equal(2, text.Split('\n').Count(l => l.StartsWith(SettingsWindow.LookHeading + ": ")));
+        Assert.Contains(SettingsWindow.LookPreviewNote, text);
+    }
+
+    // ---- the state line, one case per state -------------------------------------
+
+    [AvaloniaTheory]
+    [InlineData("Applied", "Applied. Claude Desktop is showing this look.", "#4FA86B")]
+    [InlineData("WaitingForSession", "Waiting for a session.", "#8A8F98")]
+    [InlineData("Rechecking", "App updated, re-checking.", "#8A8F98")]
+    [InlineData("NotSupported", "Not supported on this version", "#E0A030")]
+    [InlineData("AppPredatesMods", "This version of Claude Desktop is too old", "#E0A030")]
+    [InlineData("LayerDropped", "Applied, but this version dropped: badge.", "#E0A030")]
+    public void EachStateShowsItsLineInItsTone(string statusName, string text, string colour)
+    {
+        var status = Enum.Parse<DesktopLookStatus>(statusName);
+        _state.Readings[_id] = Reading(_id, status, "why", dropped: ["badge"], problems: ["detail line"]);
+
+        var line = Of<TextBlock>(Rows()).Single(t => t.Name == "LookState-" + _id);
+
+        Assert.StartsWith(text, line.Text);
+        Assert.Equal(Color.Parse(colour), ((SolidColorBrush)line.Foreground!).Color);
+    }
+
+    [AvaloniaFact]
+    public void TheDetailUnderTheLineIsShownWhenThereIsOne()
+    {
+        _state.Readings[_id] = Reading(_id, DesktopLookStatus.Rechecking, "the app was updated");
+        Assert.Contains("the app was updated", Texts(Rows()));
+
+        _state.Readings[_id] = Reading(_id, DesktopLookStatus.Applied);
+        Assert.DoesNotContain("the app was updated", Texts(Rows()));
+    }
+
+    // ---- the switches, on the file that is written -------------------------------
+
+    [AvaloniaFact]
+    public void ThereIsOneSwitchPerLayerAtTheContractsDefaults()
+    {
+        var switches = Switches(Rows());
+
+        Assert.Equal(new bool?[] { true, true, true, true, false }, switches.Select(s => s.IsChecked).ToArray());
+    }
+
+    [AvaloniaTheory]
+    [InlineData(0, "palette")]
+    [InlineData(1, "badge")]
+    [InlineData(2, "backdrop")]
+    [InlineData(3, "style")]
+    [InlineData(4, "sound")]
+    public void FlippingASwitchRewritesTheLookFileWithThatLayerChanged(int index, string key)
+    {
+        var window = NewWindow();
+        var before = DesktopLookLayerStore.For(_id);
+        var toggle = Switches(Rows(window))[index];
+
+        toggle.IsChecked = !toggle.IsChecked;
+
+        var written = WrittenLayers();
+        Assert.Equal(!DesktopLookLayerStore.IsOn(before, key), DesktopLookLayerStore.IsOn(written, key));
+        foreach (var other in DesktopLookLayerStore.Layers.Select(l => l.Key).Where(k => k != key))
+            Assert.Equal(DesktopLookLayerStore.IsOn(before, other), DesktopLookLayerStore.IsOn(written, other));
+        Assert.Equal(written, DesktopLookLayerStore.For(_id));
+    }
+
+    [AvaloniaFact]
+    public void ASwitchedOffLayerShowsInThePreviewAfterTheRebuild()
+    {
+        var window = NewWindow();
+        var rows = Rows(window);
+        Assert.NotNull(Of<Control>(rows).FirstOrDefault(c => c.Name == "LookBadge"));
+
+        Switches(rows)[1].IsChecked = false;
+        var after = Rows(window);
+
+        Assert.Null(Of<Control>(after).FirstOrDefault(c => c.Name == "LookBadge"));
+        Assert.False(Switches(after)[1].IsChecked);
+    }
+
+    // ---- Re-apply ------------------------------------------------------------------
+
+    [AvaloniaFact]
+    public void ReapplyWritesAMissingFileAndThenSaysItIsUpToDate()
+    {
+        var window = NewWindow();
+        Reapply(Rows(window)).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+        Assert.True(File.Exists(DesktopLookPaths.LookFile(_id)));
+        Assert.Contains("The look file was written.", Texts(Rows(window)));
+
+        Reapply(Rows(window)).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+        Assert.Contains("The look file was already up to date.", Texts(Rows(window)));
+    }
+
+    [AvaloniaFact]
+    public void ReapplyRestoresAFileSomebodyDeleted()
+    {
+        var window = NewWindow();
+        Reapply(Rows(window)).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        File.Delete(DesktopLookPaths.LookFile(_id));
+
+        Reapply(Rows(window)).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+        Assert.True(File.Exists(DesktopLookPaths.LookFile(_id)));
+    }
+
+    [AvaloniaFact]
+    public void AFileThatCannotBeWrittenIsReportedNotThrown()
+    {
+        // A file where the desktop-look folder should be: CreateDirectory throws.
+        File.WriteAllText(DesktopLookPaths.Directory(), "in the way");
+        var window = NewWindow();
+
+        Reapply(Rows(window)).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+        Assert.Contains("The look file could not be written:", Texts(Rows(window)));
+    }
+
+    // ---- the preview follows a colour changed elsewhere --------------------------------
+
+    [AvaloniaFact]
+    public void ThePreviewIsDrawnFromTheProfilesColour()
+    {
+        OrbweaverSettings.SetProfileColor(_id, "purple");
+        var expected = ClaudeDesktopColors.ByName("purple");
+
+        var bubble = Of<Border>(Rows()).First(b => b.Name == "LookBubbleUser");
+
+        Assert.Equal(Color.Parse(AccountLookPalette.Hex(expected)), ((SolidColorBrush)bubble.Background!).Color);
+    }
+
+    [AvaloniaFact]
+    public void AStatusTickRebuildsWhenTheLookChangedAndNotOtherwise()
+    {
+        OrbweaverSettings.SetProfileColor(_id, "red");
+        var window = NewWindow();
+        var key = typeof(SettingsWindow).GetField("_lookKey", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        Assert.NotNull(window.DesktopLookCard());
+        var first = (string)key.GetValue(window)!;
+
+        window.OnStatusTick(null, EventArgs.Empty);
+        Assert.Equal(first, (string)key.GetValue(window)!);
+
+        OrbweaverSettings.SetProfileColor(_id, "blue");
+        window.OnStatusTick(null, EventArgs.Empty);
+        Assert.NotEqual(first, (string)key.GetValue(window)!);
+    }
+
+    // ---- the picture ---------------------------------------------------------------------
+
+    private static PreviewFrame Frame(DesktopLookLayers? layers = null, string? logo = null, bool dark = false)
+    {
+        var entry = new DesktopLookEntry("Claude-Acme", "/tmp/x",
+            new AccountLook("Acme", "blue", Color.Parse("#3B82F6"), "AB", null, null, false), logo, layers);
+        return DesktopLookPreview.Compose(DesktopLookPreview.Parse(DesktopLookFiles.LookJson(entry))!, dark);
+    }
+
+    [AvaloniaFact]
+    public void ThePreviewDrawsDiscsMonogramBubblesAndBadgeOnTheScenesField()
+    {
+        var canvas = (Canvas)SettingsWindow.PreviewOf(Frame(), "p");
+
+        Assert.Equal(3, canvas.Children.OfType<Avalonia.Controls.Shapes.Ellipse>().Count());
+        Assert.Equal("AB", canvas.Children.OfType<TextBlock>().Single().Text);
+        Assert.Equal(new[] { "LookBubbleUser", "LookBubbleAssistant", "LookBubbleTool" },
+            canvas.Children.OfType<StackPanel>().Single(s => s.Name is null).Children.Select(c => c.Name));
+        Assert.Contains(canvas.Children, c => c.Name == "LookBadge");
+        Assert.Equal(0.18, canvas.Children.OfType<Avalonia.Controls.Shapes.Ellipse>().First().Opacity);
+    }
+
+    [AvaloniaFact]
+    public void AllLayersOffDrawsOnlyTheBubblesOnPlainColours()
+    {
+        var off = new DesktopLookLayers(Palette: false, Badge: false, Backdrop: false, Style: false, Sound: false);
+        var canvas = (Canvas)SettingsWindow.PreviewOf(Frame(off), "p");
+
+        Assert.Empty(canvas.Children.OfType<Avalonia.Controls.Shapes.Ellipse>());
+        Assert.DoesNotContain(canvas.Children, c => c.Name == "LookBadge");
+        Assert.Single(canvas.Children);
+    }
+
+    [AvaloniaFact]
+    public void ADarkPreviewUsesTheDarkDiscOpacity()
+    {
+        var canvas = (Canvas)SettingsWindow.PreviewOf(Frame(dark: true), "p");
+
+        Assert.All(canvas.Children.OfType<Avalonia.Controls.Shapes.Ellipse>(), e => Assert.Equal(0.24, e.Opacity));
+    }
+
+    // A 1x1 PNG.
+    private static readonly byte[] Png = Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+
+    [AvaloniaFact]
+    public void TheBadgeShowsTheLogoWhenThereIsAFileAndInitialsWhenThereIsNot()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "cb598-logo-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var good = Path.Combine(dir, "good.png");
+            File.WriteAllBytes(good, Png);
+
+            var withLogo = (Canvas)SettingsWindow.PreviewOf(Frame(logo: good), "p");
+            var missing = (Canvas)SettingsWindow.PreviewOf(Frame(logo: Path.Combine(dir, "gone.png")), "p");
+
+            Assert.Single(Of<Avalonia.Controls.Image>(withLogo.Children.OfType<StackPanel>().Where(s => s.Name == "LookBadge")));
+            Assert.Empty(Of<Avalonia.Controls.Image>(missing.Children.OfType<StackPanel>().Where(s => s.Name == "LookBadge")));
+            Assert.Equal("AB", Of<TextBlock>(missing.Children.OfType<StackPanel>().Where(s => s.Name == "LookBadge")).First().Text);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+}

@@ -6,12 +6,9 @@ namespace Orbweaver
     // through DesktopLookWriter (CB-593), never by hand.
     internal static class DesktopLookLayerStore
     {
-        internal static DesktopLookLayers From(OrbweaverSettings.ProfileSettings settings) =>
-            new(settings.LookPalette, settings.LookBadge, settings.LookBackdrop, settings.LookStyle, settings.LookSound);
-
-        // The layers for a profile id. DesktopLookWriter.LayersFor is pointed at
-        // this so a tray refresh writes what the page stored.
-        internal static DesktopLookLayers For(string profileId) => From(OrbweaverSettings.For(profileId));
+        // The layers for a profile id; DesktopLookWriter.SyncProfiles reads the
+        // same mapping, so a tray refresh writes what the page stored.
+        internal static DesktopLookLayers For(string profileId) => DesktopLookLayers.From(OrbweaverSettings.For(profileId));
 
         internal static void Set(string profileId, DesktopLookLayers layers) =>
             OrbweaverSettings.Update(profileId, entry =>
@@ -77,6 +74,9 @@ namespace Orbweaver
             DesktopLookStatus.NotSupported => new(
                 "Not supported on this version of Claude Desktop. The app is showing its own colours.",
                 DesktopLookTone.Warning, reading.Problems.FirstOrDefault()),
+            DesktopLookStatus.AppPredatesMods => new(
+                "This version of Claude Desktop is too old for the look. Update Claude Desktop to see it.",
+                DesktopLookTone.Warning, reading.Reason),
             DesktopLookStatus.LayerDropped => new(
                 "Applied, but this version dropped: " + string.Join(", ", reading.DroppedLayers.Select(Named)) + ".",
                 DesktopLookTone.Warning, reading.Problems.FirstOrDefault()),

@@ -53,8 +53,14 @@ namespace Orbweaver
             return Card(rows.ToArray());
         }
 
+        // A test seam: the profiles the tray scan last published. A background
+        // refresh from anywhere republishes the snapshot, so a test that needs a
+        // fixed set of profiles hands the page its own.
+        internal static Func<IReadOnlyList<ProfileView>> LookProfilesSource { get; set; } =
+            () => ClaudeDesktopManager.Snapshot.Profiles;
+
         private static IReadOnlyList<ProfileView> LookProfiles() =>
-            ClaudeDesktopManager.Snapshot.Profiles
+            LookProfilesSource()
                 .Where(p => DesktopLookPaths.IsProfileId(Path.GetFileName(p.Directory)))
                 .ToList();
 
