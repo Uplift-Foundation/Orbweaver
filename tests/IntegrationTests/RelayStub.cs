@@ -328,6 +328,11 @@ internal sealed class RelayStub : IAsyncDisposable
     private long _waitedTicks;
     internal TimeSpan WaitBudget { get; set; } = TimeSpan.FromMinutes(3);
 
+    // How long a wait took, as the budget is charged for it. A seam so a test
+    // can force the clock the race below depends on; the stub itself only ever
+    // reads the stopwatch.
+    internal Func<TimeSpan, TimeSpan> MeasureWait { get; set; } = measured => measured;
+
     public async Task<JsonElement> Next(Func<JsonElement, bool> match, int seconds = 60)
     {
         var left = WaitBudget - TimeSpan.FromTicks(Interlocked.Read(ref _waitedTicks));
@@ -336,6 +341,7 @@ internal sealed class RelayStub : IAsyncDisposable
             throw new TimeoutException($"RelayStub: Next had no wait budget left (the stub's {WaitBudget.TotalSeconds:0.##} s were spent on earlier waits)");
         var timer = System.Diagnostics.Stopwatch.StartNew();
         using var cts = new CancellationTokenSource(allowed);
+        var cutAtItsDeadline = false;
         try
         {
             while (true)
@@ -348,9 +354,23 @@ internal sealed class RelayStub : IAsyncDisposable
         catch (OperationCanceledException ex) when (cts.IsCancellationRequested)
         {
             // Still an OperationCanceledException: tests that expect no frame catch exactly that.
+            cutAtItsDeadline = true;
             throw new OperationCanceledException($"RelayStub: Next saw no matching frame in {allowed.TotalSeconds:0.##} s", ex, cts.Token);
         }
-        finally { Interlocked.Add(ref _waitedTicks, timer.Elapsed.Ticks); }
+        finally
+        {
+            // A wait cut at its deadline spent all it was allowed, and is charged
+            // that, never less. The deadline is a timer and the charge was a
+            // stopwatch, and the two clocks disagree: on Windows a timer can fire
+            // a tick (about 15.6 ms) before the stopwatch says the time is up.
+            // A wait cut at the budget was then charged a few ms short of it, so
+            // the next Next found a sliver of budget left, waited that, and threw
+            // the plain OperationCanceledException instead of the
+            // TimeoutException that names the spent budget.
+            var spent = MeasureWait(timer.Elapsed);
+            if (cutAtItsDeadline && spent < allowed) spent = allowed;
+            Interlocked.Add(ref _waitedTicks, spent.Ticks);
+        }
     }
 
     public Task<JsonElement> NextT(string t, int seconds = 60) =>
