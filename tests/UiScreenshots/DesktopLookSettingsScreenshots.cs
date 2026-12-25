@@ -20,7 +20,7 @@ public class DesktopLookSettingsScreenshots : IDisposable
 
     private sealed class FakeState(DesktopLookReading reading) : IDesktopLookStateSource
     {
-        public DesktopLookReading Read(string profileId) => reading;
+        public DesktopLookReading Read(ProfileView profile) => reading;
     }
 
     private readonly IDesktopLookStateSource _state = SettingsWindow.LookStateSource;

@@ -102,15 +102,18 @@ namespace Orbweaver
     // a test hands the page a fake and never waits on a file or a clock.
     internal interface IDesktopLookStateSource
     {
-        DesktopLookReading Read(string profileId);
+        DesktopLookReading Read(ProfileView profile);
     }
 
-    internal sealed class DiskDesktopLookStateSource : IDesktopLookStateSource
+    internal sealed class DiskDesktopLookStateSource(IDesktopLookAppFacts? facts = null) : IDesktopLookStateSource
     {
-        // The profile's app version and last launch are not known to Orbweaver
-        // yet (CB-600 owns the version-change rule), so both are null: no
-        // "re-checking" from a version difference, no older-than-launch rule.
-        public DesktopLookReading Read(string profileId) => DesktopLookState.Read(profileId, null, null);
+        private readonly IDesktopLookAppFacts _facts = facts ?? new DesktopLookAppFacts();
+
+        // The profile's app version and last launch are what make "re-checking",
+        // "too old" and "older than the last launch" reachable; both are null
+        // when they cannot be read, which the reader treats as unknown.
+        public DesktopLookReading Read(ProfileView profile) =>
+            DesktopLookState.Read(Path.GetFileName(profile.Directory), _facts.AppVersion(profile), _facts.LastLaunch(profile));
     }
 
     // Which platforms the look controls exist on: wherever Claude Desktop does.

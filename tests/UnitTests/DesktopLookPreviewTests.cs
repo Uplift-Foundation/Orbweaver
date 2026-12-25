@@ -6,7 +6,7 @@ namespace Orbweaver.Tests;
 // CB-598: the Settings preview as numbers. The expected values are not copied
 // from the port: they are what node computes from the mod's own scene.ts
 // (`sceneFor`) and style.ts (`styleFor`) for the same accents, read off the
-// serialised scene and style on develop, so a change to the mod this port does
+// serialised scene and style on develop (origin/develop at 8b43e63bb, node 26.8.2 with --experimental-strip-types), so a change to the mod this port does
 // not follow is a red test here.
 public class DesktopLookPreviewTests
 {

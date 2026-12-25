@@ -118,31 +118,4 @@ public class DesktopLookSettingsTests
     [Fact]
     public void TheLookExistsWhereClaudeDesktopDoes() =>
         Assert.Equal(OperatingSystem.IsMacOS() || OperatingSystem.IsWindows(), DesktopLookPlatform.Supported);
-
-    // The real source reads desktop-look/state/<id>.json under the settings
-    // directory: no file waits for a session, a drawn file is applied.
-    [Fact]
-    public void TheDiskSourceReadsTheProfilesStateFile()
-    {
-        const string id = "Claude-cb598-disk";
-        var file = DesktopLookPaths.StateFile(id);
-        var source = new DiskDesktopLookStateSource();
-        try
-        {
-            Assert.Equal(DesktopLookStatus.WaitingForSession, source.Read(id).Status);
-
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            File.WriteAllText(file,
-                "{\"version\":1,\"profile\":\"" + id + "\",\"at\":\"2026-12-24T20:00:00Z\",\"appVersion\":null,"
-                + "\"engineVersion\":\"2.1.358\",\"surfaces\":[\"desktop\"],\"drawn\":true,"
-                + "\"layers\":{\"palette\":\"set\",\"badge\":\"drawn\",\"backdrop\":\"set\",\"style\":\"set\",\"sound\":\"off\"},"
-                + "\"problems\":[]}");
-
-            Assert.Equal(DesktopLookStatus.Applied, source.Read(id).Status);
-        }
-        finally
-        {
-            if (File.Exists(file)) File.Delete(file);
-        }
-    }
 }

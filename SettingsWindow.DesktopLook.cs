@@ -71,7 +71,7 @@ namespace Orbweaver
         // colour, logo and layers all feed it) and the state reading's words.
         internal static string DesktopLookKey(IReadOnlyList<ProfileView> profiles) =>
             string.Join("\n", profiles.Select(p =>
-                DesktopLookFiles.LookJson(LookEntry(p)) + "|" + DesktopLookStateText.For(LookStateSource.Read(Path.GetFileName(p.Directory))).Text));
+                DesktopLookFiles.LookJson(LookEntry(p)) + "|" + DesktopLookStateText.For(LookStateSource.Read(p)).Text));
 
         // Called from OnStatusTick.
         private void TickDesktopLook()
@@ -100,7 +100,7 @@ namespace Orbweaver
 
             rows.AddRange(ColourRows(profile, id, entry));
 
-            var line = DesktopLookStateText.For(LookStateSource.Read(id));
+            var line = DesktopLookStateText.For(LookStateSource.Read(profile));
             var state = Note(line.Text);
             state.Name = "LookState-" + id;
             state.Foreground = new SolidColorBrush(Color.Parse(line.Tone switch
@@ -145,17 +145,26 @@ namespace Orbweaver
         internal void ReapplyDesktopLook(ProfileView profile)
         {
             var id = Path.GetFileName(profile.Directory);
+            var failures = new List<Exception>();
+            Action<Exception> collect = failures.Add;
+            DesktopLookWriter.SyncFailed += collect;
             try
             {
                 var entries = DesktopLookWriter.EntriesFor(LookProfiles(), AccountOrbIcons.IconsDirectory, DesktopLookLayerStore.For);
                 DesktopLookWriter.Sync(OrbweaverSettings.Directory, entries);
                 foreach (var entry in entries.Where(e => e.Id == id))
                     WriteLookFile(DesktopLookPaths.LookFile(OrbweaverSettings.Directory, id), DesktopLookFiles.LookJson(entry));
-                _lookNotes[id] = "The look file was written. The change takes effect in the next session in this profile.";
+                _lookNotes[id] = failures.Count == 0
+                    ? "The look file was written. The change takes effect in the next session in this profile."
+                    : "The look file could not be written: " + failures[0].Message;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 _lookNotes[id] = "The look file could not be written: " + e.Message;
+            }
+            finally
+            {
+                DesktopLookWriter.SyncFailed -= collect;
             }
             Rebuild();
         }

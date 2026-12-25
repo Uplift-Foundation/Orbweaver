@@ -19,8 +19,8 @@ public class DesktopLookSettingsTests : IDisposable
     private sealed class FakeState : IDesktopLookStateSource
     {
         public Dictionary<string, DesktopLookReading> Readings { get; } = new();
-        public DesktopLookReading Read(string profileId) =>
-            Readings.TryGetValue(profileId, out var r) ? r : Reading(profileId, DesktopLookStatus.WaitingForSession, "no state file yet");
+        public DesktopLookReading Read(ProfileView profile) =>
+            Readings.TryGetValue(Path.GetFileName(profile.Directory), out var r) ? r : Reading(Path.GetFileName(profile.Directory), DesktopLookStatus.WaitingForSession, "no state file yet");
     }
 
     private readonly FakeState _state = new();
@@ -221,6 +221,42 @@ public class DesktopLookSettingsTests : IDisposable
         Assert.Equal(before, File.ReadAllText(file));
         Assert.True(File.GetLastWriteTimeUtc(file) > old);
         Assert.Contains("The look file was written. The change takes effect in the next session", Texts(Rows(window)));
+    }
+
+    // The failure is in a per-file write, which the writer swallows and reports
+    // on SyncFailed; the page must not say the file is up to date.
+    [AvaloniaFact]
+    public void AFileThatFailsToWriteInsideTheSyncIsReportedToo()
+    {
+        var window = NewWindow();
+        Reapply(Rows(window)).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        var file = DesktopLookPaths.LookFile(_id);
+        var directory = DesktopLookPaths.Directory();
+        // The edit has to change the file's text, or there is nothing to write.
+        DesktopLookLayerStore.Set(_id, new DesktopLookLayers(Badge: false));
+        FileStream? held = null;
+        UnixFileMode? mode = null;
+        if (OperatingSystem.IsWindows())
+        {
+            held = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None);
+        }
+        else
+        {
+            mode = File.GetUnixFileMode(directory);
+            File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        }
+        try
+        {
+            Reapply(Rows(window)).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+            Assert.Contains("The look file could not be written:", Texts(Rows(window)));
+            Assert.DoesNotContain("The look file was written.", Texts(Rows(window)));
+        }
+        finally
+        {
+            held?.Dispose();
+            if (mode is { } m) File.SetUnixFileMode(directory, m);
+        }
     }
 
     [AvaloniaFact]
