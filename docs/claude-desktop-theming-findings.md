@@ -107,7 +107,7 @@ Negative controls for the launch, taken after it:
 
 ### A session Claude Desktop starts loads the mod, and a desktop client draws the look
 
-The throwaway profile from the section above, relaunched the same way and signed in once by the account's owner. `open -a <scratch copy> "claude://code/new?q=<prompt>&folder=<scratch dir>"` started a session each time, five in all, and each ran its turn. The probe wrote, for every one of them:
+The throwaway profile from the section above, relaunched the same way and signed in once by the account's owner. `open -a <scratch copy> "claude://code/new?q=<prompt>&folder=<scratch dir>"` started a session each time, five in all, and each ran its turn. (That held on the day; on 24 Dec the same link stopped starting chats without a click. See *A `code/new` link starts a chat only when someone clicks* below.) The probe wrote, for every one of them:
 
 ```
 session.start   cwd ~/.claude/spares/spare-…      surfaces []           isDrawn false ("the theme stands and draws when one attaches")
@@ -144,6 +144,18 @@ Windows  installPath -> %APPDATA%\Claude\rpm\<short>\<short>\plugin_<id>
 ### This shell cannot see the screen
 
 `screencapture -x -o -l <window id>` and plain `screencapture -x` both fail from an agent shell on this Mac ("could not create image from window" / "from display"). The window list is readable (`CGWindowListCopyWindowInfo` returned the scratch instance's windows and bounds), the pixels are not. So no pixel evidence about a look can come from here, whatever is drawn. See the harness section.
+
+### A `code/new` link starts a chat only when someone clicks (CB-597, 24 Dec 2026)
+
+`claude://code/new?q=<prompt>&folder=<dir>` does not reliably start a chat on its own, and CB-594's live proof (`DesktopLookLiveProofTests`) opens exactly that link, so it will go flaky for the same reason. Measured on the MacBook's signed-in LookTest profile, Claude Desktop 20.3155.1, reading `~/Library/Logs/Claude/main.log` (times Pacific):
+
+- Every run that started a chat in the link's folder shows `LocalSessions.saveTrust: cwd=<that folder>` and `Saved workspace trust for a folder` 2–3 s after the link was opened, then `Starting local session ... in <that folder>` 1–5 s later: 16:15:32 → 16:15:37, 16:17:01 → 16:17:03, 16:20:23, 16:21:51 → 16:21:52. No run started a chat without that save.
+- Runs in an already-trusted folder (16:23, 16:24, 16:26, 16:45, 16:51, 16:59) logged no save and started nothing. At 16:45 the link did reach the app (a `checkTrust` for its folder at each of the two link times), and still nothing followed.
+- The control that settles it: two runs at 17:00 and 17:01 with no mod and a never-used empty folder, so trust had never been saved for it, started nothing either. The new folder never appears in the log at all: no `checkTrust`, no `saveTrust`, no session.
+
+A `checkTrust` line one or two seconds after a launch names the **last-used** folder, which the app checks while booting. It is not the link arriving; in the 17:00 and 17:01 runs it named the old folder, not the one the link passed. Read that way, nothing shows the app saving trust or submitting a linked prompt by itself, and everything is consistent with the working runs being ones where someone clicked the window, which `open -g` still shows (`visible: true` in `startup-perf`). This shell cannot see the screen to confirm the click; that part is an inference.
+
+So a harness must not depend on the link to start a session on a Mac nobody is clicking. It should open the link, then wait for the profile's own per-chat record (`<userData>/claude-code-sessions/**/local_*.json`) with a timeout and fail saying the link started no chat (which the live proof's retry already does), and the real-machine proof belongs where clicking is allowed: the Windows PC, where the chat is started by hand in the window and `PrintWindow` captures it. Preparing the folder does not help: a fresh folder and a trusted one both failed.
 
 ## Read, not run
 
