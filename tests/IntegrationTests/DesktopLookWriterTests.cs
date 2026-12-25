@@ -117,7 +117,10 @@ public class DesktopLookWriterTests
         var target = Path.Combine(dir, "blocked.json");
         Directory.CreateDirectory(target);
 
-        Assert.ThrowsAny<IOException>(() => DesktopLookWriter.WriteIfChanged(target, "{}"));
+        // macOS answers the rename with an IOException, Windows with
+        // UnauthorizedAccessException; the writer's callers catch both.
+        var failure = Record.Exception(() => DesktopLookWriter.WriteIfChanged(target, "{}"));
+        Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString() ?? "no exception");
         Assert.Empty(Directory.EnumerateFiles(dir));
     }
 
