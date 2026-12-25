@@ -115,6 +115,12 @@ public sealed class DesktopLookInstallerTests : IDisposable
         exit 0
         """;
 
+    private string? RecordedLocation(string config)
+    {
+        using var known = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(Home, config, "plugins", "known_marketplaces.json")));
+        return known.RootElement.GetProperty("orbweaver").GetProperty("installLocation").GetString();
+    }
+
     private string WriteFake(bool powershell)
     {
         var path = Path.Combine(_root, powershell ? "fake-claude.ps1" : "fake-claude");
@@ -290,7 +296,9 @@ public sealed class DesktopLookInstallerTests : IDisposable
 
         Assert.Equal(0, run.Exit);
         Assert.Contains("could not be refreshed (claude refused it); the copy it had was put back", run.Output);
-        Assert.Contains(before, File.ReadAllText(Path.Combine(Home, ".claude", "plugins", "known_marketplaces.json")));
+        // Parsed, not searched as text: inside JSON a Windows path's
+        // backslashes are written doubled.
+        Assert.Equal(before, RecordedLocation(".claude"));
         Assert.True(File.Exists(Path.Combine(Cached(".claude"), "hooks", "register.tsx")));
     }
 

@@ -103,14 +103,25 @@ function Get-ShippedVersion([string]$marketplace) {
 # types folder. A marketplace in a checkout also holds the mod's tests, which
 # the install copies too and which say nothing about what loads.
 function Get-Tree([string]$root) {
+    # .NET rather than Get-ChildItem and Get-FileHash: Windows PowerShell 5.1
+    # started from a PowerShell 7 environment can fail to load the module
+    # Get-FileHash lives in, and that error inside a pipeline left this table
+    # empty for both trees, which then compared equal ("up to date") however
+    # the shipped files had changed. CI's 5.1 leg showed exactly that.
     $tree = @{}
-    if (-not (Test-Path -LiteralPath $root)) { return $tree }
-    Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object {
-        $relative = $_.FullName.Substring($root.Length).TrimStart('\', '/')
-        if ($relative -match '^(\.claude-plugin|hooks)[\\/]' -and $relative -notmatch '^\.claude-plugin[\\/]types[\\/]') {
-            $tree[$relative] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    if (-not [System.IO.Directory]::Exists($root)) { return $tree }
+    $full = [System.IO.Path]::GetFullPath($root).TrimEnd('\', '/')
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($file in [System.IO.Directory]::GetFiles($full, '*', [System.IO.SearchOption]::AllDirectories)) {
+            $relative = $file.Substring($full.Length).TrimStart('\', '/')
+            if ($relative -match '^(\.claude-plugin|hooks)[\\/]' -and $relative -notmatch '^\.claude-plugin[\\/]types[\\/]') {
+                $bytes = [System.IO.File]::ReadAllBytes($file)
+                $tree[$relative] = [System.BitConverter]::ToString($sha.ComputeHash($bytes))
+            }
         }
     }
+    finally { $sha.Dispose() }
     return $tree
 }
 
@@ -137,7 +148,11 @@ function Test-UpToDate([string]$config, [string]$marketplace) {
     if (-not (Test-HasKey $installed 'plugins') -or -not (Test-HasKey $installed.plugins $PluginId)) { return $false }
     $version = Get-ShippedVersion $marketplace
     $cached = Join-Path $config "plugins\cache\$MarketplaceName\$PluginName\$version"
-    return Test-SameTree (Get-Tree (Join-Path $marketplace $PluginName)) (Get-Tree $cached)
+    # A shipped tree that reads as empty is never evidence of being up to date:
+    # whatever made it empty, refreshing is the safe answer.
+    $shipped = Get-Tree (Join-Path $marketplace $PluginName)
+    if ($shipped.Count -eq 0) { return $false }
+    return Test-SameTree $shipped (Get-Tree $cached)
 }
 
 function Test-HasOurs([string]$config) {
