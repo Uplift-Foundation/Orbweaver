@@ -59,13 +59,17 @@ type State = {
   engineVersion: string | null
   surfaces: readonly string[]
   drawn: boolean
-  layers: {
-    palette: LayerVerdict
-    badge: BadgeLayer
-    backdrop: LayerVerdict
-    style: LayerVerdict
-    sound: LayerVerdict
-  }
+  // Every layer for a look that was read; palette alone, refused, for a look
+  // file that was there but was not a look (reportUnusable).
+  layers:
+    | {
+        palette: LayerVerdict
+        badge: BadgeLayer
+        backdrop: LayerVerdict
+        style: LayerVerdict
+        sound: LayerVerdict
+      }
+    | { palette: 'refused' }
   problems: readonly string[]
 }
 
@@ -144,25 +148,43 @@ function switchOf(layers: Record<string, unknown>, key: string, fallback: boolea
 // The colours themselves are not judged here: makeColors judges them, and its
 // verdict is reported in the state file rather than silently dropped.
 export function parseLook(text: string): Look | null {
+  const checked = checkLook(text)
+
+  return 'look' in checked ? checked.look : null
+}
+
+// A leading byte order mark is not part of the JSON. Orbweaver writes none,
+// but the contract is a file other tools touch, and Windows PowerShell 5.1's
+// `Set-Content -Encoding UTF8` writes one; JSON.parse refuses it, and the mod
+// then went silent (CB-597, the PC proof).
+export function withoutBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+
+// The look, or why the text is not one, in words for the state file's problems.
+export function checkLook(text: string): { look: Look } | { reason: string } {
   let raw: unknown
 
   try {
-    raw = JSON.parse(text)
+    raw = JSON.parse(withoutBom(text))
   } catch {
-    return null
+    return { reason: 'the look file is not readable JSON' }
   }
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    return null
+    return { reason: 'the look file is not a JSON object' }
   }
   const file = raw as Record<string, unknown>
 
-  if (file.version !== 1 || !isProfileId(file.profile)) {
-    return null
+  if (file.version !== 1) {
+    return { reason: 'the look file is not look contract version 1' }
+  }
+  if (!isProfileId(file.profile)) {
+    return { reason: 'the look file names no usable profile id' }
   }
   const anchors = (file.anchors ?? {}) as Record<string, unknown>
   const layers = (file.layers !== null && typeof file.layers === 'object' ? file.layers : {}) as Record<string, unknown>
 
-  return {
+  const look: Look = {
     profile: file.profile,
     name: typeof file.name === 'string' ? file.name : '',
     initials: typeof file.initials === 'string' ? file.initials : '',
@@ -178,6 +200,8 @@ export function parseLook(text: string): Look | null {
     // Sound is the one layer off unless asked for, as the contract's defaults say.
     sound: switchOf(layers, 'sound', false),
   }
+
+  return { look }
 }
 
 // The look's palette through Anthropic's generator. Any line saying Desktop
@@ -304,7 +328,12 @@ async function namedLook($: EngineInterface): Promise<string | null> {
   return path === null || path === '' ? null : path
 }
 
-async function readLook($: EngineInterface, path: string | null): Promise<{ path: string; look: Look } | null> {
+// The look at `path`; or, when the file is there but is not a look, the reason;
+// or null when there is no file to read.
+async function readLook(
+  $: EngineInterface,
+  path: string | null,
+): Promise<{ path: string; look: Look } | { path: string; reason: string } | null> {
   if (path === null) {
     return null
   }
@@ -313,9 +342,23 @@ async function readLook($: EngineInterface, path: string | null): Promise<{ path
   if (typeof text !== 'string') {
     return null
   }
-  const look = parseLook(text)
+  const checked = checkLook(text)
 
-  return look === null ? null : { path, look }
+  return 'look' in checked ? { path, look: checked.look } : { path, reason: checked.reason }
+}
+
+// The profile a look file is for, from its name (`<id>.json`), when the file
+// itself cannot say: the contract names every look file that way.
+export function profileFromLookPath(lookPath: string): string | null {
+  const cut = Math.max(lookPath.lastIndexOf('/'), lookPath.lastIndexOf('\\'))
+  const name = lookPath.slice(cut + 1)
+
+  if (!name.endsWith('.json')) {
+    return null
+  }
+  const id = name.slice(0, -'.json'.length)
+
+  return isProfileId(id) ? id : null
 }
 
 async function readLogo($: EngineInterface, look: Look): Promise<string | null> {
@@ -399,6 +442,11 @@ async function apply($: EngineInterface, lookPath: string | null): Promise<void>
   if (found === null) {
     return
   }
+  if ('reason' in found) {
+    await reportUnusable($, found.path, found.reason)
+
+    return
+  }
   const { path, look } = found
   const plan = planLayers(look)
   const sent = await setLayers($, plan.slices)
@@ -452,6 +500,36 @@ async function apply($: EngineInterface, lookPath: string | null): Promise<void>
   written = { path, state }
 }
 
+// A look file that was named or found but is not a look sets nothing, and says
+// so: without a state file Orbweaver would read "waiting for a session" for
+// ever. Palette refused with the reason, the contract's way of saying the look
+// was not taken; the profile comes from the file's name. Reached only where a
+// desktop or mobile surface is attached, like every state write, so its
+// `drawn` is that attachment, as apply's is when no theme was sent.
+async function reportUnusable($: EngineInterface, path: string, reason: string): Promise<void> {
+  const profile = profileFromLookPath(path)
+
+  if (profile === null) {
+    return
+  }
+  const surfaces = (await optional(() => $.session.surfaces())) ?? []
+  const version = await optional(() => $.session.version())
+  const appVersion = await optional(() => $.env.get('CLAUDE_CODE_DESKTOP_APP_VERSION'))
+  const state: State = {
+    version: 1,
+    profile,
+    at: new Date().toISOString(),
+    appVersion: appVersion === null || appVersion === '' ? null : appVersion,
+    engineVersion: version?.version ?? null,
+    surfaces,
+    drawn: surfaces.some(surface => surface === 'desktop' || surface === 'mobile'),
+    layers: { palette: 'refused' },
+    problems: [`palette refused: ${reason}`],
+  }
+
+  await writeState($, path, state)
+}
+
 // Whether the state file already says this look is drawn, by the same app
 // version. A reading from a session that is not drawn is worse than that one
 // and never replaces it (CB-597).
@@ -473,7 +551,7 @@ async function standsDrawn($: EngineInterface, lookPath: string, state: State): 
 // Rewrites the last state file with the badge drawn, once, from the render
 // hook. writeState swallows a failure, so the badge still draws.
 async function markBadgeDrawn($: EngineInterface): Promise<void> {
-  if (written === null || written.state.layers.badge !== 'not-asked') {
+  if (written === null || !('badge' in written.state.layers) || written.state.layers.badge !== 'not-asked') {
     return
   }
   await rewriteState($, state => ({ ...state, layers: { ...state.layers, badge: 'drawn' } }))

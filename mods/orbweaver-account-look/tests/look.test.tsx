@@ -222,28 +222,99 @@ test('an empty variable is the same as none', async ($, on) => {
   expect(seen.writes).toHaveLength(0)
 })
 
-const BAD_FILES: readonly [string, string | undefined][] = [
-  ['missing', undefined],
-  ['not JSON', 'not json at all'],
-  ['null', 'null'],
-  ['an array', '[1, 2]'],
-  ['version 2', withLook({ version: 2 })],
-  ['an empty profile', withLook({ profile: '' })],
-  ['a profile that is not a string', withLook({ profile: 7 })],
+test('a look file that is missing sets nothing and writes nothing', async ($, on) => {
+  const seen = world(on, { env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH }, surfaces: ['desktop'] })
+
+  await $.session.start(START)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+
+  expect(seen.themes).toHaveLength(0)
+  expect(seen.writes).toHaveLength(0)
+})
+
+// A look file that is there but is not a look sets nothing, and says so in a
+// state file named by the look file's own name, with palette refused and the
+// reason, so Orbweaver does not read "waiting for a session" for ever (CB-597,
+// the PC proof's silent BOM run).
+const BAD_FILES: readonly [string, string, string][] = [
+  ['not JSON', 'not json at all', 'the look file is not readable JSON'],
+  ['null', 'null', 'the look file is not a JSON object'],
+  ['an array', '[1, 2]', 'the look file is not a JSON object'],
+  ['version 2', withLook({ version: 2 }), 'the look file is not look contract version 1'],
+  ['an empty profile', withLook({ profile: '' }), 'the look file names no usable profile id'],
+  ['a profile that is not a string', withLook({ profile: 7 }), 'the look file names no usable profile id'],
 ]
 
-for (const [label, text] of BAD_FILES) {
-  test(`a look file that is ${label} sets nothing and writes nothing`, async ($, on) => {
-    const files: Record<string, string> = text === undefined ? {} : { [LOOK_PATH]: text }
-    const seen = world(on, { env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH }, files, surfaces: ['desktop'] })
+for (const [label, text, reason] of BAD_FILES) {
+  test(`a look file that is ${label} sets nothing and reports palette refused with the reason`, async ($, on) => {
+    const seen = world(on, {
+      env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH, CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1' },
+      files: { [LOOK_PATH]: text },
+      surfaces: ['desktop'],
+    })
 
     await $.session.start(START)
-    await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
 
     expect(seen.themes).toHaveLength(0)
-    expect(seen.writes).toHaveLength(0)
+    expect(seen.writes).toHaveLength(1)
+    const state = stateOf(seen)
+
+    expect(state.profile).toBe('Claude-Profile-2')
+    expect(state.layers).toEqual({ palette: 'refused' })
+    expect(state.problems).toEqual([`palette refused: ${reason}`])
+    expect(state.drawn).toBe(true)
+    expect(state.appVersion).toBe('20.3155.1')
   })
 }
+
+test('an unusable look file reports nothing where Desktop is not attached', async ($, on) => {
+  const seen = world(on, { env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH }, files: { [LOOK_PATH]: 'nope' }, surfaces: ['terminal'] })
+
+  await $.session.start(START)
+
+  expect(seen.writes).toHaveLength(0)
+})
+
+test('a look file whose name is not a profile id reports nothing, having nowhere to report it', async ($, on) => {
+  const seen = world(on, { env: { ORBWEAVER_DESKTOP_LOOK: '/data/desktop-look/look.txt' }, files: { '/data/desktop-look/look.txt': 'nope' } })
+
+  await $.session.start(START)
+
+  expect(seen.writes).toHaveLength(0)
+})
+
+// A leading byte order mark: Windows PowerShell 5.1's Set-Content -Encoding
+// UTF8 writes one, and the mod went silent on it in the PC proof.
+test('a look file with a byte order mark is read as the look it is', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: '\uFEFF' + JSON.stringify(GOOD_LOOK) },
+  })
+
+  await $.session.start(START)
+
+  expect(seen.themes).toHaveLength(1)
+  expect((stateOf(seen).layers as Record<string, string>).palette).toBe('set')
+})
+
+// CB-593's writer emits every switch, palette off included: the file is still
+// a look, the layers that are on still apply, and palette reads off.
+test('a look with the palette off still applies the layers that are on and reports palette off', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: false, badge: true, backdrop: true, style: true, sound: false } }) },
+  })
+
+  await $.session.start(START)
+
+  const layers = stateOf(seen).layers as Record<string, string>
+
+  expect(layers.palette).toBe('off')
+  expect(layers.backdrop).toBe('set')
+  expect(layers.style).toBe('set')
+  expect(seen.themes).toHaveLength(1)
+  expect(seen.themes[0]).not.toHaveProperty('colors')
+})
 
 test('a good look sets the palette and writes the state file atomically, in the contract shape', async ($, on) => {
   const seen = world(on, {
@@ -527,7 +598,7 @@ test('a badge draw with the badge layer off writes nothing more', async ($, on) 
 })
 
 for (const profile of ['../x', 'a/b', 'a\\b', '.', '..', '  ']) {
-  test(`a profile of ${JSON.stringify(profile)} is no look: nothing set, nothing written`, async ($, on) => {
+  test(`a profile of ${JSON.stringify(profile)} is no look: nothing set, and the report lands by the file's own name`, async ($, on) => {
     const seen = world(on, {
       env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
       files: { [LOOK_PATH]: withLook({ profile }) },
@@ -536,7 +607,9 @@ for (const profile of ['../x', 'a/b', 'a\\b', '.', '..', '  ']) {
     await $.session.start(START)
 
     expect(seen.themes).toHaveLength(0)
-    expect(seen.writes).toHaveLength(0)
+    // Never under the hostile id: only under state/<the look file's name>.
+    expect(seen.renames.map(r => r.to)).toEqual([STATE_PATH])
+    expect(stateOf(seen).problems).toEqual(['palette refused: the look file names no usable profile id'])
   })
 }
 
@@ -1194,6 +1267,23 @@ test('unlaunched: a profile not in the index starts at once, retries for 12 s, t
   expect(seen.lists).toBe(49 * 2)
   expect(seen.writes).toHaveLength(0)
   expect(seen.themes).toHaveLength(0)
+})
+
+// The index and the look written by Windows PowerShell 5.1 carry a byte order
+// mark; the PC proof's first runs went silent on exactly that.
+test('an index and a look file with a byte order mark are found and applied', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: '\uFEFF' + INDEX_A, [LOOK_PATH]: '\uFEFF' + JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD]),
+  })
+
+  await $.session.start(START)
+  await clock.advance(0)
+
+  expect(seen.writes).toHaveLength(1)
+  expect((stateOf(seen).layers as Record<string, string>).palette).toBe('set')
 })
 
 test('a terminal session neither schedules a lookup nor reads the index', async ($, on) => {

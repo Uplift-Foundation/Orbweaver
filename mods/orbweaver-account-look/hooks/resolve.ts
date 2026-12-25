@@ -22,7 +22,8 @@ export function parseIndex(text: string): IndexEntry[] | null {
   let raw: unknown
 
   try {
-    raw = JSON.parse(text)
+    // A leading byte order mark is not JSON (see withoutBom in register.tsx).
+    raw = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
   } catch {
     return null
   }
