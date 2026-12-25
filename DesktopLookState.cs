@@ -148,8 +148,17 @@ namespace Orbweaver
 
             try
             {
-                json = File.ReadAllText(path);
-                writtenAt = new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero);
+                // Shared for writing and deleting, not File.ReadAllText's read
+                // share: the mod writes the state file to a temporary name and
+                // renames it over this one, and on Windows a rename over a file
+                // someone holds open without FileShare.Delete is refused, so a
+                // plain read would break the very write it is waiting for
+                // (CB-598-qa, from the race test on the Windows leg). The write
+                // time comes off the same handle, so it is this file's.
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                json = reader.ReadToEnd();
+                writtenAt = new DateTimeOffset(File.GetLastWriteTimeUtc(stream.SafeFileHandle), TimeSpan.Zero);
             }
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
             {

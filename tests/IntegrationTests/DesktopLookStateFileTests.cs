@@ -33,8 +33,8 @@ public class DesktopLookStateFileTests
             {
                 var temp = $"{target}.{n++}.tmp";
                 File.WriteAllText(temp, body);
-                try { File.Move(temp, target, overwrite: true); } catch (IOException) { File.Delete(temp); }
-                if (n % 3 == 0) { try { File.Delete(target); } catch (IOException) { } }
+                try { File.Move(temp, target, overwrite: true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { File.Delete(temp); }
+                if (n % 3 == 0) { try { File.Delete(target); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
             }
         });
 
@@ -132,7 +132,17 @@ public class DesktopLookStateFileTests
     private static string RunNode(string script, string? stdin, params string[] args)
     {
         Assert.True(NodeFactAttribute.Node is not null, "CI=true and no node on PATH: this test must not skip in CI");
-        var psi = new ProcessStartInfo(NodeFactAttribute.Node!) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
+        // Node writes UTF-8; without this Windows decodes it in the OEM code page
+        // and a non-ASCII id like Claude-José comes back mangled.
+        var psi = new ProcessStartInfo(NodeFactAttribute.Node!)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8,
+            StandardInputEncoding = new System.Text.UTF8Encoding(false),
+        };
         psi.ArgumentList.Add("-e");
         psi.ArgumentList.Add(script);
         foreach (var arg in args) psi.ArgumentList.Add(arg);
