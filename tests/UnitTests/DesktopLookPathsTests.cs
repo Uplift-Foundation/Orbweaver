@@ -86,6 +86,12 @@ public class DesktopLookPathsTests
     [InlineData("Claude-👩‍💻")]
     [InlineData("Claude-Team_2026 #1")]
     [InlineData("Claude-Ünïcödé–Ñame")]
+    // CB-598-qa: what macOS smart punctuation and an ordinary keyboard type.
+    [InlineData("Claude-Bob’s")]
+    [InlineData("Claude-“Quoted”")]
+    [InlineData("Claude-Wait…")]
+    [InlineData("Claude-A·B")]
+    [InlineData("Claude-No Break")]
     public void EveryRealShapedProfileFolderNamePasses(string id)
     {
         Assert.True(DesktopLookPaths.IsProfileId(id));
@@ -107,9 +113,23 @@ public class DesktopLookPathsTests
     [InlineData("a\nb")]
     [InlineData("a\u007fb")]
     [InlineData("a\u2028b")]
+    [InlineData("a\u2029b")]
+    [InlineData("a\u200bb")]
+    [InlineData("a\ue000b")]
+    [InlineData("a\u0378b")]
     public void ACharacterAFolderNameCannotSafelyHoldIsRefused(string id)
     {
         Assert.False(DesktopLookPaths.IsProfileId(id));
         Assert.Throws<ArgumentException>(() => DesktopLookPaths.StateFile(Settings, id));
+    }
+
+    // A lone surrogate, kept out of InlineData so test discovery never has to
+    // serialise one.
+    [Fact]
+    public void ALoneSurrogateIsRefused()
+    {
+        Assert.False(DesktopLookPaths.IsProfileId("a\ud800b"));
+        Assert.False(DesktopLookPaths.IsProfileId("a\udc00"));
+        Assert.True(DesktopLookPaths.IsProfileId("a\ud83d\ude80"));
     }
 }

@@ -339,6 +339,105 @@ public class DesktopLookStateTests
         Assert.Empty(r.DroppedLayers);
     }
 
+    // --- an unusable look file (contract v1 addendum) ---
+
+    // What the mod writes for a look file that was there but was not a look.
+    private static string Unusable(string? problem = "look file unusable: the look file is not readable JSON", string? appVersion = App) =>
+        $$"""{"version":1,"profile":"A","at":"2026-12-25T04:00:00.000Z","appVersion":{{(appVersion is null ? "null" : $"\"{appVersion}\"")}},"engineVersion":"2.1.358","surfaces":["desktop"],"drawn":true,"layers":{"palette":"unreadable","badge":"unreadable","backdrop":"unreadable","style":"unreadable","sound":"unreadable"},"problems":[{{(problem is null ? "" : $"\"{problem}\"")}}]}""";
+
+    [Theory]
+    [InlineData("the look file is not readable JSON")]
+    [InlineData("the look file is not a JSON object")]
+    [InlineData("the look file is not look contract version 1")]
+    [InlineData("the look file names no usable profile id")]
+    public void AnUnusableLookFileReadsAsUnusableWithTheModsReason(string reason)
+    {
+        var r = Of(Unusable("look file unusable: " + reason));
+
+        Assert.Equal(DesktopLookStatus.LookFileUnusable, r.Status);
+        Assert.Equal(reason, r.Reason);
+        Assert.Empty(r.DroppedLayers);
+        Assert.Empty(r.Unrecognised);
+        Assert.Equal("unreadable", r.Layers["sound"]);
+    }
+
+    [Fact]
+    public void AnUnusableLookFileWithNoReasonLineHasAnEmptyReason()
+    {
+        var r = Of(Unusable(problem: null));
+
+        Assert.Equal(DesktopLookStatus.LookFileUnusable, r.Status);
+        Assert.Equal("", r.Reason);
+    }
+
+    [Fact]
+    public void OnlyTheUnusableLineGivesTheReason()
+    {
+        var json = Unusable().Replace("\"problems\":[", "\"problems\":[\"something else\",");
+
+        Assert.Equal("the look file is not readable JSON", Of(json).Reason);
+    }
+
+    [Fact]
+    public void UnusableComesAfterRecheckingAndBeforeNotSupported()
+    {
+        Assert.Equal(DesktopLookStatus.Rechecking, Of(Unusable(), current: "20.3200.0").Status);
+        Assert.Equal(DesktopLookStatus.LookFileUnusable, Of(Unusable(appVersion: null), current: "20.3200.0").Status);
+    }
+
+    [Fact]
+    public void AnUnusableFileStillYieldsToAppPredatesMods()
+    {
+        // No file shows mods working at or below this old version (null appVersion
+        // is no evidence), so the app is too old whatever the file says.
+        Assert.Equal(DesktopLookStatus.AppPredatesMods, Of(Unusable(appVersion: null), current: "20.3000.0").Status);
+    }
+
+    [Fact]
+    public void ThePaletteOnlyFileThe1cd70e894ModWroteDropsNothingAndReadsAsNotSupported()
+    {
+        // The mod at 1cd70e894 (never released) wrote only the palette, refused.
+        // The missing keys are not reported: never dropped, never an error.
+        var json = """{"version":1,"profile":"A","at":"2026-12-25T04:00:00.000Z","appVersion":"20.3155.1","engineVersion":"2.1.358","surfaces":["desktop"],"drawn":true,"layers":{"palette":"refused"},"problems":["palette refused: the look file is not readable JSON"]}""";
+
+        var r = Of(json);
+
+        Assert.Equal(DesktopLookStatus.NotSupported, r.Status);
+        Assert.Empty(r.DroppedLayers);
+        Assert.Empty(r.Unrecognised);
+        Assert.False(r.Layers.ContainsKey("badge"));
+    }
+
+    [Fact]
+    public void AMissingLayerKeyIsNotReportedAndAnAppliedFileStaysApplied()
+    {
+        var json = """{"version":1,"profile":"A","appVersion":"20.3155.1","drawn":true,"layers":{"palette":"set"},"problems":[]}""";
+
+        var r = Of(json);
+
+        Assert.Equal(DesktopLookStatus.Applied, r.Status);
+        Assert.Empty(r.DroppedLayers);
+        Assert.Single(r.Layers);
+    }
+
+    [Fact]
+    public void AnUnknownPaletteValueIsNotReportedAndNeverASupportVerdict()
+    {
+        var r = Of(State(palette: "glittering"));
+
+        Assert.Equal(DesktopLookStatus.Applied, r.Status);
+        Assert.Equal(new[] { "palette=glittering" }, r.Unrecognised);
+    }
+
+    [Fact]
+    public void UnreadableIsAKnownValueOnEveryLayer()
+    {
+        var r = Of(State(backdrop: "unreadable", style: "unreadable", sound: "unreadable"));
+
+        Assert.Empty(r.Unrecognised);
+        Assert.Empty(r.DroppedLayers);
+    }
+
     // --- the PC session's real files at 323c6eec3 (CB-601-windows) ---
 
     private const string PcProof3 = """{ "version": 1, "profile": "A", "at": "2026-12-25T02:17:44.204Z", "appVersion": "20.3155.1", "engineVersion": "2.1.358", "surfaces": [ "desktop" ], "drawn": true, "layers": { "palette": "set", "badge": "drawn", "backdrop": "set", "style": "set", "sound": "off" }, "problems": []}""";

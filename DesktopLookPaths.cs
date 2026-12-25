@@ -39,14 +39,18 @@ namespace Orbweaver
         // Whether `profileId` is a plain folder name CheckedId accepts; a caller
         // that must not throw (a launch, the state reader) asks this first.
         //
-        // An allow-list, not a deny-list (CB-598): letters, marks and digits of
-        // any script, symbols (an emoji, with its joiner and variation
-        // selector), the space, and the ASCII punctuation a folder name holds
-        // on both macOS and Windows. Everything else is refused: the two
-        // separators, `:` (on Windows "C:x" makes the last Path.Combine
-        // argument rooted and drops the folder before it), NUL and every other
-        // control character, and `* ? " < > |`. A profile is a Claude-<name>
-        // folder whose name the person chose, so spaces and non-ASCII must pass.
+        // An allow-list, not a deny-list (CB-598). In ASCII: letters, digits,
+        // the space and the punctuation a folder name holds on both macOS and
+        // Windows. Outside ASCII: letters, marks, numbers, symbols (an emoji,
+        // with its joiner and variation selector), punctuation (a curly
+        // apostrophe as macOS smart punctuation types it, quotes, an ellipsis,
+        // a middle dot) and space separators (a no-break space). Refused: the
+        // two separators, `:` (on Windows "C:x" makes the last Path.Combine
+        // argument rooted and drops the folder before it), `* ? " < > |`, NUL
+        // and every other control character, line and paragraph separators,
+        // other format characters, private-use and unassigned code points, and
+        // a lone surrogate. A profile is a Claude-<name> folder whose name the
+        // person chose, so anything such a name can hold must pass.
         internal static bool IsProfileId(string profileId)
         {
             if (string.IsNullOrWhiteSpace(profileId) || profileId is "." or "..")
@@ -54,12 +58,16 @@ namespace Orbweaver
                 return false;
             }
 
-            foreach (var rune in profileId.EnumerateRunes())
+            for (var i = 0; i < profileId.Length;)
             {
-                if (!AllowedInId(rune))
+                // A lone surrogate is refused, not read as U+FFFD.
+                if (System.Text.Rune.DecodeFromUtf16(profileId.AsSpan(i), out var rune, out var used) != System.Buffers.OperationStatus.Done
+                    || !AllowedInId(rune))
                 {
                     return false;
                 }
+
+                i += used;
             }
 
             return true;
@@ -98,7 +106,13 @@ namespace Orbweaver
                     or System.Globalization.UnicodeCategory.ModifierSymbol
                     or System.Globalization.UnicodeCategory.OtherSymbol
                     or System.Globalization.UnicodeCategory.DashPunctuation
-                    or System.Globalization.UnicodeCategory.ConnectorPunctuation => true,
+                    or System.Globalization.UnicodeCategory.ConnectorPunctuation
+                    or System.Globalization.UnicodeCategory.OpenPunctuation
+                    or System.Globalization.UnicodeCategory.ClosePunctuation
+                    or System.Globalization.UnicodeCategory.InitialQuotePunctuation
+                    or System.Globalization.UnicodeCategory.FinalQuotePunctuation
+                    or System.Globalization.UnicodeCategory.OtherPunctuation
+                    or System.Globalization.UnicodeCategory.SpaceSeparator => true,
                 _ => false,
             };
         }

@@ -30,12 +30,18 @@ namespace Orbweaver
     //      drew it), so the file says nothing about the Desktop version, and an
     //      unknown version is not a different one. Refused layers are still
     //      listed in DroppedLayers under Rechecking.
-    //   2. NotSupported: palette `wont-paint` or `refused`.
-    //   3. LayerDropped: any other layer `refused`, drawn or not, since the
+    //   2. LookFileUnusable: palette `unreadable`, the mod's word for a look
+    //      file that was there and was not a look. Ahead of NotSupported
+    //      because a corrupt file says nothing about what this app takes.
+    //   3. NotSupported: palette `wont-paint` or `refused`.
+    //   4. LayerDropped: any other layer `refused`, drawn or not, since the
     //      engine refuses a layer whether or not a client is attached.
-    //   4. Applied when drawn; otherwise WaitingForSession ("no drawing client
+    //   5. Applied when drawn; otherwise WaitingForSession ("no drawing client
     //      attached yet"), since applied means the engine said it draws.
-    // Ahead of 1 to 4, a file this reader cannot trust for this launch is
+    // A layer the file leaves out, or gives a value contract v1 does not
+    // define, is "not reported": never dropped, never an error (it is listed
+    // in Unrecognised when the value is unknown).
+    // Ahead of 1 to 5, a file this reader cannot trust for this launch is
     // WaitingForSession with the reason: none, empty, not JSON, not an object,
     // another contract version, another profile, no layers object, or written
     // before the profile's last launch (by its `at`; equal counts as after; the
@@ -73,13 +79,20 @@ namespace Orbweaver
         // The profile's Claude Desktop is older than any build known to run
         // mods, and no state file shows mods working there (CB-600).
         AppPredatesMods,
+
+        // Orbweaver's look file for this profile was there but was not a look
+        // (contract v1 addendum): every layer `unreadable`, and the reason
+        // from the mod's `look file unusable:` line. Not a refusal by the app.
+        LookFileUnusable,
     }
 
     internal sealed record DesktopLookReading(
         string ProfileId,
         DesktopLookStatus Status,
         // Why, in a sentence a person can read: always set for
-        // WaitingForSession, Rechecking and AppPredatesMods, null otherwise.
+        // WaitingForSession, Rechecking and AppPredatesMods; for
+        // LookFileUnusable the mod's own reason ("" when it gave none); null
+        // otherwise.
         string? Reason,
         // The file's `appVersion` (null when the session was not started by
         // the desktop app, or there is no usable file).
@@ -198,6 +211,14 @@ namespace Orbweaver
             {
                 status = DesktopLookStatus.Rechecking;
                 reason = $"the look was last checked on {file.AppVersion}; this profile now runs {currentAppVersion}";
+            }
+            else if (palette is Unreadable)
+            {
+                status = DesktopLookStatus.LookFileUnusable;
+                reason = file.Problems
+                    .Where(line => line.StartsWith(UnusablePrefix, StringComparison.Ordinal))
+                    .Select(line => line[UnusablePrefix.Length..].Trim())
+                    .FirstOrDefault() ?? "";
             }
             else if (palette is WontPaint or Refused)
             {
@@ -393,17 +414,19 @@ namespace Orbweaver
         private const string Palette = "palette";
         private const string Refused = "refused";
         private const string WontPaint = "wont-paint";
+        private const string Unreadable = "unreadable";
+        private const string UnusablePrefix = "look file unusable:";
 
         private static readonly string[] TableOrder = { Palette, "badge", "backdrop", "style", "sound" };
 
         // Contract v1's layers and the values each may take.
         private static readonly Dictionary<string, HashSet<string>> Known = new(StringComparer.Ordinal)
         {
-            [Palette] = new(StringComparer.Ordinal) { "set", "off", Refused, WontPaint },
-            ["badge"] = new(StringComparer.Ordinal) { "set", "off", Refused, "drawn", "not-asked" },
-            ["backdrop"] = new(StringComparer.Ordinal) { "set", "off", Refused },
-            ["style"] = new(StringComparer.Ordinal) { "set", "off", Refused },
-            ["sound"] = new(StringComparer.Ordinal) { "set", "off", Refused },
+            [Palette] = new(StringComparer.Ordinal) { "set", "off", Refused, WontPaint, Unreadable },
+            ["badge"] = new(StringComparer.Ordinal) { "set", "off", Refused, "drawn", "not-asked", Unreadable },
+            ["backdrop"] = new(StringComparer.Ordinal) { "set", "off", Refused, Unreadable },
+            ["style"] = new(StringComparer.Ordinal) { "set", "off", Refused, Unreadable },
+            ["sound"] = new(StringComparer.Ordinal) { "set", "off", Refused, Unreadable },
         };
 
         private static readonly IReadOnlyList<string> None = Array.Empty<string>();
