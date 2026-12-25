@@ -42,18 +42,36 @@ namespace Orbweaver
     }
 
     // Whether the overlay is drawn over a profile's window: a pure function of
-    // the profile's setting and the state reader's outcome for it (CB-598),
-    // null when there is no reading at all. In fallback every outcome but
-    // Applied shows it, waiting and re-checking included: the overlay is what
-    // keeps the account's colour on screen until the native look is known to
-    // be drawn, which is also what a profile with no mod installed sees today.
+    // the profile's setting and the state reader's reading for it (CB-598),
+    // null when there is no reading at all.
+    //
+    // Fallback means "the overlay stands in when Claude is not drawing the
+    // look" (the lead's final ruling), so it is decided from what is drawn,
+    // not from the outcome's name. It is hidden only when all three hold:
+    //   - the reading is current and usable: Applied or LayerDropped, never
+    //     Rechecking, WaitingForSession, NotSupported, LookFileUnusable,
+    //     AppPredatesMods or no reading;
+    //   - a drawing client is attached (`drawn`);
+    //   - at least one visual layer is on: palette `set`, badge `drawn`,
+    //     backdrop `set` or style `set`. Sound is not visual and never counts.
+    // So a dropped layer with the palette still set hides it (no double tint
+    // over Desktop's own colours), colours switched off with the badge or
+    // backdrop on hides it (the person turned colour off; the overlay must not
+    // put it back), and a look with nothing visible on shows it.
     internal static class DesktopOverlayRule
     {
-        internal static bool Shows(DesktopOverlayMode mode, DesktopLookStatus? status) => mode switch
+        internal static bool Shows(DesktopOverlayMode mode, DesktopLookReading? reading) => mode switch
         {
             DesktopOverlayMode.Always => true,
             DesktopOverlayMode.Off => false,
-            _ => status != DesktopLookStatus.Applied,
+            _ => !LookIsDrawn(reading),
         };
+
+        internal static bool LookIsDrawn(DesktopLookReading? reading) =>
+            reading is { Status: DesktopLookStatus.Applied or DesktopLookStatus.LayerDropped, Drawn: true }
+            && (Is(reading, "palette", "set") || Is(reading, "badge", "drawn") || Is(reading, "backdrop", "set") || Is(reading, "style", "set"));
+
+        private static bool Is(DesktopLookReading reading, string layer, string value) =>
+            reading.Layers.TryGetValue(layer, out var actual) && actual == value;
     }
 }

@@ -184,25 +184,36 @@ public class OverlayTintTargetTests
 
     private static List<ProfileView> OneFrontmost(string folder) => new() { Profile(folder, running: true, pid: 100) };
 
+    private static DesktopLookReading Reading(string json, string current = "20.3155.1") =>
+        DesktopLookState.Interpret("gamma", json, null, current, null);
+
+    private const string AppliedFile = """{"version":1,"profile":"gamma","appVersion":"20.3155.1","drawn":true,"layers":{"palette":"set","badge":"drawn","backdrop":"set","style":"set","sound":"off"},"problems":[]}""";
+
     [Fact]
     public void InFallbackAProfileWhoseLookIsAppliedGetsNoOverlay()
     {
         SetOverlay("gamma", DesktopOverlayMode.Fallback);
 
-        Assert.Null(ClaudeDesktopOverlay.TintTarget(OneFrontmost("gamma"), 100, _ => DesktopLookStatus.Applied));
+        Assert.Null(ClaudeDesktopOverlay.TintTarget(OneFrontmost("gamma"), 100, _ => Reading(AppliedFile)));
     }
 
     [Theory]
-    [InlineData("WaitingForSession")]
-    [InlineData("AppPredatesMods")]
-    [InlineData("NotSupported")]
-    [InlineData("LookFileUnusable")]
-    public void InFallbackAProfileWhoseLookIsNotAppliedKeepsTheOverlay(string statusName)
+    [InlineData("waiting")]
+    [InlineData("rechecking")]
+    [InlineData("wont-paint")]
+    [InlineData("nothing-visible")]
+    public void InFallbackAProfileWhoseLookIsNotVisiblyDrawnKeepsTheOverlay(string how)
     {
-        var status = System.Enum.Parse<DesktopLookStatus>(statusName);
         SetOverlay("gamma", DesktopOverlayMode.Fallback);
+        var reading = how switch
+        {
+            "waiting" => Reading(AppliedFile.Replace("\"drawn\":true", "\"drawn\":false")),
+            "rechecking" => Reading(AppliedFile, current: "20.3200.0"),
+            "wont-paint" => Reading(AppliedFile.Replace("\"palette\":\"set\"", "\"palette\":\"wont-paint\"")),
+            _ => Reading("""{"version":1,"profile":"gamma","appVersion":"20.3155.1","drawn":true,"layers":{"palette":"off","badge":"off","backdrop":"off","style":"off","sound":"set"},"problems":[]}"""),
+        };
 
-        Assert.NotNull(ClaudeDesktopOverlay.TintTarget(OneFrontmost("gamma"), 100, _ => status));
+        Assert.NotNull(ClaudeDesktopOverlay.TintTarget(OneFrontmost("gamma"), 100, _ => reading));
     }
 
     [Fact]

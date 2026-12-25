@@ -153,18 +153,24 @@ public class SettingsProfileRowTests
         var running = new ProfileView(folder, "/tmp/" + folder, false, true, 4242, ProfileActivity.None, null, "system");
         var overlay = NewWindow().Row(Profile(folder)).GetLogicalDescendants().OfType<ComboBox>().Single(c => Grid.GetColumn(c) == 4);
 
-        bool Drawn(DesktopLookStatus status) =>
-            ClaudeDesktopOverlay.TintTarget(new[] { running }, 4242, _ => status) is not null;
+        const string applied = """{"version":1,"profile":"Claude-Profile-5","appVersion":"20.3155.1","drawn":true,"layers":{"palette":"set","badge":"drawn","backdrop":"set","style":"set","sound":"off"},"problems":[]}""";
+        var appliedReading = DesktopLookState.Interpret(folder, applied, null, "20.3155.1", null);
+        var waitingReading = DesktopLookState.Interpret(folder, applied.Replace("\"drawn\":true", "\"drawn\":false"), null, "20.3155.1", null);
+        Assert.Equal(DesktopLookStatus.Applied, appliedReading.Status);
+        Assert.Equal(DesktopLookStatus.WaitingForSession, waitingReading.Status);
 
-        // The default: absent over an applied look, present otherwise.
-        Assert.False(Drawn(DesktopLookStatus.Applied));
-        Assert.True(Drawn(DesktopLookStatus.WaitingForSession));
+        bool Drawn(DesktopLookReading reading) =>
+            ClaudeDesktopOverlay.TintTarget(new[] { running }, 4242, _ => reading) is not null;
+
+        // The default: absent over a visibly drawn look, present otherwise.
+        Assert.False(Drawn(appliedReading));
+        Assert.True(Drawn(waitingReading));
 
         overlay.SelectedIndex = (int)DesktopOverlayMode.Always;
-        Assert.True(Drawn(DesktopLookStatus.Applied));
+        Assert.True(Drawn(appliedReading));
 
         overlay.SelectedIndex = (int)DesktopOverlayMode.Off;
-        Assert.False(Drawn(DesktopLookStatus.WaitingForSession));
+        Assert.False(Drawn(waitingReading));
     }
 
     // ---- the row's own shape -----------------------------------------------
