@@ -93,6 +93,10 @@ namespace Orbweaver
                 + " yet. First seen on " + DesktopLookState.FirstAppVersionWithMods + ".",
                 DesktopLookTone.Waiting,
                 "The look is still sent. This clears at the first Code session that draws it."),
+            DesktopLookStatus.LookFileUnusable => new(
+                "Orbweaver's look file for this profile could not be read"
+                + (reading.Reason is { Length: > 0 } why ? " (" + why + ")" : "") + ". Re-apply writes it again.",
+                DesktopLookTone.Warning, null),
             DesktopLookStatus.LayerDropped => new(
                 "Applied, but this version dropped: " + string.Join(", ", reading.DroppedLayers.Select(Named)) + ".",
                 DesktopLookTone.Warning, reading.Problems.FirstOrDefault()),

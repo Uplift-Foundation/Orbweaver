@@ -146,6 +146,7 @@ public class DesktopLookSettingsTests : IDisposable
     [InlineData("Rechecking", "App updated, re-checking.", "#8A8F98")]
     [InlineData("NotSupported", "Not supported on this version", "#E0A030")]
     [InlineData("AppPredatesMods", "Not seen working on Claude 19.39161.4 yet.", "#8A8F98")]
+    [InlineData("LookFileUnusable", "Orbweaver's look file for this profile could not be read (why).", "#E0A030")]
     [InlineData("LayerDropped", "Applied, but this version dropped: badge.", "#E0A030")]
     public void EachStateShowsItsLineInItsTone(string statusName, string text, string colour)
     {

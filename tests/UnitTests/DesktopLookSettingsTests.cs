@@ -99,6 +99,18 @@ public class DesktopLookSettingsTests
     }
 
     [Fact]
+    public void AnUnusableLookFileSaysSoAndNamesTheReason()
+    {
+        var withReason = DesktopLookStateText.For(Reading(DesktopLookStatus.LookFileUnusable, "the look file is not readable JSON"));
+        var noReason = DesktopLookStateText.For(Reading(DesktopLookStatus.LookFileUnusable, ""));
+
+        Assert.Equal("Orbweaver's look file for this profile could not be read (the look file is not readable JSON). Re-apply writes it again.",
+            withReason.Text);
+        Assert.Equal((DesktopLookTone.Warning, (string?)null), (withReason.Tone, withReason.Detail));
+        Assert.Equal("Orbweaver's look file for this profile could not be read. Re-apply writes it again.", noReason.Text);
+    }
+
+    [Fact]
     public void ADroppedLayerIsNamedAsThePageNamesIt()
     {
         var line = DesktopLookStateText.For(Reading(DesktopLookStatus.LayerDropped, dropped: ["style", "palette", "glow"]));

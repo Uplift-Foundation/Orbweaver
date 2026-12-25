@@ -105,6 +105,10 @@ public class DesktopLookSettingsScreenshots : IDisposable
         Capture(Reading(DesktopLookStatus.AppPredatesMods, "the reader's reason"), "claude-desktop-look-app-not-seen-yet.png");
 
     [AvaloniaFact]
+    public void TheLookWhoseFileCouldNotBeRead() =>
+        Capture(Reading(DesktopLookStatus.LookFileUnusable, "the look file is not readable JSON"), "claude-desktop-look-file-unusable.png");
+
+    [AvaloniaFact]
     public void TheLookWithALayerDropped() =>
         Capture(Reading(DesktopLookStatus.LayerDropped, dropped: ["badge"], problems: ["badge: refused"]), "claude-desktop-look-layer-dropped.png");
 

@@ -205,4 +205,19 @@ public class DesktopLookAppFactsTests : IDisposable
     [Fact]
     public void AnAppOlderThanAnyBuildWithModsReadsAsTooOldWhenNoFileSaysOtherwise() =>
         Assert.Equal(DesktopLookStatus.AppPredatesMods, Read("Claude-cb598-old", null, new Facts("1.0.0", null)).Status);
+
+    // A state file that leaves a layer key out reads that layer as not reported,
+    // never as dropped, so the page shows no "dropped" line for it.
+    [Fact]
+    public void AMissingLayerKeyIsNotShownAsDropped()
+    {
+        const string id = "Claude-cb598-missing";
+        var text = StateFile(id, "20.3155.1", "2026-12-24T20:00:00Z").Replace("\"sound\":\"off\"", "\"zzz\":\"off\"").Replace("\"badge\":\"drawn\",", "");
+
+        var reading = Read(id, text, new Facts("20.3155.1", null));
+
+        Assert.Empty(reading.DroppedLayers);
+        Assert.NotEqual(DesktopLookStatus.LayerDropped, reading.Status);
+        Assert.DoesNotContain("Dropped", DesktopLookStateText.For(reading).Text);
+    }
 }
