@@ -852,8 +852,56 @@ public class ButtonRefreshRuleTests
             "Orbweaver.Claude.Claude-Work", @"C:\i\old.ico,0", Wants(null)));
 }
 
+[Collection("Settings")]
 public class SettingsProfileLookTests
 {
+    // The live-Settings path is OrbweaverSettings.For(folder) and then
+    // ClaudeDesktopColors.For, both read on every Look. These pin that a change
+    // made in the same process is visible to the very next Look, so a cache
+    // added inside SettingsProfileLook would turn them red even though the
+    // watcher's own cases (which change a fake look) would stay green.
+    [Fact]
+    public void A_name_changed_in_settings_shows_in_the_next_look_and_only_for_that_folder()
+    {
+        const string folder = "Claude-Cb601LookName";
+        const string control = "Claude-Cb601LookNameControl";
+        var look = new SettingsProfileLook();
+
+        try
+        {
+            Assert.Equal("Cb601LookName", look.Look(folder).DisplayName);
+            var controlBefore = look.Look(control);
+
+            OrbweaverSettings.Update(folder, p => p.Name = "Renamed in settings");
+
+            Assert.Equal("Renamed in settings", look.Look(folder).DisplayName);
+            Assert.Equal(controlBefore, look.Look(control));
+        }
+        finally { OrbweaverSettings.Update(folder, p => p.Name = ""); }
+    }
+
+    [Fact]
+    public void A_colour_changed_in_settings_shows_in_the_next_look_and_only_for_that_folder()
+    {
+        const string folder = "Claude-Cb601LookColour";
+        const string control = "Claude-Cb601LookColourControl";
+        var look = new SettingsProfileLook();
+
+        try
+        {
+            var before = look.Look(folder).Colour;
+            var controlBefore = look.Look(control);
+            var other = before == ClaudeDesktopColors.ByName("purple") ? "red" : "purple";
+
+            OrbweaverSettings.Update(folder, p => p.Color = other);
+
+            Assert.Equal(ClaudeDesktopColors.ByName(other), look.Look(folder).Colour);
+            Assert.NotEqual(before, look.Look(folder).Colour);
+            Assert.Equal(controlBefore, look.Look(control));
+        }
+        finally { OrbweaverSettings.Update(folder, p => p.Color = null); }
+    }
+
     [Theory]
     [InlineData("P1", null, "P1")]
     [InlineData("Claude-", null, "Claude-")]
