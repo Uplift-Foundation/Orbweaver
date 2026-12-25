@@ -1,0 +1,1 @@
+{ "name": "desktop-look-probe", "version": "0.1.0", "description": "CB-581 harness: sets a test look on a session and records which surfaces draw it and what the session can see" }

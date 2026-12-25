@@ -182,6 +182,7 @@ namespace Orbweaver
         {
             SessionId = sessionId;
             InitializeComponent();
+            if (Root.ContextMenu is { } sessionMenu) OrbMenuDismissal.Attach(this, sessionMenu);
 
             _colorTransition = new ColorTransition
             {
@@ -358,7 +359,9 @@ namespace Orbweaver
             // "Leota", on an orb already reading Le, is not.
             var namedFor = string.IsNullOrEmpty(status.Agent) ? personaName : status.Agent;
 
-            var described = string.IsNullOrEmpty(namedFor) || string.IsNullOrEmpty(label)
+            // An OpenClaw helper's agent name and title are one and the same, and
+            // "Mags · Mags" says nothing twice.
+            var described = string.IsNullOrEmpty(namedFor) || string.IsNullOrEmpty(label) || namedFor == label
                 ? name
                 : $"{namedFor} · {label}";
 

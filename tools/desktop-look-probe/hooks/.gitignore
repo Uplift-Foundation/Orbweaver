@@ -1,0 +1,4 @@
+# Anthropic's palette generator: copied in from the plugin-authoring skill of the
+# Claude Code build under test, never committed. See ../README.md.
+make-colors.js
+make-colors.d.ts

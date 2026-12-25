@@ -1689,6 +1689,11 @@ namespace Orbweaver
             var parts = (_session?.DisplayName ?? "").Split(" — ", 2);
             var persona = SessionIdentity.LocalNameFor(_session?.SessionId);
 
+            // CB-591: and an OpenClaw helper is renamed once its persona is
+            // found, which can be after the panel opened on its label.
+            if (SessionIdentity.IsGateway(_session?.SessionId))
+                persona = OpenClawSessions.HelperNameOf(_session!.SessionId);
+
             // A local persona renames the header the same way it renames the
             // orb: the CLAUDE.md beside the work says what this agent is
             // called, and a header still reading the folder name beside an orb
