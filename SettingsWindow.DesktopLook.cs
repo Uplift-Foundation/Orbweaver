@@ -153,7 +153,7 @@ namespace Orbweaver
                 var entries = DesktopLookWriter.EntriesFor(LookProfiles(), AccountOrbIcons.IconsDirectory, DesktopLookLayerStore.For);
                 DesktopLookWriter.Sync(OrbweaverSettings.Directory, entries);
                 foreach (var entry in entries.Where(e => e.Id == id))
-                    WriteLookFile(DesktopLookPaths.LookFile(OrbweaverSettings.Directory, id), DesktopLookFiles.LookJson(entry));
+                    DesktopLookWriter.Rewrite(DesktopLookPaths.LookFile(OrbweaverSettings.Directory, id), DesktopLookFiles.LookJson(entry));
                 _lookNotes[id] = failures.Count == 0
                     ? "The look file was written. The change takes effect in the next session in this profile."
                     : "The look file could not be written: " + failures[0].Message;
@@ -167,22 +167,6 @@ namespace Orbweaver
                 DesktopLookWriter.SyncFailed -= collect;
             }
             Rebuild();
-        }
-
-        // The writer's own atomic write (a temp file in the same folder, then a
-        // rename), without its skip-when-unchanged: Re-apply means write.
-        private static void WriteLookFile(string path, string content)
-        {
-            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.WriteAllText(temp, content, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                File.Move(temp, path, overwrite: true);
-            }
-            finally
-            {
-                if (File.Exists(temp)) File.Delete(temp);
-            }
         }
 
         // ---- colour and logo -------------------------------------------------
