@@ -91,21 +91,54 @@ public class DesktopLookStateFileTests
         Assert.NotEqual(DesktopLookPaths.StateFile(settings, "A"), ModStatePath(a, "B"));
     }
 
-    private static string ModStatePath(string lookPath, string profile)
+    // The mod's isProfileId and DesktopLookPaths.IsProfileId must give one
+    // verdict for every row of the id table, under this platform's rule.
+    [NodeFact]
+    public void TheModsProfileIdRuleIsTheReaders()
+    {
+        var ids = DesktopLookIdTable.Ids.ToList();
+        var windows = OperatingSystem.IsWindows();
+        var js = ModFunction(
+            @"export function isProfileId\(value: unknown, windows: boolean\): value is string \{.*?\n\}",
+            "export function isProfileId(value: unknown, windows: boolean): value is string {",
+            "function isProfileId(value, windows) {");
+        var script = js + "\nconst ids = JSON.parse(require('fs').readFileSync(0, 'utf8'))\n"
+            + "process.stdout.write(JSON.stringify(ids.map(id => isProfileId(id, process.argv[1] === 'true'))))\n";
+
+        var output = RunNode(script, System.Text.Json.JsonSerializer.Serialize(ids), windows ? "true" : "false");
+        var verdicts = System.Text.Json.JsonSerializer.Deserialize<bool[]>(output)!;
+
+        Assert.Equal(ids.Count, verdicts.Length);
+        var disagreements = ids
+            .Select((id, i) => (id, mod: verdicts[i], reader: DesktopLookPaths.IsProfileId(id)))
+            .Where(row => row.mod != row.reader)
+            .Select(row => $"{System.Text.Json.JsonSerializer.Serialize(row.id)}: mod {row.mod}, reader {row.reader}")
+            .ToList();
+        Assert.True(disagreements.Count == 0, string.Join("\n", disagreements));
+
+        // Control: the table really holds ids each side refuses and passes.
+        Assert.Contains(verdicts, v => v);
+        Assert.Contains(verdicts, v => !v);
+    }
+
+    private static string ModFunction(string pattern, string typedHeader, string plainHeader)
     {
         var source = File.ReadAllText(Path.Combine(RepositoryRoot(), "mods", "orbweaver-account-look", "hooks", "register.tsx"));
-        var match = Regex.Match(source, @"export function statePathFor\(lookPath: string, profile: string\): string \{.*?\n\}", RegexOptions.Singleline);
-        Assert.True(match.Success, "statePathFor is not where this test expects it in register.tsx");
-        var js = match.Value
-            .Replace("export function statePathFor(lookPath: string, profile: string): string {", "function statePathFor(lookPath, profile) {");
-        var script = js + "\nprocess.stdout.write(statePathFor(process.argv[1], process.argv[2]))\n";
+        var match = Regex.Match(source, pattern, RegexOptions.Singleline);
+        Assert.True(match.Success, $"{typedHeader} is not where this test expects it in register.tsx");
+        return match.Value.Replace(typedHeader, plainHeader);
+    }
 
-        var psi = new ProcessStartInfo(NodeFactAttribute.Node!) { RedirectStandardOutput = true, RedirectStandardError = true };
+    private static string RunNode(string script, string? stdin, params string[] args)
+    {
+        Assert.True(NodeFactAttribute.Node is not null, "CI=true and no node on PATH: this test must not skip in CI");
+        var psi = new ProcessStartInfo(NodeFactAttribute.Node!) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
         psi.ArgumentList.Add("-e");
         psi.ArgumentList.Add(script);
-        psi.ArgumentList.Add(lookPath);
-        psi.ArgumentList.Add(profile);
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
         using var node = Process.Start(psi)!;
+        node.StandardInput.Write(stdin ?? "");
+        node.StandardInput.Close();
         var output = node.StandardOutput.ReadToEnd();
         var error = node.StandardError.ReadToEnd();
         Assert.True(node.WaitForExit(30_000), "node did not finish");
@@ -113,18 +146,32 @@ public class DesktopLookStateFileTests
         return output;
     }
 
+    private static string ModStatePath(string lookPath, string profile)
+    {
+        var js = ModFunction(
+            @"export function statePathFor\(lookPath: string, profile: string\): string \{.*?\n\}",
+            "export function statePathFor(lookPath: string, profile: string): string {",
+            "function statePathFor(lookPath, profile) {");
+        var script = js + "\nprocess.stdout.write(statePathFor(process.argv[1], process.argv[2]))\n";
+        return RunNode(script, null, lookPath, profile);
+    }
+
     private static string RepositoryRoot([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "") =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
 }
 
-// Runs only where a `node` is on PATH (both CI runners have one).
+// Runs where a `node` is on PATH (both CI runners have one). Off CI a missing
+// node skips; with CI=true it runs and fails, so CI can never skip it silently.
 public sealed class NodeFactAttribute : FactAttribute
 {
     public static readonly string? Node = Find();
 
     public NodeFactAttribute()
     {
-        if (Node is null) Skip = "no node on PATH";
+        if (Node is null && !string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            Skip = "no node on PATH";
+        }
     }
 
     private static string? Find()

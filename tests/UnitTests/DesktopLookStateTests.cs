@@ -463,20 +463,22 @@ public class DesktopLookStateTests
 
     // --- hostile ids: never a throw, never a file outside state/ ---
 
+    // id, and whether the rule refuses it on every system (otherwise only on
+    // Windows, where it could root the path or name a second file).
     [Theory]
-    [InlineData("..")]
-    [InlineData("../x")]
-    [InlineData("../A")]
-    [InlineData("a/b")]
-    [InlineData("a\\b")]
-    [InlineData("")]
-    [InlineData("   ")]
-    [InlineData("A\0B")]
-    [InlineData("C:x")]
-    [InlineData("C:A")]
-    [InlineData("/abs")]
-    [InlineData("C:\\abs")]
-    public void AHostileIdIsWaitingAndNeverReadsADecoyOutsideState(string id)
+    [InlineData("..", true)]
+    [InlineData("../x", true)]
+    [InlineData("../A", true)]
+    [InlineData("a/b", true)]
+    [InlineData("a\\b", true)]
+    [InlineData("", true)]
+    [InlineData("A\0B", true)]
+    [InlineData("/abs", true)]
+    [InlineData("C:\\abs", true)]
+    [InlineData("   ", false)]
+    [InlineData("C:x", false)]
+    [InlineData("C:A", false)]
+    public void AHostileIdIsWaitingAndNeverReadsADecoyOutsideState(string id, bool refusedEverywhere)
     {
         // Decoys a traversing or rooted id would land on: valid applied bodies
         // for that id, beside state/ and above it.
@@ -491,7 +493,16 @@ public class DesktopLookStateTests
         var r = DesktopLookState.Read(settings, id, App, null);
 
         Assert.Equal(DesktopLookStatus.WaitingForSession, r.Status);
-        Assert.EndsWith("is not a profile folder name", r.Reason);
+        if (refusedEverywhere || OperatingSystem.IsWindows())
+        {
+            Assert.EndsWith("is not a profile folder name", r.Reason);
+        }
+        else
+        {
+            // A legal name here: read as itself, under state/, where there is
+            // no file for it.
+            Assert.DoesNotContain("not a profile folder name", r.Reason);
+        }
     }
 
     [Fact]

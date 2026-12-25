@@ -39,87 +39,41 @@ namespace Orbweaver
         // Whether `profileId` is a plain folder name CheckedId accepts; a caller
         // that must not throw (a launch, the state reader) asks this first.
         //
-        // An allow-list, not a deny-list (CB-598). In ASCII: letters, digits,
-        // the space and the punctuation a folder name holds on both macOS and
-        // Windows. Outside ASCII: letters, marks, numbers, symbols (an emoji,
-        // with its joiner and variation selector), punctuation (a curly
-        // apostrophe as macOS smart punctuation types it, quotes, an ellipsis,
-        // a middle dot) and space separators (a no-break space). Refused: the
-        // two separators, `:` (on Windows "C:x" makes the last Path.Combine
-        // argument rooted and drops the folder before it), `* ? " < > |`, NUL
-        // and every other control character, line and paragraph separators,
-        // other format characters, private-use and unassigned code points, and
-        // a lone surrogate. A profile is a Claude-<name> folder whose name the
-        // person chose, so anything such a name can hold must pass.
-        internal static bool IsProfileId(string profileId)
+        // The rule exists to keep a path inside state/ and a read from
+        // throwing, nothing else (CB-598, the lead's final rule), so a folder
+        // name the system can hold always passes there. Refused everywhere:
+        // empty, `.` and `..`, a control character (NUL included), either
+        // separator. Refused on Windows only: `: * ? " < > |` (there "C:x"
+        // makes the last Path.Combine argument rooted and drops the folder
+        // before it) and a trailing space or dot, which Windows strips, so two
+        // ids would name one file. The mod's isProfileId (register.tsx) is the
+        // same rule; DesktopLookStateFileTests runs both over one table.
+        internal static bool IsProfileId(string profileId) =>
+            IsProfileId(profileId, OperatingSystem.IsWindows());
+
+        internal static bool IsProfileId(string profileId, bool windows)
         {
-            if (string.IsNullOrWhiteSpace(profileId) || profileId is "." or "..")
+            if (string.IsNullOrEmpty(profileId) || profileId is "." or "..")
             {
                 return false;
             }
 
-            for (var i = 0; i < profileId.Length;)
+            foreach (var c in profileId)
             {
-                // A lone surrogate is refused, not read as U+FFFD.
-                if (System.Text.Rune.DecodeFromUtf16(profileId.AsSpan(i), out var rune, out var used) != System.Buffers.OperationStatus.Done
-                    || !AllowedInId(rune))
+                if (char.IsControl(c) || c is '/' or '\\')
                 {
                     return false;
                 }
 
-                i += used;
+                if (windows && c is ':' or '*' or '?' or '"' or '<' or '>' or '|')
+                {
+                    return false;
+                }
             }
 
-            return true;
+            return !windows || profileId[^1] is not (' ' or '.');
         }
 
-        private const string AllowedPunctuation = " -_.,'()[]{}&+!@#$%^=~;";
-
-        private static bool AllowedInId(System.Text.Rune rune)
-        {
-            if (rune.IsAscii)
-            {
-                var c = (char)rune.Value;
-                return char.IsAsciiLetterOrDigit(c) || AllowedPunctuation.Contains(c);
-            }
-
-            if (rune.Value is 0x200D or 0xFE0F)
-            {
-                return true;
-            }
-
-            return System.Text.Rune.GetUnicodeCategory(rune) switch
-            {
-                System.Globalization.UnicodeCategory.UppercaseLetter
-                    or System.Globalization.UnicodeCategory.LowercaseLetter
-                    or System.Globalization.UnicodeCategory.TitlecaseLetter
-                    or System.Globalization.UnicodeCategory.ModifierLetter
-                    or System.Globalization.UnicodeCategory.OtherLetter
-                    or System.Globalization.UnicodeCategory.NonSpacingMark
-                    or System.Globalization.UnicodeCategory.SpacingCombiningMark
-                    or System.Globalization.UnicodeCategory.EnclosingMark
-                    or System.Globalization.UnicodeCategory.DecimalDigitNumber
-                    or System.Globalization.UnicodeCategory.LetterNumber
-                    or System.Globalization.UnicodeCategory.OtherNumber
-                    or System.Globalization.UnicodeCategory.MathSymbol
-                    or System.Globalization.UnicodeCategory.CurrencySymbol
-                    or System.Globalization.UnicodeCategory.ModifierSymbol
-                    or System.Globalization.UnicodeCategory.OtherSymbol
-                    or System.Globalization.UnicodeCategory.DashPunctuation
-                    or System.Globalization.UnicodeCategory.ConnectorPunctuation
-                    or System.Globalization.UnicodeCategory.OpenPunctuation
-                    or System.Globalization.UnicodeCategory.ClosePunctuation
-                    or System.Globalization.UnicodeCategory.InitialQuotePunctuation
-                    or System.Globalization.UnicodeCategory.FinalQuotePunctuation
-                    or System.Globalization.UnicodeCategory.OtherPunctuation
-                    or System.Globalization.UnicodeCategory.SpaceSeparator => true,
-                _ => false,
-            };
-        }
-
-        // A profile id is a folder name, never a path. One holding a separator or
-        // naming a parent would put a look file, or a mod's state file, outside
-        // this folder, and the mod writes wherever the look file's path says.
         internal static string CheckedId(string profileId)
         {
             if (!IsProfileId(profileId))

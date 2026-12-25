@@ -28,6 +28,7 @@
     <!-- CB-314: race-free loopback listeners, shared rather than copied (tests/Shared/LoopbackHttp.cs). -->
     <Compile Include="..\Shared\LoopbackHttp.cs" Link="LoopbackHttp.cs" />
     <Compile Include="..\Shared\TestCerts.cs" Link="TestCerts.cs" />
+    <Compile Include="..\Shared\DesktopLookIdTable.cs" Link="DesktopLookIdTable.cs" />
     <Compile Include="..\Shared\KeychainGuard.cs" Link="KeychainGuard.cs" />
   </ItemGroup>
   <ItemGroup>

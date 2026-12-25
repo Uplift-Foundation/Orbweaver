@@ -94,7 +94,7 @@ public class DesktopLookLaunchTests
 
     [Theory]
     [InlineData("/p/..")]
-    [InlineData("/p/  ")]
+    [InlineData("/p/a\u0001b")]
     [InlineData("/p/.")]
     public void EnvironmentForAFolderNameTheContractRefusesIsNothingAndDoesNotThrow(string directory)
     {

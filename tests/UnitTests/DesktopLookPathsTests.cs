@@ -45,7 +45,6 @@ public class DesktopLookPathsTests
 
     [Theory]
     [InlineData("")]
-    [InlineData("  ")]
     [InlineData(".")]
     [InlineData("..")]
     [InlineData("a/b")]
@@ -56,80 +55,38 @@ public class DesktopLookPathsTests
         Assert.Throws<ArgumentException>(() => DesktopLookPaths.StateFile(Settings, id));
     }
 
-    [Theory]
-    [InlineData("A", true)]
-    [InlineData("Claude-Work", true)]
-    [InlineData("", false)]
-    [InlineData("  ", false)]
-    [InlineData(".", false)]
-    [InlineData("..", false)]
-    [InlineData("a/b", false)]
-    [InlineData("a\\b", false)]
-    public void IsProfileIdAgreesWithWhatCheckedIdAccepts(string id, bool expected)
-    {
-        Assert.Equal(expected, DesktopLookPaths.IsProfileId(id));
-    }
-
-    // CB-598: the id check is an allow-list now, and it is also what the launch
-    // and the look writer use, so every folder name a real profile can have
-    // must still pass: Claude Desktop's own, and Claude-<the name a person typed>.
-    [Theory]
-    [InlineData("Claude")]
-    [InlineData("Claude-Profile-2")]
-    [InlineData("Claude-Work")]
-    [InlineData("Claude-My Work")]
-    [InlineData("Claude-José")]
-    [InlineData("Claude-日本語")]
-    [InlineData("Claude-Ops (EU)")]
-    [InlineData("Claude-O'Brien & Co.")]
-    [InlineData("Claude-🚀 Launch")]
-    [InlineData("Claude-👩‍💻")]
-    [InlineData("Claude-Team_2026 #1")]
-    [InlineData("Claude-Ünïcödé–Ñame")]
-    // CB-598-qa: what macOS smart punctuation and an ordinary keyboard type.
-    [InlineData("Claude-Bob’s")]
-    [InlineData("Claude-“Quoted”")]
-    [InlineData("Claude-Wait…")]
-    [InlineData("Claude-A·B")]
-    [InlineData("Claude-No Break")]
-    public void EveryRealShapedProfileFolderNamePasses(string id)
-    {
-        Assert.True(DesktopLookPaths.IsProfileId(id));
-        Assert.Equal(Path.Combine(Settings, "desktop-look", "state", id + ".json"), DesktopLookPaths.StateFile(Settings, id));
-    }
+    // CB-598, the lead's final rule: refused only where the id could leave
+    // state/, make a read throw, or (on Windows) name a second file. Each row
+    // is checked under both systems' rules, whichever system runs the suite,
+    // and the platform's own rule is the one IsProfileId(id) applies.
+    public static TheoryData<string, bool, bool> Rows => DesktopLookIdTable.Rows;
 
     [Theory]
-    [InlineData("A\0B")]
-    [InlineData("C:x")]
-    [InlineData("C:\\abs")]
-    [InlineData("/abs")]
-    [InlineData("a*b")]
-    [InlineData("a?b")]
-    [InlineData("a\"b")]
-    [InlineData("a<b")]
-    [InlineData("a>b")]
-    [InlineData("a|b")]
-    [InlineData("a\tb")]
-    [InlineData("a\nb")]
-    [InlineData("a\u007fb")]
-    [InlineData("a\u2028b")]
-    [InlineData("a\u2029b")]
-    [InlineData("a\u200bb")]
-    [InlineData("a\ue000b")]
-    [InlineData("a\u0378b")]
-    public void ACharacterAFolderNameCannotSafelyHoldIsRefused(string id)
+    [MemberData(nameof(Rows))]
+    public void AnIdIsRefusedOnlyWhereItCouldEscapeThrowOrNameASecondFile(string id, bool unix, bool windows)
     {
-        Assert.False(DesktopLookPaths.IsProfileId(id));
-        Assert.Throws<ArgumentException>(() => DesktopLookPaths.StateFile(Settings, id));
+        Assert.Equal(unix, DesktopLookPaths.IsProfileId(id, windows: false));
+        Assert.Equal(windows, DesktopLookPaths.IsProfileId(id, windows: true));
+
+        var here = OperatingSystem.IsWindows() ? windows : unix;
+        Assert.Equal(here, DesktopLookPaths.IsProfileId(id));
+        if (here)
+        {
+            Assert.Equal(Path.Combine(Settings, "desktop-look", "state", id + ".json"), DesktopLookPaths.StateFile(Settings, id));
+        }
+        else
+        {
+            Assert.Throws<ArgumentException>(() => DesktopLookPaths.StateFile(Settings, id));
+        }
     }
 
-    // A lone surrogate, kept out of InlineData so test discovery never has to
-    // serialise one.
+    // A lone surrogate is not a control character, so the rule passes it; if
+    // a file system refuses the name, Read's catch turns that into waiting.
+    // Kept out of the table so test discovery never serialises one.
     [Fact]
-    public void ALoneSurrogateIsRefused()
+    public void ALoneSurrogateIsNotRefused()
     {
-        Assert.False(DesktopLookPaths.IsProfileId("a\ud800b"));
-        Assert.False(DesktopLookPaths.IsProfileId("a\udc00"));
-        Assert.True(DesktopLookPaths.IsProfileId("a\ud83d\ude80"));
+        Assert.True(DesktopLookPaths.IsProfileId("a\ud800b", windows: false));
+        Assert.True(DesktopLookPaths.IsProfileId("a\ud800b", windows: true));
     }
 }
