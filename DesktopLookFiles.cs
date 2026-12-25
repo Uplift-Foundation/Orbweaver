@@ -1,0 +1,183 @@
+using System.Text;
+using System.Text.Json;
+
+namespace Orbweaver
+{
+    // CB-593: one profile as the look files describe it. Id is the profile's
+    // folder name (DesktopLookPaths' id), UserData its absolute userData path,
+    // Logo the absolute path of the account's PNG or null.
+    internal sealed record DesktopLookEntry(string Id, string UserData, AccountLook Look, string? Logo);
+
+    // The user's layer switches, with the contract's defaults. No setting writes
+    // these yet: the Settings look page is CB-598's.
+    internal sealed record DesktopLookLayers(
+        bool Palette = true, bool Badge = true, bool Backdrop = true, bool Style = true, bool Sound = false);
+
+    // The text of index.json and of one look file (look contract v1, sections 1
+    // and 2), in the contract's key order. Pure, so the shape a mod in another
+    // process reads is asserted without a disk.
+    internal static class DesktopLookFiles
+    {
+        internal const string IndexFileName = "index.json";
+
+        internal static string LookJson(DesktopLookEntry entry, DesktopLookLayers layers)
+        {
+            var palette = AccountLookPalette.For(entry.Look.Colour);
+            return Json(w =>
+            {
+                w.WriteNumber("version", 1);
+                w.WriteString("profile", entry.Id);
+                w.WriteString("name", entry.Look.Name);
+                w.WriteString("initials", entry.Look.Glyph);
+                if (entry.Logo is { } logo) w.WriteString("logo", logo);
+                else w.WriteNull("logo");
+                w.WriteString("accent", palette.Accent);
+                w.WriteBoolean("neutral", palette.Neutral);
+                w.WriteStartObject("anchors");
+                Anchors(w, "light", palette.Light);
+                Anchors(w, "dark", palette.Dark);
+                w.WriteEndObject();
+                w.WriteStartObject("layers");
+                w.WriteBoolean("palette", layers.Palette);
+                w.WriteBoolean("badge", layers.Badge);
+                w.WriteBoolean("backdrop", layers.Backdrop);
+                w.WriteBoolean("style", layers.Style);
+                w.WriteBoolean("sound", layers.Sound);
+                w.WriteEndObject();
+            });
+        }
+
+        internal static string IndexJson(string settingsDirectory, IEnumerable<DesktopLookEntry> entries) =>
+            Json(w =>
+            {
+                w.WriteNumber("version", 1);
+                w.WriteStartArray("profiles");
+                foreach (var entry in entries.OrderBy(e => e.Id, StringComparer.Ordinal))
+                {
+                    w.WriteStartObject();
+                    w.WriteString("id", entry.Id);
+                    w.WriteString("userData", entry.UserData);
+                    w.WriteString("look", DesktopLookPaths.LookFile(settingsDirectory, entry.Id));
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+            });
+
+        private static void Anchors(Utf8JsonWriter w, string mode, IReadOnlyList<(string Role, string Hex)> anchors)
+        {
+            w.WriteStartObject(mode);
+            foreach (var (role, hex) in anchors) w.WriteString(role, hex);
+            w.WriteEndObject();
+        }
+
+        private static string Json(Action<Utf8JsonWriter> body)
+        {
+            using var stream = new MemoryStream();
+            using (var w = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+            {
+                w.WriteStartObject();
+                body(w);
+                w.WriteEndObject();
+            }
+            return Encoding.UTF8.GetString(stream.ToArray()) + "\n";
+        }
+    }
+
+    // CB-593: keeps desktop-look/ in step with the profiles. A file is written
+    // only when its text would change, always atomically (a temp file in the
+    // same folder, then a rename over the old one, so the mod never reads half
+    // a file), and a profile's look file goes when the profile does. The mod's
+    // state/ folder is the mod's, and is never touched here.
+    internal static class DesktopLookWriter
+    {
+        // Returns how many files were written or removed, 0 for a no-op sync.
+        internal static int Sync(string settingsDirectory, IReadOnlyList<DesktopLookEntry> entries, DesktopLookLayers layers)
+        {
+            var directory = DesktopLookPaths.Directory(settingsDirectory);
+
+            // A machine with no Claude Desktop profile gets no folder at all,
+            // rather than an empty index written on every refresh.
+            if (entries.Count == 0 && !Directory.Exists(directory)) return 0;
+            Directory.CreateDirectory(directory);
+            var changes = 0;
+
+            foreach (var entry in entries)
+            {
+                if (WriteIfChanged(DesktopLookPaths.LookFile(settingsDirectory, entry.Id),
+                        DesktopLookFiles.LookJson(entry, layers)))
+                    changes++;
+            }
+
+            if (WriteIfChanged(Path.Combine(directory, DesktopLookFiles.IndexFileName),
+                    DesktopLookFiles.IndexJson(settingsDirectory, entries)))
+                changes++;
+
+            var ids = entries.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var file in Directory.EnumerateFiles(directory, "*.json"))
+            {
+                var name = Path.GetFileName(file);
+                if (name == DesktopLookFiles.IndexFileName || ids.Contains(Path.GetFileNameWithoutExtension(name))) continue;
+                File.Delete(file);
+                changes++;
+            }
+
+            return changes;
+        }
+
+        internal static bool WriteIfChanged(string path, string content)
+        {
+            if (File.Exists(path) && File.ReadAllText(path) == content) return false;
+
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(temp, path, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+            return true;
+        }
+
+        // The profiles as the tray knows them, turned into entries. A folder name
+        // that is not a profile id (it could put a file outside desktop-look/)
+        // is skipped rather than thrown on.
+        internal static IReadOnlyList<DesktopLookEntry> EntriesFor(IEnumerable<ProfileView> profiles, string iconsDirectory)
+        {
+            var entries = new List<DesktopLookEntry>();
+            foreach (var profile in profiles)
+            {
+                var id = Path.GetFileName(profile.Directory);
+                if (!DesktopLookPaths.IsProfileId(id)) continue;
+
+                var look = AccountLooks.ForProfile(id, profile.IsDefault, profile.DisplayName);
+                var logo = look.IconFile is { } icon && File.Exists(Path.Combine(iconsDirectory, icon))
+                    ? Path.GetFullPath(Path.Combine(iconsDirectory, icon))
+                    : null;
+                entries.Add(new DesktopLookEntry(id, profile.Directory, look, logo));
+            }
+            return entries;
+        }
+
+        // What a refresh calls with the profiles it just published. A failure
+        // to write (a full disk, a read-only folder) must never take the tray
+        // scan down with it; the next refresh tries again.
+        internal static void SyncProfiles(IReadOnlyList<ProfileView> profiles)
+        {
+            try
+            {
+                Sync(OrbweaverSettings.Directory, EntriesFor(profiles, AccountOrbIcons.IconsDirectory), new DesktopLookLayers());
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                SyncFailed?.Invoke(e);
+            }
+        }
+
+        // Raised when SyncProfiles swallowed a write failure; a test hook, and
+        // the place a log line would go.
+        internal static event Action<Exception>? SyncFailed;
+    }
+}
