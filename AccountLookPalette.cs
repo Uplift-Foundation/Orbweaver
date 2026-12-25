@@ -21,6 +21,11 @@ namespace Orbweaver
     // whatever the arithmetic falls on (0, red, for every pure grey), so a
     // hue-carrying look would tint the app a colour nobody chose. Below
     // NeutralChroma the anchors are therefore grey, and the file says so.
+    //
+    // So `neutral: true` in a look file means exactly this: the colour has no
+    // usable hue (chroma under 0.10) and the anchors are grey. It does not mean
+    // the generator refused the palette; under this derivation it never has, and
+    // the writer's tests keep a palette it must refuse as their control.
     internal sealed record LookPalette(
         string Accent, bool Neutral,
         IReadOnlyList<(string Role, string Hex)> Light,

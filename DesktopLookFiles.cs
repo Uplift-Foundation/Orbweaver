@@ -5,11 +5,14 @@ namespace Orbweaver
 {
     // CB-593: one profile as the look files describe it. Id is the profile's
     // folder name (DesktopLookPaths' id), UserData its absolute userData path,
-    // Logo the absolute path of the account's PNG or null.
-    internal sealed record DesktopLookEntry(string Id, string UserData, AccountLook Look, string? Logo);
+    // Logo the absolute path of the account's PNG or null. Layers are this
+    // profile's own switches, null for the contract's defaults: the switches are
+    // per profile (CB-598's Settings look page), so one profile's choice never
+    // rewrites another's file.
+    internal sealed record DesktopLookEntry(string Id, string UserData, AccountLook Look, string? Logo, DesktopLookLayers? Layers = null);
 
-    // The user's layer switches, with the contract's defaults. No setting writes
-    // these yet: the Settings look page is CB-598's.
+    // The user's layer switches, with the contract's defaults. CB-598's
+    // Settings look page stores them per profile.
     internal sealed record DesktopLookLayers(
         bool Palette = true, bool Badge = true, bool Backdrop = true, bool Style = true, bool Sound = false);
 
@@ -19,6 +22,8 @@ namespace Orbweaver
     internal static class DesktopLookFiles
     {
         internal const string IndexFileName = "index.json";
+
+        internal static string LookJson(DesktopLookEntry entry) => LookJson(entry, entry.Layers ?? new DesktopLookLayers());
 
         internal static string LookJson(DesktopLookEntry entry, DesktopLookLayers layers)
         {
@@ -91,7 +96,7 @@ namespace Orbweaver
     internal static class DesktopLookWriter
     {
         // Returns how many files were written or removed, 0 for a no-op sync.
-        internal static int Sync(string settingsDirectory, IReadOnlyList<DesktopLookEntry> entries, DesktopLookLayers layers)
+        internal static int Sync(string settingsDirectory, IReadOnlyList<DesktopLookEntry> entries)
         {
             var directory = DesktopLookPaths.Directory(settingsDirectory);
 
@@ -104,7 +109,7 @@ namespace Orbweaver
             foreach (var entry in entries)
             {
                 if (WriteIfChanged(DesktopLookPaths.LookFile(settingsDirectory, entry.Id),
-                        DesktopLookFiles.LookJson(entry, layers)))
+                        DesktopLookFiles.LookJson(entry)))
                     changes++;
             }
 
@@ -144,7 +149,8 @@ namespace Orbweaver
         // The profiles as the tray knows them, turned into entries. A folder name
         // that is not a profile id (it could put a file outside desktop-look/)
         // is skipped rather than thrown on.
-        internal static IReadOnlyList<DesktopLookEntry> EntriesFor(IEnumerable<ProfileView> profiles, string iconsDirectory)
+        internal static IReadOnlyList<DesktopLookEntry> EntriesFor(
+            IEnumerable<ProfileView> profiles, string iconsDirectory, Func<string, DesktopLookLayers>? layersFor = null)
         {
             var entries = new List<DesktopLookEntry>();
             foreach (var profile in profiles)
@@ -156,7 +162,7 @@ namespace Orbweaver
                 var logo = look.IconFile is { } icon && File.Exists(Path.Combine(iconsDirectory, icon))
                     ? Path.GetFullPath(Path.Combine(iconsDirectory, icon))
                     : null;
-                entries.Add(new DesktopLookEntry(id, profile.Directory, look, logo));
+                entries.Add(new DesktopLookEntry(id, profile.Directory, look, logo, layersFor?.Invoke(id)));
             }
             return entries;
         }
@@ -168,13 +174,18 @@ namespace Orbweaver
         {
             try
             {
-                Sync(OrbweaverSettings.Directory, EntriesFor(profiles, AccountOrbIcons.IconsDirectory), new DesktopLookLayers());
+                Sync(OrbweaverSettings.Directory, EntriesFor(profiles, AccountOrbIcons.IconsDirectory, LayersFor));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 SyncFailed?.Invoke(e);
             }
         }
+
+        // Each profile's layer switches, by profile id. The contract's defaults
+        // until CB-598 stores the switches; its mapping from ProfileSettings
+        // (DesktopLookLayers.From) is what this becomes then.
+        internal static Func<string, DesktopLookLayers> LayersFor { get; set; } = _ => new DesktopLookLayers();
 
         // Raised when SyncProfiles swallowed a write failure; a test hook, and
         // the place a log line would go.

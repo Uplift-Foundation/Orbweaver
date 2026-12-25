@@ -125,6 +125,18 @@ public class AccountLookPaletteTests
         Assert.True(root["layers"]!["sound"]!.GetValue<bool>());
     }
 
+    // The entry carries its own profile's switches; an entry with none writes
+    // the contract's defaults.
+    [Fact]
+    public void AnEntryWritesItsOwnLayersOrTheDefaults()
+    {
+        var own = JsonNode.Parse(DesktopLookFiles.LookJson(Entry() with { Layers = new DesktopLookLayers(Palette: false, Sound: true) }))!["layers"]!;
+        Assert.False(own["palette"]!.GetValue<bool>());
+        Assert.True(own["sound"]!.GetValue<bool>());
+
+        Assert.Equal(DesktopLookFiles.LookJson(Entry(), new DesktopLookLayers()), DesktopLookFiles.LookJson(Entry()));
+    }
+
     [Fact]
     public void TheIndexListsEachProfileInIdOrderWithItsLookFile()
     {

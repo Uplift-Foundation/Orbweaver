@@ -23,7 +23,6 @@ public class DesktopLookWriterTests
     private static DesktopLookEntry Entry(string id, Color colour, string name = "Acme", string? logo = null) =>
         new(id, "/tmp/profiles/" + id, new AccountLook(name, "x", colour, "AC", null, null, false), logo);
 
-    private static readonly DesktopLookLayers Layers = new();
 
     // ---- writing ------------------------------------------------------------
 
@@ -32,7 +31,7 @@ public class DesktopLookWriterTests
     {
         var settings = NewDir();
         var changes = DesktopLookWriter.Sync(settings,
-            new[] { Entry("Claude", Color.Parse("#5B7A94")), Entry("Claude-work", Color.Parse("#00AFAF")) }, Layers);
+            new[] { Entry("Claude", Color.Parse("#5B7A94")), Entry("Claude-work", Color.Parse("#00AFAF")) });
 
         Assert.Equal(3, changes);
         var index = JsonNode.Parse(File.ReadAllText(Path.Combine(DesktopLookPaths.Directory(settings), "index.json")))!;
@@ -47,12 +46,12 @@ public class DesktopLookWriterTests
     {
         var settings = NewDir();
         var entries = new[] { Entry("Claude-work", Color.Parse("#00AFAF")) };
-        DesktopLookWriter.Sync(settings, entries, Layers);
+        DesktopLookWriter.Sync(settings, entries);
         var look = DesktopLookPaths.LookFile(settings, "Claude-work");
         var stamp = new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         File.SetLastWriteTimeUtc(look, stamp);
 
-        Assert.Equal(0, DesktopLookWriter.Sync(settings, entries, Layers));
+        Assert.Equal(0, DesktopLookWriter.Sync(settings, entries));
         Assert.Equal(stamp, File.GetLastWriteTimeUtc(look));
     }
 
@@ -60,10 +59,10 @@ public class DesktopLookWriterTests
     public void AChangedIdentityRewritesOnlyThatProfilesFile()
     {
         var settings = NewDir();
-        DesktopLookWriter.Sync(settings, new[] { Entry("Claude-a", Color.Parse("#00AFAF")), Entry("Claude-b", Color.Parse("#D75F5F")) }, Layers);
+        DesktopLookWriter.Sync(settings, new[] { Entry("Claude-a", Color.Parse("#00AFAF")), Entry("Claude-b", Color.Parse("#D75F5F")) });
 
         var changes = DesktopLookWriter.Sync(settings,
-            new[] { Entry("Claude-a", Color.Parse("#00AFAF"), name: "Renamed"), Entry("Claude-b", Color.Parse("#D75F5F")) }, Layers);
+            new[] { Entry("Claude-a", Color.Parse("#00AFAF"), name: "Renamed"), Entry("Claude-b", Color.Parse("#D75F5F")) });
 
         Assert.Equal(1, changes);
         Assert.Equal("Renamed", JsonNode.Parse(File.ReadAllText(DesktopLookPaths.LookFile(settings, "Claude-a")))!["name"]!.GetValue<string>());
@@ -75,12 +74,12 @@ public class DesktopLookWriterTests
     public void ARemovedProfilesLookFileGoesAndTheStateFolderStays()
     {
         var settings = NewDir();
-        DesktopLookWriter.Sync(settings, new[] { Entry("Claude-a", Color.Parse("#00AFAF")), Entry("Claude-b", Color.Parse("#D75F5F")) }, Layers);
+        DesktopLookWriter.Sync(settings, new[] { Entry("Claude-a", Color.Parse("#00AFAF")), Entry("Claude-b", Color.Parse("#D75F5F")) });
         var state = DesktopLookPaths.StateFile(settings, "Claude-b");
         Directory.CreateDirectory(Path.GetDirectoryName(state)!);
         File.WriteAllText(state, "{}");
 
-        var changes = DesktopLookWriter.Sync(settings, new[] { Entry("Claude-a", Color.Parse("#00AFAF")) }, Layers);
+        var changes = DesktopLookWriter.Sync(settings, new[] { Entry("Claude-a", Color.Parse("#00AFAF")) });
 
         Assert.Equal(2, changes); // the index, and the deletion
         Assert.False(File.Exists(DesktopLookPaths.LookFile(settings, "Claude-b")));
@@ -93,7 +92,7 @@ public class DesktopLookWriterTests
     {
         var settings = NewDir();
 
-        Assert.Equal(0, DesktopLookWriter.Sync(settings, Array.Empty<DesktopLookEntry>(), Layers));
+        Assert.Equal(0, DesktopLookWriter.Sync(settings, Array.Empty<DesktopLookEntry>()));
         Assert.False(Directory.Exists(DesktopLookPaths.Directory(settings)));
     }
 
@@ -101,9 +100,9 @@ public class DesktopLookWriterTests
     public void TheLastProfileGoingEmptiesTheIndex()
     {
         var settings = NewDir();
-        DesktopLookWriter.Sync(settings, new[] { Entry("Claude-a", Color.Parse("#00AFAF")) }, Layers);
+        DesktopLookWriter.Sync(settings, new[] { Entry("Claude-a", Color.Parse("#00AFAF")) });
 
-        DesktopLookWriter.Sync(settings, Array.Empty<DesktopLookEntry>(), Layers);
+        DesktopLookWriter.Sync(settings, Array.Empty<DesktopLookEntry>());
 
         Assert.False(File.Exists(DesktopLookPaths.LookFile(settings, "Claude-a")));
         Assert.Empty(JsonNode.Parse(File.ReadAllText(Path.Combine(DesktopLookPaths.Directory(settings), "index.json")))!["profiles"]!.AsArray());
@@ -153,6 +152,71 @@ public class DesktopLookWriterTests
         Assert.Null(entries[1].Logo);
         OrbweaverSettings.SetAccountOrbOverride(key, null);
         OrbweaverSettings.SetAccountOrbOverride(otherKey, null);
+    }
+
+    // Layers are per profile: two entries with different switches each get
+    // their own in their own file, so one profile's choice rewrites no other.
+    [Fact]
+    public void EachLookFileCarriesItsOwnProfilesLayers()
+    {
+        var settings = NewDir();
+        DesktopLookWriter.Sync(settings, new[]
+        {
+            Entry("Claude-a", Color.Parse("#00AFAF")) with { Layers = new DesktopLookLayers(Badge: false) },
+            Entry("Claude-b", Color.Parse("#D75F5F")) with { Layers = new DesktopLookLayers(Sound: true) }
+        });
+
+        var a = JsonNode.Parse(File.ReadAllText(DesktopLookPaths.LookFile(settings, "Claude-a")))!["layers"]!;
+        var b = JsonNode.Parse(File.ReadAllText(DesktopLookPaths.LookFile(settings, "Claude-b")))!["layers"]!;
+        Assert.False(a["badge"]!.GetValue<bool>());
+        Assert.False(a["sound"]!.GetValue<bool>());
+        Assert.True(b["badge"]!.GetValue<bool>());
+        Assert.True(b["sound"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void EntriesForAsksForEachProfilesLayersByItsId()
+    {
+        var asked = new List<string>();
+        var entries = DesktopLookWriter.EntriesFor(
+            new[] { View("/tmp/profiles/Claude-cb593-x"), View("/tmp/profiles/Claude-cb593-y") }, NewDir(),
+            id => { asked.Add(id); return new DesktopLookLayers(Style: id.EndsWith("y", StringComparison.Ordinal)); });
+
+        Assert.Equal(new[] { "Claude-cb593-x", "Claude-cb593-y" }, asked);
+        Assert.False(entries[0].Layers!.Style);
+        Assert.True(entries[1].Layers!.Style);
+        Assert.Null(DesktopLookWriter.EntriesFor(new[] { View("/tmp/profiles/Claude-cb593-x") }, NewDir())[0].Layers);
+    }
+
+    [Fact]
+    public void SyncProfilesWritesTheLayersLayersForGives()
+    {
+        var settings = NewDir();
+        var before = Environment.GetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR");
+        var hook = DesktopLookWriter.LayersFor;
+        Environment.SetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR", settings);
+        OrbweaverSettings.ReloadForTests();
+        DesktopLookWriter.LayersFor = id => new DesktopLookLayers(Backdrop: id != "Claude-cb593-off");
+        try
+        {
+            DesktopLookWriter.SyncProfiles(new[] { View("/tmp/profiles/Claude-cb593-off"), View("/tmp/profiles/Claude-cb593-on") });
+
+            Assert.False(JsonNode.Parse(File.ReadAllText(DesktopLookPaths.LookFile(settings, "Claude-cb593-off")))!["layers"]!["backdrop"]!.GetValue<bool>());
+            Assert.True(JsonNode.Parse(File.ReadAllText(DesktopLookPaths.LookFile(settings, "Claude-cb593-on")))!["layers"]!["backdrop"]!.GetValue<bool>());
+        }
+        finally
+        {
+            DesktopLookWriter.LayersFor = hook;
+            Environment.SetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR", before);
+            OrbweaverSettings.ReloadForTests();
+        }
+    }
+
+    // Until CB-598 stores the switches, every profile gets the defaults.
+    [Fact]
+    public void TheDefaultHookGivesTheContractsDefaults()
+    {
+        Assert.Equal(new DesktopLookLayers(), DesktopLookWriter.LayersFor("Claude-anything"));
     }
 
     [Fact]
@@ -217,7 +281,7 @@ public class DesktopLookWriterTests
             .Concat(new[] { "#3366CC", "#FFFF00", "#3A0000", "#808080", "#FFFFFF", "#000000" }.Select(Color.Parse))
             .ToList();
         var entries = colours.Select((c, i) => Entry("Claude-c" + i, c)).ToList();
-        DesktopLookWriter.Sync(settings, entries, Layers);
+        DesktopLookWriter.Sync(settings, entries);
 
         var verdicts = RunGenerator(entries.Select(e => DesktopLookPaths.LookFile(settings, e.Id)).ToList());
 
