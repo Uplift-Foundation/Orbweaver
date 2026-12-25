@@ -11,10 +11,14 @@ namespace Orbweaver
     // rewrites another's file.
     internal sealed record DesktopLookEntry(string Id, string UserData, AccountLook Look, string? Logo, DesktopLookLayers? Layers = null);
 
-    // The user's layer switches, with the contract's defaults. CB-598's
-    // Settings look page stores them per profile.
+    // The user's layer switches, with the contract's defaults, as each profile
+    // stores them in ProfileSettings (set from CB-598's Settings look page).
     internal sealed record DesktopLookLayers(
-        bool Palette = true, bool Badge = true, bool Backdrop = true, bool Style = true, bool Sound = false);
+        bool Palette = true, bool Badge = true, bool Backdrop = true, bool Style = true, bool Sound = false)
+    {
+        internal static DesktopLookLayers From(OrbweaverSettings.ProfileSettings p) =>
+            new(p.LookPalette, p.LookBadge, p.LookBackdrop, p.LookStyle, p.LookSound);
+    }
 
     // The text of index.json and of one look file (look contract v1, sections 1
     // and 2), in the contract's key order. Pure, so the shape a mod in another
@@ -174,18 +178,14 @@ namespace Orbweaver
         {
             try
             {
-                Sync(OrbweaverSettings.Directory, EntriesFor(profiles, AccountOrbIcons.IconsDirectory, LayersFor));
+                Sync(OrbweaverSettings.Directory, EntriesFor(profiles, AccountOrbIcons.IconsDirectory,
+                    id => DesktopLookLayers.From(OrbweaverSettings.For(id))));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 SyncFailed?.Invoke(e);
             }
         }
-
-        // Each profile's layer switches, by profile id. The contract's defaults
-        // until CB-598 stores the switches; its mapping from ProfileSettings
-        // (DesktopLookLayers.From) is what this becomes then.
-        internal static Func<string, DesktopLookLayers> LayersFor { get; set; } = _ => new DesktopLookLayers();
 
         // Raised when SyncProfiles swallowed a write failure; a test hook, and
         // the place a log line would go.

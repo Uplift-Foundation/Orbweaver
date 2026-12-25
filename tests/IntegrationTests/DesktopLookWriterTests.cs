@@ -189,37 +189,6 @@ public class DesktopLookWriterTests
     }
 
     [Fact]
-    public void SyncProfilesWritesTheLayersLayersForGives()
-    {
-        var settings = NewDir();
-        var before = Environment.GetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR");
-        var hook = DesktopLookWriter.LayersFor;
-        Environment.SetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR", settings);
-        OrbweaverSettings.ReloadForTests();
-        DesktopLookWriter.LayersFor = id => new DesktopLookLayers(Backdrop: id != "Claude-cb593-off");
-        try
-        {
-            DesktopLookWriter.SyncProfiles(new[] { View("/tmp/profiles/Claude-cb593-off"), View("/tmp/profiles/Claude-cb593-on") });
-
-            Assert.False(JsonNode.Parse(File.ReadAllText(DesktopLookPaths.LookFile(settings, "Claude-cb593-off")))!["layers"]!["backdrop"]!.GetValue<bool>());
-            Assert.True(JsonNode.Parse(File.ReadAllText(DesktopLookPaths.LookFile(settings, "Claude-cb593-on")))!["layers"]!["backdrop"]!.GetValue<bool>());
-        }
-        finally
-        {
-            DesktopLookWriter.LayersFor = hook;
-            Environment.SetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR", before);
-            OrbweaverSettings.ReloadForTests();
-        }
-    }
-
-    // Until CB-598 stores the switches, every profile gets the defaults.
-    [Fact]
-    public void TheDefaultHookGivesTheContractsDefaults()
-    {
-        Assert.Equal(new DesktopLookLayers(), DesktopLookWriter.LayersFor("Claude-anything"));
-    }
-
-    [Fact]
     public void SyncProfilesWritesUnderTheSettingsDirectory()
     {
         var settings = NewDir();

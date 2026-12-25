@@ -14,9 +14,13 @@ namespace Orbweaver
     // the colour itself.
     //
     // The neutral fallback is about hue, not contrast. Measured on the pinned
-    // generator, this derivation produced no "won't paint" line for any accent
-    // at all: 72 hues by 6 saturations by 11 lightnesses, hue-carrying and grey
-    // anchors alike, 9504 palettes, none refused. What a grey, near-white or
+    // generator (mods/orbweaver-account-look/hooks/make-colors.js as merged in
+    // #636, develop 0f4672335, run under Node 26 on macOS, 24 Dec 2026), this
+    // derivation produced no "Desktop won't paint" problem and no throw for any
+    // accent at all: accents over 72 hues (every 5 degrees) by 6 saturations
+    // (0 to 100% in steps of 20) by 11 lightnesses (0 to 100% in steps of 10),
+    // each with the hue-carrying anchors and with grey ones, 9504 palettes,
+    // none refused. Re-run the sweep if that file changes. What a grey, near-white or
     // near-black colour does have is no hue worth carrying. Its computed hue is
     // whatever the arithmetic falls on (0, red, for every pure grey), so a
     // hue-carrying look would tint the app a colour nobody chose. Below
