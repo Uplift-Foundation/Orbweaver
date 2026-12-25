@@ -4,6 +4,7 @@ import { makeColors } from './make-colors.js'
 import { sceneFor } from './scene.ts'
 import { soundFor } from './sound.ts'
 import { styleFor } from './style.ts'
+import { dataDirectoryFor, findEntry, joinPath, parseIndex, type IndexEntry } from './resolve.ts'
 
 // orbweaver-account-look (CB-594): the look Orbweaver hands one Claude Desktop
 // profile, applied from inside the profile's own sessions.
@@ -296,10 +297,15 @@ async function optional<T>(run: () => Promise<T>): Promise<NonNullable<T> | null
   }
 }
 
-async function readLook($: EngineInterface): Promise<{ path: string; look: Look } | null> {
+// The look file Orbweaver named in the launch environment, or null.
+async function namedLook($: EngineInterface): Promise<string | null> {
   const path = await optional(() => $.env.get('ORBWEAVER_DESKTOP_LOOK'))
 
-  if (path === null || path === '') {
+  return path === null || path === '' ? null : path
+}
+
+async function readLook($: EngineInterface, path: string | null): Promise<{ path: string; look: Look } | null> {
+  if (path === null) {
     return null
   }
   const text = await optional(() => $.fs.read(path))
@@ -383,12 +389,12 @@ async function setLayers(
   return { taken, problems, drawn }
 }
 
-async function apply($: EngineInterface): Promise<void> {
+async function apply($: EngineInterface, lookPath: string | null): Promise<void> {
   badge = null
   written = null
   scene = null
 
-  const found = await readLook($)
+  const found = await readLook($, lookPath)
 
   if (found === null) {
     return
@@ -480,9 +486,9 @@ function watchForBackdrop($: EngineInterface): void {
   })
 }
 
-async function settle($: EngineInterface): Promise<void> {
+async function settle($: EngineInterface, path: string | null): Promise<void> {
   try {
-    await apply($)
+    await apply($, path)
   } catch {
     // Never let the look stand in the way of the session starting.
   }
@@ -519,18 +525,118 @@ function drawBadge($: EngineInterface, surface: RenderSurface, e: Parameters<Eng
   )
 }
 
-export const register: Register = on => {
-  on('session.start', async ($, e, next) => {
-    await settle($)
+// ---- CB-597: the look of a profile Orbweaver did not launch ----
+//
+// Installed at user scope, the mod also runs in a Claude Desktop started from
+// the Dock or a login item, with no ORBWEAVER_DESKTOP_LOOK. There it finds its
+// profile through Orbweaver's index.json and this session's per-chat record
+// (resolve.ts). The lookup never holds a hook open: the hook only schedules it,
+// the first attempt runs at once on a timer, and the rest retry every 250 ms
+// for 12 s in all, three times the record's delay as first measured (CB-597
+// measured 2 to 10 ms since, on 20.3155.1). A session the desktop app did not
+// start is decided in the hook from two variables, without a timer or a file.
 
-    return next(e)
-  })
-  on('session.attach', async ($, e, next) => {
-    await settle($)
+const RESOLVE_STEP_MS = 250
+const RESOLVE_WINDOW_MS = 12_000
+
+// The look file the lookup found, kept for the next attach so it is not looked
+// up twice, and the one lookup in flight.
+let resolvedPath: string | null = null
+let resolveTimer: { cancel: () => void } | null = null
+
+type Lookup = { host: string; directory: string }
+
+// What the lookup needs, or null outside a Desktop-started session.
+async function lookupFor($: EngineInterface): Promise<Lookup | null> {
+  const appVersion = await optional(() => $.env.get('CLAUDE_CODE_DESKTOP_APP_VERSION'))
+  const host = await optional(() => $.env.get('CLAUDE_CODE_HOST_SESSION_ID'))
+
+  if (appVersion === null || appVersion === '' || host === null || host === '') {
+    return null
+  }
+  const directory = dataDirectoryFor(
+    await optional(() => $.env.get('ORBWEAVER_SETTINGS_DIR')),
+    await optional(() => $.env.get('APPDATA')),
+    await optional(() => $.env.get('HOME')),
+  )
+
+  return directory === null ? null : { host, directory }
+}
+
+async function indexEntries($: EngineInterface, directory: string): Promise<IndexEntry[] | null> {
+  const text = await optional(() => $.fs.read(joinPath(directory, 'desktop-look', 'index.json')))
+
+  return typeof text === 'string' ? parseIndex(text) : null
+}
+
+// After an apply at session.attach, the backdrop watch the hook would have
+// started had the look been known then.
+async function settleFound($: EngineInterface, path: string, event: 'session.start' | 'session.attach'): Promise<void> {
+  await settle($, path)
+  if (event === 'session.attach') {
     watchForBackdrop($)
+  }
+}
 
-    return next(e)
-  })
+function startLookup($: EngineInterface, lookup: Lookup, event: 'session.start' | 'session.attach'): void {
+  resolveTimer?.cancel()
+  let entries: IndexEntry[] | null = null
+  let attempts = 0
+
+  const attempt = async (): Promise<void> => {
+    resolveTimer = null
+    attempts += 1
+    entries ??= await indexEntries($, lookup.directory)
+    if (entries === null || entries.length === 0) {
+      return
+    }
+    const entry = await findEntry($, entries, lookup.host)
+
+    if (entry !== null) {
+      resolvedPath = entry.look
+      await settleFound($, entry.look, event)
+      return
+    }
+    if (attempts * RESOLVE_STEP_MS <= RESOLVE_WINDOW_MS) {
+      resolveTimer = $.clock.after(RESOLVE_STEP_MS, () => void attempt())
+    }
+  }
+
+  resolveTimer = $.clock.after(0, () => void attempt())
+}
+
+// What a session event does: with a named look, apply it before passing the
+// event on, as CB-594 does; without one, pass it on first and look the
+// profile up behind it.
+async function onSessionEvent<T>($: EngineInterface, event: 'session.start' | 'session.attach', pass: () => Promise<T>): Promise<T> {
+  const named = await namedLook($)
+
+  if (named !== null) {
+    await settle($, named)
+    if (event === 'session.attach') {
+      watchForBackdrop($)
+    }
+
+    return pass()
+  }
+  const result = await pass()
+
+  if (resolvedPath !== null) {
+    await settleFound($, resolvedPath, event)
+  } else {
+    const lookup = await lookupFor($)
+
+    if (lookup !== null) {
+      startLookup($, lookup, event)
+    }
+  }
+
+  return result
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => onSessionEvent($, 'session.start', () => next(e)))
+  on('session.attach', async ($, e, next) => onSessionEvent($, 'session.attach', () => next(e)))
   on('ui.render', { component: 'Backdrop' }, async ($, e, next) => {
     if (scene === null || e.props.scene !== SCENE_NAME || (e.surface !== 'desktop' && e.surface !== 'mobile')) {
       return next(e)

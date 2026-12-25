@@ -5,6 +5,7 @@ import { statePathFor } from '../hooks/register.tsx'
 import { NEUTRAL_ACCENT, sceneFor } from '../hooks/scene.ts'
 import { soundFor } from '../hooks/sound.ts'
 import { styleFor } from '../hooks/style.ts'
+import { dataDirectoryFor, joinPath, parseIndex } from '../hooks/resolve.ts'
 
 // Each test builds the world beneath the mod by hand: the variable, the files
 // on disk, and what the engine answers for a theme, the surfaces and the
@@ -55,6 +56,9 @@ type World = {
   // Theme attributes the engine refuses: a set holding any of them throws.
   refuse?: readonly string[]
   failRename?: boolean
+  // Files that exist for fs.list and fs.exists (CB-597's lookup); a test may add
+  // to it later, to stand for a record that appears after a while.
+  records?: Set<string>
 }
 
 type Seen = {
@@ -63,10 +67,11 @@ type Seen = {
   removes: string[]
   themes: unknown[]
   disk: Record<string, string>
+  lists: number
 }
 
 function world(on: On, w: World): Seen {
-  const seen: Seen = { writes: [], renames: [], removes: [], themes: [], disk: {} }
+  const seen: Seen = { writes: [], renames: [], removes: [], themes: [], disk: {}, lists: 0 }
 
   mock.env(on, w.env ?? {})
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -111,6 +116,26 @@ function world(on: On, w: World): Seen {
 
     return { value: undefined }
   })
+  on('fs.list', (_, e) => {
+    seen.lists += 1
+    const prefix = `${e.path}/`
+    const names = new Map<string, 'file' | 'dir'>()
+
+    for (const path of w.records ?? []) {
+      if (path.startsWith(prefix)) {
+        const rest = path.slice(prefix.length)
+        const cut = rest.indexOf('/')
+
+        names.set(cut < 0 ? rest : rest.slice(0, cut), cut < 0 ? 'file' : 'dir')
+      }
+    }
+    if (names.size === 0) {
+      throw new Error(`ENOENT: ${e.path}`)
+    }
+
+    return { value: [...names].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: 0, isLink: false })) }
+  })
+  on('fs.exists', (_, e) => ({ value: (w.records ?? new Set()).has(e.path) }))
   on('fs.remove', (_, e) => {
     seen.removes.push(e.path)
 
@@ -1013,4 +1038,252 @@ test('the sound is one done cue inside ThemeSound\'s ranges, and nothing else', 
       expect(String(note)).toMatch(/^[A-G][#b]?[0-8]$/)
     }
   }
+})
+
+// ---- CB-597: the look of a profile Orbweaver did not launch ----
+
+const DATA = '/data'
+const INDEX_PATH = `${DATA}/desktop-look/index.json`
+const HOST = 'local_0123456789abcdef0123456789abcdef0123'
+const RECORD = `/profiles/A/claude-code-sessions/acct/org/${HOST}.json`
+const DESKTOP_ENV = {
+  CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1',
+  CLAUDE_CODE_HOST_SESSION_ID: HOST,
+  ORBWEAVER_SETTINGS_DIR: DATA,
+}
+
+function indexNaming(...profiles: { id: string; userData: string }[]): string {
+  return JSON.stringify({ version: 1, profiles: profiles.map(p => ({ ...p, look: LOOK_PATH })) })
+}
+
+const INDEX_A = indexNaming({ id: 'Other', userData: '/profiles/Other' }, { id: 'A', userData: '/profiles/A' })
+
+test('unlaunched: the session starts first, then the first attempt finds the record and sets the look', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    // Stray files beside the account and organisation folders are passed over.
+    records: new Set([
+      RECORD,
+      '/profiles/A/claude-code-sessions/stray.json',
+      '/profiles/A/claude-code-sessions/acct/stray.json',
+      '/profiles/Other/claude-code-sessions/acct/org/local_someone-else.json',
+    ]),
+  })
+
+  // The hook does not wait for the lookup: the start resolves with the clock still.
+  await expect($.session.start(START)).resolves.toEqual({ cwd: '/work' })
+  expect(seen.writes).toHaveLength(0)
+
+  await clock.advance(0)
+  const state = stateOf(seen)
+
+  expect(state.profile).toBe(GOOD_LOOK.profile)
+  expect((state.layers as Record<string, string>).palette).toBe('set')
+})
+
+test('unlaunched: a record that appears later is found on a retry', async ($, on) => {
+  const clock = mock.clock(on)
+  const records = new Set<string>(['/profiles/A/claude-code-sessions/acct/org/local_older.json'])
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records,
+  })
+
+  await $.session.start(START)
+  await clock.advance(4_000)
+  expect(seen.writes).toHaveLength(0)
+
+  records.add(RECORD)
+  await clock.advance(250)
+  expect(stateOf(seen).profile).toBe(GOOD_LOOK.profile)
+})
+
+test('unlaunched: a profile not in the index starts at once, retries for 12 s, then stops with no state', async ($, on) => {
+  const clock = mock.clock(on)
+  // The control: the index names only a different folder.
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: indexNaming({ id: 'B', userData: '/profiles/B' }), [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD, '/profiles/B/claude-code-sessions/acct/org/local_other.json']),
+  })
+
+  await expect($.session.start(START)).resolves.toEqual({ cwd: '/work' })
+  await clock.advance(12_000)
+  const listsAtWindow = seen.lists
+
+  await clock.advance(60_000)
+  // One attempt at 0 and one every 250 ms to 12 s, each listing the store and
+  // its one account folder; nothing after.
+  expect(seen.lists).toBe(listsAtWindow)
+  expect(seen.lists).toBe(49 * 2)
+  expect(seen.writes).toHaveLength(0)
+  expect(seen.themes).toHaveLength(0)
+})
+
+test('a terminal session neither schedules a lookup nor reads the index', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_SETTINGS_DIR: DATA, CLAUDE_CODE_HOST_SESSION_ID: HOST },
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD]),
+  })
+
+  await $.session.start(START)
+  await clock.advance(20_000)
+
+  expect(seen.lists).toBe(0)
+  expect(seen.writes).toHaveLength(0)
+})
+
+test('a Desktop session with no host session id does nothing either', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_SETTINGS_DIR: DATA, CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1' },
+    files: { [INDEX_PATH]: INDEX_A },
+    records: new Set([RECORD]),
+  })
+
+  await $.session.start(START)
+  await clock.advance(20_000)
+  expect(seen.lists).toBe(0)
+})
+
+for (const [label, files] of [
+  ['no index file', {}],
+  ['an index that is not JSON', { [INDEX_PATH]: '{' }],
+  ['an index of another version', { [INDEX_PATH]: JSON.stringify({ version: 2, profiles: [] }) }],
+  ['an empty index', { [INDEX_PATH]: JSON.stringify({ version: 1, profiles: [] }) }],
+] as const) {
+  test(`unlaunched with ${label}: one read, no retries, no state`, async ($, on) => {
+    const clock = mock.clock(on)
+    const seen = world(on, { env: DESKTOP_ENV, files: { ...files }, records: new Set([RECORD]) })
+
+    await $.session.start(START)
+    await clock.advance(20_000)
+    expect(seen.lists).toBe(0)
+    expect(seen.writes).toHaveLength(0)
+  })
+}
+
+test('unlaunched: the attach is the second chance, and starts the backdrop watch', async ($, on) => {
+  const clock = mock.clock(on)
+  const records = new Set<string>(['/profiles/A/claude-code-sessions/acct/org/local_older.json'])
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records,
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  await clock.advance(13_000)
+  expect(seen.writes).toHaveLength(0)
+
+  records.add(RECORD)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  await clock.advance(0)
+  expect(stateOf(seen).problems).toEqual([])
+  await clock.advance(10_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+})
+
+test('unlaunched: once found, the attach applies at once without looking again', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD]),
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  await clock.advance(0)
+  const lists = seen.lists
+  const writes = seen.writes.length
+
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  expect(seen.lists).toBe(lists)
+  expect(seen.writes.length).toBe(writes + 1)
+  await clock.advance(10_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+})
+
+test('a second lookup replaces the first, so only one runs', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: indexNaming({ id: 'B', userData: '/profiles/B' }) },
+    records: new Set(['/profiles/B/claude-code-sessions/acct/org/local_other.json']),
+  })
+
+  await $.session.start(START)
+  await clock.advance(6_000)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  await clock.advance(30_000)
+  // 25 attempts from the start's lookup, then 49 from the attach's alone.
+  expect(seen.lists).toBe((25 + 49) * 2)
+})
+
+test('a named look still applies before the event passes, as launched', async ($, on) => {
+  const seen = world(on, {
+    env: { ...DESKTOP_ENV, ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD]),
+  })
+
+  await $.session.start(START)
+  expect(stateOf(seen).profile).toBe(GOOD_LOOK.profile)
+  expect(seen.lists).toBe(0)
+})
+
+test('parseIndex keeps only whole entries, and refuses what is not a version 1 index', () => {
+  expect(parseIndex('{')).toBeNull()
+  expect(parseIndex('null')).toBeNull()
+  expect(parseIndex(JSON.stringify({ version: 2, profiles: [] }))).toBeNull()
+  expect(parseIndex(JSON.stringify({ version: 1, profiles: {} }))).toBeNull()
+  expect(
+    parseIndex(
+      JSON.stringify({
+        version: 1,
+        profiles: [
+          { id: 'A', userData: '/a', look: '/a.json' },
+          { id: '', userData: '/b', look: '/b.json' },
+          { id: 'C', userData: 3, look: '/c.json' },
+          null,
+          'D',
+        ],
+      }),
+    ),
+  ).toEqual([{ id: 'A', userData: '/a', look: '/a.json' }])
+})
+
+test('joinPath keeps the base path\'s separator', () => {
+  expect(joinPath('/a/b', 'c', 'd.json')).toBe('/a/b/c/d.json')
+  expect(joinPath('/a/b/', 'c')).toBe('/a/b/c')
+  expect(joinPath('C:\\Users\\x\\AppData', 'Orbweaver')).toBe('C:\\Users\\x\\AppData\\Orbweaver')
+  expect(joinPath('C:\\Data\\', 'x')).toBe('C:\\Data\\x')
+})
+
+test('dataDirectoryFor follows OrbweaverSettings.Directory', () => {
+  expect(dataDirectoryFor('/scratch', 'C:\\AppData', '/Users/x')).toBe('/scratch')
+  expect(dataDirectoryFor('', 'C:\\Users\\x\\AppData\\Roaming', '/Users/x')).toBe('C:\\Users\\x\\AppData\\Roaming\\Orbweaver')
+  expect(dataDirectoryFor(null, null, '/Users/x')).toBe('/Users/x/Library/Application Support/Orbweaver')
+  expect(dataDirectoryFor(null, '', '')).toBeNull()
+})
+
+test('unlaunched with no way to name Orbweaver\'s data directory: nothing is looked up', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1', CLAUDE_CODE_HOST_SESSION_ID: HOST },
+    files: { [INDEX_PATH]: INDEX_A },
+    records: new Set([RECORD]),
+  })
+
+  await $.session.start(START)
+  await clock.advance(20_000)
+  expect(seen.lists).toBe(0)
+  expect(seen.writes).toHaveLength(0)
 })
