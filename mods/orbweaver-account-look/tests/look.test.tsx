@@ -3,6 +3,8 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { statePathFor } from '../hooks/register.tsx'
 import { NEUTRAL_ACCENT, sceneFor } from '../hooks/scene.ts'
+import { soundFor } from '../hooks/sound.ts'
+import { styleFor } from '../hooks/style.ts'
 
 // Each test builds the world beneath the mod by hand: the variable, the files
 // on disk, and what the engine answers for a theme, the surfaces and the
@@ -222,7 +224,7 @@ test('a good look sets the palette and writes the state file atomically, in the 
   expect(seen.themes).toHaveLength(1)
   const theme = seen.themes[0] as Record<string, unknown>
 
-  expect(Object.keys(theme)).toEqual(['colors', 'backdrop'])
+  expect(Object.keys(theme)).toEqual(['colors', 'backdrop', 'style'])
   expect(theme.backdrop).toEqual({ scene: 'orbweaver-account' })
   expect(theme.colors).toBeDefined()
 
@@ -252,7 +254,7 @@ test('a good look sets the palette and writes the state file atomically, in the 
   expect(state.engineVersion).toBe('2.1.358')
   expect(state.surfaces).toEqual(['desktop'])
   expect(state.drawn).toBe(true)
-  expect(state.layers).toEqual({ palette: 'set', badge: 'not-asked', backdrop: 'set', style: 'off', sound: 'off' })
+  expect(state.layers).toEqual({ palette: 'set', badge: 'not-asked', backdrop: 'set', style: 'set', sound: 'off' })
   expect(Object.keys(state.layers as object)).toEqual(['palette', 'badge', 'backdrop', 'style', 'sound'])
   expect(state.problems).toEqual([])
 })
@@ -344,14 +346,14 @@ test('an engine refusal is caught, reported refused, and never thrown', async ($
   expect((state.layers as Record<string, string>).backdrop).toBe('set')
   expect(state.problems).toHaveLength(1)
   expect(String((state.problems as string[])[0])).toMatch(/^palette refused: /)
-  // The look that stands is the backdrop alone.
-  expect(seen.themes.at(-1)).toEqual({ backdrop: { scene: 'orbweaver-account' } })
+  // The look that stands is everything but the palette.
+  expect(Object.keys(seen.themes.at(-1) as object)).toEqual(['backdrop', 'style'])
 })
 
 test('every layer switched off sets no theme and says off', async ($, on) => {
   const seen = world(on, {
     env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
-    files: { [LOOK_PATH]: withLook({ layers: { palette: false, badge: false, backdrop: false } }) },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: false, badge: false, backdrop: false, style: false } }) },
   })
 
   await $.session.start(START)
@@ -625,10 +627,10 @@ test('the backdrop alone refused leaves the palette standing and names the backd
   expect((state.layers as Record<string, string>).backdrop).toBe('refused')
   expect(state.problems).toHaveLength(1)
   expect(String((state.problems as string[])[0])).toMatch(/^backdrop refused: /)
-  expect(Object.keys(seen.themes.at(-1) as object)).toEqual(['colors'])
+  expect(Object.keys(seen.themes.at(-1) as object)).toEqual(['colors', 'style'])
 })
 
-test('both refused are both named, and no theme stands', async ($, on) => {
+test('two layers refused are both named, and the third stands alone', async ($, on) => {
   const seen = world(on, {
     env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
     files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
@@ -640,15 +642,15 @@ test('both refused are both named, and no theme stands', async ($, on) => {
 
   const state = stateOf(seen)
 
-  expect(seen.themes).toHaveLength(0)
+  expect(Object.keys(seen.themes.at(-1) as object)).toEqual(['style'])
   expect((state.layers as Record<string, string>).palette).toBe('refused')
   expect((state.layers as Record<string, string>).backdrop).toBe('refused')
+  expect((state.layers as Record<string, string>).style).toBe('set')
   expect((state.problems as string[]).map(line => line.split(':')[0])).toEqual(['palette refused', 'backdrop refused'])
-  // No theme was taken: drawn falls back to the attached surfaces.
   expect(state.drawn).toBe(true)
 })
 
-test('the backdrop switched off sends the palette alone and says off', async ($, on) => {
+test('the backdrop switched off is left out of the set and says off', async ($, on) => {
   const seen = world(on, {
     env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
     files: { [LOOK_PATH]: withLook({ layers: { palette: true, badge: true, backdrop: false } }) },
@@ -657,7 +659,7 @@ test('the backdrop switched off sends the palette alone and says off', async ($,
   await $.session.start(START)
 
   expect(seen.themes).toHaveLength(1)
-  expect(Object.keys(seen.themes[0] as object)).toEqual(['colors'])
+  expect(Object.keys(seen.themes[0] as object)).toEqual(['colors', 'style'])
   expect((stateOf(seen).layers as Record<string, string>).backdrop).toBe('off')
 })
 
@@ -831,4 +833,184 @@ test('the monogram is the initials verbatim, escaped, and absent when empty or t
   expect(sceneFor('#2E7D32', 'ABCDEFGH')).toContain('>ABCDEFGH</text>')
   expect(sceneFor('#2E7D32', 'ABCDEFGHI')).not.toContain('<text')
   expect(sceneFor('#2E7D32', '')).not.toContain('<text')
+})
+
+// ---- CB-596: the style layer ----
+
+test('the style alone refused leaves the palette and backdrop standing and names the style', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    refuse: ['style'],
+  })
+
+  await $.session.start(START)
+
+  const state = stateOf(seen)
+
+  expect(state.layers).toEqual({ palette: 'set', badge: 'not-asked', backdrop: 'set', style: 'refused', sound: 'off' })
+  expect(state.problems).toHaveLength(1)
+  expect(String((state.problems as string[])[0])).toMatch(/^style refused: /)
+  expect(Object.keys(seen.themes.at(-1) as object)).toEqual(['colors', 'backdrop'])
+})
+
+test('the style switched off is left out of the set and says off', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true, badge: true, backdrop: true, style: false } }) },
+  })
+
+  await $.session.start(START)
+
+  expect(Object.keys(seen.themes[0] as object)).toEqual(['colors', 'backdrop'])
+  expect((stateOf(seen).layers as Record<string, string>).style).toBe('off')
+})
+
+test('the style sent is the one style.ts builds for the accent', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+  })
+
+  await $.session.start(START)
+
+  expect((seen.themes[0] as Record<string, unknown>).style).toEqual(styleFor('#2E7D32'))
+})
+
+function inRange(value: number | undefined, low: number, high: number): boolean {
+  return value === undefined || (value >= low && value <= high)
+}
+
+test('every style value is inside the documented ranges, for every profile colour', () => {
+  for (const accent of [...PROFILE_COLOURS, 'green']) {
+    const style = styleFor(accent)
+
+    for (const rule of [style.Text, style.Heading]) {
+      expect(rule).toBeDefined()
+      expect(inRange(rule?.fontSize, 11, 28)).toBe(true)
+      expect(inRange(rule?.letterSpacing, -1, 4)).toBe(true)
+      expect(inRange(rule?.lineHeight, 12, 48)).toBe(true)
+      expect((rule?.lineHeight ?? 99) >= (rule?.fontSize ?? 0)).toBe(true)
+      // The person's font and the palette's colour decide these.
+      expect(rule?.fontFamily).toBeUndefined()
+      expect(rule?.color).toBeUndefined()
+    }
+
+    const boxes = [style.UserMessage, style.AssistantMessage, style.ToolUse] as Record<string, unknown>[]
+
+    for (const box of boxes) {
+      // A solid fill under the words, so a row over the scene keeps its rule.
+      expect(typeof box.backgroundColor).toBe('string')
+      expect(box.backgroundColor).not.toBe('transparent')
+      expect(inRange(box.radius as number | undefined, 0, 64)).toBe(true)
+      expect(inRange(box.borderWidth as number | undefined, 0, 8)).toBe(true)
+      for (const key of ['padding', 'paddingX', 'paddingY']) {
+        expect(inRange(box[key] as number | undefined, 0, 48)).toBe(true)
+      }
+      expect(box.rotate).toBeUndefined()
+    }
+  }
+})
+
+test('the person\'s bubble is the raw accent with no text colour, so the app picks black or white', () => {
+  expect(styleFor('#2E7D32').UserMessage).toEqual({ backgroundColor: '#2E7D32', radius: 14, paddingX: 14, paddingY: 10 })
+})
+
+test('an accent that is not a colour gets the palette\'s accent fill and its text', () => {
+  const bubble = styleFor('green').UserMessage as Record<string, unknown>
+
+  expect(bubble.backgroundColor).toBe('fill-accent')
+  expect(bubble.color).toBe('on-accent')
+})
+
+test('the reply and tool rows read palette names', () => {
+  const style = styleFor('#2E7D32')
+
+  expect(style.AssistantMessage).toEqual({
+    backgroundColor: 'surface-1',
+    color: 'text-primary',
+    borderColor: 'border-accent',
+    borderWidth: 1,
+    radius: 12,
+    padding: 12,
+  })
+  expect(style.ToolUse).toEqual({ backgroundColor: 'surface-2', color: 'text-secondary', radius: 8, paddingX: 8, paddingY: 4 })
+})
+
+// ---- CB-596: the sound layer ----
+
+test('sound is off by default and nothing of it is sent', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+  })
+
+  await $.session.start(START)
+
+  expect('sound' in (seen.themes[0] as object)).toBe(false)
+  expect((stateOf(seen).layers as Record<string, string>).sound).toBe('off')
+})
+
+test('sound left out of the layers is off too', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true } }) },
+  })
+
+  await $.session.start(START)
+
+  expect((stateOf(seen).layers as Record<string, string>).sound).toBe('off')
+})
+
+test('sound switched on is sent last and reported set', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true, badge: true, backdrop: true, style: true, sound: true } }) },
+  })
+
+  await $.session.start(START)
+
+  const theme = seen.themes[0] as Record<string, unknown>
+
+  expect(Object.keys(theme)).toEqual(['colors', 'backdrop', 'style', 'sound'])
+  expect(theme.sound).toEqual(soundFor())
+  expect(stateOf(seen).layers).toEqual({ palette: 'set', badge: 'not-asked', backdrop: 'set', style: 'set', sound: 'set' })
+})
+
+test('a build that refuses sound keeps the rest of the look and names the sound', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true, badge: true, backdrop: true, style: true, sound: true } }) },
+    refuse: ['sound'],
+  })
+
+  await $.session.start(START)
+
+  const state = stateOf(seen)
+
+  expect(state.layers).toEqual({ palette: 'set', badge: 'not-asked', backdrop: 'set', style: 'set', sound: 'refused' })
+  expect(String((state.problems as string[])[0])).toMatch(/^sound refused: /)
+  expect(Object.keys(seen.themes.at(-1) as object)).toEqual(['colors', 'backdrop', 'style'])
+})
+
+test('the sound is one done cue inside ThemeSound\'s ranges, and nothing else', () => {
+  const sound = soundFor()
+
+  expect(sound.ambience).toBeUndefined()
+  expect(Object.keys(sound.cues ?? {})).toEqual(['done'])
+  const done = sound.cues?.done
+
+  expect(done?.reverb).toBeUndefined()
+  for (const layer of done?.layers ?? []) {
+    const tone = layer as { notes: readonly (string | number)[]; step?: number; gain?: number; attack?: number; release?: number }
+
+    expect(tone.notes.length >= 1 && tone.notes.length <= 16).toBe(true)
+    expect(inRange(tone.step, 0, 2)).toBe(true)
+    expect(inRange(tone.gain, 0, 1)).toBe(true)
+    expect(inRange(tone.attack, 0.002, 2)).toBe(true)
+    expect(inRange(tone.release, 0.01, 4)).toBe(true)
+    for (const note of tone.notes) {
+      expect(String(note)).toMatch(/^[A-G][#b]?[0-8]$/)
+    }
+  }
 })

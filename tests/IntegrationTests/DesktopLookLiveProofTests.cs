@@ -123,6 +123,8 @@ public class DesktopLookLiveProofTests : IDisposable
         Log($"first state {firstAfter.TotalSeconds:F1}s after the link: {first!.Raw}");
         Assert.Equal("A", first.Profile);
         Assert.Equal("set", first.Backdrop);
+        Assert.Equal("set", first.Style);
+        Assert.Equal("set", first.Sound);
         Assert.Empty(first.Problems);
 
         var drawn = WaitForState(stateFile, s => s.Drawn, DrawnWindow);
@@ -193,10 +195,12 @@ public class DesktopLookLiveProofTests : IDisposable
                 ["text-primary"] = "#eaf0eb", ["text-secondary"] = "#c4d4c5", ["text-muted"] = "#acc3ad",
             },
         },
-        layers = new { palette = true, badge = true, backdrop = true, style = true, sound = false },
+        // CB-596: sound on, so the engine taking the layer is part of the proof;
+        // that it is audible is not something this test can see.
+        layers = new { palette = true, badge = true, backdrop = true, style = true, sound = true },
     });
 
-    private sealed record State(string Raw, string? Profile, string? Palette, string? Badge, string? Backdrop, bool Drawn, string[] Surfaces, string[] Problems);
+    private sealed record State(string Raw, string? Profile, string? Palette, string? Badge, string? Backdrop, string? Style, string? Sound, bool Drawn, string[] Surfaces, string[] Problems);
 
     private static State? ReadState(string path)
     {
@@ -211,6 +215,8 @@ public class DesktopLookLiveProofTests : IDisposable
                 root.GetProperty("layers").GetProperty("palette").GetString(),
                 root.GetProperty("layers").GetProperty("badge").GetString(),
                 root.GetProperty("layers").GetProperty("backdrop").GetString(),
+                root.GetProperty("layers").GetProperty("style").GetString(),
+                root.GetProperty("layers").GetProperty("sound").GetString(),
                 root.GetProperty("drawn").GetBoolean(),
                 root.GetProperty("surfaces").EnumerateArray().Select(e => e.GetString() ?? "").ToArray(),
                 root.GetProperty("problems").EnumerateArray().Select(e => e.GetString() ?? "").ToArray());

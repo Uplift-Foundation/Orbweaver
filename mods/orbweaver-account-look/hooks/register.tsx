@@ -2,6 +2,8 @@ import type { EngineInterface, Register, RenderElement, RenderSurface, ThemeColo
 
 import { makeColors } from './make-colors.js'
 import { sceneFor } from './scene.ts'
+import { soundFor } from './sound.ts'
+import { styleFor } from './style.ts'
 
 // orbweaver-account-look (CB-594): the look Orbweaver hands one Claude Desktop
 // profile, applied from inside the profile's own sessions.
@@ -37,6 +39,8 @@ type Look = {
   palette: boolean
   badge: boolean
   backdrop: boolean
+  style: boolean
+  sound: boolean
 }
 
 // The four layers a look sends through `$.theme.set`, in the order they are
@@ -169,6 +173,9 @@ export function parseLook(text: string): Look | null {
     palette: switchOf(layers, 'palette', true),
     badge: switchOf(layers, 'badge', true),
     backdrop: switchOf(layers, 'backdrop', true),
+    style: switchOf(layers, 'style', true),
+    // Sound is the one layer off unless asked for, as the contract's defaults say.
+    sound: switchOf(layers, 'sound', false),
   }
 }
 
@@ -233,6 +240,18 @@ const LAYERS: readonly LayerSpec[] = [
     key: 'backdrop',
     isOn: look => look.backdrop,
     build: () => ({ slice: { backdrop: { scene: SCENE_NAME } } }),
+  },
+  {
+    // The conversation's rows: see style.ts.
+    key: 'style',
+    isOn: look => look.style,
+    build: look => ({ slice: { style: styleFor(look.accent) } }),
+  },
+  {
+    // One cue when a turn ends: see sound.ts.
+    key: 'sound',
+    isOn: look => look.sound,
+    build: () => ({ slice: { sound: soundFor() } }),
   },
 ]
 
