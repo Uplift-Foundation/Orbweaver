@@ -1471,8 +1471,25 @@ namespace Orbweaver
         {
             if (!OperatingSystem.IsMacOS()) return;
 
+            // CB-592: one rebuild per folder at a time, each reading the colour
+            // only once it holds the folder, and none when the clone already
+            // wears it. Two changes in quick succession (linking a profile and
+            // then picking its account's colour, or two picks in Settings) each
+            // start one of these; unserialised, both deleted and re-copied the
+            // same bundle at once and whichever finished last won, which the
+            // CB-592 live proof caught leaving the Dock icon in the old colour.
             Task.Run(() =>
             {
+                lock (RecolourGates.GetOrAdd(folder, _ => new object()))
+                    RecolourNow(folder);
+            });
+        }
+
+        private static readonly ConcurrentDictionary<string, object> RecolourGates = new(StringComparer.Ordinal);
+
+        [ExcludeFromCodeCoverage]
+        private static void RecolourNow(string folder)
+        {
                 var source = AppPath();
                 if (source is null) return;
 
@@ -1500,9 +1517,9 @@ namespace Orbweaver
                     return;
                 }
 
-                ClaudeDesktopBundles.Retint(
-                    folder, source, ClaudeDesktopColors.For(folder, isDefault));
-            });
+                var tint = ClaudeDesktopColors.For(folder, isDefault);
+                if (ClaudeDesktopBundles.ColourMatches(folder, tint)) return;
+                ClaudeDesktopBundles.Retint(folder, source, tint);
         }
 
         // Excluded from coverage: opens a Finder window on the machine running
