@@ -151,13 +151,29 @@ public class DesktopLookStateTests
     }
 
     [Fact]
-    public void AFileWithNoAppVersionRechecksAgainstAKnownOne()
+    public void AFileWithNoAppVersionIsNeverRechecking()
     {
+        // The desktop app did not start that session (the phone drew it): an
+        // unknown version is not a different one, so it reads by the rest.
         var r = Of(State(appVersion: null));
 
-        Assert.Equal(DesktopLookStatus.Rechecking, r.Status);
-        Assert.Contains("did not start", r.Reason);
+        Assert.Equal(DesktopLookStatus.Applied, r.Status);
         Assert.Null(r.AppVersion);
+        Assert.Equal(DesktopLookStatus.LayerDropped, Of(State(appVersion: null, style: "refused")).Status);
+    }
+
+    [Fact]
+    public void TheSameVersionWrittenDifferentlyIsNotRechecking()
+    {
+        Assert.Equal(DesktopLookStatus.Applied, Of(State(appVersion: "20.3155.01")).Status);
+        Assert.Equal(DesktopLookStatus.Applied, Of(State(appVersion: "20.3155.1.0")).Status);
+    }
+
+    [Fact]
+    public void AnUnparsableVersionIsComparedAsText()
+    {
+        Assert.Equal(DesktopLookStatus.Applied, Of(State(appVersion: "beta-7"), current: "beta-7").Status);
+        Assert.Equal(DesktopLookStatus.Rechecking, Of(State(appVersion: "beta-7"), current: "beta-8").Status);
     }
 
     [Fact]
@@ -173,6 +189,29 @@ public class DesktopLookStateTests
     public void RecheckingWinsOverNotSupported()
     {
         Assert.Equal(DesktopLookStatus.Rechecking, Of(State(palette: "wont-paint", appVersion: "20.3100.0")).Status);
+    }
+
+    [Fact]
+    public void RecheckingWinsOverADroppedLayerAndStillListsIt()
+    {
+        var r = Of(State(style: "refused", appVersion: "20.3100.0"));
+
+        Assert.Equal(DesktopLookStatus.Rechecking, r.Status);
+        Assert.Equal(new[] { "style" }, r.DroppedLayers);
+    }
+
+    [Theory]
+    [InlineData("badge")]
+    [InlineData("backdrop")]
+    [InlineData("style")]
+    [InlineData("sound")]
+    public void EachLayerRefusedAloneIsDroppedByName(string layer)
+    {
+        var json = $$$"""{"version":1,"profile":"A","appVersion":"20.3155.1","drawn":true,"layers":{"palette":"set","{{{layer}}}":"refused"}}""";
+        var r = Of(json);
+
+        Assert.Equal(DesktopLookStatus.LayerDropped, r.Status);
+        Assert.Equal(new[] { layer }, r.DroppedLayers);
     }
 
     [Fact]
@@ -263,6 +302,134 @@ public class DesktopLookStateTests
 
         Assert.False(Of(json).Drawn);
         Assert.Equal(DesktopLookStatus.WaitingForSession, Of(json).Status);
+    }
+
+    // --- QA's real files: the CB-594 Windows proof, one session ---
+
+    private const string QaFirstAttachUndrawn = """{ "version": 1, "profile": "A", "at": "2026-12-25T00:53:49.542Z", "appVersion": "20.3155.1", "engineVersion": "2.1.358", "surfaces": [], "drawn": false, "layers": { "palette": "set", "badge": "not-asked", "backdrop": "off", "style": "off", "sound": "off" }, "problems": []}""";
+    private const string QaDrawnBadgeNotAsked = """{ "version": 1, "profile": "A", "at": "2026-12-25T00:54:04.316Z", "appVersion": "20.3155.1", "engineVersion": "2.1.358", "surfaces": [ "desktop" ], "drawn": true, "layers": { "palette": "set", "badge": "not-asked", "backdrop": "off", "style": "off", "sound": "off" }, "problems": []}""";
+    private const string QaBadgeDrawn = """{ "version": 1, "profile": "A", "at": "2026-12-25T00:54:10.776Z", "appVersion": "20.3155.1", "engineVersion": "2.1.358", "surfaces": [ "desktop" ], "drawn": true, "layers": { "palette": "set", "badge": "drawn", "backdrop": "off", "style": "off", "sound": "off" }, "problems": []}""";
+
+    [Theory]
+    [InlineData(QaFirstAttachUndrawn, "WaitingForSession")]
+    [InlineData(QaDrawnBadgeNotAsked, "Applied")]
+    [InlineData(QaBadgeDrawn, "Applied")]
+    public void QasRealFilesReadThroughTheRealPath(string json, string status)
+    {
+        var expected = Enum.Parse<DesktopLookStatus>(status);
+        var settings = Scratch();
+        var path = DesktopLookPaths.StateFile(settings, Id);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, json);
+
+        var r = DesktopLookState.Read(settings, Id, App, null);
+
+        Assert.Equal(expected, r.Status);
+        Assert.Equal(App, r.AppVersion);
+        Assert.Equal("2.1.358", r.EngineVersion);
+        Assert.Empty(r.Problems);
+        Assert.Empty(r.DroppedLayers);
+    }
+
+    // --- tolerated encodings ---
+
+    [Fact]
+    public void AByteOrderMarkCrlfAndATrailingNewlineAreTolerated()
+    {
+        var json = "\uFEFF" + RealAppliedPc.Replace("\n", "\r\n") + "\r\n";
+
+        Assert.Equal(DesktopLookStatus.Applied, Of(json).Status);
+    }
+
+    // --- an app that predates mods (CB-600) ---
+
+    private const string Old = "20.3100.0";
+
+    [Fact]
+    public void AnOldAppWithNoFileIsAppPredatesMods()
+    {
+        var r = Of(null, current: Old);
+
+        Assert.Equal(DesktopLookStatus.AppPredatesMods, r.Status);
+        Assert.Equal("this profile runs Claude 20.3100.0, older than 20.3155.1, the oldest build known to run mods", r.Reason);
+    }
+
+    [Fact]
+    public void AnOldAppWithAFileItCannotTrustIsStillAppPredatesMods()
+    {
+        Assert.Equal(DesktopLookStatus.AppPredatesMods, Of("{", current: Old).Status);
+        Assert.Equal(DesktopLookStatus.AppPredatesMods, Of(State(profile: "B", appVersion: Old), current: Old).Status);
+    }
+
+    [Fact]
+    public void AStateFileWrittenAtTheOldVersionBeatsTheConstant()
+    {
+        Assert.Equal(DesktopLookStatus.Applied, Of(State(appVersion: Old), current: Old).Status);
+    }
+
+    [Fact]
+    public void AStateFileFromAnOlderVersionStillShowsModsWorkAndRechecks()
+    {
+        Assert.Equal(DesktopLookStatus.Rechecking, Of(State(appVersion: "20.3000.0"), current: Old).Status);
+    }
+
+    [Fact]
+    public void AStateFileFromAHigherVersionIsNoEvidenceForADowngrade()
+    {
+        Assert.Equal(DesktopLookStatus.AppPredatesMods, Of(State(appVersion: App), current: Old).Status);
+    }
+
+    [Fact]
+    public void AStateFileWithNoAppVersionIsNoEvidenceEitherWay()
+    {
+        Assert.Equal(DesktopLookStatus.AppPredatesMods, Of(State(appVersion: null), current: Old).Status);
+    }
+
+    [Fact]
+    public void AnUnparsableFileVersionIsNoEvidence()
+    {
+        Assert.Equal(DesktopLookStatus.AppPredatesMods, Of(State(appVersion: "beta-7"), current: Old).Status);
+    }
+
+    [Fact]
+    public void AFileTooOldForThisLaunchStillCountsAsEvidenceAndThenWaits()
+    {
+        var r = Of(State(appVersion: Old), current: Old, lastLaunch: At.AddSeconds(1));
+
+        Assert.Equal(DesktopLookStatus.WaitingForSession, r.Status);
+        Assert.Equal("the state file is from before the profile's last launch", r.Reason);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("beta-7")]
+    [InlineData("20.3155.1")]
+    [InlineData("21.0.0")]
+    public void AnUnknownUnparsableOrNewEnoughAppIsNeverAppPredatesMods(string? current)
+    {
+        Assert.NotEqual(DesktopLookStatus.AppPredatesMods, Of(null, current: current).Status);
+    }
+
+    [Theory]
+    [InlineData("20.3155.1", "20.3155.10", -1)]
+    [InlineData("20.3155", "20.3155.0", 0)]
+    [InlineData("21", "20.9999.9", 1)]
+    [InlineData("20.3155.01", "20.3155.1", 0)]
+    public void VersionsCompareNumericallyPerComponent(string a, string b, int expected)
+    {
+        Assert.Equal(expected, Math.Sign(DesktopLookState.CompareVersions(a, b)!.Value));
+    }
+
+    [Theory]
+    [InlineData("20.x")]
+    [InlineData("")]
+    [InlineData("1..2")]
+    [InlineData("-1.2")]
+    [InlineData("99999999999999999999.1")]
+    public void AVersionThatIsNotDigitsAndDotsDoesNotCompare(string version)
+    {
+        Assert.Null(DesktopLookState.CompareVersions(version, "20.3155.1"));
+        Assert.Null(DesktopLookState.CompareVersions("20.3155.1", version));
     }
 
     // --- files that cannot be trusted for this launch ---

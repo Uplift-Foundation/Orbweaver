@@ -18,21 +18,30 @@ namespace Orbweaver
     // is the whole rule over that file's text.
     //
     // When several readings apply, the first of these wins:
+    //   0. AppPredatesMods: the profile's app version is known and below
+    //      FirstAppVersionWithMods, and no valid state file says otherwise (see
+    //      the constant). First because, by definition, no file contradicts it.
     //   1. Rechecking: the file's appVersion is not the profile's current one.
     //      Every verdict in the file is about another app version, so a "not
     //      supported" written before an update is exactly what has to be
     //      checked again rather than repeated (CB-600). An unknown current
-    //      version never rechecks; a file with no appVersion against a known
-    //      one does, since it says nothing about this version.
+    //      version never rechecks, and neither does a file whose appVersion is
+    //      null: that session was not started by the desktop app (the phone
+    //      drew it), so the file says nothing about the Desktop version, and an
+    //      unknown version is not a different one. Refused layers are still
+    //      listed in DroppedLayers under Rechecking.
     //   2. NotSupported: palette `wont-paint` or `refused`.
     //   3. LayerDropped: any other layer `refused`, drawn or not, since the
     //      engine refuses a layer whether or not a client is attached.
     //   4. Applied when drawn; otherwise WaitingForSession ("no drawing client
     //      attached yet"), since applied means the engine said it draws.
-    // Ahead of all four, a file this reader cannot trust for this launch is
+    // Ahead of 1 to 4, a file this reader cannot trust for this launch is
     // WaitingForSession with the reason: none, empty, not JSON, not an object,
     // another contract version, another profile, no layers object, or written
-    // before the profile's last launch.
+    // before the profile's last launch (by its `at`; equal counts as after; the
+    // write time on disk only when `at` is missing or unreadable). A file
+    // caught mid-write reads that way this time and as whatever it parses to
+    // next time: the reader never retries or sleeps.
     //
     // Since CB-597 the mod writes nothing from a session Desktop is not
     // attached to, so the first file of a launch arrives at the attach with
@@ -60,13 +69,17 @@ namespace Orbweaver
 
         // Drawn, and nothing enabled was refused.
         Applied,
+
+        // The profile's Claude Desktop is older than any build known to run
+        // mods, and no state file shows mods working there (CB-600).
+        AppPredatesMods,
     }
 
     internal sealed record DesktopLookReading(
         string ProfileId,
         DesktopLookStatus Status,
         // Why, in a sentence a person can read: always set for
-        // WaitingForSession and Rechecking, null otherwise.
+        // WaitingForSession, Rechecking and AppPredatesMods, null otherwise.
         string? Reason,
         // The file's `appVersion` (null when the session was not started by
         // the desktop app, or there is no usable file).
@@ -88,6 +101,17 @@ namespace Orbweaver
     internal static class DesktopLookState
     {
         public const int ContractVersion = 1;
+
+        // The oldest Claude Desktop build we have seen write a state file, so
+        // the oldest known to run mods. It is an upper bound, not the true
+        // first version with mods: an older build may run them too, and nobody
+        // has measured one. So a valid state file always beats it. A file whose
+        // appVersion is at or below the profile's current version shows mods
+        // work at the current version (they do not disappear in a later
+        // build), and then the profile is never AppPredatesMods, whatever this
+        // constant says. A file from a higher version (a downgrade) or with a
+        // null appVersion is no evidence for the current version.
+        public const string FirstAppVersionWithMods = "20.3155.1";
 
         // Reads `desktop-look/state/<id>.json` under `settingsDirectory`.
         // `currentAppVersion` is the version of the Claude Desktop the profile
@@ -143,14 +167,134 @@ namespace Orbweaver
             string? currentAppVersion,
             DateTimeOffset? lastLaunch)
         {
-            if (json is null)
+            var file = Parse(profileId, json, out var untrusted);
+
+            if (PredatesMods(currentAppVersion) && !ShowsModsAt(file, currentAppVersion!))
             {
-                return Waiting(profileId, "no session has written a state file yet");
+                return Waiting(profileId, $"this profile runs Claude {currentAppVersion}, older than {FirstAppVersionWithMods}, the oldest build known to run mods") with
+                {
+                    Status = DesktopLookStatus.AppPredatesMods,
+                };
             }
 
+            if (file is null)
+            {
+                return Waiting(profileId, untrusted!);
+            }
+
+            var writtenAt = file.At ?? fileWrittenAt;
+            if (lastLaunch is { } launch && writtenAt is { } written && written < launch)
+            {
+                return Waiting(profileId, "the state file is from before the profile's last launch");
+            }
+
+            file.Layers.TryGetValue(Palette, out var palette);
+
+            DesktopLookStatus status;
+            string? reason = null;
+            if (currentAppVersion is not null && file.AppVersion is not null && !SameVersion(file.AppVersion, currentAppVersion))
+            {
+                status = DesktopLookStatus.Rechecking;
+                reason = $"the look was last checked on {file.AppVersion}; this profile now runs {currentAppVersion}";
+            }
+            else if (palette is WontPaint or Refused)
+            {
+                status = DesktopLookStatus.NotSupported;
+            }
+            else if (file.Dropped.Count > 0)
+            {
+                status = DesktopLookStatus.LayerDropped;
+            }
+            else if (file.Drawn)
+            {
+                status = DesktopLookStatus.Applied;
+            }
+            else
+            {
+                status = DesktopLookStatus.WaitingForSession;
+                reason = "no drawing client attached yet";
+            }
+
+            return new DesktopLookReading(
+                profileId, status, reason, file.AppVersion, file.EngineVersion, file.Drawn,
+                file.Surfaces, file.Layers, file.Dropped, file.Problems, file.Unrecognised, file.At);
+        }
+
+        // Compares dotted versions numerically per component, a missing
+        // component counting as 0. Null when either is not all digits and dots.
+        internal static int? CompareVersions(string a, string b)
+        {
+            var x = Components(a);
+            var y = Components(b);
+            if (x is null || y is null)
+            {
+                return null;
+            }
+
+            for (var k = 0; k < Math.Max(x.Length, y.Length); k++)
+            {
+                var c = (k < x.Length ? x[k] : 0).CompareTo(k < y.Length ? y[k] : 0);
+                if (c != 0)
+                {
+                    return c;
+                }
+            }
+
+            return 0;
+        }
+
+        private static long[]? Components(string version)
+        {
+            var parts = version.Split('.');
+            var numbers = new long[parts.Length];
+            for (var k = 0; k < parts.Length; k++)
+            {
+                if (parts[k].Length == 0 || !parts[k].All(char.IsAsciiDigit) || !long.TryParse(parts[k], NumberStyles.None, CultureInfo.InvariantCulture, out numbers[k]))
+                {
+                    return null;
+                }
+            }
+
+            return numbers;
+        }
+
+        private static bool PredatesMods(string? current) =>
+            current is not null && CompareVersions(current, FirstAppVersionWithMods) < 0;
+
+        private static bool ShowsModsAt(StateFile? file, string current) =>
+            file?.AppVersion is { } written && CompareVersions(written, current) <= 0;
+
+        private static bool SameVersion(string a, string b) =>
+            CompareVersions(a, b) is { } c ? c == 0 : string.Equals(a, b, StringComparison.Ordinal);
+
+        private sealed record StateFile(
+            string? AppVersion,
+            string? EngineVersion,
+            bool Drawn,
+            IReadOnlyList<string> Surfaces,
+            IReadOnlyDictionary<string, string> Layers,
+            IReadOnlyList<string> Dropped,
+            IReadOnlyList<string> Problems,
+            IReadOnlyList<string> Unrecognised,
+            DateTimeOffset? At);
+
+        // The file as contract v1 describes it, or null with the reason it
+        // cannot be trusted. The launch-time check is the caller's, since a
+        // file too old for this launch is still evidence of mods working.
+        private static StateFile? Parse(string profileId, string? json, out string? untrusted)
+        {
+            untrusted = null;
+            if (json is null)
+            {
+                untrusted = "no session has written a state file yet";
+                return null;
+            }
+
+            json = json.TrimStart('\uFEFF');
             if (string.IsNullOrWhiteSpace(json))
             {
-                return Waiting(profileId, "the state file is empty, perhaps still being written");
+                untrusted = "the state file is empty, perhaps still being written";
+                return null;
             }
 
             JsonDocument document;
@@ -160,7 +304,8 @@ namespace Orbweaver
             }
             catch (JsonException)
             {
-                return Waiting(profileId, "the state file is not readable JSON, perhaps still being written");
+                untrusted = "the state file is not readable JSON, perhaps still being written";
+                return null;
             }
 
             using (document)
@@ -168,7 +313,8 @@ namespace Orbweaver
                 var root = document.RootElement;
                 if (root.ValueKind != JsonValueKind.Object)
                 {
-                    return Waiting(profileId, "the state file is not a JSON object");
+                    untrusted = "the state file is not a JSON object";
+                    return null;
                 }
 
                 if (!root.TryGetProperty("version", out var version)
@@ -176,25 +322,21 @@ namespace Orbweaver
                     || !version.TryGetInt32(out var number)
                     || number != ContractVersion)
                 {
-                    return Waiting(profileId, $"the state file is not look contract version {ContractVersion}");
+                    untrusted = $"the state file is not look contract version {ContractVersion}";
+                    return null;
                 }
 
                 var fileProfile = StringOrNull(root, "profile");
                 if (!string.Equals(fileProfile, profileId, StringComparison.Ordinal))
                 {
-                    return Waiting(profileId, $"the state file is for profile \"{fileProfile}\", not \"{profileId}\"");
+                    untrusted = $"the state file is for profile \"{fileProfile}\", not \"{profileId}\"";
+                    return null;
                 }
 
                 if (!root.TryGetProperty("layers", out var layersElement) || layersElement.ValueKind != JsonValueKind.Object)
                 {
-                    return Waiting(profileId, "the state file has no layers");
-                }
-
-                var at = ReadAt(root);
-                var writtenAt = at ?? fileWrittenAt;
-                if (lastLaunch is { } launch && writtenAt is { } written && written < launch)
-                {
-                    return Waiting(profileId, "the state file is from before the profile's last launch");
+                    untrusted = "the state file has no layers";
+                    return null;
                 }
 
                 var unrecognised = new List<string>();
@@ -216,50 +358,24 @@ namespace Orbweaver
                     }
 
                     // A refused layer was enabled, or the engine would not have
-                    // been asked; an unknown layer refused counts too.
+                    // been asked; an unknown layer refused counts too. In the
+                    // file's order, which the mod writes in its table order.
                     if (layer.Name != Palette && value == Refused)
                     {
                         dropped.Add(layer.Name);
                     }
                 }
 
-                var appVersion = StringOrNull(root, "appVersion");
-                var engineVersion = StringOrNull(root, "engineVersion");
-                var drawn = root.TryGetProperty("drawn", out var d) && d.ValueKind == JsonValueKind.True;
-                var surfaces = Strings(root, "surfaces");
-                var problems = Strings(root, "problems");
-                layers.TryGetValue(Palette, out var palette);
-
-                DesktopLookStatus status;
-                string? reason = null;
-                if (currentAppVersion is not null && !string.Equals(appVersion, currentAppVersion, StringComparison.Ordinal))
-                {
-                    status = DesktopLookStatus.Rechecking;
-                    reason = appVersion is null
-                        ? $"the look was last checked in a session the desktop app did not start; this profile now runs {currentAppVersion}"
-                        : $"the look was last checked on {appVersion}; this profile now runs {currentAppVersion}";
-                }
-                else if (palette is WontPaint or Refused)
-                {
-                    status = DesktopLookStatus.NotSupported;
-                }
-                else if (dropped.Count > 0)
-                {
-                    status = DesktopLookStatus.LayerDropped;
-                }
-                else if (drawn)
-                {
-                    status = DesktopLookStatus.Applied;
-                }
-                else
-                {
-                    status = DesktopLookStatus.WaitingForSession;
-                    reason = "no drawing client attached yet";
-                }
-
-                return new DesktopLookReading(
-                    profileId, status, reason, appVersion, engineVersion, drawn,
-                    surfaces, layers, dropped, problems, unrecognised, at);
+                return new StateFile(
+                    StringOrNull(root, "appVersion"),
+                    StringOrNull(root, "engineVersion"),
+                    root.TryGetProperty("drawn", out var d) && d.ValueKind == JsonValueKind.True,
+                    Strings(root, "surfaces"),
+                    layers,
+                    dropped,
+                    Strings(root, "problems"),
+                    unrecognised,
+                    ReadAt(root));
             }
         }
 
