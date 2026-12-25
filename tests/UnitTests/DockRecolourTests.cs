@@ -4,8 +4,12 @@ using Xunit;
 namespace Orbweaver.Tests;
 
 // CB-592: DockRecolour, the rule RecolourDockIcon applies, against a stand-in
-// clone that records every rebuild and how many ran at once. Each case fails
-// on the code before CB-592's fix, which rebuilt on every change, unserialised.
+// clone that records every rebuild and how many ran at once. Three of the five
+// fail on the code before CB-592's fix, which rebuilt on every change,
+// unserialised: no rebuild when the colour matches, two picks fired together,
+// and a pick during a rebuild. The other two pin behaviour the old code also
+// had: one rebuild for a new colour, and another profile not held behind the
+// lock.
 public class DockRecolourTests
 {
     private static readonly Color Red = Color.Parse("#D75F5F");
