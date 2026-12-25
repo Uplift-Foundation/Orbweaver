@@ -17,13 +17,12 @@ namespace Orbweaver
     // reserved slate, which is not an agent colour at all.
     internal static class ClaudeDesktopColors
     {
-        // The order the folder hash indexes. Do not reorder.
-        private static readonly string[] PaletteNames =
-            { "green", "blue", "magenta", "teal", "orange", "purple", "yellow", "red" };
+        // The order the folder hash indexes, kept in AccountColourNames.
+        private static readonly string[] PaletteNames = AccountColourNames.Palette;
 
         // The original profile keeps the app's own idle slate, so "Default" is
         // recognisable at a glance and never collides with a created profile.
-        internal const string DefaultName = "slate";
+        internal const string DefaultName = AccountColourNames.Default;
         private static readonly Color DefaultColor = Color.Parse("#5B7A94");
 
         // Names are what settings.json stores: a palette name survives a
@@ -39,19 +38,7 @@ namespace Orbweaver
         public static Color ByName(string colourName) =>
             Canonical(colourName) is { } name ? Named.First(e => e.Name == name).Color : DefaultColor;
 
-        // The stored spelling of a colour name, or null for anything that is
-        // not one of ours: a hand-edited "GREEN" is green, "chartreuse" is no
-        // choice at all.
-        internal static string? Canonical(string? colourName)
-        {
-            if (colourName is not { Length: > 0 }) return null;
-            foreach (var (name, _) in Named)
-            {
-                if (string.Equals(name, colourName, StringComparison.OrdinalIgnoreCase)) return name;
-            }
-
-            return null;
-        }
+        internal static string? Canonical(string? colourName) => AccountColourNames.Canonical(colourName);
 
         // What a profile wears when nobody has chosen anything: the slate for
         // the Default profile, otherwise a palette entry fixed by the folder

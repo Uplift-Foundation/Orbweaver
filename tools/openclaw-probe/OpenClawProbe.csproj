@@ -69,6 +69,7 @@
     <!-- CB-281: OrbGroupTable and OrbweaverSettings name the auto-group enum, ids and wire format. -->
     <Compile Include="../../OrbAutoGroupIds.cs" />
     <Compile Include="../../AccountOrbOverride.cs" />
+    <Compile Include="../../AccountColourNames.cs" />
     <Compile Include="../../AccountUsage.cs" />
     <Compile Include="../../OrbGlyph.cs" />
   </ItemGroup>

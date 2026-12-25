@@ -11,7 +11,7 @@ namespace Orbweaver
     // It is not part of what the override *is*: IsEmpty ignores it, and null
     // means a file that predates the stamp, which the phone is told as 0.
     //
-    // CB-592: Color is a palette name (ClaudeDesktopColors.Names), the colour a
+    // CB-592: Color is a palette name (AccountColourNames.All), the colour a
     // Claude Desktop profile linked to this account wears. Anything else
     // normalises to null, so a hand-edited "chartreuse" is no choice rather
     // than a colour nothing can draw.
@@ -23,7 +23,7 @@ namespace Orbweaver
         // shape and "nothing set" is spelled exactly one way.
         internal AccountOrbOverride Normalise() =>
             new(Empty(OrbGlyph.Clip(Initials, twoLetter: true)), Empty(OrbGlyph.ClipText(Blank(Name), MaxNameElements).Trim()), Blank(IconFile), UpdatedAt,
-                ClaudeDesktopColors.Canonical(Color));
+                AccountColourNames.Canonical(Color));
 
         // Whether two overrides draw the same thing, whatever either's stamp
         // says. A write that changes nothing must not be re-stamped, or merely
