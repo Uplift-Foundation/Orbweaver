@@ -608,7 +608,7 @@ const BACKDROP = {
   props: { scene: 'orbweaver-account', plugin: 'orbweaver-account-look', glass: { blur: 16, opacity: 0.6 } },
 } as const
 
-const NOT_ASKED = 'backdrop accepted, but Desktop had not asked to draw it by session.attach'
+const NOT_ASKED = 'backdrop accepted, but Desktop had not asked to draw it 10 s after session.attach'
 
 test('the backdrop alone refused leaves the palette standing and names the backdrop', async ($, on) => {
   const seen = world(on, {
@@ -701,7 +701,8 @@ test('another scene name, or no backdrop set, is left to the engine', async ($, 
   await ui.unmount()
 })
 
-test('a session.attach before Desktop asked for the scene says so in problems', async ($, on) => {
+test('a scene not asked for 10 s after attach gets the line, and the first draw takes it out', async ($, on) => {
+  const clock = mock.clock(on)
   const seen = world(on, {
     env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
     files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
@@ -709,28 +710,76 @@ test('a session.attach before Desktop asked for the scene says so in problems', 
   })
 
   await $.session.start(START)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  // Nothing at the attach itself: Desktop asks for the scene just after it.
   expect(stateOf(seen).problems).toEqual([])
 
-  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
-  const state = stateOf(seen)
+  await clock.advance(9_999)
+  expect(stateOf(seen).problems).toEqual([])
+  await clock.advance(1)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+  expect((stateOf(seen).layers as Record<string, string>).backdrop).toBe('set')
 
-  expect((state.layers as Record<string, string>).backdrop).toBe('set')
-  expect(state.problems).toEqual([NOT_ASKED])
-})
-
-test('a session.attach after the scene was drawn has no such line', async ($, on) => {
-  const seen = world(on, {
-    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
-    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
-    surfaces: ['desktop'],
-  })
-
-  await $.session.start(START)
   const ui = await $.ui.mount({ ...BACKDROP, surface: 'desktop' })
 
   await ui.unmount()
-  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  expect(stateOf(seen).problems).toEqual([])
+})
 
+test('a scene drawn before the 10 s are up never gets the line', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  const ui = await $.ui.mount({ ...BACKDROP, surface: 'desktop' })
+
+  await ui.unmount()
+  const writes = seen.writes.length
+
+  await clock.advance(20_000)
+  expect(stateOf(seen).problems).toEqual([])
+  // The first draw rewrote the file once; the timer wrote nothing after it.
+  expect(seen.writes.length).toBe(writes)
+})
+
+test('a second attach replaces the timer, so the line is written once', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  await clock.advance(5_000)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-2' })
+  await clock.advance(5_000)
+  expect(stateOf(seen).problems).toEqual([])
+  await clock.advance(5_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+  await clock.advance(30_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+})
+
+test('with the backdrop off no timer is set and the draw writes nothing more', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: true, badge: false, backdrop: false } }) },
+  })
+
+  await $.session.start(START)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  const writes = seen.writes.length
+
+  await clock.advance(20_000)
+  expect(seen.writes.length).toBe(writes)
   expect(stateOf(seen).problems).toEqual([])
 })
 

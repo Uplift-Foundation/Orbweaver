@@ -90,10 +90,15 @@ let written: { path: string; state: State } | null = null
 let scene: string | null = null
 let backdropAsked = false
 
+// The one timer that adds NOT_ASKED, set at session.attach and replaced by the
+// next one, so the line is in the state file only while it is true.
+let notAskedTimer: { cancel: () => void } | null = null
+const NOT_ASKED_AFTER_MS = 10_000
+
 // Names the scene among this mod's; the Backdrop hook reads it back as
 // `e.props.scene` and draws only its own.
 const SCENE_NAME = 'orbweaver-account'
-const NOT_ASKED = 'backdrop accepted, but Desktop had not asked to draw it by session.attach'
+const NOT_ASKED = 'backdrop accepted, but Desktop had not asked to draw it 10 s after session.attach'
 let tempCounter = 0
 
 // The same rule as Orbweaver's DesktopLookPaths.IsProfileId.
@@ -359,7 +364,7 @@ async function setLayers(
   return { taken, problems, drawn }
 }
 
-async function apply($: EngineInterface, event: 'session.start' | 'session.attach'): Promise<void> {
+async function apply($: EngineInterface): Promise<void> {
   badge = null
   written = null
   scene = null
@@ -386,14 +391,6 @@ async function apply($: EngineInterface, event: 'session.start' | 'session.attac
 
   if (verdicts.backdrop === 'set') {
     scene = sceneFor(look.accent, look.initials)
-
-    // Desktop can leave blank a scene the engine accepted, and says so only in
-    // its own log. By the time a client has attached it has asked for the
-    // backdrop if it is going to (CB-581 saw the ask before the attach), so a
-    // scene nobody asked for by then is worth a line, not a layer value.
-    if (event === 'session.attach' && !backdropAsked) {
-      problems.push(NOT_ASKED)
-    }
   }
 
   const surfaces = (await optional(() => $.session.surfaces())) ?? []
@@ -430,15 +427,43 @@ async function markBadgeDrawn($: EngineInterface): Promise<void> {
   if (written === null || written.state.layers.badge !== 'not-asked') {
     return
   }
-  const state: State = { ...written.state, at: new Date().toISOString(), layers: { ...written.state.layers, badge: 'drawn' } }
+  await rewriteState($, state => ({ ...state, layers: { ...state.layers, badge: 'drawn' } }))
+}
+
+// Rewrites the last state file with one change and a fresh `at`.
+async function rewriteState($: EngineInterface, change: (state: State) => State): Promise<void> {
+  if (written === null) {
+    return
+  }
+  const state: State = { ...change(written.state), at: new Date().toISOString() }
 
   written = { path: written.path, state }
   await writeState($, written.path, state)
 }
 
-async function settle($: EngineInterface, event: 'session.start' | 'session.attach'): Promise<void> {
+// Desktop can leave blank a scene the engine accepted, and says so only in its
+// own log. So once a client has attached, a scene Desktop has still not asked
+// to draw 10 s later is worth a line in problems (not a layer value); the first
+// draw takes the line out again. Measured on 20.3155.1 (CB-597): the attach
+// comes about 0.14 s after session.start, before the ask, so a check at the
+// attach itself would report a scene that is about to draw.
+function watchForBackdrop($: EngineInterface): void {
+  notAskedTimer?.cancel()
+  notAskedTimer = null
+  if (scene === null || backdropAsked) {
+    return
+  }
+  notAskedTimer = $.clock.after(NOT_ASKED_AFTER_MS, () => {
+    notAskedTimer = null
+    if (!backdropAsked && written !== null && !written.state.problems.includes(NOT_ASKED)) {
+      void rewriteState($, state => ({ ...state, problems: [...state.problems, NOT_ASKED] }))
+    }
+  })
+}
+
+async function settle($: EngineInterface): Promise<void> {
   try {
-    await apply($, event)
+    await apply($)
   } catch {
     // Never let the look stand in the way of the session starting.
   }
@@ -477,12 +502,13 @@ function drawBadge($: EngineInterface, surface: RenderSurface, e: Parameters<Eng
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await settle($, 'session.start')
+    await settle($)
 
     return next(e)
   })
   on('session.attach', async ($, e, next) => {
-    await settle($, 'session.attach')
+    await settle($)
+    watchForBackdrop($)
 
     return next(e)
   })
@@ -490,7 +516,12 @@ export const register: Register = on => {
     if (scene === null || e.props.scene !== SCENE_NAME || (e.surface !== 'desktop' && e.surface !== 'mobile')) {
       return next(e)
     }
-    backdropAsked = true
+    if (!backdropAsked) {
+      backdropAsked = true
+      notAskedTimer?.cancel()
+      notAskedTimer = null
+      await rewriteState($, state => ({ ...state, problems: state.problems.filter(line => line !== NOT_ASKED) }))
+    }
 
     const { Svg } = $.ui.resolve(e)
 
