@@ -13,8 +13,21 @@ namespace Orbweaver
         public (string DisplayName, Color Colour) Look(string profileFolder)
         {
             var chosen = OrbweaverSettings.For(profileFolder).Name;
-            var name = chosen is { Length: > 0 } ? chosen : ClaudeDesktopManager.DisplayNameFor(profileFolder);
-            return (name, ClaudeDesktopColors.For(profileFolder, isDefault: false));
+            return (NameFor(profileFolder, chosen), ClaudeDesktopColors.For(profileFolder, isDefault: false));
+        }
+
+        // The chosen name, else the folder without its "Claude-" prefix, else the
+        // folder itself. DisplayNameFor cuts the prefix without checking it is
+        // there, so a profile at any other path (a hand-made --user-data-dir)
+        // threw on every tick and never got an identity (measured on a PC, CB-601).
+        internal static string NameFor(string profileFolder, string? chosen)
+        {
+            if (chosen is { Length: > 0 }) return chosen;
+
+            const string prefix = "Claude-";
+            return profileFolder.StartsWith(prefix, StringComparison.Ordinal) && profileFolder.Length > prefix.Length
+                ? ClaudeDesktopManager.DisplayNameFor(profileFolder)
+                : profileFolder;
         }
     }
 

@@ -57,6 +57,17 @@ namespace Orbweaver
             [PreserveSig] int Commit();
         }
 
+        [ComImport, Guid("56FDF344-FD6D-11d0-958A-006097C9A090"), ClassInterface(ClassInterfaceType.None)]
+        private class TaskbarListClass { }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("56FDF342-FD6D-11d0-958A-006097C9A090")]
+        private interface ITaskbarList
+        {
+            [PreserveSig] int HrInit();
+            [PreserveSig] int AddTab(IntPtr hwnd);
+            [PreserveSig] int DeleteTab(IntPtr hwnd);
+        }
+
         private const ushort VtLpwstr = 31;
         private const uint WmSetIcon = 0x80;
         private const uint ImageIcon = 1;
@@ -114,12 +125,16 @@ namespace Orbweaver
                 ? store as IPropertyStore : null;
         }
 
-        public string? ReadAumid(long handle)
+        public string? ReadAumid(long handle) => ReadString(handle, 5);
+
+        public string? ReadIconResource(long handle) => ReadString(handle, 3);
+
+        private static string? ReadString(long handle, uint id)
         {
             var store = StoreFor(handle);
             if (store is null) return null;
 
-            var key = new PropertyKey { Format = AppUserModel, Id = 5 };
+            var key = new PropertyKey { Format = AppUserModel, Id = id };
             if (store.GetValue(ref key, out var value) != 0) return null;
 
             try
@@ -130,6 +145,15 @@ namespace Orbweaver
                 finally { Marshal.FreeCoTaskMem(text); }
             }
             finally { PropVariantClear(ref value); }
+        }
+
+        public bool RefreshButton(long handle)
+        {
+            var list = (ITaskbarList)new TaskbarListClass();
+            if (list.HrInit() != 0) return false;
+
+            var hwnd = new IntPtr(handle);
+            return list.DeleteTab(hwnd) == 0 && list.AddTab(hwnd) == 0;
         }
 
         public bool WriteIdentity(long handle, TaskbarIdentity identity)

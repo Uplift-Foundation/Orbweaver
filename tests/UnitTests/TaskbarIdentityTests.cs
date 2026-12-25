@@ -216,6 +216,8 @@ public class TaskbarIdentityWatcherTests
         public IReadOnlyList<TaskbarWindow> TopLevelWindows() => [new TaskbarWindow(1, 10, "Chrome_WidgetWin_1", true)];
         public string? ExecutablePath(int pid) => null;
         public string? ReadAumid(long handle) => null;
+        public string? ReadIconResource(long handle) => null;
+        public bool RefreshButton(long handle) => true;
         public bool WriteIdentity(long handle, TaskbarIdentity identity) => true;
         public bool SetIcon(long handle, string iconPath) => true;
     }
@@ -240,6 +242,9 @@ public class TaskbarIdentityWatcherTests
         public bool WriteOk = true;
         public bool ThrowOnRead;
         public bool IconOk = true;
+        public Dictionary<long, string?> IconResources = [];
+        public List<string> Calls = [];
+        public List<long> Refreshed = [];
 
         public IReadOnlyList<ClaudeInstance> Instances() => Running;
         public IReadOnlyList<TaskbarWindow> TopLevelWindows() => Windows;
@@ -248,16 +253,28 @@ public class TaskbarIdentityWatcherTests
         public string? ReadAumid(long handle) =>
             ThrowOnRead ? throw new InvalidOperationException("gone") : Aumids.GetValueOrDefault(handle);
 
+        public string? ReadIconResource(long handle) => IconResources.GetValueOrDefault(handle);
+
+        public bool RefreshButton(long handle)
+        {
+            Calls.Add("refresh");
+            Refreshed.Add(handle);
+            return true;
+        }
+
         public bool WriteIdentity(long handle, TaskbarIdentity identity)
         {
             if (!WriteOk) return false;
+            Calls.Add("write");
             Written.Add((handle, identity));
             Aumids[handle] = identity.Aumid;
+            IconResources[handle] = identity.IconPath is { } icon ? TaskbarIdentityRules.IconResource(icon) : null;
             return true;
         }
 
         public bool SetIcon(long handle, string iconPath)
         {
+            Calls.Add("icon");
             Icons.Add((handle, iconPath));
             return IconOk;
         }
@@ -278,6 +295,137 @@ public class TaskbarIdentityWatcherTests
             Asked.Add((profileFolder, colour, claudeExecutablePath));
             return available ? $@"C:\icons\{profileFolder}.ico" : null;
         }
+    }
+
+    private sealed class ChangingLook : IProfileLook
+    {
+        public string Name = "Work";
+        public Color Colour = Colors.Red;
+
+        public (string, Color) Look(string profileFolder) => (Name, Colour);
+    }
+
+    private sealed class ColourNamedIcons : ITaskbarIconStore
+    {
+        public string? Ensure(string profileFolder, Color colour, string? claudeExecutablePath) =>
+            $@"C:\icons\{profileFolder}-{colour.R:x2}{colour.G:x2}{colour.B:x2}.ico";
+    }
+
+    private static (FakeShell Shell, ChangingLook Look, TaskbarIdentityWatcher Watcher) OneAppliedWindow()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, @"D:\p\Claude-Work")],
+            Windows = [Win(100, 10)]
+        };
+        var look = new ChangingLook();
+        var watcher = new TaskbarIdentityWatcher();
+        watcher.Tick(shell, look, new ColourNamedIcons(), Alias);
+        return (shell, look, watcher);
+    }
+
+    [Fact]
+    public void First_sight_of_a_window_never_rebuilds_its_button()
+    {
+        var (shell, _, _) = OneAppliedWindow();
+
+        Assert.Equal(["write", "icon"], shell.Calls);
+        Assert.Empty(shell.Refreshed);
+    }
+
+    [Fact]
+    public void A_steady_window_is_neither_rewritten_nor_rebuilt()
+    {
+        var (shell, look, watcher) = OneAppliedWindow();
+        shell.Calls.Clear();
+
+        watcher.Tick(shell, look, new ColourNamedIcons(), Alias);
+        watcher.Tick(shell, look, new ColourNamedIcons(), Alias);
+
+        Assert.Empty(shell.Calls);
+    }
+
+    [Fact]
+    public void A_changed_colour_on_a_window_that_has_our_id_rebuilds_its_button_after_the_icon_is_sent()
+    {
+        var (shell, look, watcher) = OneAppliedWindow();
+        shell.Calls.Clear();
+        look.Colour = Colors.Blue;
+
+        var result = watcher.Tick(shell, look, new ColourNamedIcons(), Alias);
+
+        Assert.Equal(new TaskbarIdentityWatcher.Result(1, 0), result);
+        Assert.Equal(["write", "icon", "refresh"], shell.Calls);
+        Assert.Equal([100L], shell.Refreshed);
+
+        shell.Calls.Clear();
+        watcher.Tick(shell, look, new ColourNamedIcons(), Alias);
+        Assert.Empty(shell.Calls);
+    }
+
+    [Fact]
+    public void A_changed_colour_is_rebuilt_after_Orbweaver_restarts_under_the_open_window()
+    {
+        var (shell, look, _) = OneAppliedWindow();
+        shell.Calls.Clear();
+        look.Colour = Colors.Blue;
+
+        new TaskbarIdentityWatcher().Tick(shell, look, new ColourNamedIcons(), Alias);
+
+        Assert.Equal(["write", "icon", "refresh"], shell.Calls);
+    }
+
+    [Fact]
+    public void A_restart_with_the_same_colour_rewrites_but_does_not_rebuild()
+    {
+        var (shell, look, _) = OneAppliedWindow();
+        shell.Calls.Clear();
+
+        new TaskbarIdentityWatcher().Tick(shell, look, new ColourNamedIcons(), Alias);
+
+        Assert.Equal(["write", "icon"], shell.Calls);
+    }
+
+    [Fact]
+    public void A_name_only_change_rewrites_the_identity_without_rebuilding_the_button()
+    {
+        var (shell, look, watcher) = OneAppliedWindow();
+        shell.Calls.Clear();
+        look.Name = "Renamed";
+
+        watcher.Tick(shell, look, new ColourNamedIcons(), Alias);
+
+        Assert.Equal(["write", "icon"], shell.Calls);
+        Assert.Empty(shell.Refreshed);
+    }
+
+    [Fact]
+    public void A_refused_icon_on_a_colour_change_does_not_rebuild_the_button()
+    {
+        var (shell, look, watcher) = OneAppliedWindow();
+        shell.Calls.Clear();
+        shell.IconOk = false;
+        look.Colour = Colors.Blue;
+
+        var result = watcher.Tick(shell, look, new ColourNamedIcons(), Alias);
+
+        Assert.Equal(new TaskbarIdentityWatcher.Result(1, 1), result);
+        Assert.DoesNotContain("refresh", shell.Calls);
+    }
+
+    [Fact]
+    public void A_window_that_throws_does_not_stop_the_rest_of_the_tick()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, @"D:\p\Claude-Boom"), new ClaudeInstance(11, @"D:\p\Claude-Fine")],
+            Windows = [Win(100, 10), Win(101, 11)]
+        };
+
+        var result = new TaskbarIdentityWatcher().Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+
+        Assert.Equal(new TaskbarIdentityWatcher.Result(1, 1), result);
+        Assert.Equal(101, Assert.Single(shell.Written).Handle);
     }
 
     private const string Alias = @"C:\a\claude-desktop.exe";
@@ -682,8 +830,53 @@ public class IcoWriterTests
 }
 
 [Collection("Settings")]
+public class ButtonRefreshRuleTests
+{
+    private static TaskbarIdentity Wants(string? icon) =>
+        new(TaskbarIdentityRules.Aumid("Claude-Work"), "Claude (Work)", icon, "cmd");
+
+    [Theory]
+    [InlineData("Orbweaver.Claude.Claude-Work", @"C:\i\old.ico,0", true)]
+    [InlineData("Orbweaver.Claude.Claude-Work", @"C:\i\new.ico,0", false)]
+    [InlineData("Orbweaver.Claude.Claude-Work", @"C:\I\NEW.ICO,0", false)]
+    [InlineData("Orbweaver.Claude.Claude-Work", null, false)]
+    [InlineData("Orbweaver.Claude.Claude-Work", "", false)]
+    [InlineData(null, @"C:\i\old.ico,0", false)]
+    [InlineData("Claude_pzs8sxrjxfjjc!Claude", @"C:\i\old.ico,0", false)]
+    public void A_button_is_rebuilt_only_for_our_id_with_a_different_icon_file(string? aumid, string? carried, bool expected) =>
+        Assert.Equal(expected, TaskbarIdentityRules.NeedsButtonRefresh(aumid, carried, Wants(@"C:\i\new.ico")));
+
+    [Fact]
+    public void With_no_icon_wanted_nothing_is_rebuilt() =>
+        Assert.False(TaskbarIdentityRules.NeedsButtonRefresh(
+            "Orbweaver.Claude.Claude-Work", @"C:\i\old.ico,0", Wants(null)));
+}
+
 public class SettingsProfileLookTests
 {
+    [Theory]
+    [InlineData("P1", null, "P1")]
+    [InlineData("Claude-", null, "Claude-")]
+    [InlineData("", null, "")]
+    [InlineData("Claude-Work", null, "Work")]
+    [InlineData("Claude-Work", "", "Work")]
+    [InlineData("P1", "Chosen", "Chosen")]
+    [InlineData("Claude-Work", "Chosen", "Chosen")]
+    public void The_name_never_cuts_a_prefix_that_is_not_there(string folder, string? chosen, string expected) =>
+        Assert.Equal(expected, SettingsProfileLook.NameFor(folder, chosen));
+
+    [Theory]
+    [InlineData("P1")]
+    [InlineData("Claude-")]
+    [InlineData("A")]
+    public void The_real_look_source_answers_for_a_folder_that_is_not_named_Claude_dash(string folder)
+    {
+        var (name, colour) = new SettingsProfileLook().Look(folder);
+
+        Assert.Equal(folder, name);
+        Assert.Equal(ClaudeDesktopColors.For(folder, false), colour);
+    }
+
     [Fact]
     public void An_unnamed_profile_is_named_for_its_folder_and_given_its_derived_colour()
     {

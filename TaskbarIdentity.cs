@@ -42,6 +42,18 @@ namespace Orbweaver
         // The window's AppUserModel.ID, or null when it has none.
         string? ReadAumid(long handle);
 
+        // The window's System.AppUserModel.RelaunchIconResource, or null when it
+        // has none. What the service wrote there names the icon file the window
+        // was last given, which is how a changed colour is told from a steady one
+        // even after Orbweaver itself has restarted.
+        string? ReadIconResource(long handle);
+
+        // Makes the shell build the window's taskbar button again (ITaskbarList
+        // DeleteTab then AddTab), because a button that already exists keeps the
+        // icon it first drew and WM_SETICON alone never repaints it (measured,
+        // CB-601). The button moves to the end of its group.
+        bool RefreshButton(long handle);
+
         // The id, relaunch command, relaunch display name and (if present)
         // relaunch icon, in one property-store commit.
         bool WriteIdentity(long handle, TaskbarIdentity identity);
@@ -100,6 +112,19 @@ namespace Orbweaver
         internal static TaskbarIdentity Build(
             string profileFolder, string userDataDir, string displayName, string? iconPath, string aliasPath) =>
             new(Aumid(profileFolder), $"Claude ({displayName})", iconPath, RelaunchCommand(aliasPath, userDataDir));
+
+        // How the relaunch icon property names a file: the path, then ",0".
+        internal static string IconResource(string iconPath) => iconPath + ",0";
+
+        // Whether a window that already carries our id is about to be given a
+        // different icon file than the one it was last given: only then does its
+        // existing button need rebuilding. First sight (no id yet), a steady state
+        // and a name-only change all leave it alone.
+        internal static bool NeedsButtonRefresh(string? carriedAumid, string? carriedIcon, TaskbarIdentity desired) =>
+            desired.IconPath is { } icon
+            && string.Equals(carriedAumid, desired.Aumid, StringComparison.Ordinal)
+            && carriedIcon is { Length: > 0 }
+            && !string.Equals(carriedIcon, IconResource(icon), StringComparison.OrdinalIgnoreCase);
 
         internal enum Action { Skip, Write, SendIcon }
 
@@ -196,7 +221,8 @@ namespace Orbweaver
                     var desired = TaskbarIdentityRules.Build(folder, userDataDir, name, icon, aliasPath);
                     _applied.TryGetValue(window.Handle, out var last);
 
-                    switch (TaskbarIdentityRules.Decide(shell.ReadAumid(window.Handle), desired, last))
+                    var carried = shell.ReadAumid(window.Handle);
+                    switch (TaskbarIdentityRules.Decide(carried, desired, last))
                     {
                         case TaskbarIdentityRules.Action.Skip:
                             break;
@@ -211,8 +237,15 @@ namespace Orbweaver
                             break;
 
                         default:
+                            // Read before the write replaces it.
+                            var carriedIcon = carried == desired.Aumid ? shell.ReadIconResource(window.Handle) : null;
                             if (!shell.WriteIdentity(window.Handle, desired)) { failed++; break; }
                             var sent = icon is null || shell.SetIcon(window.Handle, icon);
+                            if (sent && TaskbarIdentityRules.NeedsButtonRefresh(carried, carriedIcon, desired))
+                            {
+                                shell.RefreshButton(window.Handle);
+                            }
+
                             _applied[window.Handle] = new(desired, sent);
                             applied++;
                             if (!sent) failed++;

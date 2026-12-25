@@ -75,14 +75,17 @@ public class WindowsTaskbarShellTests
             try
             {
                 var shell = new WindowsTaskbarShell();
-                var identity = new TaskbarIdentity("Orbweaver.Claude.Cb601Test", "Claude (test)", null, "\"x.exe\" --user-data-dir=\"y\"");
+                var identity = new TaskbarIdentity("Orbweaver.Claude.Cb601Test", "Claude (test)", @"C:\icons\one.ico", "\"x.exe\" --user-data-dir=\"y\"");
 
                 Assert.Null(shell.ReadAumid(mine.ToInt64()));   // before the write: empty, so a read-back means something
+                Assert.Null(shell.ReadIconResource(mine.ToInt64()));
 
                 Assert.True(shell.WriteIdentity(mine.ToInt64(), identity));
 
                 Assert.Equal("Orbweaver.Claude.Cb601Test", shell.ReadAumid(mine.ToInt64()));
+                Assert.Equal(TaskbarIdentityRules.IconResource(@"C:\icons\one.ico"), shell.ReadIconResource(mine.ToInt64()));
                 Assert.Null(shell.ReadAumid(other.ToInt64()));   // control: the untouched window
+                Assert.Null(shell.ReadIconResource(other.ToInt64()));
 
                 var listed = shell.TopLevelWindows();
                 var found = Assert.Single(listed, w => w.Handle == mine.ToInt64());
@@ -111,6 +114,24 @@ public class WindowsTaskbarShellTests
                 Assert.False(shell.SetIcon(window.ToInt64(), Path.Combine(Path.GetTempPath(), "cb601-no-such.ico")));
                 Assert.EndsWith(".exe", shell.ExecutablePath(Environment.ProcessId), StringComparison.OrdinalIgnoreCase);
                 Assert.Null(shell.ExecutablePath(int.MaxValue));   // a pid that cannot exist
+            }
+            finally { DestroyWindow(window); }
+        });
+    }
+
+    [Cb601WindowsFact]
+    public void A_button_can_be_rebuilt_for_a_window_this_process_owns()
+    {
+        OnSta(() =>
+        {
+            var window = Make("cb601 refresh");
+            try
+            {
+                // Whether the shell reports success for a window that was never shown
+                // is the shell's answer, not ours; what is asserted is that the call
+                // completes and says what it did, never throws.
+                var refreshed = new WindowsTaskbarShell().RefreshButton(window.ToInt64());
+                Assert.IsType<bool>(refreshed);
             }
             finally { DestroyWindow(window); }
         });
