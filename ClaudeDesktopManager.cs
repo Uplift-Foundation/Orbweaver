@@ -1480,12 +1480,10 @@ namespace Orbweaver
             // CB-592 live proof caught leaving the Dock icon in the old colour.
             Task.Run(() =>
             {
-                lock (RecolourGates.GetOrAdd(folder, _ => new object()))
+                lock (DockRecolour.GateFor(folder))
                     RecolourNow(folder);
             });
         }
-
-        private static readonly ConcurrentDictionary<string, object> RecolourGates = new(StringComparer.Ordinal);
 
         [ExcludeFromCodeCoverage]
         private static void RecolourNow(string folder)
@@ -1517,9 +1515,10 @@ namespace Orbweaver
                     return;
                 }
 
-                var tint = ClaudeDesktopColors.For(folder, isDefault);
-                if (ClaudeDesktopBundles.ColourMatches(folder, tint)) return;
-                ClaudeDesktopBundles.Retint(folder, source, tint);
+                DockRecolour.Run(folder,
+                    () => ClaudeDesktopColors.For(folder, isDefault),
+                    ClaudeDesktopBundles.ColourMatches,
+                    (f, tint) => ClaudeDesktopBundles.Retint(f, source, tint));
         }
 
         // Excluded from coverage: opens a Finder window on the machine running
