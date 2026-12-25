@@ -124,12 +124,20 @@ public class DesktopLookStateTests
     }
 
     [Fact]
-    public void ARefusedLayerIsDroppedAndNamedInTheFilesOrder()
+    public void ARefusedLayerIsDroppedAndNamedInTableOrder()
     {
         var r = Of(State(style: "refused", backdrop: "refused"));
 
         Assert.Equal(DesktopLookStatus.LayerDropped, r.Status);
         Assert.Equal(new[] { "backdrop", "style" }, r.DroppedLayers);
+    }
+
+    [Fact]
+    public void DroppedLayersKeepTableOrderHoweverTheFileOrdersItsKeysWithUnknownOnesLastInFileOrder()
+    {
+        var json = """{"version":1,"profile":"A","appVersion":"20.3155.1","drawn":true,"layers":{"zeta":"refused","sound":"refused","glow":"refused","palette":"set","badge":"refused"}}""";
+
+        Assert.Equal(new[] { "badge", "sound", "zeta", "glow" }, Of(json).DroppedLayers);
     }
 
     [Fact]
@@ -329,6 +337,74 @@ public class DesktopLookStateTests
         Assert.Equal("2.1.358", r.EngineVersion);
         Assert.Empty(r.Problems);
         Assert.Empty(r.DroppedLayers);
+    }
+
+    // --- the PC session's real files at 323c6eec3 (CB-601-windows) ---
+
+    private const string PcProof3 = """{ "version": 1, "profile": "A", "at": "2026-12-25T02:17:44.204Z", "appVersion": "20.3155.1", "engineVersion": "2.1.358", "surfaces": [ "desktop" ], "drawn": true, "layers": { "palette": "set", "badge": "drawn", "backdrop": "set", "style": "set", "sound": "off" }, "problems": []}""";
+    private const string PcLaunch4 = """{ "version": 1, "profile": "A", "at": "2026-12-25T02:22:26.034Z", "appVersion": "20.3155.1", "engineVersion": "2.1.358", "surfaces": [ "desktop" ], "drawn": true, "layers": { "palette": "set", "badge": "drawn", "backdrop": "off", "style": "off", "sound": "set" }, "problems": []}""";
+    private const string PcLaunch5 = """{ "version": 1, "profile": "A", "at": "2026-12-25T02:24:00.362Z", "appVersion": "20.3155.1", "engineVersion": "2.1.358", "surfaces": [ "desktop" ], "drawn": true, "layers": { "palette": "set", "badge": "drawn", "backdrop": "set", "style": "off", "sound": "off" }, "problems": []}""";
+
+    [Theory]
+    [InlineData(PcProof3, "set", "set", "off")]
+    [InlineData(PcLaunch4, "off", "off", "set")]
+    [InlineData(PcLaunch5, "set", "off", "off")]
+    public void ThePcSessionsRealFilesAreAppliedWithTheirSwitches(string json, string backdrop, string style, string sound)
+    {
+        var r = Of(json);
+
+        Assert.Equal(DesktopLookStatus.Applied, r.Status);
+        Assert.Equal("set", r.Layers["palette"]);
+        Assert.Equal(backdrop, r.Layers["backdrop"]);
+        Assert.Equal(style, r.Layers["style"]);
+        Assert.Equal(sound, r.Layers["sound"]);
+        Assert.Empty(r.DroppedLayers);
+        Assert.Empty(r.Unrecognised);
+    }
+
+    // --- hostile ids: never a throw, never a file outside state/ ---
+
+    [Theory]
+    [InlineData("..")]
+    [InlineData("../x")]
+    [InlineData("../A")]
+    [InlineData("a/b")]
+    [InlineData("a\\b")]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("A\0B")]
+    [InlineData("C:x")]
+    [InlineData("C:A")]
+    [InlineData("/abs")]
+    [InlineData("C:\\abs")]
+    public void AHostileIdIsWaitingAndNeverReadsADecoyOutsideState(string id)
+    {
+        // Decoys a traversing or rooted id would land on: valid applied bodies
+        // for that id, beside state/ and above it.
+        var settings = Scratch();
+        var look = DesktopLookPaths.Directory(settings);
+        Directory.CreateDirectory(Path.Combine(look, "state"));
+        foreach (var decoy in new[] { Path.Combine(look, "A.json"), Path.Combine(look, "x.json"), Path.Combine(settings, "A.json"), Path.Combine(settings, "x.json") })
+        {
+            File.WriteAllText(decoy, State(profile: id));
+        }
+
+        var r = DesktopLookState.Read(settings, id, App, null);
+
+        Assert.Equal(DesktopLookStatus.WaitingForSession, r.Status);
+        Assert.EndsWith("is not a profile folder name", r.Reason);
+    }
+
+    [Fact]
+    public void APlainIdBesideTheDecoysReadsItsOwnFile()
+    {
+        var settings = Scratch();
+        var path = DesktopLookPaths.StateFile(settings, Id);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, State());
+        File.WriteAllText(Path.Combine(DesktopLookPaths.Directory(settings), "A.json"), State(palette: "refused"));
+
+        Assert.Equal(DesktopLookStatus.Applied, DesktopLookState.Read(settings, Id, App, null).Status);
     }
 
     // --- tolerated encodings ---

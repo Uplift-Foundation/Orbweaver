@@ -143,7 +143,9 @@ namespace Orbweaver
                 json = null;
                 writtenAt = null;
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            // ArgumentException and NotSupportedException are a belt behind the
+            // id check: a path the platform refuses reads as waiting, never thrown.
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 return Waiting(profileId, "the state file could not be read: " + e.Message);
             }
@@ -358,13 +360,22 @@ namespace Orbweaver
                     }
 
                     // A refused layer was enabled, or the engine would not have
-                    // been asked; an unknown layer refused counts too. In the
-                    // file's order, which the mod writes in its table order.
+                    // been asked; an unknown layer refused counts too.
                     if (layer.Name != Palette && value == Refused)
                     {
                         dropped.Add(layer.Name);
                     }
                 }
+
+                // A fixed order, not the file's: the contract's layers in table
+                // order, then unknown ones as the file lists them, so the reading
+                // never depends on how another program orders its keys.
+                dropped = dropped
+                    .Select((name, index) => (name, index))
+                    .OrderBy(d => Array.IndexOf(TableOrder, d.name) is var k and >= 0 ? k : TableOrder.Length)
+                    .ThenBy(d => d.index)
+                    .Select(d => d.name)
+                    .ToList();
 
                 return new StateFile(
                     StringOrNull(root, "appVersion"),
@@ -382,6 +393,8 @@ namespace Orbweaver
         private const string Palette = "palette";
         private const string Refused = "refused";
         private const string WontPaint = "wont-paint";
+
+        private static readonly string[] TableOrder = { Palette, "badge", "backdrop", "style", "sound" };
 
         // Contract v1's layers and the values each may take.
         private static readonly Dictionary<string, HashSet<string>> Known = new(StringComparer.Ordinal)

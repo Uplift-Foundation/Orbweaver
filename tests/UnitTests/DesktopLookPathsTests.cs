@@ -69,4 +69,47 @@ public class DesktopLookPathsTests
     {
         Assert.Equal(expected, DesktopLookPaths.IsProfileId(id));
     }
+
+    // CB-598: the id check is an allow-list now, and it is also what the launch
+    // and the look writer use, so every folder name a real profile can have
+    // must still pass: Claude Desktop's own, and Claude-<the name a person typed>.
+    [Theory]
+    [InlineData("Claude")]
+    [InlineData("Claude-Profile-2")]
+    [InlineData("Claude-Work")]
+    [InlineData("Claude-My Work")]
+    [InlineData("Claude-José")]
+    [InlineData("Claude-日本語")]
+    [InlineData("Claude-Ops (EU)")]
+    [InlineData("Claude-O'Brien & Co.")]
+    [InlineData("Claude-🚀 Launch")]
+    [InlineData("Claude-👩‍💻")]
+    [InlineData("Claude-Team_2026 #1")]
+    [InlineData("Claude-Ünïcödé–Ñame")]
+    public void EveryRealShapedProfileFolderNamePasses(string id)
+    {
+        Assert.True(DesktopLookPaths.IsProfileId(id));
+        Assert.Equal(Path.Combine(Settings, "desktop-look", "state", id + ".json"), DesktopLookPaths.StateFile(Settings, id));
+    }
+
+    [Theory]
+    [InlineData("A\0B")]
+    [InlineData("C:x")]
+    [InlineData("C:\\abs")]
+    [InlineData("/abs")]
+    [InlineData("a*b")]
+    [InlineData("a?b")]
+    [InlineData("a\"b")]
+    [InlineData("a<b")]
+    [InlineData("a>b")]
+    [InlineData("a|b")]
+    [InlineData("a\tb")]
+    [InlineData("a\nb")]
+    [InlineData("a\u007fb")]
+    [InlineData("a\u2028b")]
+    public void ACharacterAFolderNameCannotSafelyHoldIsRefused(string id)
+    {
+        Assert.False(DesktopLookPaths.IsProfileId(id));
+        Assert.Throws<ArgumentException>(() => DesktopLookPaths.StateFile(Settings, id));
+    }
 }
