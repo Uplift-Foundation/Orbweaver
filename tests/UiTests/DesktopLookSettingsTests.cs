@@ -23,6 +23,13 @@ public class DesktopLookSettingsTests : IDisposable
             Readings.TryGetValue(Path.GetFileName(profile.Directory), out var r) ? r : Reading(Path.GetFileName(profile.Directory), DesktopLookStatus.WaitingForSession, "no state file yet");
     }
 
+    private sealed class FakeFacts : IDesktopLookAppFacts
+    {
+        public string? AppVersion(ProfileView profile) => "19.39161.4";
+        public DateTimeOffset? LastLaunch(ProfileView profile) => null;
+    }
+
+    private readonly IDesktopLookAppFacts _wasFacts = SettingsWindow.LookAppFacts;
     private readonly FakeState _state = new();
     private readonly IDesktopLookStateSource _was = SettingsWindow.LookStateSource;
     private readonly Func<bool> _wasPlatform = SettingsWindow.LookPlatformSupported;
@@ -36,6 +43,7 @@ public class DesktopLookSettingsTests : IDisposable
     public DesktopLookSettingsTests()
     {
         SettingsWindow.LookStateSource = _state;
+        SettingsWindow.LookAppFacts = new FakeFacts();
         SettingsWindow.LookPlatformSupported = () => true;
         ClaudeDesktopManager.RepaintProfile = (folder, _) => _repainted.Add(folder);
         Publish(_id);
@@ -44,6 +52,7 @@ public class DesktopLookSettingsTests : IDisposable
     public void Dispose()
     {
         SettingsWindow.LookStateSource = _was;
+        SettingsWindow.LookAppFacts = _wasFacts;
         SettingsWindow.LookPlatformSupported = _wasPlatform;
         SettingsWindow.LookProfilesSource = _wasProfiles;
         foreach (var id in _ids) OrbweaverSettings.RemoveProfile(id);
@@ -136,7 +145,7 @@ public class DesktopLookSettingsTests : IDisposable
     [InlineData("WaitingForSession", "Waiting for a session.", "#8A8F98")]
     [InlineData("Rechecking", "App updated, re-checking.", "#8A8F98")]
     [InlineData("NotSupported", "Not supported on this version", "#E0A030")]
-    [InlineData("AppPredatesMods", "This version of Claude Desktop is too old", "#E0A030")]
+    [InlineData("AppPredatesMods", "Not seen working on Claude 19.39161.4 yet.", "#8A8F98")]
     [InlineData("LayerDropped", "Applied, but this version dropped: badge.", "#E0A030")]
     public void EachStateShowsItsLineInItsTone(string statusName, string text, string colour)
     {

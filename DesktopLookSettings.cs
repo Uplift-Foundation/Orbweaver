@@ -62,9 +62,9 @@ namespace Orbweaver
         // The reading (DesktopLookState, CB-598 PR 1) as words. Pure, one branch
         // per status; the engine's own layer names are shown as the page names
         // them ("colours", not "palette") where it has a name for them.
-        internal static DesktopLookStateLine For(DesktopLookReading reading)
+        internal static DesktopLookStateLine For(DesktopLookReading reading, string? appVersion = null)
         {
-            var line = Base(reading);
+            var line = Base(reading, appVersion);
 
             // A reading can be Rechecking (or waiting) and still carry layers
             // the engine refused; LayerDropped already names them.
@@ -73,7 +73,7 @@ namespace Orbweaver
                 : line;
         }
 
-        private static DesktopLookStateLine Base(DesktopLookReading reading) => reading.Status switch
+        private static DesktopLookStateLine Base(DesktopLookReading reading, string? appVersion) => reading.Status switch
         {
             DesktopLookStatus.Applied => new("Applied. Claude Desktop is showing this look.", DesktopLookTone.Good, null),
             DesktopLookStatus.WaitingForSession => new(
@@ -85,9 +85,14 @@ namespace Orbweaver
             DesktopLookStatus.NotSupported => new(
                 "Not supported on this version of Claude Desktop. The app is showing its own colours.",
                 DesktopLookTone.Warning, reading.Problems.FirstOrDefault()),
+            // Only what is known: no build below the constant has been seen writing
+            // a state file, which is not evidence that one cannot. The look is
+            // still sent, and the first state file at that version clears this.
             DesktopLookStatus.AppPredatesMods => new(
-                "This version of Claude Desktop is too old for the look. Update Claude Desktop to see it.",
-                DesktopLookTone.Warning, reading.Reason),
+                "Not seen working on " + (appVersion is { Length: > 0 } v ? "Claude " + v : "this version of Claude")
+                + " yet. First seen on " + DesktopLookState.FirstAppVersionWithMods + ".",
+                DesktopLookTone.Waiting,
+                "The look is still sent. This clears at the first Code session that draws it."),
             DesktopLookStatus.LayerDropped => new(
                 "Applied, but this version dropped: " + string.Join(", ", reading.DroppedLayers.Select(Named)) + ".",
                 DesktopLookTone.Warning, reading.Problems.FirstOrDefault()),
@@ -110,7 +115,7 @@ namespace Orbweaver
         private readonly IDesktopLookAppFacts _facts = facts ?? new DesktopLookAppFacts();
 
         // The profile's app version and last launch are what make "re-checking",
-        // "too old" and "older than the last launch" reachable; both are null
+        // "not seen working yet" and "older than the last launch" reachable; both are null
         // when they cannot be read, which the reader treats as unknown.
         public DesktopLookReading Read(ProfileView profile) =>
             DesktopLookState.Read(Path.GetFileName(profile.Directory), _facts.AppVersion(profile), _facts.LastLaunch(profile));

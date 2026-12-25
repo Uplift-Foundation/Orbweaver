@@ -76,7 +76,8 @@ public class DesktopLookSettingsTests
         var waiting = DesktopLookStateText.For(Reading(DesktopLookStatus.WaitingForSession, "no state file yet"));
         var rechecking = DesktopLookStateText.For(Reading(DesktopLookStatus.Rechecking, "the app was updated"));
         var unsupported = DesktopLookStateText.For(Reading(DesktopLookStatus.NotSupported, problems: ["palette refused"]));
-        var tooOld = DesktopLookStateText.For(Reading(DesktopLookStatus.AppPredatesMods, "app 20.1 is older than 20.3"));
+        var tooOld = DesktopLookStateText.For(Reading(DesktopLookStatus.AppPredatesMods, "reader's reason"), "19.39161.4");
+        var unknownVersion = DesktopLookStateText.For(Reading(DesktopLookStatus.AppPredatesMods), null);
         var dropped = DesktopLookStateText.For(Reading(DesktopLookStatus.LayerDropped, dropped: ["badge", "sound"], problems: ["badge refused"]));
 
         Assert.Equal(("Applied. Claude Desktop is showing this look.", DesktopLookTone.Good, null),
@@ -87,8 +88,12 @@ public class DesktopLookSettingsTests
         Assert.Equal("the app was updated", rechecking.Detail);
         Assert.StartsWith("Not supported on this version", unsupported.Text);
         Assert.Equal((DesktopLookTone.Warning, "palette refused"), (unsupported.Tone, unsupported.Detail));
-        Assert.StartsWith("This version of Claude Desktop is too old", tooOld.Text);
-        Assert.Equal((DesktopLookTone.Warning, "app 20.1 is older than 20.3"), (tooOld.Tone, tooOld.Detail));
+        Assert.Equal("Not seen working on Claude 19.39161.4 yet. First seen on " + DesktopLookState.FirstAppVersionWithMods + ".", tooOld.Text);
+        Assert.Equal((DesktopLookTone.Waiting, "The look is still sent. This clears at the first Code session that draws it."),
+            (tooOld.Tone, tooOld.Detail));
+        Assert.StartsWith("Not seen working on this version of Claude yet.", unknownVersion.Text);
+        Assert.DoesNotContain("old", tooOld.Text + tooOld.Detail);
+        Assert.DoesNotContain("pdate", tooOld.Text + tooOld.Detail);
         Assert.Equal("Applied, but this version dropped: badge, sound.", dropped.Text);
         Assert.Equal((DesktopLookTone.Warning, "badge refused"), (dropped.Tone, dropped.Detail));
     }

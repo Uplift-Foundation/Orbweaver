@@ -23,6 +23,13 @@ public class DesktopLookSettingsScreenshots : IDisposable
         public DesktopLookReading Read(ProfileView profile) => reading;
     }
 
+    private sealed class FakeFacts : IDesktopLookAppFacts
+    {
+        public string? AppVersion(ProfileView profile) => "19.39161.4";
+        public DateTimeOffset? LastLaunch(ProfileView profile) => null;
+    }
+
+    private readonly IDesktopLookAppFacts _facts = SettingsWindow.LookAppFacts;
     private readonly IDesktopLookStateSource _state = SettingsWindow.LookStateSource;
     private readonly Func<IReadOnlyList<ProfileView>> _profiles = SettingsWindow.LookProfilesSource;
 
@@ -30,11 +37,13 @@ public class DesktopLookSettingsScreenshots : IDisposable
     {
         OrbweaverSettings.SetProfileColor(Folder, "purple");
         SettingsWindow.LookProfilesSource = () => [Profile()];
+        SettingsWindow.LookAppFacts = new FakeFacts();
     }
 
     public void Dispose()
     {
         SettingsWindow.LookStateSource = _state;
+        SettingsWindow.LookAppFacts = _facts;
         SettingsWindow.LookProfilesSource = _profiles;
         OrbweaverSettings.RemoveProfile(Folder);
     }
@@ -92,8 +101,8 @@ public class DesktopLookSettingsScreenshots : IDisposable
         Capture(Reading(DesktopLookStatus.NotSupported, problems: ["palette: refused"]), "claude-desktop-look-not-supported.png");
 
     [AvaloniaFact]
-    public void TheLookOnAnAppTooOldForMods() =>
-        Capture(Reading(DesktopLookStatus.AppPredatesMods, "Claude Desktop 20.1 is older than the first build with mods"), "claude-desktop-look-app-too-old.png");
+    public void TheLookOnAnAppNotYetSeenWorking() =>
+        Capture(Reading(DesktopLookStatus.AppPredatesMods, "the reader's reason"), "claude-desktop-look-app-not-seen-yet.png");
 
     [AvaloniaFact]
     public void TheLookWithALayerDropped() =>

@@ -8,7 +8,7 @@ namespace Orbweaver
     // CB-598: the two facts about a profile that the state reader needs and
     // nothing else in Orbweaver knows: the Claude Desktop version it runs now,
     // and when it was last launched. Without them the reader can never say
-    // "app updated, re-checking" or "too old for mods", and a state file left by
+    // "app updated, re-checking" or "not seen working yet", and a state file left by
     // an earlier launch reads as applied.
     internal interface IDesktopLookAppFacts
     {

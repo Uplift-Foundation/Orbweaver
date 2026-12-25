@@ -28,6 +28,10 @@ namespace Orbweaver
         internal const string LookPreviewNote =
             "The preview is drawn from the look file Orbweaver writes. Where a layer is off it shows a stand-in for the app's own colours.";
 
+        // Where the page reads a profile's app version for the one line that names
+        // it. The state source reads the same facts for the reader.
+        internal static IDesktopLookAppFacts LookAppFacts { get; set; } = new DesktopLookAppFacts();
+
         internal static IDesktopLookStateSource LookStateSource { get; set; } = new DiskDesktopLookStateSource();
 
         // A test seam: the page is only drawn where Claude Desktop exists.
@@ -71,7 +75,7 @@ namespace Orbweaver
         // colour, logo and layers all feed it) and the state reading's words.
         internal static string DesktopLookKey(IReadOnlyList<ProfileView> profiles) =>
             string.Join("\n", profiles.Select(p =>
-                DesktopLookFiles.LookJson(LookEntry(p)) + "|" + DesktopLookStateText.For(LookStateSource.Read(p)).Text));
+                DesktopLookFiles.LookJson(LookEntry(p)) + "|" + DesktopLookStateText.For(LookStateSource.Read(p), null).Text));
 
         // Called from OnStatusTick.
         private void TickDesktopLook()
@@ -100,7 +104,9 @@ namespace Orbweaver
 
             rows.AddRange(ColourRows(profile, id, entry));
 
-            var line = DesktopLookStateText.For(LookStateSource.Read(profile));
+            var reading = LookStateSource.Read(profile);
+            var line = DesktopLookStateText.For(
+                reading, reading.Status == DesktopLookStatus.AppPredatesMods ? LookAppFacts.AppVersion(profile) : null);
             var state = Note(line.Text);
             state.Name = "LookState-" + id;
             state.Foreground = new SolidColorBrush(Color.Parse(line.Tone switch
