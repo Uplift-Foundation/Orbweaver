@@ -233,7 +233,7 @@ test('a look file that is missing sets nothing and writes nothing', async ($, on
 })
 
 // A look file that is there but is not a look sets nothing, and says so in a
-// state file named by the look file's own name, with palette refused and the
+// state file named by the look file's own name, every layer unreadable and the
 // reason, so Orbweaver does not read "waiting for a session" for ever (CB-597,
 // the PC proof's silent BOM run).
 const BAD_FILES: readonly [string, string, string][] = [
@@ -246,7 +246,7 @@ const BAD_FILES: readonly [string, string, string][] = [
 ]
 
 for (const [label, text, reason] of BAD_FILES) {
-  test(`a look file that is ${label} sets nothing and reports palette refused with the reason`, async ($, on) => {
+  test(`a look file that is ${label} sets nothing and reports every layer unreadable with the reason`, async ($, on) => {
     const seen = world(on, {
       env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH, CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1' },
       files: { [LOOK_PATH]: text },
@@ -260,8 +260,8 @@ for (const [label, text, reason] of BAD_FILES) {
     const state = stateOf(seen)
 
     expect(state.profile).toBe('Claude-Profile-2')
-    expect(state.layers).toEqual({ palette: 'refused' })
-    expect(state.problems).toEqual([`palette refused: ${reason}`])
+    expect(state.layers).toEqual({ palette: 'unreadable', badge: 'unreadable', backdrop: 'unreadable', style: 'unreadable', sound: 'unreadable' })
+    expect(state.problems).toEqual([`look file unusable: ${reason}`])
     expect(state.drawn).toBe(true)
     expect(state.appVersion).toBe('20.3155.1')
   })
@@ -609,7 +609,8 @@ for (const profile of ['../x', 'a/b', 'a\\b', '.', '..', '  ']) {
     expect(seen.themes).toHaveLength(0)
     // Never under the hostile id: only under state/<the look file's name>.
     expect(seen.renames.map(r => r.to)).toEqual([STATE_PATH])
-    expect(stateOf(seen).problems).toEqual(['palette refused: the look file names no usable profile id'])
+    expect(stateOf(seen).problems).toEqual(['look file unusable: the look file names no usable profile id'])
+    expect((stateOf(seen).layers as Record<string, string>).palette).toBe('unreadable')
   })
 }
 

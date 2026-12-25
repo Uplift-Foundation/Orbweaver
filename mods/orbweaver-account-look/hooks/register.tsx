@@ -59,17 +59,15 @@ type State = {
   engineVersion: string | null
   surfaces: readonly string[]
   drawn: boolean
-  // Every layer for a look that was read; palette alone, refused, for a look
+  // Every layer for a look that was read; every layer `unreadable` for a look
   // file that was there but was not a look (reportUnusable).
-  layers:
-    | {
-        palette: LayerVerdict
-        badge: BadgeLayer
-        backdrop: LayerVerdict
-        style: LayerVerdict
-        sound: LayerVerdict
-      }
-    | { palette: 'refused' }
+  layers: {
+    palette: LayerVerdict | 'unreadable'
+    badge: BadgeLayer | 'unreadable'
+    backdrop: LayerVerdict | 'unreadable'
+    style: LayerVerdict | 'unreadable'
+    sound: LayerVerdict | 'unreadable'
+  }
   problems: readonly string[]
 }
 
@@ -502,8 +500,11 @@ async function apply($: EngineInterface, lookPath: string | null): Promise<void>
 
 // A look file that was named or found but is not a look sets nothing, and says
 // so: without a state file Orbweaver would read "waiting for a session" for
-// ever. Palette refused with the reason, the contract's way of saying the look
-// was not taken; the profile comes from the file's name. Reached only where a
+// ever. Every layer `unreadable` and one `look file unusable: <reason>` line
+// (contract v1 addendum): not `refused`, which Orbweaver reads as "this app
+// cannot take a look", when the app was never asked. The profile comes from
+// the file's name; the reason is one of checkLook's fixed phrases, never the
+// file's content or a path. Reached only where a
 // desktop or mobile surface is attached, like every state write, so its
 // `drawn` is that attachment, as apply's is when no theme was sent.
 async function reportUnusable($: EngineInterface, path: string, reason: string): Promise<void> {
@@ -523,8 +524,8 @@ async function reportUnusable($: EngineInterface, path: string, reason: string):
     engineVersion: version?.version ?? null,
     surfaces,
     drawn: surfaces.some(surface => surface === 'desktop' || surface === 'mobile'),
-    layers: { palette: 'refused' },
-    problems: [`palette refused: ${reason}`],
+    layers: { palette: 'unreadable', badge: 'unreadable', backdrop: 'unreadable', style: 'unreadable', sound: 'unreadable' },
+    problems: [`look file unusable: ${reason}`],
   }
 
   await writeState($, path, state)
@@ -551,7 +552,7 @@ async function standsDrawn($: EngineInterface, lookPath: string, state: State): 
 // Rewrites the last state file with the badge drawn, once, from the render
 // hook. writeState swallows a failure, so the badge still draws.
 async function markBadgeDrawn($: EngineInterface): Promise<void> {
-  if (written === null || !('badge' in written.state.layers) || written.state.layers.badge !== 'not-asked') {
+  if (written === null || written.state.layers.badge !== 'not-asked') {
     return
   }
   await rewriteState($, state => ({ ...state, layers: { ...state.layers, badge: 'drawn' } }))
