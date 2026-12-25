@@ -52,14 +52,45 @@ public class TaskbarIdentityRulesTests
         Assert.Equal("\"C:\\a\\claude-desktop.exe\" --user-data-dir=\"D:\\p\\Claude-Work\"", id.RelaunchCommand);
     }
 
+    private static TaskbarIdentity Id(string name = "Claude (Work)", string? icon = @"C:\i\w.ico") =>
+        new("Orbweaver.Claude.Claude-Work", name, icon, "cmd");
+
     [Theory]
-    [InlineData(null, true)]
-    [InlineData("", true)]
-    [InlineData("Claude_pzs8sxrjxfjjc!Claude", true)]
-    [InlineData("Orbweaver.Claude.Other", true)]
-    [InlineData("Orbweaver.Claude.Claude-Work", false)]
-    public void A_window_needs_applying_unless_it_already_reads_back_the_id(string? readBack, bool expected) =>
-        Assert.Equal(expected, TaskbarIdentityRules.NeedsApply(readBack, "Orbweaver.Claude.Claude-Work"));
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("Claude_pzs8sxrjxfjjc!Claude")]
+    [InlineData("Orbweaver.Claude.Other")]
+    public void A_window_not_reading_back_our_id_is_written_whatever_we_remember(string? readBack)
+    {
+        Assert.Equal(TaskbarIdentityRules.Action.Write, TaskbarIdentityRules.Decide(readBack, Id(), null));
+        Assert.Equal(TaskbarIdentityRules.Action.Write,
+            TaskbarIdentityRules.Decide(readBack, Id(), new TaskbarIdentityRules.Applied(Id(), true)));
+    }
+
+    [Fact]
+    public void A_window_with_our_id_and_nothing_changed_is_left_alone()
+    {
+        var same = new TaskbarIdentityRules.Applied(Id(), true);
+        Assert.Equal(TaskbarIdentityRules.Action.Skip,
+            TaskbarIdentityRules.Decide("Orbweaver.Claude.Claude-Work", Id(), same));
+        // No icon to send is also a settled state.
+        Assert.Equal(TaskbarIdentityRules.Action.Skip,
+            TaskbarIdentityRules.Decide("Orbweaver.Claude.Claude-Work", Id(icon: null),
+                new TaskbarIdentityRules.Applied(Id(icon: null), true)));
+    }
+
+    [Fact]
+    public void A_changed_name_or_icon_or_no_memory_writes_again_and_a_refused_icon_is_resent()
+    {
+        const string id = "Orbweaver.Claude.Claude-Work";
+        var last = new TaskbarIdentityRules.Applied(Id(), true);
+
+        Assert.Equal(TaskbarIdentityRules.Action.Write, TaskbarIdentityRules.Decide(id, Id(name: "Claude (New)"), last));
+        Assert.Equal(TaskbarIdentityRules.Action.Write, TaskbarIdentityRules.Decide(id, Id(icon: @"C:\i\new.ico"), last));
+        Assert.Equal(TaskbarIdentityRules.Action.Write, TaskbarIdentityRules.Decide(id, Id(), null));
+        Assert.Equal(TaskbarIdentityRules.Action.SendIcon,
+            TaskbarIdentityRules.Decide(id, Id(), new TaskbarIdentityRules.Applied(Id(), false)));
+    }
 
     [Theory]
     [InlineData(@"C:\Program Files\WindowsApps\Claude_1_x64__abc\app\claude.exe", @"C:\Program Files\WindowsApps\Claude_1_x64__abc\assets")]
@@ -88,8 +119,117 @@ public class TaskbarIdentityRulesTests
         Assert.Equal(expected, TaskbarIdentityRules.EnabledFrom(value));
 }
 
+public class TaskbarIdentityStartAndLogTests
+{
+    [Theory]
+    [InlineData(true, null, false, true)]
+    [InlineData(true, "1", false, true)]
+    [InlineData(false, null, false, false)]   // macOS and Linux start nothing
+    [InlineData(true, "0", false, false)]     // switched off
+    [InlineData(true, null, true, false)]     // already running
+    public void It_starts_only_on_windows_when_on_and_not_already_running(
+        bool windows, string? env, bool running, bool expected) =>
+        Assert.Equal(expected, TaskbarIdentityRules.ShouldStart(windows, env, running));
+
+    [Fact]
+    public void A_persistent_failure_is_logged_once_and_again_only_after_it_clears()
+    {
+        var lines = new List<string>();
+        var log = new TaskbarIdentityLog(lines.Add);
+        var failing = new TaskbarIdentityWatcher.Result(0, 2);
+
+        log.Report(failing, []);
+        log.Report(failing, []);
+        log.Report(failing, []);
+        Assert.Single(lines);
+
+        log.Report(new TaskbarIdentityWatcher.Result(1, 0), []);   // recovered
+        Assert.Single(lines);
+        log.Report(failing, []);
+        Assert.Equal(2, lines.Count);
+    }
+
+    [Fact]
+    public void A_healthy_tick_says_nothing()
+    {
+        var lines = new List<string>();
+
+        new TaskbarIdentityLog(lines.Add).Report(new TaskbarIdentityWatcher.Result(3, 0), []);
+
+        Assert.Empty(lines);
+    }
+
+    [Fact]
+    public void Each_distinct_error_is_said_once_and_the_count_is_capped()
+    {
+        var lines = new List<string>();
+        var log = new TaskbarIdentityLog(lines.Add);
+
+        log.Report(new TaskbarIdentityWatcher.Result(0, 0), ["A: x", "A: x", "B: y"]);
+        log.Report(new TaskbarIdentityWatcher.Result(0, 0), ["A: x"]);
+        Assert.Equal(["taskbar identity: A: x", "taskbar identity: B: y"], lines);
+
+        for (var i = 0; i < 100; i++) log.Crashed(new InvalidOperationException("n" + i));
+        Assert.Equal(TaskbarIdentityLog.MaxDistinctErrors, lines.Count);
+    }
+
+    [Fact]
+    public void A_tick_that_throws_is_logged_with_its_type_and_message_once()
+    {
+        var lines = new List<string>();
+        var log = new TaskbarIdentityLog(lines.Add);
+
+        log.Crashed(new InvalidOperationException("boom"));
+        log.Crashed(new InvalidOperationException("boom"));
+
+        Assert.Equal(["taskbar identity: tick threw InvalidOperationException: boom"], lines);
+    }
+
+    [Fact]
+    public void The_watcher_hands_back_why_a_window_failed()
+    {
+        var shell = new TaskbarIdentityWatcherTests.FakeShellForLog();
+        var watcher = new TaskbarIdentityWatcher();
+
+        watcher.Tick(shell, new TaskbarIdentityWatcherTests.ThrowingLook(), new TaskbarIdentityWatcherTests.NoIcons(), @"C:\a.exe");
+
+        Assert.Equal(["InvalidOperationException: no name"], watcher.LastErrors);
+    }
+
+    [Fact]
+    public void Two_profiles_with_one_folder_name_share_an_id_today()
+    {
+        // The id is keyed on the last folder segment only, the same as the
+        // settings. Pinned so a change to that is a decision, not an accident.
+        Assert.Equal(
+            TaskbarIdentityRules.Aumid(TaskbarIdentityRules.ProfileFolder(@"C:\one\Claude-Work")!),
+            TaskbarIdentityRules.Aumid(TaskbarIdentityRules.ProfileFolder(@"D:\other\Claude-Work")!));
+        Assert.Equal(TaskbarIdentityRules.Aumid("a b"), TaskbarIdentityRules.Aumid("a_b"));
+    }
+}
+
 public class TaskbarIdentityWatcherTests
 {
+    internal sealed class FakeShellForLog : ITaskbarShell
+    {
+        public IReadOnlyList<ClaudeInstance> Instances() => [new ClaudeInstance(10, @"D:\p\Claude-Boom")];
+        public IReadOnlyList<TaskbarWindow> TopLevelWindows() => [new TaskbarWindow(1, 10, "Chrome_WidgetWin_1", true)];
+        public string? ExecutablePath(int pid) => null;
+        public string? ReadAumid(long handle) => null;
+        public bool WriteIdentity(long handle, TaskbarIdentity identity) => true;
+        public bool SetIcon(long handle, string iconPath) => true;
+    }
+
+    internal sealed class ThrowingLook : IProfileLook
+    {
+        public (string, Color) Look(string profileFolder) => throw new InvalidOperationException("no name");
+    }
+
+    internal sealed class NoIcons : ITaskbarIconStore
+    {
+        public string? Ensure(string profileFolder, Color colour, string? exe) => null;
+    }
+
     private sealed class FakeShell : ITaskbarShell
     {
         public List<ClaudeInstance> Running = [];
@@ -99,6 +239,7 @@ public class TaskbarIdentityWatcherTests
         public List<(long Handle, string Icon)> Icons = [];
         public bool WriteOk = true;
         public bool ThrowOnRead;
+        public bool IconOk = true;
 
         public IReadOnlyList<ClaudeInstance> Instances() => Running;
         public IReadOnlyList<TaskbarWindow> TopLevelWindows() => Windows;
@@ -118,7 +259,7 @@ public class TaskbarIdentityWatcherTests
         public bool SetIcon(long handle, string iconPath)
         {
             Icons.Add((handle, iconPath));
-            return true;
+            return IconOk;
         }
     }
 
@@ -153,7 +294,7 @@ public class TaskbarIdentityWatcherTests
         };
         var icons = new FakeIcons();
 
-        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), icons, Alias);
+        var result = new TaskbarIdentityWatcher().Tick(shell, new FakeLook(), icons, Alias);
 
         Assert.Equal(new TaskbarIdentityWatcher.Result(1, 0), result);
         var (handle, identity) = Assert.Single(shell.Written);
@@ -167,16 +308,14 @@ public class TaskbarIdentityWatcherTests
     }
 
     [Fact]
-    public void A_window_that_already_reads_back_its_id_is_left_alone()
+    public void A_window_that_reads_back_its_id_and_matches_what_was_applied_is_left_alone()
     {
-        var shell = new FakeShell
-        {
-            Running = [new ClaudeInstance(10, @"D:\p\Claude-Work")],
-            Windows = [Win(100, 10)],
-            Aumids = { [100] = "Orbweaver.Claude.Claude-Work" }
-        };
+        var shell = One();
+        var w = new TaskbarIdentityWatcher();
+        w.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+        shell.Written.Clear();
 
-        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+        var result = w.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
 
         Assert.Equal(new TaskbarIdentityWatcher.Result(0, 0), result);
         Assert.Empty(shell.Written);
@@ -192,16 +331,138 @@ public class TaskbarIdentityWatcherTests
         };
         var look = new FakeLook();
         var icons = new FakeIcons();
+        var watcher = new TaskbarIdentityWatcher();
 
-        TaskbarIdentityWatcher.Tick(shell, look, icons, Alias);
-        TaskbarIdentityWatcher.Tick(shell, look, icons, Alias);
+        watcher.Tick(shell, look, icons, Alias);
+        watcher.Tick(shell, look, icons, Alias);
         Assert.Single(shell.Written);
 
         shell.Running = [new ClaudeInstance(11, @"D:\p\Claude-Work")];
         shell.Windows = [Win(200, 11)];
-        TaskbarIdentityWatcher.Tick(shell, look, icons, Alias);
+        watcher.Tick(shell, look, icons, Alias);
+        Assert.Equal(1, watcher.Tracked);   // the old handle was forgotten
 
         Assert.Equal([100L, 200L], shell.Written.Select(w => w.Handle).ToArray());
+    }
+
+    private sealed class MutableLook : IProfileLook
+    {
+        public string Name = "Work";
+        public Color Colour = Colors.Red;
+        public (string, Color) Look(string profileFolder) => (Name, Colour);
+    }
+
+    private sealed class ColourIcons : ITaskbarIconStore
+    {
+        public bool Available = true;
+        public string? Ensure(string profileFolder, Color colour, string? exe) =>
+            Available ? $@"C:\icons\{profileFolder}-{colour.R:x2}.ico" : null;
+    }
+
+    private static FakeShell One() => new()
+    {
+        Running = [new ClaudeInstance(10, @"D:\p\Claude-Work")],
+        Windows = [Win(100, 10)]
+    };
+
+    [Fact]
+    public void A_changed_name_is_written_on_the_next_tick_and_an_unchanged_one_is_not()
+    {
+        var shell = One(); var look = new MutableLook(); var icons = new ColourIcons(); var w = new TaskbarIdentityWatcher();
+
+        w.Tick(shell, look, icons, Alias);
+        w.Tick(shell, look, icons, Alias);
+        Assert.Single(shell.Written);
+
+        look.Name = "Renamed";
+        w.Tick(shell, look, icons, Alias);
+
+        Assert.Equal(2, shell.Written.Count);
+        Assert.Equal("Claude (Renamed)", shell.Written[1].Identity.DisplayName);
+    }
+
+    [Fact]
+    public void A_changed_colour_sends_the_new_icon_and_leaves_a_second_unchanged_profile_alone()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, @"D:\p\Claude-Work"), new ClaudeInstance(20, @"D:\p\Claude-Other")],
+            Windows = [Win(100, 10), Win(200, 20)]
+        };
+        var look = new ColourByFolder(); var icons = new ColourIcons(); var w = new TaskbarIdentityWatcher();
+
+        w.Tick(shell, look, icons, Alias);
+        shell.Icons.Clear(); shell.Written.Clear();
+
+        look.Work = Colors.Blue;
+        w.Tick(shell, look, icons, Alias);
+
+        Assert.Equal(100, Assert.Single(shell.Written).Handle);
+        Assert.Equal([(100L, @"C:\icons\Claude-Work-00.ico")], shell.Icons);
+    }
+
+    private sealed class ColourByFolder : IProfileLook
+    {
+        public Color Work = Colors.Red;
+        public (string, Color) Look(string profileFolder) => (profileFolder, profileFolder.EndsWith("Work") ? Work : Colors.Green);
+    }
+
+    [Fact]
+    public void A_refused_icon_is_retried_until_it_goes_on_and_then_not_resent()
+    {
+        var shell = One(); var look = new MutableLook(); var icons = new ColourIcons(); var w = new TaskbarIdentityWatcher();
+        shell.IconOk = false;
+
+        var first = w.Tick(shell, look, icons, Alias);
+        Assert.Equal(new TaskbarIdentityWatcher.Result(1, 1), first);
+
+        shell.IconOk = true;
+        var second = w.Tick(shell, look, icons, Alias);
+        Assert.Equal(new TaskbarIdentityWatcher.Result(1, 0), second);
+        Assert.Single(shell.Written);               // identity not rewritten, only the icon
+        Assert.Equal(2, shell.Icons.Count);
+
+        shell.IconOk = false;                        // would fail if it were sent again
+        Assert.Equal(new TaskbarIdentityWatcher.Result(0, 0), w.Tick(shell, look, icons, Alias));
+        Assert.Equal(2, shell.Icons.Count);
+    }
+
+    [Fact]
+    public void A_retry_that_is_refused_again_counts_as_failed_and_keeps_trying()
+    {
+        var shell = One(); var look = new MutableLook(); var icons = new ColourIcons(); var w = new TaskbarIdentityWatcher();
+        shell.IconOk = false;
+
+        w.Tick(shell, look, icons, Alias);
+        var again = w.Tick(shell, look, icons, Alias);
+
+        Assert.Equal(new TaskbarIdentityWatcher.Result(0, 1), again);
+    }
+
+    [Fact]
+    public void Artwork_that_arrives_late_is_sent_on_a_later_tick()
+    {
+        var shell = One(); var look = new MutableLook(); var icons = new ColourIcons { Available = false }; var w = new TaskbarIdentityWatcher();
+
+        w.Tick(shell, look, icons, Alias);
+        Assert.Empty(shell.Icons);
+
+        icons.Available = true;
+        w.Tick(shell, look, icons, Alias);
+        Assert.Single(shell.Icons);
+    }
+
+    [Fact]
+    public void A_window_that_already_carries_our_id_but_is_unknown_to_a_new_watcher_is_written_once()
+    {
+        var shell = One();
+        shell.Aumids[100] = "Orbweaver.Claude.Claude-Work";
+        var w = new TaskbarIdentityWatcher();
+
+        w.Tick(shell, new MutableLook(), new ColourIcons(), Alias);
+        w.Tick(shell, new MutableLook(), new ColourIcons(), Alias);
+
+        Assert.Single(shell.Written);
     }
 
     [Fact]
@@ -219,7 +480,7 @@ public class TaskbarIdentityWatcherTests
             ]
         };
 
-        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+        var result = new TaskbarIdentityWatcher().Tick(shell, new FakeLook(), new FakeIcons(), Alias);
 
         Assert.Equal(new TaskbarIdentityWatcher.Result(0, 0), result);
         Assert.Empty(shell.Written);
@@ -231,7 +492,7 @@ public class TaskbarIdentityWatcherTests
         var shell = new FakeShell { Windows = [Win(100, 10)] };
 
         Assert.Equal(new TaskbarIdentityWatcher.Result(0, 0),
-            TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias));
+            new TaskbarIdentityWatcher().Tick(shell, new FakeLook(), new FakeIcons(), Alias));
     }
 
     [Fact]
@@ -243,7 +504,7 @@ public class TaskbarIdentityWatcherTests
             Windows = [Win(100, 10), Win(200, 20)]
         };
 
-        TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+        new TaskbarIdentityWatcher().Tick(shell, new FakeLook(), new FakeIcons(), Alias);
 
         Assert.Equal(
             ["Orbweaver.Claude.Claude-A", "Orbweaver.Claude.Claude-B"],
@@ -259,7 +520,7 @@ public class TaskbarIdentityWatcherTests
             Windows = [Win(100, 10)]
         };
 
-        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(available: false), Alias);
+        var result = new TaskbarIdentityWatcher().Tick(shell, new FakeLook(), new FakeIcons(available: false), Alias);
 
         Assert.Equal(1, result.Applied);
         Assert.Null(shell.Written[0].Identity.IconPath);
@@ -276,7 +537,7 @@ public class TaskbarIdentityWatcherTests
             WriteOk = false
         };
 
-        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+        var result = new TaskbarIdentityWatcher().Tick(shell, new FakeLook(), new FakeIcons(), Alias);
 
         Assert.Equal(new TaskbarIdentityWatcher.Result(0, 1), result);
         Assert.Empty(shell.Icons);
@@ -291,7 +552,7 @@ public class TaskbarIdentityWatcherTests
             Windows = [Win(100, 10), Win(200, 20)]
         };
 
-        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+        var result = new TaskbarIdentityWatcher().Tick(shell, new FakeLook(), new FakeIcons(), Alias);
 
         Assert.Equal(new TaskbarIdentityWatcher.Result(1, 1), result);
         Assert.Equal(200, Assert.Single(shell.Written).Handle);
@@ -308,7 +569,7 @@ public class TaskbarIdentityWatcherTests
         };
 
         Assert.Equal(new TaskbarIdentityWatcher.Result(0, 1),
-            TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias));
+            new TaskbarIdentityWatcher().Tick(shell, new FakeLook(), new FakeIcons(), Alias));
     }
 }
 

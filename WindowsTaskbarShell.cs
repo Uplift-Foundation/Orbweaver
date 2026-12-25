@@ -22,7 +22,9 @@ namespace Orbweaver
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int max);
-        [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessageTimeout(
+            IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out IntPtr result);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr LoadImage(IntPtr instance, string file, uint type, int cx, int cy, uint flags);
         [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
@@ -60,6 +62,8 @@ namespace Orbweaver
         private const uint ImageIcon = 1;
         private const uint LrLoadFromFile = 0x10;
         private const uint QueryLimited = 0x1000;
+        private const uint AbortIfHung = 0x0002;
+        private const uint SendTimeoutMs = 1000;
 
         private static readonly Guid AppUserModel = new("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
         private static readonly Guid StoreIid = new("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99");
@@ -166,10 +170,12 @@ namespace Orbweaver
                 _icons[iconPath] = pair;
             }
 
+            // A hung window must not park the watcher for every other profile:
+            // give up after a second (SMTO_ABORTIFHUNG skips one already known
+            // to be hung) and let the next tick retry.
             var hwnd = new IntPtr(handle);
-            SendMessage(hwnd, WmSetIcon, new IntPtr(1), pair.Big);
-            SendMessage(hwnd, WmSetIcon, IntPtr.Zero, pair.Small);
-            return true;
+            return SendMessageTimeout(hwnd, WmSetIcon, new IntPtr(1), pair.Big, AbortIfHung, SendTimeoutMs, out _) != IntPtr.Zero
+                && SendMessageTimeout(hwnd, WmSetIcon, IntPtr.Zero, pair.Small, AbortIfHung, SendTimeoutMs, out _) != IntPtr.Zero;
         }
     }
 }

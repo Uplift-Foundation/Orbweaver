@@ -180,7 +180,7 @@ namespace Orbweaver
 
         internal static readonly IReadOnlyList<string> All =
         [
-            SettingsDir, LogDir, StatusRoot, BundleRoot, ProfileRoot,
+            SettingsDir, LogDir, StatusRoot, BundleRoot, ProfileRoot, TaskbarIdentity,
             NoCredentialStore, PersonaWalkCeiling, MirrorLog, LocalGateShadow,
             LiveBridgeTests, LaunchTests, LiveDaemonTests,
             KeepAliveDryRun, LaunchAgentsDir, KeepAliveAppCandidates, StopGraceSeconds,

@@ -36,9 +36,8 @@ namespace Orbweaver
 
         public static void Start()
         {
-            if (!OperatingSystem.IsWindows()) return;
-            if (!TaskbarIdentityRules.EnabledFrom(BrandEnv.Get(BrandEnv.TaskbarIdentity))) return;
-            if (_thread is not null) return;
+            if (!TaskbarIdentityRules.ShouldStart(
+                    OperatingSystem.IsWindows(), BrandEnv.Get(BrandEnv.TaskbarIdentity), _thread is not null)) return;
 
             _thread = new Thread(Run) { IsBackground = true, Name = "taskbar-identity" };
             _thread.SetApartmentState(ApartmentState.STA);
@@ -57,10 +56,13 @@ namespace Orbweaver
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Microsoft", "WindowsApps", "claude-desktop.exe");
 
+            var watcher = new TaskbarIdentityWatcher();
+            var log = new TaskbarIdentityLog(DiagnosticsLog.Write);
+
             while (true)
             {
-                try { TaskbarIdentityWatcher.Tick(shell, look, icons, alias); }
-                catch { /* never into the UI thread, and never out of this one */ }
+                try { log.Report(watcher.Tick(shell, look, icons, alias), watcher.LastErrors); }
+                catch (Exception e) { log.Crashed(e); }   // never into the UI thread, never out of this one
 
                 Thread.Sleep(IntervalMs);
             }

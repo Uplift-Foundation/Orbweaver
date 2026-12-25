@@ -101,11 +101,29 @@ namespace Orbweaver
             string profileFolder, string userDataDir, string displayName, string? iconPath, string aliasPath) =>
             new(Aumid(profileFolder), $"Claude ({displayName})", iconPath, RelaunchCommand(aliasPath, userDataDir));
 
-        // Apply when the window does not already read back with our id. A new
-        // window handle (first sight, restart, window reopened) reads empty, so
-        // that one test covers all three cases; no state is kept between ticks.
-        internal static bool NeedsApply(string? readBackAumid, string wantedAumid) =>
-            !string.Equals(readBackAumid, wantedAumid, StringComparison.Ordinal);
+        internal enum Action { Skip, Write, SendIcon }
+
+        // What was last put on a window: the whole identity, and whether its
+        // icon actually went on (a refused icon is retried, an accepted one is not
+        // re-sent).
+        internal sealed record Applied(TaskbarIdentity Identity, bool IconSent);
+
+        // The apply decision. A window that does not read back our id gets the
+        // whole identity (first sight, restart and reopen all read empty). One
+        // that does is compared with what was last applied to that handle: a
+        // changed name, colour (a new icon file), artwork or command writes it
+        // again, an icon the shell refused is sent again, and anything else is
+        // left alone so a steady state costs one property read per window.
+        // With no memory of the handle (Orbweaver restarted under a window that
+        // already carries the id) the identity is written again, which is
+        // harmless and makes the state ours.
+        internal static Action Decide(string? readBackAumid, TaskbarIdentity desired, Applied? last)
+        {
+            if (!string.Equals(readBackAumid, desired.Aumid, StringComparison.Ordinal)) return Action.Write;
+            if (last is null || last.Identity != desired) return Action.Write;
+            if (desired.IconPath is not null && !last.IconSent) return Action.SendIcon;
+            return Action.Skip;
+        }
 
         // The package's own artwork sits next to its app folder:
         // <package>\app\claude.exe and <package>\assets\Square44x44Logo.*.
@@ -122,31 +140,46 @@ namespace Orbweaver
             return app[..parent] + trimmed[file] + "assets";
         }
 
+        // Whether Start() may create the thread: only on Windows, only when not
+        // switched off, and only once.
+        internal static bool ShouldStart(bool isWindows, string? envValue, bool alreadyRunning) =>
+            isWindows && !alreadyRunning && EnabledFrom(envValue);
+
         // "off" or "0" or "false" switch the service off; anything else, and
         // unset, leave it on.
         internal static bool EnabledFrom(string? value) =>
             !(value is { Length: > 0 } && value.Trim().ToLowerInvariant() is "0" or "off" or "false" or "no");
     }
 
-    // One pass over the desktop: find Claude windows that need an identity and
-    // give them one. Everything it touches comes through the seams.
-    internal static class TaskbarIdentityWatcher
+    // One pass over the desktop at a time: find Claude windows whose identity is
+    // missing or out of date and fix them. Everything it touches comes through the
+    // seams. The only state is what was last applied to each live window handle,
+    // dropped the moment the handle stops being a Claude window, so it cannot
+    // grow and a recycled handle value starts fresh.
+    internal sealed class TaskbarIdentityWatcher
     {
         internal sealed record Result(int Applied, int Failed);
 
-        internal static Result Tick(
-            ITaskbarShell shell, IProfileLook look, ITaskbarIconStore icons, string aliasPath)
+        private readonly Dictionary<long, TaskbarIdentityRules.Applied> _applied = [];
+
+        // Why windows failed on the last tick (exception messages), for the log.
+        internal IReadOnlyList<string> LastErrors { get; private set; } = [];
+
+        internal int Tracked => _applied.Count;
+
+        internal Result Tick(ITaskbarShell shell, IProfileLook look, ITaskbarIconStore icons, string aliasPath)
         {
             var applied = 0;
             var failed = 0;
 
             var dirs = new Dictionary<int, string?>();
             foreach (var instance in shell.Instances()) dirs[instance.Pid] = instance.UserDataDir;
-            if (dirs.Count == 0) return new Result(0, 0);
 
             var pids = dirs.Keys.ToHashSet();
+            var live = new HashSet<long>();
+            var errors = new List<string>();
 
-            foreach (var window in shell.TopLevelWindows())
+            foreach (var window in dirs.Count == 0 ? [] : shell.TopLevelWindows())
             {
                 if (!TaskbarIdentityRules.IsClaudeWindow(window, pids)) continue;
 
@@ -156,26 +189,82 @@ namespace Orbweaver
                     var folder = TaskbarIdentityRules.ProfileFolder(userDataDir);
                     if (folder is null || userDataDir is null) continue;
 
-                    var wanted = TaskbarIdentityRules.Aumid(folder);
-                    if (!TaskbarIdentityRules.NeedsApply(shell.ReadAumid(window.Handle), wanted)) continue;
+                    live.Add(window.Handle);
 
                     var (name, colour) = look.Look(folder);
                     var icon = icons.Ensure(folder, colour, shell.ExecutablePath(window.Pid));
-                    var identity = TaskbarIdentityRules.Build(folder, userDataDir, name, icon, aliasPath);
+                    var desired = TaskbarIdentityRules.Build(folder, userDataDir, name, icon, aliasPath);
+                    _applied.TryGetValue(window.Handle, out var last);
 
-                    if (!shell.WriteIdentity(window.Handle, identity)) { failed++; continue; }
-                    if (icon is not null) shell.SetIcon(window.Handle, icon);
-                    applied++;
+                    switch (TaskbarIdentityRules.Decide(shell.ReadAumid(window.Handle), desired, last))
+                    {
+                        case TaskbarIdentityRules.Action.Skip:
+                            break;
+
+                        case TaskbarIdentityRules.Action.SendIcon:
+                            if (icon is not null && shell.SetIcon(window.Handle, icon))
+                            {
+                                _applied[window.Handle] = new(desired, true);
+                                applied++;
+                            }
+                            else failed++;
+                            break;
+
+                        default:
+                            if (!shell.WriteIdentity(window.Handle, desired)) { failed++; break; }
+                            var sent = icon is null || shell.SetIcon(window.Handle, icon);
+                            _applied[window.Handle] = new(desired, sent);
+                            applied++;
+                            if (!sent) failed++;
+                            break;
+                    }
                 }
-                catch
+                catch (Exception e)
                 {
                     // A window that closed mid-pass, or a profile the look
                     // source cannot name. Next tick tries again.
                     failed++;
+                    errors.Add(e.GetType().Name + ": " + e.Message);
                 }
             }
 
+            foreach (var gone in _applied.Keys.Where(h => !live.Contains(h)).ToList()) _applied.Remove(gone);
+
+            LastErrors = errors;
             return new Result(applied, failed);
+        }
+    }
+
+    // What reaches the log, and how often. A tick runs every two seconds, so a
+    // persistent failure must be said once, not once per tick: a count that goes
+    // from none to some is one line, and each distinct error text is one line
+    // (capped, so a changing message cannot fill the file).
+    internal sealed class TaskbarIdentityLog(Action<string> sink)
+    {
+        internal const int MaxDistinctErrors = 20;
+
+        private readonly HashSet<string> _said = new(StringComparer.Ordinal);
+        private int _lastFailed;
+
+        internal void Report(TaskbarIdentityWatcher.Result result, IReadOnlyList<string> errors)
+        {
+            if (result.Failed > 0 && _lastFailed == 0)
+            {
+                sink($"taskbar identity: {result.Failed} Claude window(s) could not be updated; retrying every tick");
+            }
+
+            _lastFailed = result.Failed;
+
+            foreach (var error in errors)
+            {
+                if (_said.Count < MaxDistinctErrors && _said.Add(error)) sink("taskbar identity: " + error);
+            }
+        }
+
+        internal void Crashed(Exception e)
+        {
+            var text = "tick threw " + e.GetType().Name + ": " + e.Message;
+            if (_said.Count < MaxDistinctErrors && _said.Add(text)) sink("taskbar identity: " + text);
         }
     }
 }
