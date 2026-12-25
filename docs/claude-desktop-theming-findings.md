@@ -157,6 +157,14 @@ A `checkTrust` line one or two seconds after a launch names the **last-used** fo
 
 So a harness must not depend on the link to start a session on a Mac nobody is clicking. It should open the link, then wait for the profile's own per-chat record (`<userData>/claude-code-sessions/**/local_*.json`) with a timeout and fail saying the link started no chat (which the live proof's retry already does), and the real-machine proof belongs where clicking is allowed: the Windows PC, where the chat is started by hand in the window and `PrintWindow` captures it. Preparing the folder does not help: a fresh folder and a trusted one both failed.
 
+### A `claude` run inside a Desktop session inherits the session's variables (CB-597, 24 Dec 2026)
+
+`CLAUDE_CODE_DESKTOP_APP_VERSION` and `CLAUDE_CODE_HOST_SESSION_ID` are inherited, so a `claude` started from inside a Desktop session (its shell tool, a terminal it opened) looks exactly like the session Desktop spawned to anything that reads only those two. QA measured it at ff369756a: `claude -p` with the mod, those two variables and a scratch index wrote a state file with every layer set; the same command without them wrote nothing.
+
+What the nested run does not have is Desktop attached. `$.session.surfaces()` is the roster of attached surfaces: stage 1's Desktop-started sessions recorded exactly `['desktop']`, and the documented answer for a `-p` run is empty (a terminal session's is `['terminal']`). So the user-scope route applies a look it found only once a `desktop` or `mobile` surface is attached, and an attach that brings one applies it. Measured on the MacBook with a real `claude -p` (Claude Code 2.1.358), scratch config and index: on the old code (7badb8151) the nested run wrote one state file; on the guarded code it wrote none; and the paired control, the same nested command with `ORBWEAVER_DESKTOP_LOOK` named, wrote one, so the mod did load. Whether Desktop's own shell tool passes the two variables on was not measured (no Mac session can be driven); the guard does not depend on it.
+
+A nested run inside a Desktop Orbweaver launched inherits `ORBWEAVER_DESKTOP_LOOK` as well. There the mod still sets the theme in its own engine, which nothing draws, but a reading from a session that is not drawn never replaces a state file that already says `drawn: true` for the same app version.
+
 ## Read, not run
 
 ### What a look is (mod documentation, Claude Code 2.1.353)

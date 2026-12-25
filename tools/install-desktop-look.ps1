@@ -17,8 +17,9 @@ directory already holding this exact copy from this marketplace folder is left
 alone without starting claude. No claude binary means one line and a skip, and
 this script never exits non-zero for the mod's sake.
 
-Test seams: ORBWEAVER_CLAUDE_BIN, ORBWEAVER_MOD_MARKETPLACE and
-ORBWEAVER_SETTINGS_DIR, each falling back to its CLAUDE_BUDDY_ spelling.
+Test seams: ORBWEAVER_CLAUDE_BIN, ORBWEAVER_MOD_MARKETPLACE,
+ORBWEAVER_SETTINGS_DIR and ORBWEAVER_CLAUDE_CALL_SECONDS (how long one claude
+call may take, 30 by default), each falling back to its CLAUDE_BUDDY_ spelling.
 
 .PARAMETER Uninstall
 Remove the mod and its marketplace from every config directory it was added to.
@@ -144,12 +145,28 @@ function Test-HasOurs([string]$config) {
     return Test-HasKey (Read-JsonFile (Join-Path $config 'plugins\known_marketplaces.json')) $MarketplaceName
 }
 
-# Runs claude against one config directory: the default one with
-# CLAUDE_CONFIG_DIR removed (setting it, even to ~\.claude, moves Claude Code's
-# global config file), any other with it set. Returns whether it exited 0.
+# How long one claude call may take, in seconds. A claude that waits (an auth
+# prompt, a stalled network) must never hold the installer or the app's silent
+# update, which runs this from Inno's [Run]: a call past this is killed and the
+# directory skipped, said so in one line.
+$CallLimit = 30
+$limitText = Get-BrandEnv 'CLAUDE_CALL_SECONDS'
+if ($limitText -match '^[0-9]+$' -and [int]$limitText -gt 0) { $CallLimit = [int]$limitText }
+
+function Format-Argument([string]$value) {
+    if ($value -match '[\s"]') { return '"' + ($value -replace '"', '\"') + '"' }
+    return $value
+}
+
+# Runs claude against one config directory, for at most $CallLimit seconds:
+# the default one with CLAUDE_CONFIG_DIR removed (setting it, even to
+# ~\.claude, moves Claude Code's global config file), any other with it set.
+# Returns 'ok', 'failed' or 'timeout'. A .ps1 claude (a test's stand-in) runs
+# under this same PowerShell.
 function Invoke-ClaudeIn([string]$config, [string[]]$arguments) {
     $savedConfig = $env:CLAUDE_CONFIG_DIR
     $savedDirs = $env:CLAUDE_CODE_PLUGIN_DIRS
+    $process = $null
     try {
         Remove-Item Env:CLAUDE_CODE_PLUGIN_DIRS -ErrorAction SilentlyContinue
         if ($config -eq (Join-Path $UserHome '.claude')) {
@@ -157,27 +174,83 @@ function Invoke-ClaudeIn([string]$config, [string[]]$arguments) {
         } else {
             $env:CLAUDE_CONFIG_DIR = $config
         }
-        & $script:Claude @arguments *> $null
-        return ($LASTEXITCODE -eq 0)
+        $file = $script:Claude
+        $all = @($arguments)
+        if ($file -match '\.ps1$') {
+            $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $file) + $all
+            $file = (Get-Process -Id $PID).Path
+        }
+        $info = New-Object System.Diagnostics.ProcessStartInfo
+        $info.FileName = $file
+        $info.Arguments = ($all | ForEach-Object { Format-Argument $_ }) -join ' '
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $process = [System.Diagnostics.Process]::Start($info)
+        # Drain both pipes so a chatty claude cannot fill one and stall.
+        $out = $process.StandardOutput.ReadToEndAsync()
+        $err = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit($CallLimit * 1000)) {
+            # The whole tree: an npm claude.cmd leaves node running if only the
+            # shim is killed, and PowerShell 5.1's .NET has no Kill(true).
+            if ($env:OS -eq 'Windows_NT') { & taskkill.exe /T /F /PID $process.Id *> $null }
+            try { if (-not $process.HasExited) { $process.Kill() } } catch { }
+            return 'timeout'
+        }
+        $process.WaitForExit()
+        if ($process.ExitCode -eq 0) { return 'ok' }
+        return 'failed'
     } catch {
-        return $false
+        return 'failed'
     } finally {
+        if ($process) { $process.Dispose() }
         $env:CLAUDE_CONFIG_DIR = $savedConfig
         $env:CLAUDE_CODE_PLUGIN_DIRS = $savedDirs
     }
 }
 
+# Where `config` has our marketplace recorded now, or $null.
+function Get-RecordedLocation([string]$config) {
+    $known = Read-JsonFile (Join-Path $config 'plugins\known_marketplaces.json')
+    if (-not (Test-HasKey $known $MarketplaceName)) { return $null }
+    return $known.$MarketplaceName.installLocation
+}
+
+# Adds the marketplace at `from` and installs the plugin from it. Returns $null
+# when it did, or why not.
+function Add-AndInstall([string]$config, [string]$from) {
+    $result = Invoke-ClaudeIn $config @('plugin', 'marketplace', 'add', $from)
+    if ($result -eq 'ok') { $result = Invoke-ClaudeIn $config @('plugin', 'install', $PluginId, '--scope', 'user') }
+    if ($result -eq 'ok') { return $null }
+    if ($result -eq 'timeout') { return "claude did not answer within ${CallLimit}s" }
+    return 'claude refused it'
+}
+
+# Refreshing never leaves a person worse off than before: removing the
+# marketplace uninstalls the plugin with it, so if adding or installing the new
+# copy then fails, the copy that was there is put back from where it was, and
+# the line printed says which of those actually happened.
 function Install-One([string]$config, [string]$label) {
     if (Test-UpToDate $config $script:Marketplace) {
         Write-Host "=== Desktop look mod: $label up to date"
         return
     }
+    $previous = Get-RecordedLocation $config
     Invoke-ClaudeIn $config @('plugin', 'marketplace', 'remove', $MarketplaceName) | Out-Null
-    if ((Invoke-ClaudeIn $config @('plugin', 'marketplace', 'add', $script:Marketplace)) -and
-        (Invoke-ClaudeIn $config @('plugin', 'install', $PluginId, '--scope', 'user'))) {
+    $why = Add-AndInstall $config $script:Marketplace
+    if (-not $why) {
         Write-Host "=== Desktop look mod: $label installed"
+        return
+    }
+    # Take out whatever half of the new copy went in, so a put-back starts clean.
+    Invoke-ClaudeIn $config @('plugin', 'marketplace', 'remove', $MarketplaceName) | Out-Null
+    if (-not $previous) {
+        Write-Host "=== Desktop look mod: $label could not be installed ($why); nothing else was changed"
+    } elseif (-not (Add-AndInstall $config $previous)) {
+        Write-Host "=== Desktop look mod: $label could not be refreshed ($why); the copy it had was put back"
     } else {
-        Write-Host "=== Desktop look mod: $label could not be installed, left as it was"
+        Write-Host "=== Desktop look mod: $label could not be refreshed ($why), and the copy it had could not be put back: the mod is not installed there now; the next install tries again"
     }
 }
 

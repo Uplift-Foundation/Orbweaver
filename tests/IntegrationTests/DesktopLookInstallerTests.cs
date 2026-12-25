@@ -56,6 +56,8 @@ public sealed class DesktopLookInstallerTests : IDisposable
         cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
         echo "${CLAUDE_CONFIG_DIR:-UNSET}|$*" >> "$FAKE_CLAUDE_LOG"
         [[ -n "${FAKE_CLAUDE_FAIL:-}" && "$2 $3" == "$FAKE_CLAUDE_FAIL" ]] && exit 1
+        [[ -n "${FAKE_CLAUDE_FAIL_FROM:-}" && "$2 $3" == "marketplace add" && "$4" == "$FAKE_CLAUDE_FAIL_FROM" ]] && exit 1
+        [[ -n "${FAKE_CLAUDE_HANG:-}" && "$2 $3" == "$FAKE_CLAUDE_HANG" ]] && sleep 120
         p="$cfg/plugins"; mkdir -p "$p"
         case "$2 $3" in
           "marketplace add")
@@ -80,6 +82,8 @@ public sealed class DesktopLookInstallerTests : IDisposable
         Add-Content -LiteralPath $env:FAKE_CLAUDE_LOG -Value ("$shown|" + ($args -join ' '))
         $verb = "$($args[1]) $($args[2])"
         if ($env:FAKE_CLAUDE_FAIL -and $verb -eq $env:FAKE_CLAUDE_FAIL) { exit 1 }
+        if ($env:FAKE_CLAUDE_FAIL_FROM -and $verb -eq 'marketplace add' -and $args[3] -eq $env:FAKE_CLAUDE_FAIL_FROM) { exit 1 }
+        if ($env:FAKE_CLAUDE_HANG -and $verb -eq $env:FAKE_CLAUDE_HANG) { Start-Sleep -Seconds 120 }
         $p = Join-Path $cfg 'plugins'
         New-Item -ItemType Directory -Force -Path $p | Out-Null
         $known = Join-Path $p 'known_marketplaces.json'
@@ -122,7 +126,8 @@ public sealed class DesktopLookInstallerTests : IDisposable
 
     private sealed record Run(int Exit, string Output);
 
-    private Run Install(string shell, string? claude = "fake", string? marketplace = null, string? fail = null, bool uninstall = false)
+    private Run Install(string shell, string? claude = "fake", string? marketplace = null, string? fail = null, bool uninstall = false,
+        string? failFrom = null, string? hang = null, int? callSeconds = null)
     {
         var powershell = shell != "bash";
         var psi = new ProcessStartInfo(shell) { RedirectStandardOutput = true, RedirectStandardError = true };
@@ -145,6 +150,9 @@ public sealed class DesktopLookInstallerTests : IDisposable
         psi.Environment["ORBWEAVER_CLAUDE_BIN"] = claude == "fake" ? WriteFake(powershell) : claude ?? Path.Combine(_root, "no-such-claude");
         psi.Environment["FAKE_CLAUDE_LOG"] = Log;
         if (fail is not null) psi.Environment["FAKE_CLAUDE_FAIL"] = fail;
+        if (failFrom is not null) psi.Environment["FAKE_CLAUDE_FAIL_FROM"] = failFrom;
+        if (hang is not null) psi.Environment["FAKE_CLAUDE_HANG"] = hang;
+        if (callSeconds is not null) psi.Environment["ORBWEAVER_CLAUDE_CALL_SECONDS"] = callSeconds.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
         psi.Environment.Remove("CLAUDE_CONFIG_DIR");
         psi.Environment.Remove("CLAUDE_CODE_PLUGIN_DIRS");
         psi.Environment.Remove("CLAUDE_BUDDY_SETTINGS_DIR");
@@ -256,13 +264,64 @@ public sealed class DesktopLookInstallerTests : IDisposable
         Assert.Empty(Calls());
     }
 
+    // A first install that fails: nothing was there, nothing is left, and the
+    // line says so truthfully.
     private void AFailedInstallIsReportedAndNeverFailsTheRun(string shell)
     {
         var run = Install(shell, fail: "marketplace add");
 
         Assert.Equal(0, run.Exit);
-        Assert.Contains("could not be installed", run.Output);
+        Assert.Contains("could not be installed (claude refused it); nothing else was changed", run.Output);
         Assert.DoesNotContain(Calls(), c => c.Contains("|plugin install ", StringComparison.Ordinal));
+        Assert.False(Directory.Exists(Cached(".claude")));
+    }
+
+    // A refresh whose new copy fails to go in never leaves the person worse off:
+    // the copy that was there is put back from where it was, and the line says so.
+    private void AFailedRefreshPutsTheCopyItHadBack(string shell)
+    {
+        var before = Path.Combine(_root, "before-mods");
+        CopyTree(Marketplace, before);
+        Assert.Contains("installed", Install(shell, marketplace: before).Output);
+
+        var moved = Path.Combine(_root, "moved-mods");
+        CopyTree(Marketplace, moved);
+        var run = Install(shell, marketplace: moved, failFrom: moved);
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("could not be refreshed (claude refused it); the copy it had was put back", run.Output);
+        Assert.Contains(before, File.ReadAllText(Path.Combine(Home, ".claude", "plugins", "known_marketplaces.json")));
+        Assert.True(File.Exists(Path.Combine(Cached(".claude"), "hooks", "register.tsx")));
+    }
+
+    // When the put-back fails too, the line says the mod is gone, not that
+    // things were left as they were.
+    private void AFailedRefreshThatCannotPutBackSaysTheModIsGone(string shell)
+    {
+        var before = Path.Combine(_root, "before-mods");
+        CopyTree(Marketplace, before);
+        Install(shell, marketplace: before);
+
+        var moved = Path.Combine(_root, "moved-mods");
+        CopyTree(Marketplace, moved);
+        var run = Install(shell, marketplace: moved, fail: "marketplace add");
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("the copy it had could not be put back: the mod is not installed there now", run.Output);
+        Assert.DoesNotContain("nothing else was changed", run.Output);
+        Assert.False(Directory.Exists(Cached(".claude")));
+    }
+
+    // A claude that never answers is killed after the call limit and the
+    // directory skipped, said so; the run still finishes, and exits 0.
+    private void AClaudeThatHangsIsBoundedAndSkipped(string shell)
+    {
+        var clock = Stopwatch.StartNew();
+        var run = Install(shell, hang: "marketplace add", callSeconds: 1);
+
+        Assert.Equal(0, run.Exit);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), $"took {clock.Elapsed}");
+        Assert.Contains("could not be installed (claude did not answer within 1s); nothing else was changed", run.Output);
     }
 
     private static void CopyTree(string from, string to)
@@ -283,6 +342,9 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [UnixFact] public void Bash_NoClaudeIsOneLineAndNothingElse() => NoClaudeIsOneLineAndNothingElse("bash");
     [UnixFact] public void Bash_NoMarketplaceBesideTheScriptIsASkip() => NoMarketplaceBesideTheScriptIsASkip("bash");
     [UnixFact] public void Bash_AFailedInstallIsReportedAndNeverFailsTheRun() => AFailedInstallIsReportedAndNeverFailsTheRun("bash");
+    [MacOnlyFact] public void Bash_AFailedRefreshPutsTheCopyItHadBack() => AFailedRefreshPutsTheCopyItHadBack("bash");
+    [MacOnlyFact] public void Bash_AFailedRefreshThatCannotPutBackSaysTheModIsGone() => AFailedRefreshThatCannotPutBackSaysTheModIsGone("bash");
+    [UnixFact] public void Bash_AClaudeThatHangsIsBoundedAndSkipped() => AClaudeThatHangsIsBoundedAndSkipped("bash");
 
     [UnixFact]
     public void Bash_AnUnknownOptionIsRefusedBeforeAnythingRuns()
@@ -304,6 +366,9 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [WindowsPowerShellFact] public void Ps51_NoClaudeIsOneLineAndNothingElse() => NoClaudeIsOneLineAndNothingElse("powershell");
     [WindowsPowerShellFact] public void Ps51_NoMarketplaceBesideTheScriptIsASkip() => NoMarketplaceBesideTheScriptIsASkip("powershell");
     [WindowsPowerShellFact] public void Ps51_AFailedInstallIsReportedAndNeverFailsTheRun() => AFailedInstallIsReportedAndNeverFailsTheRun("powershell");
+    [WindowsPowerShellFact] public void Ps51_AFailedRefreshPutsTheCopyItHadBack() => AFailedRefreshPutsTheCopyItHadBack("powershell");
+    [WindowsPowerShellFact] public void Ps51_AFailedRefreshThatCannotPutBackSaysTheModIsGone() => AFailedRefreshThatCannotPutBackSaysTheModIsGone("powershell");
+    [WindowsPowerShellFact] public void Ps51_AClaudeThatHangsIsBoundedAndSkipped() => AClaudeThatHangsIsBoundedAndSkipped("powershell");
 
     // ---- pwsh, wherever it is installed (the macOS runner has it) ----
 
@@ -314,6 +379,9 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [DesktopLookPwshFact] public void Pwsh_NoClaudeIsOneLineAndNothingElse() => NoClaudeIsOneLineAndNothingElse("pwsh");
     [DesktopLookPwshFact] public void Pwsh_NoMarketplaceBesideTheScriptIsASkip() => NoMarketplaceBesideTheScriptIsASkip("pwsh");
     [DesktopLookPwshFact] public void Pwsh_AFailedInstallIsReportedAndNeverFailsTheRun() => AFailedInstallIsReportedAndNeverFailsTheRun("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_AFailedRefreshPutsTheCopyItHadBack() => AFailedRefreshPutsTheCopyItHadBack("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_AFailedRefreshThatCannotPutBackSaysTheModIsGone() => AFailedRefreshThatCannotPutBackSaysTheModIsGone("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_AClaudeThatHangsIsBoundedAndSkipped() => AClaudeThatHangsIsBoundedAndSkipped("pwsh");
 
     // ---- the umbrella installers call it ----
 

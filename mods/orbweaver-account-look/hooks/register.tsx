@@ -442,8 +442,32 @@ async function apply($: EngineInterface, lookPath: string | null): Promise<void>
     problems,
   }
 
+  if (!state.drawn && (await standsDrawn($, path, state))) {
+    // A session nothing draws for (a `claude` run inside a Desktop session
+    // inherits ORBWEAVER_DESKTOP_LOOK too) keeps the theme to itself and leaves
+    // the drawn reading where it is.
+    return
+  }
   await writeState($, path, state)
   written = { path, state }
+}
+
+// Whether the state file already says this look is drawn, by the same app
+// version. A reading from a session that is not drawn is worse than that one
+// and never replaces it (CB-597).
+async function standsDrawn($: EngineInterface, lookPath: string, state: State): Promise<boolean> {
+  const text = await optional(() => $.fs.read(statePathFor(lookPath, state.profile)))
+
+  if (typeof text !== 'string') {
+    return false
+  }
+  try {
+    const standing = JSON.parse(text) as { drawn?: unknown; appVersion?: unknown }
+
+    return standing.drawn === true && standing.appVersion === state.appVersion
+  } catch {
+    return false
+  }
 }
 
 // Rewrites the last state file with the badge drawn, once, from the render
@@ -535,6 +559,21 @@ function drawBadge($: EngineInterface, surface: RenderSurface, e: Parameters<Eng
 // for 12 s in all, three times the record's delay as first measured (CB-597
 // measured 2 to 10 ms since, on 20.3155.1). A session the desktop app did not
 // start is decided in the hook from two variables, without a timer or a file.
+//
+// Those two variables are inherited, so a `claude` run from inside a Desktop
+// session (its shell tool, a terminal it opened) carries them too, and QA
+// measured such a run setting the look and writing state. What only the session
+// Desktop itself spawned has is Desktop attached to it: the roster from
+// $.session.surfaces() gains `desktop` (or `mobile`, the phone) at
+// session.attach, and stage 1's Desktop sessions recorded exactly ['desktop'],
+// while the documented answer for a `-p` run is empty and a terminal session's
+// is ['terminal']. So a look found by the lookup is applied only once a surface
+// that draws looks is attached; until then nothing is set and nothing is
+// written, and an attach that brings one applies it. A nested run never gets
+// one, so it never writes.
+//
+// One lookup at a time: an attach that arrives while one is in flight joins it
+// instead of starting a second chain, so there is one initial state write.
 
 const RESOLVE_STEP_MS = 250
 const RESOLVE_WINDOW_MS = 12_000
@@ -542,7 +581,7 @@ const RESOLVE_WINDOW_MS = 12_000
 // The look file the lookup found, kept for the next attach so it is not looked
 // up twice, and the one lookup in flight.
 let resolvedPath: string | null = null
-let resolveTimer: { cancel: () => void } | null = null
+let inFlight: { attached: boolean } | null = null
 
 type Lookup = { host: string; directory: string }
 
@@ -569,40 +608,54 @@ async function indexEntries($: EngineInterface, directory: string): Promise<Inde
   return typeof text === 'string' ? parseIndex(text) : null
 }
 
-// After an apply at session.attach, the backdrop watch the hook would have
-// started had the look been known then.
-async function settleFound($: EngineInterface, path: string, event: 'session.start' | 'session.attach'): Promise<void> {
+// Whether Desktop (or the phone) is attached: the one thing a nested run lacks.
+async function desktopAttached($: EngineInterface): Promise<boolean> {
+  const surfaces = (await optional(() => $.session.surfaces())) ?? []
+
+  return surfaces.some(surface => surface === 'desktop' || surface === 'mobile')
+}
+
+// Applies a found look where Desktop draws it, with the backdrop watch an
+// attach would have started; anywhere else, nothing.
+async function settleFound($: EngineInterface, path: string, attached: boolean): Promise<void> {
+  if (!(await desktopAttached($))) {
+    return
+  }
   await settle($, path)
-  if (event === 'session.attach') {
+  if (attached) {
     watchForBackdrop($)
   }
 }
 
-function startLookup($: EngineInterface, lookup: Lookup, event: 'session.start' | 'session.attach'): void {
-  resolveTimer?.cancel()
+function startLookup($: EngineInterface, lookup: Lookup, attached: boolean): void {
+  const run = { attached }
   let entries: IndexEntry[] | null = null
   let attempts = 0
 
+  inFlight = run
   const attempt = async (): Promise<void> => {
-    resolveTimer = null
     attempts += 1
     entries ??= await indexEntries($, lookup.directory)
     if (entries === null || entries.length === 0) {
+      inFlight = null
       return
     }
     const entry = await findEntry($, entries, lookup.host)
 
     if (entry !== null) {
       resolvedPath = entry.look
-      await settleFound($, entry.look, event)
+      inFlight = null
+      await settleFound($, entry.look, run.attached)
       return
     }
     if (attempts * RESOLVE_STEP_MS <= RESOLVE_WINDOW_MS) {
-      resolveTimer = $.clock.after(RESOLVE_STEP_MS, () => void attempt())
+      $.clock.after(RESOLVE_STEP_MS, () => void attempt())
+    } else {
+      inFlight = null
     }
   }
 
-  resolveTimer = $.clock.after(0, () => void attempt())
+  $.clock.after(0, () => void attempt())
 }
 
 // What a session event does: with a named look, apply it before passing the
@@ -620,14 +673,17 @@ async function onSessionEvent<T>($: EngineInterface, event: 'session.start' | 's
     return pass()
   }
   const result = await pass()
+  const attached = event === 'session.attach'
 
   if (resolvedPath !== null) {
-    await settleFound($, resolvedPath, event)
+    await settleFound($, resolvedPath, attached)
+  } else if (inFlight !== null) {
+    inFlight.attached ||= attached
   } else {
     const lookup = await lookupFor($)
 
     if (lookup !== null) {
-      startLookup($, lookup, event)
+      startLookup($, lookup, attached)
     }
   }
 

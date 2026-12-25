@@ -75,8 +75,15 @@ function world(on: On, w: World): Seen {
 
   mock.env(on, w.env ?? {})
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('session.attach', (_, e) => ({ clientId: e.clientId }))
-  on('session.surfaces', () => ({ value: w.surfaces ?? [] }))
+  // The roster a real engine keeps: what the world starts with, plus every
+  // surface that attaches.
+  const roster = new Set<RenderSurface>(w.surfaces ?? [])
+
+  on('session.attach', (_, e) => {
+    roster.add(e.surface)
+    return { clientId: e.clientId }
+  })
+  on('session.surfaces', () => ({ value: [...roster] }))
   on('session.version', () => ({ value: { version: '2.1.358', base: '2.1.358' } }))
   on('fs.read', (_, e) => {
     if (e.as === 'bytes') {
@@ -1058,7 +1065,7 @@ function indexNaming(...profiles: { id: string; userData: string }[]): string {
 
 const INDEX_A = indexNaming({ id: 'Other', userData: '/profiles/Other' }, { id: 'A', userData: '/profiles/A' })
 
-test('unlaunched: the session starts first, then the first attempt finds the record and sets the look', async ($, on) => {
+test('unlaunched: the session starts first, the lookup finds the record at once, and the look is set when Desktop attaches', async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, {
     env: DESKTOP_ENV,
@@ -1076,11 +1083,27 @@ test('unlaunched: the session starts first, then the first attempt finds the rec
   await expect($.session.start(START)).resolves.toEqual({ cwd: '/work' })
   expect(seen.writes).toHaveLength(0)
 
+  // Found on the first attempt, but nothing draws yet: nothing is set or written.
   await clock.advance(0)
+  const lists = seen.lists
+
+  // One attempt: the other profile's store and account folder, then A's.
+  expect(lists).toBe(4)
+  expect(seen.writes).toHaveLength(0)
+  expect(seen.themes).toHaveLength(0)
+
+  // Desktop attaches (about 0.14 s after the start on 20.3155.1): one write,
+  // no second lookup, and the backdrop watch starts.
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  expect(seen.lists).toBe(lists)
+  expect(seen.writes).toHaveLength(1)
   const state = stateOf(seen)
 
   expect(state.profile).toBe(GOOD_LOOK.profile)
   expect((state.layers as Record<string, string>).palette).toBe('set')
+  expect(state.surfaces).toEqual(['desktop'])
+  await clock.advance(10_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
 })
 
 test('unlaunched: a record that appears later is found on a retry', async ($, on) => {
@@ -1090,6 +1113,7 @@ test('unlaunched: a record that appears later is found on a retry', async ($, on
     env: DESKTOP_ENV,
     files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
     records,
+    surfaces: ['desktop'],
   })
 
   await $.session.start(START)
@@ -1211,7 +1235,34 @@ test('unlaunched: once found, the attach applies at once without looking again',
   expect(stateOf(seen).problems).toEqual([NOT_ASKED])
 })
 
-test('a second lookup replaces the first, so only one runs', async ($, on) => {
+test('an attach while a lookup is in flight joins it: one chain, one write, and the watch starts', async ($, on) => {
+  const clock = mock.clock(on)
+  const records = new Set<string>(['/profiles/A/claude-code-sessions/acct/org/local_older.json'])
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records,
+  })
+
+  await $.session.start(START)
+  await clock.advance(6_000)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-2' })
+  await clock.advance(1_000)
+  // Still the start's chain alone: 29 attempts so far, three listings each
+  // (the other profile's missing store, then A's store and account folder).
+  expect(seen.lists).toBe(29 * 3)
+  expect(seen.writes).toHaveLength(0)
+
+  records.add(RECORD)
+  await clock.advance(250)
+  expect(seen.writes).toHaveLength(1)
+  await clock.advance(30_000)
+  expect(seen.lists).toBe(30 * 3)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+})
+
+test('an attach while a lookup is in flight that never finds the record still runs one chain', async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, {
     env: DESKTOP_ENV,
@@ -1223,8 +1274,63 @@ test('a second lookup replaces the first, so only one runs', async ($, on) => {
   await clock.advance(6_000)
   await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
   await clock.advance(30_000)
-  // 25 attempts from the start's lookup, then 49 from the attach's alone.
-  expect(seen.lists).toBe((25 + 49) * 2)
+  expect(seen.lists).toBe(49 * 2)
+  expect(seen.writes).toHaveLength(0)
+})
+
+test('after a lookup gives up, a later attach looks again', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: indexNaming({ id: 'B', userData: '/profiles/B' }) },
+    records: new Set(['/profiles/B/claude-code-sessions/acct/org/local_other.json']),
+  })
+
+  await $.session.start(START)
+  await clock.advance(20_000)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  await clock.advance(20_000)
+  expect(seen.lists).toBe(2 * 49 * 2)
+})
+
+// QA measured it (CB-597): a `claude` run from inside a Desktop session
+// inherits CLAUDE_CODE_DESKTOP_APP_VERSION and CLAUDE_CODE_HOST_SESSION_ID, and
+// its index lookup finds the parent's record. What it never has is Desktop
+// attached, so it sets nothing and writes nothing.
+for (const [label, surfaces] of [
+  ['a -p run (no surfaces)', []],
+  ['a terminal session', ['terminal']],
+] as const) {
+  test(`${label} inside a Desktop session inherits its variables and finds its record, and still sets nothing`, async ($, on) => {
+    const clock = mock.clock(on)
+    const seen = world(on, {
+      env: DESKTOP_ENV,
+      files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+      records: new Set([RECORD]),
+      surfaces,
+    })
+
+    await $.session.start(START)
+    await clock.advance(60_000)
+    // One attempt, which finds the record, and no more.
+    expect(seen.lists).toBe(3)
+    expect(seen.writes).toHaveLength(0)
+    expect(seen.themes).toHaveLength(0)
+  })
+}
+
+test('a phone attaching applies the found look as Desktop would', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD]),
+  })
+
+  await $.session.start(START)
+  await clock.advance(0)
+  await $.session.attach({ surface: 'mobile', clientId: 'phone-1' })
+  expect(stateOf(seen).surfaces).toEqual(['mobile'])
 })
 
 test('a named look still applies before the event passes, as launched', async ($, on) => {
@@ -1286,4 +1392,48 @@ test('unlaunched with no way to name Orbweaver\'s data directory: nothing is loo
   await clock.advance(20_000)
   expect(seen.lists).toBe(0)
   expect(seen.writes).toHaveLength(0)
+})
+
+// A `claude` run inside a Desktop Orbweaver launched inherits
+// ORBWEAVER_DESKTOP_LOOK as well, and nothing draws for it. Its reading is
+// worse than a drawn one by the same app version and never replaces it.
+const NAMED_NESTED_ENV = { ...DESKTOP_ENV, ORBWEAVER_DESKTOP_LOOK: LOOK_PATH }
+
+function standing(drawn: unknown, appVersion: unknown): string {
+  return JSON.stringify({ version: 1, profile: GOOD_LOOK.profile, drawn, appVersion })
+}
+
+test('a session nothing draws for leaves a drawn reading by the same app version alone, and keeps its theme', async ($, on) => {
+  const seen = world(on, {
+    env: NAMED_NESTED_ENV,
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK), [STATE_PATH]: standing(true, '20.3155.1') },
+  })
+
+  await $.session.start(START)
+  expect(seen.writes).toHaveLength(0)
+  expect(seen.themes.length).toBeGreaterThan(0)
+})
+
+for (const [label, text] of [
+  ['a drawn reading by another app version', standing(true, '20.3100.0')],
+  ['a reading that was not drawn', standing(false, '20.3155.1')],
+  ['a state file that is not JSON', '{'],
+] as const) {
+  test(`a session nothing draws for still writes over ${label}`, async ($, on) => {
+    const seen = world(on, { env: NAMED_NESTED_ENV, files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK), [STATE_PATH]: text } })
+
+    await $.session.start(START)
+    expect(stateOf(seen).drawn).toBe(false)
+  })
+}
+
+test('a drawn session writes over a drawn reading as before', async ($, on) => {
+  const seen = world(on, {
+    env: NAMED_NESTED_ENV,
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK), [STATE_PATH]: standing(true, '20.3155.1') },
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  expect(stateOf(seen).drawn).toBe(true)
 })

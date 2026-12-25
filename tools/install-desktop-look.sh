@@ -40,6 +40,7 @@
 #   ORBWEAVER_CLAUDE_BIN        the claude binary to run
 #   ORBWEAVER_MOD_MARKETPLACE   the marketplace folder (holds .claude-plugin/marketplace.json)
 #   ORBWEAVER_SETTINGS_DIR      where Orbweaver's settings.json is
+#   ORBWEAVER_CLAUDE_CALL_SECONDS  how long one claude call may take (30)
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -139,40 +140,89 @@ has_ours() {
         grep -qF "\"$MARKETPLACE_NAME\":" "$config/plugins/known_marketplaces.json" 2>/dev/null
 }
 
+# How long one claude call may take, in seconds. A claude that waits (an auth
+# prompt, a stalled network) must never hold an install or the app's update:
+# a call past this is killed and the directory skipped, said so in one line.
+CALL_LIMIT="$(brand_env CLAUDE_CALL_SECONDS)"
+[[ "$CALL_LIMIT" =~ ^[0-9]+$ && "$CALL_LIMIT" -gt 0 ]] || CALL_LIMIT=30
+
+# Runs a command with output discarded, for at most CALL_LIMIT seconds. Exit
+# 124 is a timeout, as coreutils' timeout says it; macOS has no timeout(1).
+bounded() {
+    "$@" >/dev/null 2>&1 &
+    local pid=$! ticks=0
+    while kill -0 "$pid" 2>/dev/null; do
+        if (( ticks >= CALL_LIMIT * 10 )); then
+            kill "$pid" 2>/dev/null; sleep 0.2; kill -9 "$pid" 2>/dev/null
+            wait "$pid" 2>/dev/null
+            return 124
+        fi
+        sleep 0.1; ticks=$((ticks + 1))
+    done
+    wait "$pid"
+}
+
 # Runs claude against one config directory: the default one with
 # CLAUDE_CONFIG_DIR unset (setting it, even to ~/.claude, moves Claude Code's
 # global config file), any other with it set.
 claude_in() {
     local config="$1"; shift
     if [[ "$config" == "$HOME/.claude" ]]; then
-        env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_DIRS "$CLAUDE" "$@"
+        bounded env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_DIRS "$CLAUDE" "$@"
     else
-        env -u CLAUDE_CODE_PLUGIN_DIRS CLAUDE_CONFIG_DIR="$config" "$CLAUDE" "$@"
+        bounded env -u CLAUDE_CODE_PLUGIN_DIRS CLAUDE_CONFIG_DIR="$config" "$CLAUDE" "$@"
     fi
 }
 
+# Where `config` has our marketplace recorded now, or nothing.
+recorded_location() {
+    plutil -extract "$MARKETPLACE_NAME.installLocation" raw -o - "$1/plugins/known_marketplaces.json" 2>/dev/null || true
+}
+
+# Adds the marketplace at `from` and installs the plugin from it. Sets
+# FAILURE to why it did not, "timed out" or "failed".
+add_and_install() {
+    local config="$1" from="$2" rc
+    claude_in "$config" plugin marketplace add "$from"; rc=$?
+    [[ $rc -eq 0 ]] && { claude_in "$config" plugin install "$PLUGIN_ID" --scope user; rc=$?; }
+    [[ $rc -eq 0 ]] && return 0
+    if [[ $rc -eq 124 ]]; then FAILURE="claude did not answer within ${CALL_LIMIT}s"; else FAILURE="claude refused it"; fi
+    return 1
+}
+
+# Refreshing never leaves a person worse off than before: removing the
+# marketplace uninstalls the plugin with it, so if adding or installing the new
+# copy then fails, the copy that was there is put back from where it was, and
+# the line printed says which of those actually happened.
 install_one() {
-    local config="$1" label="$2"
+    local config="$1" label="$2" previous
     if up_to_date "$config" "$MARKETPLACE"; then
         echo "=== Desktop look mod: $label up to date"
         return 0
     fi
-    # Removing the marketplace uninstalls the plugin with it; both are allowed
-    # to fail, since on a first install neither is there.
-    claude_in "$config" plugin marketplace remove "$MARKETPLACE_NAME" >/dev/null 2>&1 || true
-    if claude_in "$config" plugin marketplace add "$MARKETPLACE" >/dev/null 2>&1 &&
-        claude_in "$config" plugin install "$PLUGIN_ID" --scope user >/dev/null 2>&1; then
+    previous="$(recorded_location "$config")"
+    claude_in "$config" plugin marketplace remove "$MARKETPLACE_NAME"
+    if add_and_install "$config" "$MARKETPLACE"; then
         echo "=== Desktop look mod: $label installed"
+        return 0
+    fi
+    local why="$FAILURE"
+    # Take out whatever half of the new copy went in, so a put-back starts clean.
+    claude_in "$config" plugin marketplace remove "$MARKETPLACE_NAME"
+    if [[ -z "$previous" ]]; then
+        echo "=== Desktop look mod: $label could not be installed ($why); nothing else was changed" >&2
+    elif add_and_install "$config" "$previous"; then
+        echo "=== Desktop look mod: $label could not be refreshed ($why); the copy it had was put back" >&2
     else
-        echo "=== Desktop look mod: $label could not be installed, left as it was" >&2
+        echo "=== Desktop look mod: $label could not be refreshed ($why), and the copy it had could not be put back: the mod is not installed there now; the next install tries again" >&2
     fi
 }
 
 uninstall_one() {
     local config="$1" label="$2"
     has_ours "$config" || return 0
-    claude_in "$config" plugin uninstall "$PLUGIN_ID" --scope user >/dev/null 2>&1 || true
-    claude_in "$config" plugin marketplace remove "$MARKETPLACE_NAME" >/dev/null 2>&1 || true
+    claude_in "$config" plugin uninstall "$PLUGIN_ID" --scope user
+    claude_in "$config" plugin marketplace remove "$MARKETPLACE_NAME"
     echo "=== Desktop look mod: $label removed"
 }
 
