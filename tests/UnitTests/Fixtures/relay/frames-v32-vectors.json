@@ -400,5 +400,49 @@
    "color": "#111111",
    "note": "the generator writes it raw; the phone drops it at decode"
   }
- ]
+ ],
+ "sealed": {
+  "_rules": "Usage boxes sealed with session-vectors.json's epoch-0 key and ck key, direction 0, counters from 800: the desktop's usage frame with and without `color`.",
+  "usage_color": {
+   "from": "dsk_5f3c9a0e1b7d2468",
+   "to": "ph_a1b2c3d4e5f60718",
+   "class": "state",
+   "push": "none",
+   "ck": "WKG4KGaUZAO5klJY9TZadw",
+   "plaintext": "{\"t\":\"usage\",\"accounts\":[{\"name\":\"Quillwork Studio\",\"cli\":\"claude\",\"plan\":\"max\",\"window_5h_pct\":62,\"resets_at\":1794100000,\"weekly_pct\":31,\"weekly_resets_at\":1794600000,\"as_of\":1794090000,\"account_id\":\"ac7d4a85766f600f0bbb94dfc5321dc3\",\"display_name\":\"Quillwork Studio\",\"initials\":\"QS\",\"color\":\"#6D28D9\"}]}",
+   "plaintext_bytes": 305,
+   "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+   "nonce": "000000000000000000000320",
+   "ct": "AAAAAAAAAAAAAAMgsr3XjsfVNc+miCnUKOZd7a0VdPg1Qccg2jwadSvXSWufXoAW13gR03PQ4IVXI6EY/u4oO85FuWZbmsElvoJBNoMhmMwZiNJOaeAbg4vAxJz+LnMP9rM2PhOpNF7132NumnwxwXWafzSe59rGMtRNq/qPhNmewajLZicxNaIVH1s84MQdTe7uMlnrlBUij41KFcCQtoZaXwWinmo1tEuzrzb+smHTc09v/dd4mPmBzcgn9CUhvwSTrPAyogwlMr6wDR8vtrMNWWbQUZXHHUiWJCrwRYY0dcyL3Z22rpuqdnRvCIaB3xD9Ng2b7IxJK2bPZXc9LSBgs8zf1UFSaG+ovrRLuxyQBNsM7rYGCrOMDpGX9wsn6UFR2DyfnnrItlY8UEA42mj2E6SqwBKijqdbrMDDQR3EDiFkeJ5FqhGmacdr"
+  },
+  "usage_no_color": {
+   "from": "dsk_5f3c9a0e1b7d2468",
+   "to": "ph_a1b2c3d4e5f60718",
+   "class": "state",
+   "push": "none",
+   "ck": "WKG4KGaUZAO5klJY9TZadw",
+   "plaintext": "{\"t\":\"usage\",\"accounts\":[{\"name\":\"Quillwork Studio\",\"cli\":\"claude\",\"plan\":\"max\",\"window_5h_pct\":62,\"resets_at\":1794100000,\"weekly_pct\":31,\"weekly_resets_at\":1794600000,\"as_of\":1794090000,\"account_id\":\"ac7d4a85766f600f0bbb94dfc5321dc3\",\"display_name\":\"Quillwork Studio\",\"initials\":\"QS\"}]}",
+   "plaintext_bytes": 287,
+   "aad": "64736b5f356633633961306531623764323436387c70685f613162326333643465356636303731387c7374617465",
+   "nonce": "000000000000000000000321",
+   "ct": "AAAAAAAAAAAAAAMh8ereIn2v7zatGZl9bcihCUAIoU4YTFFbMRAhm5/3E0Pz55gIFEiLtSj8PMbXkKZK/UIvuHIQxNn5BgGtSeyCCrX3o2/XW7yB6uf48zQtVo0wyd/E5UA8LshFULxl3H1Irh4hkm/qk9AnXT/z1wlSuxarTAvi6IRbvb8g75kWIQhTeS8IjoKm+f4fb/h3hZV8Nng4V2VlSjo0woTD1bDW+AXuwARSuRqgeszxIY7Anig5KyTpQt1OxVEpLGnPzYrvX5nW7JFvNPjyRa9ewfa9RN/7hoTy+7a6azWaIrCd6izCk4nlIlUGmwCW6Hrdpi9kKF0t0uX+FSfJ+ScRqfWAR6ZdtgF+Pq5c6JCA7lyM1wmE+k1zLgbSIf9iy0sCDfpbloPXYKpvu8AaseDRfApp"
+  },
+  "ck_usage": "WKG4KGaUZAO5klJY9TZadw"
+ },
+ "blindness": {
+  "_note": "The planted colour is in the sealed plaintext and in nothing the relay reads: not the log, a table, or the APNs body, as text, base64 or base64url. The relay acts on id, from, to, class, push, ck, ct, e only.",
+  "relay_visible": [
+   "id",
+   "from",
+   "to",
+   "class",
+   "push",
+   "ck",
+   "ct",
+   "e"
+  ],
+  "planted": [
+   "#6D28D9"
+  ]
+ }
 }
