@@ -1,0 +1,434 @@
+using Avalonia.Media;
+using Xunit;
+
+namespace Orbweaver.Tests;
+
+/// <summary>
+/// CB-601: the decisions behind giving each Claude Desktop profile its own Windows taskbar button. Every
+/// rule is pure, and the watcher runs against a fake shell, so none of this needs a desktop.
+/// </summary>
+public class TaskbarIdentityRulesTests
+{
+    private static readonly IReadOnlySet<int> Mains = new HashSet<int> { 10, 20 };
+
+    [Theory]
+    [InlineData("Chrome_WidgetWin_1", true, 10, true)]
+    [InlineData("Chrome_WidgetWin_1", false, 10, false)]   // hidden helper or tray window
+    [InlineData("Chrome_WidgetWin_0", true, 10, false)]    // another Chromium class
+    [InlineData("Chrome_WidgetWin_1", true, 99, false)]    // not a Claude Desktop main process
+    public void A_claude_window_is_a_visible_chromium_window_of_a_main_process(
+        string cls, bool visible, int pid, bool expected) =>
+        Assert.Equal(expected, TaskbarIdentityRules.IsClaudeWindow(new TaskbarWindow(1, pid, cls, visible), Mains));
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("   ", null)]
+    [InlineData(@"C:\Users\x\AppData\Roaming\Claude", null)]          // explicit default
+    [InlineData(@"C:\Users\x\AppData\Roaming\claude\", null)]         // trailing slash, any case
+    [InlineData(@"C:\Users\x\AppData\Roaming\Claude-Work", "Claude-Work")]
+    [InlineData("/data/Claude-Two/", "Claude-Two")]
+    [InlineData("Claude-Bare", "Claude-Bare")]
+    [InlineData(@"\", null)]
+    public void The_profile_is_the_last_folder_and_the_default_has_none(string? dir, string? expected) =>
+        Assert.Equal(expected, TaskbarIdentityRules.ProfileFolder(dir));
+
+    [Fact]
+    public void The_id_is_prefixed_cleaned_and_capped()
+    {
+        Assert.Equal("Orbweaver.Claude.Claude-Work", TaskbarIdentityRules.Aumid("Claude-Work"));
+        Assert.Equal("Orbweaver.Claude.My_Profile_1", TaskbarIdentityRules.Aumid("My Profile!1"));
+        Assert.Equal(128, TaskbarIdentityRules.Aumid(new string('a', 300)).Length);
+    }
+
+    [Fact]
+    public void Build_names_the_button_and_relaunches_the_same_profile()
+    {
+        var id = TaskbarIdentityRules.Build("Claude-Work", @"D:\p\Claude-Work", "Work", @"C:\i\w.ico", @"C:\a\claude-desktop.exe");
+
+        Assert.Equal("Orbweaver.Claude.Claude-Work", id.Aumid);
+        Assert.Equal("Claude (Work)", id.DisplayName);
+        Assert.Equal(@"C:\i\w.ico", id.IconPath);
+        Assert.Equal("\"C:\\a\\claude-desktop.exe\" --user-data-dir=\"D:\\p\\Claude-Work\"", id.RelaunchCommand);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("Claude_pzs8sxrjxfjjc!Claude", true)]
+    [InlineData("Orbweaver.Claude.Other", true)]
+    [InlineData("Orbweaver.Claude.Claude-Work", false)]
+    public void A_window_needs_applying_unless_it_already_reads_back_the_id(string? readBack, bool expected) =>
+        Assert.Equal(expected, TaskbarIdentityRules.NeedsApply(readBack, "Orbweaver.Claude.Claude-Work"));
+
+    [Theory]
+    [InlineData(@"C:\Program Files\WindowsApps\Claude_1_x64__abc\app\claude.exe", @"C:\Program Files\WindowsApps\Claude_1_x64__abc\assets")]
+    [InlineData(@"C:\Program Files\WindowsApps\Claude_1_x64__abc\app\claude.exe\", @"C:\Program Files\WindowsApps\Claude_1_x64__abc\assets")]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("claude.exe", null)]
+    [InlineData(@"app\claude.exe", null)]
+    public void Artwork_sits_beside_the_app_folder(string? exe, string? expected) =>
+        Assert.Equal(expected, TaskbarIdentityRules.AssetsDirectory(exe));
+
+    [Fact]
+    public void Artwork_lookup_keeps_the_separator_the_path_used() =>
+        Assert.Equal("/pkg/assets", TaskbarIdentityRules.AssetsDirectory("/pkg/app/claude.exe"));
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("1", true)]
+    [InlineData("on", true)]
+    [InlineData("0", false)]
+    [InlineData("off", false)]
+    [InlineData(" False ", false)]
+    [InlineData("no", false)]
+    public void The_switch_is_on_unless_explicitly_off(string? value, bool expected) =>
+        Assert.Equal(expected, TaskbarIdentityRules.EnabledFrom(value));
+}
+
+public class TaskbarIdentityWatcherTests
+{
+    private sealed class FakeShell : ITaskbarShell
+    {
+        public List<ClaudeInstance> Running = [];
+        public List<TaskbarWindow> Windows = [];
+        public Dictionary<long, string?> Aumids = [];
+        public List<(long Handle, TaskbarIdentity Identity)> Written = [];
+        public List<(long Handle, string Icon)> Icons = [];
+        public bool WriteOk = true;
+        public bool ThrowOnRead;
+
+        public IReadOnlyList<ClaudeInstance> Instances() => Running;
+        public IReadOnlyList<TaskbarWindow> TopLevelWindows() => Windows;
+        public string? ExecutablePath(int pid) => $@"C:\pkg\app\claude{pid}.exe";
+
+        public string? ReadAumid(long handle) =>
+            ThrowOnRead ? throw new InvalidOperationException("gone") : Aumids.GetValueOrDefault(handle);
+
+        public bool WriteIdentity(long handle, TaskbarIdentity identity)
+        {
+            if (!WriteOk) return false;
+            Written.Add((handle, identity));
+            Aumids[handle] = identity.Aumid;
+            return true;
+        }
+
+        public bool SetIcon(long handle, string iconPath)
+        {
+            Icons.Add((handle, iconPath));
+            return true;
+        }
+    }
+
+    private sealed class FakeLook : IProfileLook
+    {
+        public (string, Color) Look(string profileFolder) =>
+            profileFolder == "Claude-Boom" ? throw new InvalidOperationException("no name") : (profileFolder + "!", Colors.Red);
+    }
+
+    private sealed class FakeIcons(bool available = true) : ITaskbarIconStore
+    {
+        public readonly List<(string Folder, Color Colour, string? Exe)> Asked = [];
+
+        public string? Ensure(string profileFolder, Color colour, string? claudeExecutablePath)
+        {
+            Asked.Add((profileFolder, colour, claudeExecutablePath));
+            return available ? $@"C:\icons\{profileFolder}.ico" : null;
+        }
+    }
+
+    private const string Alias = @"C:\a\claude-desktop.exe";
+
+    private static TaskbarWindow Win(long handle, int pid) => new(handle, pid, "Chrome_WidgetWin_1", true);
+
+    [Fact]
+    public void A_new_window_of_a_named_profile_gets_its_identity_then_its_icon()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, @"D:\p\Claude-Work")],
+            Windows = [Win(100, 10)]
+        };
+        var icons = new FakeIcons();
+
+        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), icons, Alias);
+
+        Assert.Equal(new TaskbarIdentityWatcher.Result(1, 0), result);
+        var (handle, identity) = Assert.Single(shell.Written);
+        Assert.Equal(100, handle);
+        Assert.Equal("Orbweaver.Claude.Claude-Work", identity.Aumid);
+        Assert.Equal("Claude (Claude-Work!)", identity.DisplayName);
+        Assert.Equal(@"C:\icons\Claude-Work.ico", identity.IconPath);
+        Assert.Contains("--user-data-dir=\"D:\\p\\Claude-Work\"", identity.RelaunchCommand);
+        Assert.Equal([(100L, @"C:\icons\Claude-Work.ico")], shell.Icons);
+        Assert.Equal(@"C:\pkg\app\claude10.exe", Assert.Single(icons.Asked).Exe);
+    }
+
+    [Fact]
+    public void A_window_that_already_reads_back_its_id_is_left_alone()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, @"D:\p\Claude-Work")],
+            Windows = [Win(100, 10)],
+            Aumids = { [100] = "Orbweaver.Claude.Claude-Work" }
+        };
+
+        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+
+        Assert.Equal(new TaskbarIdentityWatcher.Result(0, 0), result);
+        Assert.Empty(shell.Written);
+    }
+
+    [Fact]
+    public void A_restarted_profile_comes_back_with_a_new_handle_and_is_applied_again()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, @"D:\p\Claude-Work")],
+            Windows = [Win(100, 10)]
+        };
+        var look = new FakeLook();
+        var icons = new FakeIcons();
+
+        TaskbarIdentityWatcher.Tick(shell, look, icons, Alias);
+        TaskbarIdentityWatcher.Tick(shell, look, icons, Alias);
+        Assert.Single(shell.Written);
+
+        shell.Running = [new ClaudeInstance(11, @"D:\p\Claude-Work")];
+        shell.Windows = [Win(200, 11)];
+        TaskbarIdentityWatcher.Tick(shell, look, icons, Alias);
+
+        Assert.Equal([100L, 200L], shell.Written.Select(w => w.Handle).ToArray());
+    }
+
+    [Fact]
+    public void The_default_profile_and_foreign_windows_are_never_touched()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, null), new ClaudeInstance(20, @"D:\p\Claude")],
+            Windows =
+            [
+                Win(100, 10),                                          // default, no flag
+                Win(200, 20),                                          // default, explicit flag
+                Win(300, 99),                                          // someone else's process
+                new TaskbarWindow(400, 10, "Chrome_WidgetWin_1", false) // hidden
+            ]
+        };
+
+        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+
+        Assert.Equal(new TaskbarIdentityWatcher.Result(0, 0), result);
+        Assert.Empty(shell.Written);
+    }
+
+    [Fact]
+    public void With_no_claude_running_nothing_is_even_listed()
+    {
+        var shell = new FakeShell { Windows = [Win(100, 10)] };
+
+        Assert.Equal(new TaskbarIdentityWatcher.Result(0, 0),
+            TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias));
+    }
+
+    [Fact]
+    public void Two_profiles_get_two_different_ids()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, @"D:\p\Claude-A"), new ClaudeInstance(20, @"D:\p\Claude-B")],
+            Windows = [Win(100, 10), Win(200, 20)]
+        };
+
+        TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+
+        Assert.Equal(
+            ["Orbweaver.Claude.Claude-A", "Orbweaver.Claude.Claude-B"],
+            shell.Written.Select(w => w.Identity.Aumid).ToArray());
+    }
+
+    [Fact]
+    public void Without_artwork_the_id_and_name_are_still_written_and_no_icon_is_sent()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, @"D:\p\Claude-Work")],
+            Windows = [Win(100, 10)]
+        };
+
+        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(available: false), Alias);
+
+        Assert.Equal(1, result.Applied);
+        Assert.Null(shell.Written[0].Identity.IconPath);
+        Assert.Empty(shell.Icons);
+    }
+
+    [Fact]
+    public void A_refused_write_counts_as_failed_and_sends_no_icon()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, @"D:\p\Claude-Work")],
+            Windows = [Win(100, 10)],
+            WriteOk = false
+        };
+
+        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+
+        Assert.Equal(new TaskbarIdentityWatcher.Result(0, 1), result);
+        Assert.Empty(shell.Icons);
+    }
+
+    [Fact]
+    public void One_window_failing_does_not_stop_the_others()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, @"D:\p\Claude-Boom"), new ClaudeInstance(20, @"D:\p\Claude-Ok")],
+            Windows = [Win(100, 10), Win(200, 20)]
+        };
+
+        var result = TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias);
+
+        Assert.Equal(new TaskbarIdentityWatcher.Result(1, 1), result);
+        Assert.Equal(200, Assert.Single(shell.Written).Handle);
+    }
+
+    [Fact]
+    public void A_window_that_vanishes_mid_read_is_a_failure_not_a_crash()
+    {
+        var shell = new FakeShell
+        {
+            Running = [new ClaudeInstance(10, @"D:\p\Claude-Work")],
+            Windows = [Win(100, 10)],
+            ThrowOnRead = true
+        };
+
+        Assert.Equal(new TaskbarIdentityWatcher.Result(0, 1),
+            TaskbarIdentityWatcher.Tick(shell, new FakeLook(), new FakeIcons(), Alias));
+    }
+}
+
+public class TaskbarIconStoreTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "ow-taskbar-" + Guid.NewGuid().ToString("N"));
+    private readonly string _package;
+    private readonly string _exe;
+    private int _tints;
+
+    public TaskbarIconStoreTests()
+    {
+        _package = Path.Combine(_root, "pkg");
+        Directory.CreateDirectory(Path.Combine(_package, "app"));
+        Directory.CreateDirectory(Path.Combine(_package, "assets"));
+        _exe = Path.Combine(_package, "app", "claude.exe");
+    }
+
+    public void Dispose() { try { Directory.Delete(_root, true); } catch { } }
+
+    internal static byte[] Png(int size)
+    {
+        var png = new byte[33];
+        new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10, 0, 0, 0, 13, (byte)'I', (byte)'H', (byte)'D', (byte)'R' }.CopyTo(png, 0);
+        png[18] = (byte)(size >> 8); png[19] = (byte)size; png[22] = (byte)(size >> 8); png[23] = (byte)size;
+        return png;
+    }
+
+    private void Asset(int size) =>
+        File.WriteAllBytes(Path.Combine(_package, "assets", $"Square44x44Logo.targetsize-{size}.png"), Png(size));
+
+    // Stands in for the real tint (covered by IconTintTests against real Skia): copies the file.
+    private void FakeTint(string from, string to, Color colour) { _tints++; File.Copy(from, to, true); }
+
+    private TaskbarIconStore Store() => new(Path.Combine(_root, "icons"), FakeTint);
+
+    [Fact]
+    public void The_file_name_carries_the_colour_so_a_recolour_is_a_new_file()
+    {
+        Assert.Equal("Claude-Work-ff0000.ico", TaskbarIconStore.FileNameFor("Claude-Work", Color.FromRgb(255, 0, 0)));
+        Assert.Equal("My_Profile-0000ff.ico", TaskbarIconStore.FileNameFor("My Profile", Color.FromRgb(0, 0, 255)));
+    }
+
+    [Fact]
+    public void It_builds_one_ico_from_every_size_the_package_ships()
+    {
+        foreach (var size in new[] { 16, 32, 256 }) Asset(size);
+
+        var path = Store().Ensure("Claude-Work", Colors.Red, _exe);
+
+        Assert.NotNull(path);
+        var bytes = File.ReadAllBytes(path!);
+        Assert.Equal(3, BitConverter.ToUInt16(bytes, 4));       // three frames, the sizes that exist
+        Assert.Equal(3, _tints);
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.tmp"));
+        Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(path)!));  // scratch removed
+    }
+
+    [Fact]
+    public void A_second_ask_reuses_the_file()
+    {
+        Asset(32);
+        var store = Store();
+
+        var first = store.Ensure("Claude-Work", Colors.Red, _exe);
+        var second = store.Ensure("Claude-Work", Colors.Red, _exe);
+
+        Assert.Equal(first, second);
+        Assert.Equal(1, _tints);
+    }
+
+    [Fact]
+    public void No_executable_or_no_artwork_means_no_icon()
+    {
+        Assert.Null(Store().Ensure("Claude-Work", Colors.Red, null));
+        Assert.Null(Store().Ensure("Claude-Work", Colors.Red, _exe));   // assets folder is empty
+        Assert.Empty(Directory.GetDirectories(Path.Combine(_root, "icons")));
+    }
+}
+
+public class IcoWriterTests
+{
+    [Fact]
+    public void It_lays_out_a_header_a_directory_entry_per_frame_and_the_frames()
+    {
+        var a = TaskbarIconStoreTests.Png(16);
+        var b = TaskbarIconStoreTests.Png(256);
+
+        var ico = IcoWriter.Build([a, b]);
+
+        Assert.Equal(0, BitConverter.ToUInt16(ico, 0));
+        Assert.Equal(1, BitConverter.ToUInt16(ico, 2));
+        Assert.Equal(2, BitConverter.ToUInt16(ico, 4));
+        Assert.Equal(16, ico[6]);                                  // 16 wide
+        Assert.Equal(0, ico[6 + 16]);                              // 256 is written as 0
+        Assert.Equal(a.Length, BitConverter.ToInt32(ico, 6 + 8));
+        Assert.Equal(38, BitConverter.ToInt32(ico, 6 + 12));       // 6 + two 16-byte entries
+        Assert.Equal(38 + a.Length, BitConverter.ToInt32(ico, 6 + 16 + 12));
+        Assert.Equal(38 + a.Length + b.Length, ico.Length);
+        Assert.Equal(a, ico[38..(38 + a.Length)]);
+    }
+
+    [Fact]
+    public void It_reads_a_png_size_from_its_header_and_refuses_anything_else()
+    {
+        Assert.Equal((48, 48), IcoWriter.PngSize(TaskbarIconStoreTests.Png(48)));
+        Assert.Throws<ArgumentException>(() => IcoWriter.PngSize(new byte[40]));
+        Assert.Throws<ArgumentException>(() => IcoWriter.PngSize([1, 2, 3]));
+    }
+}
+
+[Collection("Settings")]
+public class SettingsProfileLookTests
+{
+    [Fact]
+    public void An_unnamed_profile_is_named_for_its_folder_and_given_its_derived_colour()
+    {
+        var (name, colour) = new SettingsProfileLook().Look("Claude-Unlisted-CB601");
+
+        Assert.Equal("Unlisted-CB601", name);
+        Assert.Equal(ClaudeDesktopColors.For("Claude-Unlisted-CB601", false), colour);
+    }
+}
