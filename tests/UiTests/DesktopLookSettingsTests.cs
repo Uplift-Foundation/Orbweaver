@@ -325,12 +325,17 @@ public class DesktopLookSettingsTests : IDisposable
         Publish(_id, other);
         var window = NewWindow();
         var otherBefore = DesktopLookLayerStore.For(other);
+        // The other profile's file as the writer makes it before the pick. Its
+        // derived colour comes from its name, so it can be red by chance: the pick
+        // is judged by that file not changing, never by "not red".
+        window.ReapplyDesktopLook(Profile("/tmp/" + other));
+        var otherFileBefore = File.ReadAllText(DesktopLookPaths.LookFile(other));
 
         ColourPicker(Rows(window), _id).SelectedIndex = IndexOf("red");
 
         Assert.Equal("red", OrbweaverSettings.For(_id).Color);
         Assert.Equal(AccountLookPalette.Hex(ClaudeDesktopColors.ByName("red")), AccentOnDisk(_id));
-        Assert.NotEqual(AccountLookPalette.Hex(ClaudeDesktopColors.ByName("red")), AccentOnDisk(other));
+        Assert.Equal(otherFileBefore, File.ReadAllText(DesktopLookPaths.LookFile(other)));
         Assert.Null(OrbweaverSettings.For(other).Color);
         Assert.Equal(new[] { _id }, _repainted);
         Assert.Equal(otherBefore, DesktopLookLayerStore.For(other));
