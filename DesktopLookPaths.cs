@@ -37,15 +37,43 @@ namespace Orbweaver
         public static string StateFile(string profileId) => StateFile(OrbweaverSettings.Directory, profileId);
 
         // Whether `profileId` is a plain folder name CheckedId accepts; a caller
-        // that must not throw (a launch) asks this first.
+        // that must not throw (a launch, the state reader) asks this first.
+        //
+        // The rule exists to keep a path inside state/ and a read from
+        // throwing, nothing else (CB-598, the lead's final rule), so a folder
+        // name the system can hold always passes there. Refused everywhere:
+        // empty, `.` and `..`, a control character (NUL included), either
+        // separator. Refused on Windows only: `: * ? " < > |` (there "C:x"
+        // makes the last Path.Combine argument rooted and drops the folder
+        // before it) and a trailing space or dot, which Windows strips, so two
+        // ids would name one file. The mod's isProfileId (register.tsx) is the
+        // same rule; DesktopLookStateFileTests runs both over one table.
         internal static bool IsProfileId(string profileId) =>
-            !string.IsNullOrWhiteSpace(profileId)
-            && profileId is not ("." or "..")
-            && profileId.IndexOfAny(new[] { '/', '\\' }) < 0;
+            IsProfileId(profileId, OperatingSystem.IsWindows());
 
-        // A profile id is a folder name, never a path. One holding a separator or
-        // naming a parent would put a look file, or a mod's state file, outside
-        // this folder, and the mod writes wherever the look file's path says.
+        internal static bool IsProfileId(string profileId, bool windows)
+        {
+            if (string.IsNullOrEmpty(profileId) || profileId is "." or "..")
+            {
+                return false;
+            }
+
+            foreach (var c in profileId)
+            {
+                if (char.IsControl(c) || c is '/' or '\\')
+                {
+                    return false;
+                }
+
+                if (windows && c is ':' or '*' or '?' or '"' or '<' or '>' or '|')
+                {
+                    return false;
+                }
+            }
+
+            return !windows || profileId[^1] is not (' ' or '.');
+        }
+
         internal static string CheckedId(string profileId)
         {
             if (!IsProfileId(profileId))

@@ -45,7 +45,6 @@ public class DesktopLookPathsTests
 
     [Theory]
     [InlineData("")]
-    [InlineData("  ")]
     [InlineData(".")]
     [InlineData("..")]
     [InlineData("a/b")]
@@ -56,17 +55,38 @@ public class DesktopLookPathsTests
         Assert.Throws<ArgumentException>(() => DesktopLookPaths.StateFile(Settings, id));
     }
 
+    // CB-598, the lead's final rule: refused only where the id could leave
+    // state/, make a read throw, or (on Windows) name a second file. Each row
+    // is checked under both systems' rules, whichever system runs the suite,
+    // and the platform's own rule is the one IsProfileId(id) applies.
+    public static TheoryData<string, bool, bool> Rows => DesktopLookIdTable.Rows;
+
     [Theory]
-    [InlineData("A", true)]
-    [InlineData("Claude-Work", true)]
-    [InlineData("", false)]
-    [InlineData("  ", false)]
-    [InlineData(".", false)]
-    [InlineData("..", false)]
-    [InlineData("a/b", false)]
-    [InlineData("a\\b", false)]
-    public void IsProfileIdAgreesWithWhatCheckedIdAccepts(string id, bool expected)
+    [MemberData(nameof(Rows))]
+    public void AnIdIsRefusedOnlyWhereItCouldEscapeThrowOrNameASecondFile(string id, bool unix, bool windows)
     {
-        Assert.Equal(expected, DesktopLookPaths.IsProfileId(id));
+        Assert.Equal(unix, DesktopLookPaths.IsProfileId(id, windows: false));
+        Assert.Equal(windows, DesktopLookPaths.IsProfileId(id, windows: true));
+
+        var here = OperatingSystem.IsWindows() ? windows : unix;
+        Assert.Equal(here, DesktopLookPaths.IsProfileId(id));
+        if (here)
+        {
+            Assert.Equal(Path.Combine(Settings, "desktop-look", "state", id + ".json"), DesktopLookPaths.StateFile(Settings, id));
+        }
+        else
+        {
+            Assert.Throws<ArgumentException>(() => DesktopLookPaths.StateFile(Settings, id));
+        }
+    }
+
+    // A lone surrogate is not a control character, so the rule passes it; if
+    // a file system refuses the name, Read's catch turns that into waiting.
+    // Kept out of the table so test discovery never serialises one.
+    [Fact]
+    public void ALoneSurrogateIsNotRefused()
+    {
+        Assert.True(DesktopLookPaths.IsProfileId("a\ud800b", windows: false));
+        Assert.True(DesktopLookPaths.IsProfileId("a\ud800b", windows: true));
     }
 }
