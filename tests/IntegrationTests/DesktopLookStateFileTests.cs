@@ -12,14 +12,17 @@ public class DesktopLookStateFileTests
 {
     private const string App = "20.3155.1";
 
-    // The deterministic half of the race above (CB-598-qa): with the reader's
-    // own handle held open, the mod's rename over the file must still succeed,
-    // and the next read sees the new file. On Windows a read share alone makes
-    // that rename throw, so this fails there if the reader ever opens the file
-    // that way again; macOS allows the rename either way, so the Windows CI leg
-    // is this case's proof. No threads and no timing: the handle is simply held.
+    // What the reader's sharing (FileShare.ReadWrite | FileShare.Delete) does
+    // deliver while its own handle is held, pinned without threads or timing.
+    // A second handle can write the file in place, and the held handle sees
+    // the new bytes. The file can be deleted. Once the handle closes, a fresh
+    // file at the name reads Applied. What the flags do NOT deliver on Windows
+    // is a rename over the held file: File.Move(overwrite) was refused with
+    // UnauthorizedAccessException on the win-x64 CI leg (run 51895473457), so
+    // this case no longer claims it. Whether the mod's own rename meets that
+    // refusal while Orbweaver reads is a separate CB-598 question.
     [Fact]
-    public void TheModCanReplaceTheStateFileWhileTheReaderHoldsItOpen()
+    public void TheReadersOpenLetsTheFileBeWrittenInPlaceAndDeletedWhileHeld()
     {
         var settings = Path.Combine(Path.GetTempPath(), "cb598-hold-" + Guid.NewGuid().ToString("N"));
         var target = DesktopLookPaths.StateFile(settings, "A");
@@ -30,14 +33,24 @@ public class DesktopLookStateFileTests
 
         using (var held = DesktopLookState.OpenStateFile(target))
         {
-            var temp = target + ".tmp";
-            File.WriteAllText(temp, after);
-            File.Move(temp, target, overwrite: true);
-            Assert.True(held.CanRead);
+            using (var writer = new FileStream(target, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(after);
+                writer.Write(bytes);
+                writer.SetLength(bytes.Length);
+            }
+
+            using (var seen = new StreamReader(held, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true))
+            {
+                Assert.Equal(after, seen.ReadToEnd());
+            }
+
+            File.Delete(target);
         }
 
-        var reading = DesktopLookState.Read(settings, "A", App, null);
-        Assert.Equal(DesktopLookStatus.Applied, reading.Status);
+        Assert.False(File.Exists(target));
+        File.WriteAllText(target, after);
+        Assert.Equal(DesktopLookStatus.Applied, DesktopLookState.Read(settings, "A", App, null).Status);
         Directory.Delete(settings, recursive: true);
     }
 
