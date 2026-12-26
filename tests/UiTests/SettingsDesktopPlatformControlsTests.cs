@@ -155,4 +155,42 @@ public class SettingsDesktopPlatformControlsTests
             ClaudeDesktopManager.Publish(was);
         }
     }
+
+    // The settings search on the non-macOS arm: the group is found by its title
+    // and by a profile's name, shows that profile's row and the card chrome that
+    // explains it, and hides when nothing matches.
+    [AvaloniaFact]
+    public void TheSearchStillFindsTheGroupAndItsProfileRowsOnTheOtherArm()
+    {
+        var was = ClaudeDesktopManager.Snapshot;
+        ClaudeDesktopManager.Publish(new DesktopSnapshot(true, new[] { Profile("Claude-Cb599-Alpha"), Profile("Claude-Cb599-Beta") }));
+        try
+        {
+            var section = NewWindow().ClaudeDesktopGroup(macOs: false);
+            var rows = section.GetLogicalDescendants().OfType<SettingsWindow.SettingsRow>().ToList();
+            var alpha = rows.Single(r => r.SearchText?.Contains("Cb599-Alpha", StringComparison.OrdinalIgnoreCase) == true);
+            var beta = rows.Single(r => r.SearchText?.Contains("Cb599-Beta", StringComparison.OrdinalIgnoreCase) == true);
+            var headings = rows.Single(r => r.IsCardChrome && r.Children.OfType<TextBlock>().Any(t => t.Text == "Name"));
+
+            // A profile's name: its row and the headings over it show, the other row does not.
+            Assert.True(section.ApplyFilter("alpha"));
+            Assert.True(section.IsVisible);
+            Assert.True(alpha.IsVisible);
+            Assert.False(beta.IsVisible);
+            Assert.True(headings.IsVisible);
+
+            // The group's title shows the whole group.
+            Assert.True(section.ApplyFilter("claude desktop"));
+            Assert.True(alpha.IsVisible);
+            Assert.True(beta.IsVisible);
+
+            // Nothing matches: the group hides.
+            Assert.False(section.ApplyFilter("there is no such setting anywhere"));
+            Assert.False(section.IsVisible);
+        }
+        finally
+        {
+            ClaudeDesktopManager.Publish(was);
+        }
+    }
 }
