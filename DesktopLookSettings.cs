@@ -134,13 +134,12 @@ namespace Orbweaver
 
     internal sealed class DiskDesktopLookStateSource(IDesktopLookAppFacts? facts = null) : IDesktopLookStateSource
     {
-        private readonly IDesktopLookAppFacts _facts = facts ?? new DesktopLookAppFacts();
-
         // The profile's app version and last launch are what make "re-checking",
         // "not seen working yet" and "older than the last launch" reachable; both are null
-        // when they cannot be read, which the reader treats as unknown.
-        public DesktopLookReading Read(ProfileView profile) =>
-            DesktopLookState.Read(Path.GetFileName(profile.Directory), _facts.AppVersion(profile), _facts.LastLaunch(profile));
+        // when they cannot be read, which the reader treats as unknown. Read
+        // through DesktopLookNow (CB-600), the overlay's own path, so the page
+        // and the overlay take one reading with one set of facts.
+        public DesktopLookReading Read(ProfileView profile) => DesktopLookNow.For(profile, facts);
     }
 
     // Which platforms the look controls exist on: wherever Claude Desktop does.

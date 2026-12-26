@@ -146,21 +146,22 @@ public class DesktopOverlayRuleTests
         var now = DateTimeOffset.Parse("2026-12-25T00:00:00Z");
         var applied = DesktopLookState.Interpret("A", State(), null, App, null);
         var cache = new ClaudeDesktopOverlay.LookStatusCache(
-            folder => { reads.Add(folder); return applied; },
+            profile => { reads.Add(Path.GetFileName(profile.Directory)); return applied; },
             () => now,
             TimeSpan.FromSeconds(2));
+        static ProfileView P(string folder) => new(folder, "/tmp/" + folder, false, true, 1, ProfileActivity.None, null, "system");
 
-        Assert.Same(applied, cache.StatusFor("A"));
-        Assert.Same(applied, cache.StatusFor("A"));
-        Assert.Same(applied, cache.StatusFor("B"));
+        Assert.Same(applied, cache.StatusFor(P("A")));
+        Assert.Same(applied, cache.StatusFor(P("A")));
+        Assert.Same(applied, cache.StatusFor(P("B")));
         Assert.Equal(new[] { "A", "B" }, reads);
 
         now = now.AddSeconds(1.9);
-        cache.StatusFor("A");
+        cache.StatusFor(P("A"));
         Assert.Equal(2, reads.Count);
 
         now = now.AddSeconds(0.2);
-        cache.StatusFor("A");
+        cache.StatusFor(P("A"));
         Assert.Equal(new[] { "A", "B", "A" }, reads);
     }
 }

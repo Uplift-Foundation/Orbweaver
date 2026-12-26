@@ -238,7 +238,7 @@ public class OverlayTintTargetTests
         SetOverlay("Claude-Profile-7", DesktopOverlayMode.Fallback);
         string? asked = null;
 
-        ClaudeDesktopOverlay.TintTarget(OneFrontmost("Claude-Profile-7"), 100, folder => { asked = folder; return null; });
+        ClaudeDesktopOverlay.TintTarget(OneFrontmost("Claude-Profile-7"), 100, profile => { asked = Path.GetFileName(profile.Directory); return null; });
 
         Assert.Equal("Claude-Profile-7", asked);
     }

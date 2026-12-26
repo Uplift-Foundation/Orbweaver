@@ -90,11 +90,11 @@ namespace Orbweaver
         // And since CB-599 a fourth: the profile's overlay mode says no for its
         // native-look reading (DesktopOverlayRule), most often fallback on a
         // profile whose look Claude Desktop is already drawing. `lookStatus`
-        // is the reading for a profile folder; tests hand one in, the app
-        // reads the state file through LookStatuses.
+        // is the reading for a profile; tests hand one in, the app reads the
+        // state file through LookStatuses.
         internal static ProfileView? TintTarget(
             IEnumerable<ProfileView> profiles, int frontmostPid,
-            Func<string, DesktopLookReading?>? lookStatus = null)
+            Func<ProfileView, DesktopLookReading?>? lookStatus = null)
         {
             var profile = profiles.FirstOrDefault(
                 p => p.IsRunning && p.Pid == frontmostPid && p.Pid != 0);
@@ -108,7 +108,7 @@ namespace Orbweaver
             if (mode == DesktopOverlayMode.Off) return null;
             if (mode == DesktopOverlayMode.Always) return profile;
 
-            return DesktopOverlayRule.Shows(mode, (lookStatus ?? LookStatuses.StatusFor)(folder))
+            return DesktopOverlayRule.Shows(mode, (lookStatus ?? LookStatuses.StatusFor)(profile))
                 ? profile
                 : null;
         }
@@ -116,25 +116,27 @@ namespace Orbweaver
         // The state reader's outcome per profile, read at most every couple of
         // seconds: TintTarget runs on a 33 ms tick while a window is moving,
         // and the state file changes at a session's start and attach, not
-        // between frames. App version and last launch are not known here yet
-        // (CB-600 brings them), so the reader is asked without them.
+        // between frames. Read through DesktopLookNow, with the profile's app
+        // version and last launch (CB-600), so a file from an earlier launch
+        // or an older app does not read Applied and hide the overlay.
         internal sealed class LookStatusCache
         {
-            private readonly Func<string, DesktopLookReading> _read;
+            private readonly Func<ProfileView, DesktopLookReading> _read;
             private readonly Func<DateTimeOffset> _now;
             private readonly TimeSpan _lifetime;
             private readonly Dictionary<string, (DesktopLookReading Reading, DateTimeOffset At)> _seen = new(StringComparer.Ordinal);
             private readonly object _gate = new();
 
-            internal LookStatusCache(Func<string, DesktopLookReading> read, Func<DateTimeOffset> now, TimeSpan lifetime)
+            internal LookStatusCache(Func<ProfileView, DesktopLookReading> read, Func<DateTimeOffset> now, TimeSpan lifetime)
             {
                 _read = read;
                 _now = now;
                 _lifetime = lifetime;
             }
 
-            internal DesktopLookReading? StatusFor(string folder)
+            internal DesktopLookReading? StatusFor(ProfileView profile)
             {
+                var folder = Path.GetFileName(profile.Directory);
                 var now = _now();
                 lock (_gate)
                 {
@@ -144,7 +146,7 @@ namespace Orbweaver
                     }
                 }
 
-                var reading = _read(folder);
+                var reading = _read(profile);
                 lock (_gate)
                 {
                     _seen[folder] = (reading, now);
@@ -155,7 +157,7 @@ namespace Orbweaver
         }
 
         internal static readonly LookStatusCache LookStatuses = new(
-            folder => DesktopLookState.Read(folder, null, null),
+            profile => DesktopLookNow.For(profile),
             () => DateTimeOffset.UtcNow,
             TimeSpan.FromSeconds(2));
 
