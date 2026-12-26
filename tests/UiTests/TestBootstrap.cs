@@ -44,6 +44,10 @@ namespace Orbweaver.Tests;
 // styles).
 internal static class TestBootstrap
 {
+    internal static string? BootProfileRoot { get; private set; }
+    internal static string? BootBundleRoot { get; private set; }
+    internal static bool BootRefreshOff { get; private set; }
+
     [ModuleInitializer]
     public static void Initialize()
     {
@@ -60,6 +64,12 @@ internal static class TestBootstrap
         Environment.SetEnvironmentVariable("ORBWEAVER_PROFILE_ROOT", Directory.CreateTempSubdirectory("cb-ui-profiles-").FullName);
         Environment.SetEnvironmentVariable("ORBWEAVER_BUNDLE_ROOT", Directory.CreateTempSubdirectory("cb-ui-bundles-").FullName);
         ClaudeDesktopManager.BackgroundRefreshOff = true;
+        // What the two variables held once this ran, read back rather than
+        // remembered, so BootstrapRootsTests fails if either line above goes.
+        // Captured here because other tests point the variables elsewhere.
+        BootProfileRoot = Environment.GetEnvironmentVariable("ORBWEAVER_PROFILE_ROOT");
+        BootBundleRoot = Environment.GetEnvironmentVariable("ORBWEAVER_BUNDLE_ROOT");
+        BootRefreshOff = ClaudeDesktopManager.BackgroundRefreshOff;
 
         // Where LocalPersona's walk up from a session's directory stops. The
         // scratch projects these tests build live under the temp directory,
