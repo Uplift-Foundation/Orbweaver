@@ -70,6 +70,9 @@
     <Compile Include="../../OrbAutoGroupIds.cs" />
     <Compile Include="../../AccountOrbOverride.cs" />
     <Compile Include="../../AccountColourNames.cs" />
+    <Compile Include="../../DesktopOverlayRule.cs" />
+    <Compile Include="../../DesktopLookState.cs" />
+    <Compile Include="../../DesktopLookPaths.cs" />
     <Compile Include="../../AccountUsage.cs" />
     <Compile Include="../../OrbGlyph.cs" />
   </ItemGroup>
