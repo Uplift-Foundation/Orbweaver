@@ -118,7 +118,18 @@ namespace Orbweaver
                 // bundle, whose executable was ClaudeBuddy (CB-256). Runs the
                 // bundle's own install-hooks.sh --keepalive-only; no-throw, and
                 // a no-op whenever the plist's program exists.
-                repairKeepAlive: KeepAliveRepair.Run,
+                //
+                // Beside it (CB-597), on a pool thread: re-enable the
+                // account-look mod where it is installed and its
+                // enabledPlugins entry went missing, by running the bundled
+                // installer's enabled check, which never refreshes. Ahead of
+                // the screen-lock wait like the repair, so the locked mini
+                // gets it; skipped in tests by the same override rule.
+                repairKeepAlive: () =>
+                {
+                    KeepAliveRepair.Run();
+                    DesktopLookEnabledHeal.StartInBackground();
+                },
 
                 // Overwrite an installed hook script that differs from the
                 // bundled one (CB-265), here rather than from App because

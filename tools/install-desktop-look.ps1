@@ -24,9 +24,20 @@ spelling like every app variable.
 
 .PARAMETER Uninstall
 Remove the mod and its marketplace from every config directory it was added to.
+
+.PARAMETER CheckEnabled
+Only re-enable the mod where it is installed and its enabledPlugins entry is
+missing; never refresh. What the app runs at every start.
 #>
 param(
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    # What the app runs at every start (CB-597): only re-enable a mod that is
+    # installed with its enabledPlugins entry missing. Never refreshes: no
+    # marketplace call, no file comparison, nothing written by this script
+    # itself; an explicit false and a directory without the mod are left
+    # alone, silently. A refresh at every start would itself be the
+    # remove-add-install that can race a live session's write-back.
+    [switch]$CheckEnabled
 )
 
 $ErrorActionPreference = 'Continue'
@@ -329,6 +340,15 @@ function Install-One([string]$config, [string]$label) {
     }
 }
 
+# -CheckEnabled for one directory: only a mod installed here with no
+# enabledPlugins entry is touched, through Confirm-Enabled.
+function Test-CheckEnabledOne([string]$config, [string]$label) {
+    $installed = Read-JsonFile (Join-Path $config 'plugins\installed_plugins.json')
+    if (-not (Test-HasKey $installed 'plugins') -or -not (Test-HasKey $installed.plugins $PluginId)) { return }
+    if ((Get-EnabledState $config) -ne 'missing') { return }
+    Confirm-Enabled $config $label
+}
+
 function Uninstall-One([string]$config, [string]$label) {
     if (-not (Test-HasOurs $config)) { return }
     Invoke-ClaudeIn $config @('plugin', 'uninstall', $PluginId, '--scope', 'user') | Out-Null
@@ -342,7 +362,7 @@ if (-not $script:Claude) {
     exit 0
 }
 $script:Marketplace = $null
-if (-not $Uninstall) {
+if (-not $Uninstall -and -not $CheckEnabled) {
     $script:Marketplace = Find-Marketplace
     if (-not $script:Marketplace) {
         Write-Host "=== Desktop look mod: the mod's marketplace is not beside this script, skipped."
@@ -380,6 +400,8 @@ foreach ($name in Get-ListedProfiles) {
 }
 
 foreach ($target in $targets) {
-    if ($Uninstall) { Uninstall-One $target[0] $target[1] } else { Install-One $target[0] $target[1] }
+    if ($CheckEnabled) { Test-CheckEnabledOne $target[0] $target[1] }
+    elseif ($Uninstall) { Uninstall-One $target[0] $target[1] }
+    else { Install-One $target[0] $target[1] }
 }
 exit 0

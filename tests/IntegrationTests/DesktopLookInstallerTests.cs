@@ -145,7 +145,7 @@ public sealed class DesktopLookInstallerTests : IDisposable
     private sealed record Run(int Exit, string Output);
 
     private Run Install(string shell, string? claude = "fake", string? marketplace = null, string? fail = null, bool uninstall = false,
-        string? failFrom = null, string? hang = null, int? callSeconds = null, bool installDisabled = false)
+        string? failFrom = null, string? hang = null, int? callSeconds = null, bool installDisabled = false, bool checkEnabled = false)
     {
         var powershell = shell != "bash";
         var psi = new ProcessStartInfo(shell) { RedirectStandardOutput = true, RedirectStandardError = true };
@@ -155,11 +155,13 @@ public sealed class DesktopLookInstallerTests : IDisposable
                          Path.Combine(RepoRoot, "tools", "install-desktop-look.ps1") })
                 psi.ArgumentList.Add(a);
             if (uninstall) psi.ArgumentList.Add("-Uninstall");
+            if (checkEnabled) psi.ArgumentList.Add("-CheckEnabled");
         }
         else
         {
             psi.ArgumentList.Add(Path.Combine(RepoRoot, "tools", "install-desktop-look.sh"));
             if (uninstall) psi.ArgumentList.Add("--uninstall");
+            if (checkEnabled) psi.ArgumentList.Add("--check-enabled");
         }
         psi.Environment["HOME"] = Home;
         psi.Environment["USERPROFILE"] = Home;
@@ -472,6 +474,75 @@ public sealed class DesktopLookInstallerTests : IDisposable
         Assert.DoesNotContain("left off", run.Output);
     }
 
+    // ---- --check-enabled, what the app runs at every start: only a missing
+    // entry on an installed mod is touched, and nothing is ever refreshed ----
+
+    private void CheckEnabledEnablesAMissingEntryAndNothingElse(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", null);
+        var before = Calls().Length;
+
+        var run = Install(shell, checkEnabled: true);
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("had the mod installed but not enabled; enabled it", run.Output);
+        Assert.Equal(new[] { "UNSET" + EnableCall }, Calls().Skip(before).ToArray());
+        Assert.True(Enabled(".claude"));
+    }
+
+    private void CheckEnabledLeavesAnExplicitFalseOffSilently(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", "false");
+        var before = Calls().Length;
+
+        var run = Install(shell, checkEnabled: true);
+
+        Assert.Equal(0, run.Exit);
+        Assert.Equal(before, Calls().Length);
+        Assert.DoesNotContain("Desktop look mod: ~", run.Output);
+        Assert.False(Enabled(".claude"));
+    }
+
+    // Shipped files changed since the install, which a plain run would refresh:
+    // this mode makes no marketplace or install call, only the enable.
+    private void CheckEnabledNeverRefreshesStaleFiles(string shell)
+    {
+        var shipped = RefreshedMarketplace();
+        Install(shell, marketplace: shipped);
+        File.AppendAllText(Path.Combine(shipped, "orbweaver-account-look", "hooks", "register.tsx"), "\n// changed\n");
+        WriteEnabled(".claude", null);
+        var before = Calls().Length;
+
+        var run = Install(shell, marketplace: shipped, checkEnabled: true);
+
+        Assert.Equal(0, run.Exit);
+        Assert.Equal(new[] { "UNSET" + EnableCall }, Calls().Skip(before).ToArray());
+        Assert.DoesNotContain("// changed", File.ReadAllText(Path.Combine(Cached(".claude"), "hooks", "register.tsx")));
+    }
+
+    private void CheckEnabledDoesNothingWhereTheModIsNotInstalled(string shell)
+    {
+        var run = Install(shell, checkEnabled: true);
+
+        Assert.Equal(0, run.Exit);
+        Assert.Empty(Calls());
+        Assert.False(Directory.Exists(Path.Combine(Home, ".claude", "plugins")));
+        Assert.False(File.Exists(Path.Combine(Home, ".claude", "settings.json")));
+    }
+
+    private void CheckEnabledReportsAFailedEnableAndExitsZero(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", null);
+
+        var run = Install(shell, checkEnabled: true, fail: "enable orbweaver-account-look@orbweaver");
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("claude refused to enable it; the next install tries again", run.Output);
+    }
+
     // Orbweaver's settings can list the default directory too; it is visited once.
     private void TheDefaultDirectoryListedAgainIsVisitedOnce(string shell)
     {
@@ -526,6 +597,11 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [UnixFact] public void Bash_AlreadyEnabledMakesNoEnableCall() => AlreadyEnabledMakesNoEnableCall("bash");
     [UnixFact] public void Bash_AFailedEnableIsReportedAndNeverFailsTheRun() => AFailedEnableIsReportedAndNeverFailsTheRun("bash");
     [UnixFact] public void Bash_ADeliberateDisableIsLeftOff() => ADeliberateDisableIsLeftOff("bash");
+    [UnixFact] public void Bash_CheckEnabledEnablesAMissingEntryAndNothingElse() => CheckEnabledEnablesAMissingEntryAndNothingElse("bash");
+    [UnixFact] public void Bash_CheckEnabledLeavesAnExplicitFalseOffSilently() => CheckEnabledLeavesAnExplicitFalseOffSilently("bash");
+    [UnixFact] public void Bash_CheckEnabledNeverRefreshesStaleFiles() => CheckEnabledNeverRefreshesStaleFiles("bash");
+    [UnixFact] public void Bash_CheckEnabledDoesNothingWhereTheModIsNotInstalled() => CheckEnabledDoesNothingWhereTheModIsNotInstalled("bash");
+    [UnixFact] public void Bash_CheckEnabledReportsAFailedEnableAndExitsZero() => CheckEnabledReportsAFailedEnableAndExitsZero("bash");
     [UnixFact] public void Bash_ADeliberateDisableSurvivesARefresh() => ADeliberateDisableSurvivesARefresh("bash");
     [UnixFact] public void Bash_AMissingEntryIsOnAfterARefresh() => AMissingEntryIsOnAfterARefresh("bash");
     [UnixFact] public void Bash_AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun() => AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun("bash");
@@ -560,6 +636,11 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [WindowsPowerShellFact] public void Ps51_AlreadyEnabledMakesNoEnableCall() => AlreadyEnabledMakesNoEnableCall("powershell");
     [WindowsPowerShellFact] public void Ps51_AFailedEnableIsReportedAndNeverFailsTheRun() => AFailedEnableIsReportedAndNeverFailsTheRun("powershell");
     [WindowsPowerShellFact] public void Ps51_ADeliberateDisableIsLeftOff() => ADeliberateDisableIsLeftOff("powershell");
+    [WindowsPowerShellFact] public void Ps51_CheckEnabledEnablesAMissingEntryAndNothingElse() => CheckEnabledEnablesAMissingEntryAndNothingElse("powershell");
+    [WindowsPowerShellFact] public void Ps51_CheckEnabledLeavesAnExplicitFalseOffSilently() => CheckEnabledLeavesAnExplicitFalseOffSilently("powershell");
+    [WindowsPowerShellFact] public void Ps51_CheckEnabledNeverRefreshesStaleFiles() => CheckEnabledNeverRefreshesStaleFiles("powershell");
+    [WindowsPowerShellFact] public void Ps51_CheckEnabledDoesNothingWhereTheModIsNotInstalled() => CheckEnabledDoesNothingWhereTheModIsNotInstalled("powershell");
+    [WindowsPowerShellFact] public void Ps51_CheckEnabledReportsAFailedEnableAndExitsZero() => CheckEnabledReportsAFailedEnableAndExitsZero("powershell");
     [WindowsPowerShellFact] public void Ps51_ADeliberateDisableSurvivesARefresh() => ADeliberateDisableSurvivesARefresh("powershell");
     [WindowsPowerShellFact] public void Ps51_AMissingEntryIsOnAfterARefresh() => AMissingEntryIsOnAfterARefresh("powershell");
     [WindowsPowerShellFact] public void Ps51_AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun() => AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun("powershell");
@@ -582,6 +663,11 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [DesktopLookPwshFact] public void Pwsh_AlreadyEnabledMakesNoEnableCall() => AlreadyEnabledMakesNoEnableCall("pwsh");
     [DesktopLookPwshFact] public void Pwsh_AFailedEnableIsReportedAndNeverFailsTheRun() => AFailedEnableIsReportedAndNeverFailsTheRun("pwsh");
     [DesktopLookPwshFact] public void Pwsh_ADeliberateDisableIsLeftOff() => ADeliberateDisableIsLeftOff("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_CheckEnabledEnablesAMissingEntryAndNothingElse() => CheckEnabledEnablesAMissingEntryAndNothingElse("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_CheckEnabledLeavesAnExplicitFalseOffSilently() => CheckEnabledLeavesAnExplicitFalseOffSilently("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_CheckEnabledNeverRefreshesStaleFiles() => CheckEnabledNeverRefreshesStaleFiles("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_CheckEnabledDoesNothingWhereTheModIsNotInstalled() => CheckEnabledDoesNothingWhereTheModIsNotInstalled("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_CheckEnabledReportsAFailedEnableAndExitsZero() => CheckEnabledReportsAFailedEnableAndExitsZero("pwsh");
     [DesktopLookPwshFact] public void Pwsh_ADeliberateDisableSurvivesARefresh() => ADeliberateDisableSurvivesARefresh("pwsh");
     [DesktopLookPwshFact] public void Pwsh_AMissingEntryIsOnAfterARefresh() => AMissingEntryIsOnAfterARefresh("pwsh");
     [DesktopLookPwshFact] public void Pwsh_AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun() => AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun("pwsh");

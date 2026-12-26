@@ -4,6 +4,16 @@
 #
 #   install-desktop-look.sh              # add, or refresh if it is stale
 #   install-desktop-look.sh --uninstall  # remove it, everywhere it was added
+#   install-desktop-look.sh --check-enabled  # only re-enable a mod whose entry went missing
+#
+# --check-enabled is what the app runs at every start (CB-597). It never
+# refreshes: no marketplace call, no file comparison, nothing written by this
+# script itself. Where the mod is installed and its enabledPlugins entry is
+# missing it runs `claude plugin enable` and prints one line; an explicit false
+# (the person's own `claude plugin disable`) and a directory without the mod
+# are left alone, silently. A refresh at every start would itself be the
+# remove-add-install that can race a live session's write-back; this mode is
+# the cheap heal for that write-back, at the next start.
 #
 # Why user scope. A Claude Desktop that Orbweaver launches is handed the mod in
 # its launch environment (CB-594), but one started from the Dock, a login item
@@ -53,10 +63,12 @@ PLUGIN_ID="$PLUGIN_NAME@$MARKETPLACE_NAME"
 brand_env() { local n="ORBWEAVER_$1" l="CLAUDE_BUDDY_$1"; printf '%s' "${!n:-${!l:-}}"; }
 
 UNINSTALL=0
+CHECK_ENABLED=0
 case "${1:-}" in
   "") ;;
   --uninstall) UNINSTALL=1 ;;
-  *) echo "unknown option: $1 (this takes --uninstall and nothing else)" >&2; exit 2 ;;
+  --check-enabled) CHECK_ENABLED=1 ;;
+  *) echo "unknown option: $1 (this takes --uninstall or --check-enabled and nothing else)" >&2; exit 2 ;;
 esac
 
 # The marketplace beside this script: Contents/Resources/mods in the app
@@ -280,6 +292,15 @@ install_one() {
     fi
 }
 
+# --check-enabled for one directory: only a mod installed here with no
+# enabledPlugins entry is touched, through ensure_enabled.
+check_enabled_one() {
+    local config="$1" label="$2"
+    grep -qF "\"$PLUGIN_ID\"" "$config/plugins/installed_plugins.json" 2>/dev/null || return 0
+    [[ "$(enabled_state "$config")" == missing ]] || return 0
+    ensure_enabled "$config" "$label"
+}
+
 uninstall_one() {
     local config="$1" label="$2"
     has_ours "$config" || return 0
@@ -292,7 +313,7 @@ if ! CLAUDE="$(find_claude)"; then
     echo "=== Desktop look mod: no claude binary found, skipped (launched profiles still get their look)."
     exit 0
 fi
-if [[ $UNINSTALL -eq 0 ]] && ! MARKETPLACE="$(find_marketplace)"; then
+if [[ $UNINSTALL -eq 0 && $CHECK_ENABLED -eq 0 ]] && ! MARKETPLACE="$(find_marketplace)"; then
     echo "=== Desktop look mod: the mod's marketplace is not beside this script, skipped."
     exit 0
 fi
@@ -323,7 +344,9 @@ while IFS= read -r profile; do
 done <<< "$(listed_profiles)"
 
 for i in "${!configs[@]}"; do
-    if [[ $UNINSTALL -eq 1 ]]; then
+    if [[ $CHECK_ENABLED -eq 1 ]]; then
+        check_enabled_one "${configs[$i]}" "${labels[$i]}"
+    elif [[ $UNINSTALL -eq 1 ]]; then
         uninstall_one "${configs[$i]}" "${labels[$i]}"
     else
         install_one "${configs[$i]}" "${labels[$i]}"
