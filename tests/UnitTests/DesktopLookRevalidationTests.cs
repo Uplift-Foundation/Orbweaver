@@ -47,10 +47,11 @@ public sealed class DesktopLookRevalidationTests : IDisposable
 
     private static string State(
         string palette = "set", string sound = "off", string appVersion = Current,
-        string at = "2026-12-25T02:13:12.042Z", bool drawn = true) =>
+        string at = "2026-12-25T02:13:12.042Z", bool drawn = true,
+        string badge = "drawn", string backdrop = "set", string style = "set") =>
         $$"""
         {"version":1,"profile":"A","at":"{{at}}","appVersion":"{{appVersion}}","engineVersion":"2.1.358","surfaces":["desktop"],"drawn":{{(drawn ? "true" : "false")}},
-         "layers":{"palette":"{{palette}}","badge":"drawn","backdrop":"set","style":"set","sound":"{{sound}}"},"problems":[]}
+         "layers":{"palette":"{{palette}}","badge":"{{badge}}","backdrop":"{{backdrop}}","style":"{{style}}","sound":"{{sound}}"},"problems":[]}
         """;
 
     private const string Unusable = """
@@ -64,24 +65,27 @@ public sealed class DesktopLookRevalidationTests : IDisposable
         return DesktopLookNow.For("A", _settings);
     }
 
-    private static bool Fallback(DesktopLookReading r) => DesktopOverlayRule.Shows(DesktopOverlayMode.Fallback, r.Status);
+    private static bool Fallback(DesktopLookReading r) => DesktopOverlayRule.Shows(DesktopOverlayMode.Fallback, r);
 
-    // One case per outcome the overlay must turn on for: each starts from a
-    // clean, applied file (overlay off), goes bad (overlay on), and recovers
-    // with the next clean file (overlay off), and nothing else changes.
-    public static TheoryData<string, string> GoesBad() => new()
+    // CB-600's acceptance as amended by the lead: each case starts from a
+    // clean, applied file (overlay off), goes bad, and recovers with the next
+    // clean file (overlay off). A bad file that leaves nothing visibly drawn
+    // turns the overlay on; a refused layer beside a palette that is still
+    // set reads "layer dropped" and keeps the overlay off.
+    public static TheoryData<string, string, bool> GoesBad() => new()
     {
-        { nameof(DesktopLookStatus.NotSupported), "wont-paint" },
-        { nameof(DesktopLookStatus.NotSupported), "palette-refused" },
-        { nameof(DesktopLookStatus.LayerDropped), "layer-refused" },
-        { nameof(DesktopLookStatus.Rechecking), "app-updated" },
-        { nameof(DesktopLookStatus.WaitingForSession), "older-than-launch" },
-        { nameof(DesktopLookStatus.LookFileUnusable), "unusable" },
+        { nameof(DesktopLookStatus.NotSupported), "wont-paint", true },
+        { nameof(DesktopLookStatus.NotSupported), "palette-refused-nothing-visible", true },
+        { nameof(DesktopLookStatus.LayerDropped), "sound-refused-palette-set", false },
+        { nameof(DesktopLookStatus.LayerDropped), "backdrop-refused-palette-set", false },
+        { nameof(DesktopLookStatus.Rechecking), "app-updated", true },
+        { nameof(DesktopLookStatus.WaitingForSession), "older-than-launch", true },
+        { nameof(DesktopLookStatus.LookFileUnusable), "unusable", true },
     };
 
     [Theory]
     [MemberData(nameof(GoesBad))]
-    public void AFileThatGoesBadTurnsTheOverlayOnAndTheNextCleanOneTurnsItOff(string expected, string how)
+    public void AFileThatGoesBadMovesTheOverlayOnlyWhenNothingVisibleIsDrawnAndTheNextCleanOneTurnsItOff(string expected, string how, bool overlayOn)
     {
         var clean = Write(State());
         Assert.Equal(DesktopLookStatus.Applied, clean.Status);
@@ -90,8 +94,9 @@ public sealed class DesktopLookRevalidationTests : IDisposable
         var bad = how switch
         {
             "wont-paint" => Write(State(palette: "wont-paint")),
-            "palette-refused" => Write(State(palette: "refused")),
-            "layer-refused" => Write(State(sound: "refused")),
+            "palette-refused-nothing-visible" => Write(State(palette: "refused", badge: "not-asked", backdrop: "off", style: "off")),
+            "sound-refused-palette-set" => Write(State(sound: "refused")),
+            "backdrop-refused-palette-set" => Write(State(backdrop: "refused")),
             // The app updated under a file written by the old one.
             "app-updated" => Write(State(appVersion: "20.3100.0")),
             // Relaunched, and the new launch has not written yet.
@@ -99,14 +104,15 @@ public sealed class DesktopLookRevalidationTests : IDisposable
             _ => Write(Unusable),
         };
         Assert.Equal(Enum.Parse<DesktopLookStatus>(expected), bad.Status);
-        Assert.True(Fallback(bad));
-        Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Always, bad.Status));
-        Assert.False(DesktopOverlayRule.Shows(DesktopOverlayMode.Off, bad.Status));
+        Assert.Equal(overlayOn, Fallback(bad));
+        Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Always, bad));
+        Assert.False(DesktopOverlayRule.Shows(DesktopOverlayMode.Off, bad));
 
         var recovered = Write(State(at: "2026-12-25T02:20:00.000Z"));
         Assert.Equal(DesktopLookStatus.Applied, recovered.Status);
         Assert.False(Fallback(recovered));
-        Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Always, recovered.Status));
+        Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Always, recovered));
+        Assert.False(DesktopOverlayRule.Shows(DesktopOverlayMode.Off, recovered));
     }
 
     [Fact]

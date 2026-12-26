@@ -78,13 +78,13 @@ public sealed class DesktopLookRealStateFixtureTests : IDisposable
         Assert.Equal(app, now.AppVersion);
         Assert.Equal("2.1.358", now.EngineVersion);
         Assert.Equal(drawn ? DesktopLookStatus.Applied : DesktopLookStatus.WaitingForSession, now.Status);
-        Assert.Equal(!drawn, DesktopOverlayRule.Shows(DesktopOverlayMode.Fallback, now.Status));
+        Assert.Equal(!drawn, DesktopOverlayRule.Shows(DesktopOverlayMode.Fallback, now));
 
         // The same file after Claude Desktop updates: re-checking, overlay on.
         _facts.Version = "20.3200.0";
         var updated = DesktopLookNow.For(id, _settings);
         Assert.Equal(DesktopLookStatus.Rechecking, updated.Status);
-        Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Fallback, updated.Status));
+        Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Fallback, updated));
 
         // The same file after a relaunch that has not written yet: waiting,
         // overlay on.
@@ -92,13 +92,13 @@ public sealed class DesktopLookRealStateFixtureTests : IDisposable
         _facts.Launched = at.AddMinutes(5);
         var relaunched = DesktopLookNow.For(id, _settings);
         Assert.Equal(DesktopLookStatus.WaitingForSession, relaunched.Status);
-        Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Fallback, relaunched.Status));
+        Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Fallback, relaunched));
 
         // Off never draws, always always does, whichever reading.
         foreach (var reading in new[] { now, updated, relaunched })
         {
-            Assert.False(DesktopOverlayRule.Shows(DesktopOverlayMode.Off, reading.Status));
-            Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Always, reading.Status));
+            Assert.False(DesktopOverlayRule.Shows(DesktopOverlayMode.Off, reading));
+            Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Always, reading));
         }
     }
 }

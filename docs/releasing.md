@@ -32,13 +32,17 @@ use it to test packaging changes.
 
 The account-look mod ships Anthropic's palette generator, `mods/orbweaver-account-look/hooks/make-colors.js` (with `make-colors.d.ts`), copied unchanged from the `plugin-authoring` skill that Claude Code bundles. Claude Desktop's design system moves with Claude Code releases, and an old copy falls behind it without failing: a renamed colour or a tighter contrast bar makes Desktop ignore the palette, which users then see as "not supported on this version" in Settings and the overlay coming back. So before each release:
 
-1. Find the skill's copy in the newest Claude Code: run `claude --version`, then take `plugin-authoring/make-colors.js` and `make-colors.d.ts` from that build's bundled skills folder.
+1. Find the skill's copy in the newest Claude Code. Run `claude --version`, start a session on that build and ask it to load the `plugin-authoring` skill: the session names the folder it loads the skill from, and `make-colors.js` and `make-colors.d.ts` sit in that folder. The path is not fixed, since it holds the build number and a content hash and changes with every Claude Code build, so look it up each time and never copy it from an earlier release. On a Mac running 2.1.353 it was `/private/tmp/claude-<uid>/bundled-skills/<version>/<hash>/plugin-authoring/`, and `find /private/tmp -path '*plugin-authoring/make-colors.js' 2>/dev/null` lists the copies on the machine. The session's own answer is the one to trust, since that location is Claude Code's to change.
 2. Compare two hashes.
    - **The upstream file's:** `shasum -a 256` of the skill's `make-colors.js`. Its own header also carries the generator's `sources-sha256` and `body-sha256` lines, which say which design-system sources it was made from.
    - **The vendored file's:** `MakeColorsJsSha256` (and `MakeColorsDtsSha256` for the `.d.ts`) in `tests/IntegrationTests/DesktopLookModFilesTests.cs`. `TheGeneratorIsVendoredUnchangedWithItsHeader` checks it on every CI run.
 3. If the two hashes are equal, there is nothing to do. If they differ, copy both files over the vendored ones byte for byte, without editing them, and put the new hashes in those two constants. Name the Claude Code version and the old and new `sources-sha256` in the commit. Then run the mod's kit tests (`claude plugin test .` in the mod folder) and `tests/IntegrationTests --filter DesktopLookModFiles`.
 
-As of CB-600 the vendored file is the Claude Code 2.1.353 skill's: sha256 `975ef2eb73b3071c2557ff1c1f18722922105194e6d457d882af48afebc9c425`, `sources-sha256` `8d34468a76fb73c6…`.
+As of CB-600 the vendored file is the Claude Code 2.1.353 skill's copy, measured equal to it:
+
+- file sha256: `975ef2eb73b3071c2557ff1c1f18722922105194e6d457d882af48afebc9c425`
+- header `sources-sha256`: `8d34468a76fb73c68017419687c83323168afa61e46261783da6d77bdd267404`
+- header `body-sha256`: `bb1407e2bc669aa46afefcdbcdafc09a1d00e87ddbb8c4c39ec80b64ffe0d66f`
 
 ## One-time signing setup
 
