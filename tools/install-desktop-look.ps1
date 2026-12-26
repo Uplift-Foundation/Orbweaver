@@ -243,6 +243,43 @@ function Add-AndInstall([string]$config, [string]$from) {
     return 'claude refused it'
 }
 
+# Whether the plugin is enabled in `config`, read from that directory's user
+# settings (settings.json, enabledPlugins), which is where `claude plugin
+# enable` and `disable` write it at user scope: 'true', 'false' when it was
+# turned off with `claude plugin disable`, or 'missing' when there is no entry
+# at all. `claude plugin list` reports a missing entry as disabled too, and a
+# missing entry after an install is the CB-597 defect: a refresh writes true,
+# so a missing one means something wrote that file back over it afterwards.
+function Get-EnabledState([string]$config) {
+    $settings = Read-JsonFile (Join-Path $config 'settings.json')
+    if (-not (Test-HasKey $settings 'enabledPlugins') -or -not (Test-HasKey $settings.enabledPlugins $PluginId)) { return 'missing' }
+    $value = $settings.enabledPlugins.$PluginId
+    if ($value -is [bool]) { if ($value) { return 'true' } else { return 'false' } }
+    return 'missing'
+}
+
+# After an install, a refresh, a put-back or an up-to-date check: a plugin
+# that is installed but has no enabled entry is enabled, and one line says so.
+# An explicit false is the person's own `claude plugin disable` and is left as
+# it is, also said in one line. A failed enable is reported and never fails
+# the run; the next install tries again.
+function Confirm-Enabled([string]$config, [string]$label) {
+    $state = Get-EnabledState $config
+    if ($state -eq 'true') { return }
+    if ($state -eq 'false') {
+        Write-Host "=== Desktop look mod: $label has the mod turned off in its plugins (claude plugin disable), left off"
+        return
+    }
+    $result = Invoke-ClaudeIn $config @('plugin', 'enable', $PluginId, '--scope', 'user')
+    if ($result -eq 'ok') {
+        Write-Host "=== Desktop look mod: $label had the mod installed but not enabled; enabled it"
+    } elseif ($result -eq 'timeout') {
+        Write-Host "=== Desktop look mod: $label has the mod installed but not enabled, and claude did not answer within ${CallLimit}s to enable it; the next install tries again"
+    } else {
+        Write-Host "=== Desktop look mod: $label has the mod installed but not enabled, and claude refused to enable it; the next install tries again"
+    }
+}
+
 # Refreshing never leaves a person worse off than before: removing the
 # marketplace uninstalls the plugin with it, so if adding or installing the new
 # copy then fails, the copy that was there is put back from where it was, and
@@ -250,6 +287,7 @@ function Add-AndInstall([string]$config, [string]$from) {
 function Install-One([string]$config, [string]$label) {
     if (Test-UpToDate $config $script:Marketplace) {
         Write-Host "=== Desktop look mod: $label up to date"
+        Confirm-Enabled $config $label
         return
     }
     $previous = Get-RecordedLocation $config
@@ -257,6 +295,7 @@ function Install-One([string]$config, [string]$label) {
     $why = Add-AndInstall $config $script:Marketplace
     if (-not $why) {
         Write-Host "=== Desktop look mod: $label installed"
+        Confirm-Enabled $config $label
         return
     }
     # Take out whatever half of the new copy went in, so a put-back starts clean.
@@ -265,6 +304,7 @@ function Install-One([string]$config, [string]$label) {
         Write-Host "=== Desktop look mod: $label could not be installed ($why); nothing else was changed"
     } elseif (-not (Add-AndInstall $config $previous)) {
         Write-Host "=== Desktop look mod: $label could not be refreshed ($why); the copy it had was put back"
+        Confirm-Enabled $config $label
     } else {
         Write-Host "=== Desktop look mod: $label could not be refreshed ($why), and the copy it had could not be put back: the mod is not installed there now; the next install tries again"
     }
@@ -297,6 +337,9 @@ if (Test-Path -LiteralPath $default -PathType Container) { $targets += , @($defa
 foreach ($name in Get-ListedProfiles) {
     if ($name -match '[\\/]' -or $name -eq '.' -or $name -eq '..') { continue }
     $dir = Join-Path $UserHome $name
+    # Each directory once: ~\.claude is already first when it exists, and
+    # Orbweaver's settings can list it as well, which visited it twice.
+    if (@($targets | Where-Object { $_[0] -eq $dir }).Count -gt 0) { continue }
     if (Test-Path -LiteralPath $dir -PathType Container) { $targets += , @($dir, "~\$name") }
 }
 

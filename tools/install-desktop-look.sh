@@ -192,6 +192,42 @@ add_and_install() {
     return 1
 }
 
+# Whether the plugin is enabled in `config`, read from that directory's user
+# settings (settings.json, enabledPlugins), which is where `claude plugin
+# enable` and `disable` write it at user scope: "true", "false" when it was
+# turned off with `claude plugin disable`, or "missing" when there is no entry
+# at all. `claude plugin list` reports a missing entry as disabled too, and a
+# missing entry after an install is the CB-597 defect: a refresh writes true,
+# so a missing one means something wrote that file back over it afterwards.
+enabled_state() {
+    local value
+    value="$(plutil -extract "enabledPlugins.$PLUGIN_ID" raw -o - "$1/settings.json" 2>/dev/null)" || { echo missing; return 0; }
+    case "$value" in true|false) echo "$value" ;; *) echo missing ;; esac
+}
+
+# After an install, a refresh, a put-back or an up-to-date check: a plugin
+# that is installed but has no enabled entry is enabled, and one line says so.
+# An explicit false is the person's own `claude plugin disable` and is left as
+# it is, also said in one line. A failed enable is reported and never fails
+# the run; the next install tries again.
+ensure_enabled() {
+    local config="$1" label="$2" rc
+    case "$(enabled_state "$config")" in
+      true) return 0 ;;
+      false)
+        echo "=== Desktop look mod: $label has the mod turned off in its plugins (claude plugin disable), left off"
+        return 0 ;;
+    esac
+    claude_in "$config" plugin enable "$PLUGIN_ID" --scope user; rc=$?
+    if [[ $rc -eq 0 ]]; then
+        echo "=== Desktop look mod: $label had the mod installed but not enabled; enabled it"
+    elif [[ $rc -eq 124 ]]; then
+        echo "=== Desktop look mod: $label has the mod installed but not enabled, and claude did not answer within ${CALL_LIMIT}s to enable it; the next install tries again" >&2
+    else
+        echo "=== Desktop look mod: $label has the mod installed but not enabled, and claude refused to enable it; the next install tries again" >&2
+    fi
+}
+
 # Refreshing never leaves a person worse off than before: removing the
 # marketplace uninstalls the plugin with it, so if adding or installing the new
 # copy then fails, the copy that was there is put back from where it was, and
@@ -200,12 +236,14 @@ install_one() {
     local config="$1" label="$2" previous
     if up_to_date "$config" "$MARKETPLACE"; then
         echo "=== Desktop look mod: $label up to date"
+        ensure_enabled "$config" "$label"
         return 0
     fi
     previous="$(recorded_location "$config")"
     claude_in "$config" plugin marketplace remove "$MARKETPLACE_NAME"
     if add_and_install "$config" "$MARKETPLACE"; then
         echo "=== Desktop look mod: $label installed"
+        ensure_enabled "$config" "$label"
         return 0
     fi
     local why="$FAILURE"
@@ -215,6 +253,7 @@ install_one() {
         echo "=== Desktop look mod: $label could not be installed ($why); nothing else was changed" >&2
     elif add_and_install "$config" "$previous"; then
         echo "=== Desktop look mod: $label could not be refreshed ($why); the copy it had was put back" >&2
+        ensure_enabled "$config" "$label"
     else
         echo "=== Desktop look mod: $label could not be refreshed ($why), and the copy it had could not be put back: the mod is not installed there now; the next install tries again" >&2
     fi
@@ -244,6 +283,12 @@ if [[ -d "$HOME/.claude" ]]; then
 fi
 while IFS= read -r profile; do
     [[ -z "$profile" ]] && continue
+    # Each directory once. ~/.claude is already first when it exists, and
+    # Orbweaver's settings can list it as well (it is the default account's
+    # directory), which visited it twice: a second "up to date" for nothing.
+    already=0
+    for seen in "${configs[@]+"${configs[@]}"}"; do [[ "$seen" == "$HOME/$profile" ]] && already=1; done
+    [[ $already -eq 1 ]] && continue
     # A bare name under $HOME, as the hook installers take it; anything with a
     # slash, or a directory that is not there, is not one Orbweaver manages.
     [[ "$profile" == */* || "$profile" == "." || "$profile" == ".." ]] && continue
