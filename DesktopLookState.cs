@@ -126,9 +126,14 @@ namespace Orbweaver
         // null appVersion is no evidence for the current version.
         public const string FirstAppVersionWithMods = "20.3155.1";
 
-        // The one open the reader makes, shared for writing and deleting so the
-        // mod's rename over the file is never refused on Windows. Internal so a
-        // test can hold exactly this handle while the file is replaced.
+        // The one open the reader makes, shared for writing and deleting. While
+        // it is held, another process can write the file in place or delete it.
+        // On Windows it does NOT let a rename over the file through: File.Move
+        // with overwrite was refused with access denied on the win-x64 CI leg
+        // (run 51895473457) under exactly these flags. So the mod's
+        // temp-and-rename write can still be refused during a read, which is
+        // tracked under CB-598. The read is brief, and the next write lands.
+        // Internal so a test can hold exactly this handle.
         internal static FileStream OpenStateFile(string path) =>
             new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
@@ -154,13 +159,11 @@ namespace Orbweaver
 
             try
             {
-                // Shared for writing and deleting, not File.ReadAllText's read
-                // share: the mod writes the state file to a temporary name and
-                // renames it over this one, and on Windows a rename over a file
-                // someone holds open without FileShare.Delete is refused, so a
-                // plain read would break the very write it is waiting for
-                // (CB-598-qa, from the race test on the Windows leg). The write
-                // time comes off the same handle, so it is this file's.
+                // Shared for writing and deleting rather than File.ReadAllText's
+                // read share, so a writer can replace the content in place or
+                // delete the file while this read is open (see OpenStateFile
+                // for what that does not cover on Windows: a rename over it).
+                // The write time comes off the same handle, so it is this file's.
                 using var stream = OpenStateFile(path);
                 using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
                 json = reader.ReadToEnd();
