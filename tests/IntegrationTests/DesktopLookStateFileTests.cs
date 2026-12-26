@@ -12,6 +12,48 @@ public class DesktopLookStateFileTests
 {
     private const string App = "20.3155.1";
 
+    // What the reader's sharing (FileShare.ReadWrite | FileShare.Delete) does
+    // deliver while its own handle is held, pinned without threads or timing.
+    // A second handle can write the file in place, and the held handle sees
+    // the new bytes. The file can be deleted. Once the handle closes, a fresh
+    // file at the name reads Applied. What the flags do NOT deliver on Windows
+    // is a rename over the held file: File.Move(overwrite) was refused with
+    // UnauthorizedAccessException on the win-x64 CI leg (run 51895473457), so
+    // this case no longer claims it. Whether the mod's own rename meets that
+    // refusal while Orbweaver reads is a separate CB-598 question.
+    [Fact]
+    public void TheReadersOpenLetsTheFileBeWrittenInPlaceAndDeletedWhileHeld()
+    {
+        var settings = Path.Combine(Path.GetTempPath(), "cb598-hold-" + Guid.NewGuid().ToString("N"));
+        var target = DesktopLookPaths.StateFile(settings, "A");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        const string before = """{"version":1,"profile":"A","appVersion":"20.3155.1","drawn":false,"layers":{"palette":"set"},"problems":[]}""";
+        const string after = """{"version":1,"profile":"A","appVersion":"20.3155.1","drawn":true,"layers":{"palette":"set"},"problems":[]}""";
+        File.WriteAllText(target, before);
+
+        using (var held = DesktopLookState.OpenStateFile(target))
+        {
+            using (var writer = new FileStream(target, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(after);
+                writer.Write(bytes);
+                writer.SetLength(bytes.Length);
+            }
+
+            using (var seen = new StreamReader(held, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true))
+            {
+                Assert.Equal(after, seen.ReadToEnd());
+            }
+
+            File.Delete(target);
+        }
+
+        Assert.False(File.Exists(target));
+        File.WriteAllText(target, after);
+        Assert.Equal(DesktopLookStatus.Applied, DesktopLookState.Read(settings, "A", App, null).Status);
+        Directory.Delete(settings, recursive: true);
+    }
+
     // The mod writes the whole file under a temporary name and renames it over
     // the old one, and a fresh launch's first write finds no file at all, so the
     // writer here renames over the file and deletes it every third round. A

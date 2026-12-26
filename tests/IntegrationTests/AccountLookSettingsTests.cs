@@ -6,8 +6,9 @@ namespace Orbweaver.Tests;
 // CB-592: the profile's account link and the account's colour through a real
 // settings.json. The point of the first case is the acceptance criterion
 // "existing profiles keep the colour they have with no user action": a file
-// written before CB-592 loads, saves, and keeps every entry exactly as it was,
-// with no new key appearing in either.
+// written before CB-592 loads, saves, and keeps every entry exactly as it was.
+// The one key a save adds is CB-599's "overlay", which spells out the mode the
+// entry's tintWindow already meant; nothing else appears or changes.
 [Collection("Settings")]
 public class AccountLookSettingsTests
 {
@@ -57,8 +58,13 @@ public class AccountLookSettingsTests
         OrbweaverSettings.SetProfileShowSwatch("Claude-elsewhere", false);
 
         var after = Read(dir);
-        foreach (var folder in new[] { "Claude-work", "Claude-home" })
-            Assert.True(JsonNode.DeepEquals(before["profiles"]![folder], after["profiles"]![folder]), folder);
+        // tintWindow false migrates to "off", true to "fallback" (CB-599).
+        foreach (var (folder, overlay) in new[] { ("Claude-work", "off"), ("Claude-home", "fallback") })
+        {
+            var expected = before["profiles"]![folder]!.DeepClone().AsObject();
+            expected["overlay"] = overlay;
+            Assert.True(JsonNode.DeepEquals(expected, after["profiles"]![folder]), $"{folder}: {after["profiles"]![folder]!.ToJsonString()}");
+        }
         Assert.True(JsonNode.DeepEquals(before["accountOrbOverrides"], after["accountOrbOverrides"]));
     }
 

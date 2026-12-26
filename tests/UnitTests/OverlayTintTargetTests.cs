@@ -173,4 +173,84 @@ public class OverlayTintTargetTests
             ClaudeDesktopOverlay.SetEnabled(original);
         }
     }
+
+    // --- CB-599: the overlay mode and the native look's reading ---
+
+    private static void SetOverlay(string folder, DesktopOverlayMode mode)
+    {
+        OrbweaverSettings.ReloadForTests();
+        OrbweaverSettings.Update(folder, p => p.Overlay = mode);
+    }
+
+    private static List<ProfileView> OneFrontmost(string folder) => new() { Profile(folder, running: true, pid: 100) };
+
+    private static DesktopLookReading Reading(string json, string current = "20.3155.1") =>
+        DesktopLookState.Interpret("gamma", json, null, current, null);
+
+    private const string AppliedFile = """{"version":1,"profile":"gamma","appVersion":"20.3155.1","drawn":true,"layers":{"palette":"set","badge":"drawn","backdrop":"set","style":"set","sound":"off"},"problems":[]}""";
+
+    [Fact]
+    public void InFallbackAProfileWhoseLookIsAppliedGetsNoOverlay()
+    {
+        SetOverlay("gamma", DesktopOverlayMode.Fallback);
+
+        Assert.Null(ClaudeDesktopOverlay.TintTarget(OneFrontmost("gamma"), 100, _ => Reading(AppliedFile)));
+    }
+
+    [Theory]
+    [InlineData("waiting")]
+    [InlineData("rechecking")]
+    [InlineData("wont-paint")]
+    [InlineData("nothing-visible")]
+    public void InFallbackAProfileWhoseLookIsNotVisiblyDrawnKeepsTheOverlay(string how)
+    {
+        SetOverlay("gamma", DesktopOverlayMode.Fallback);
+        var reading = how switch
+        {
+            "waiting" => Reading(AppliedFile.Replace("\"drawn\":true", "\"drawn\":false")),
+            "rechecking" => Reading(AppliedFile, current: "20.3200.0"),
+            "wont-paint" => Reading(AppliedFile.Replace("\"palette\":\"set\"", "\"palette\":\"wont-paint\"")),
+            _ => Reading("""{"version":1,"profile":"gamma","appVersion":"20.3155.1","drawn":true,"layers":{"palette":"off","badge":"off","backdrop":"off","style":"off","sound":"set"},"problems":[]}"""),
+        };
+
+        Assert.NotNull(ClaudeDesktopOverlay.TintTarget(OneFrontmost("gamma"), 100, _ => reading));
+    }
+
+    [Fact]
+    public void AlwaysDrawsTheOverlayOverAnAppliedLookWithoutAskingForTheReading()
+    {
+        SetOverlay("gamma", DesktopOverlayMode.Always);
+
+        Assert.NotNull(ClaudeDesktopOverlay.TintTarget(OneFrontmost("gamma"), 100, _ => throw new System.InvalidOperationException("not asked")));
+    }
+
+    [Fact]
+    public void OffDrawsNothingWithoutAskingForTheReading()
+    {
+        SetOverlay("gamma", DesktopOverlayMode.Off);
+
+        Assert.Null(ClaudeDesktopOverlay.TintTarget(OneFrontmost("gamma"), 100, _ => throw new System.InvalidOperationException("not asked")));
+    }
+
+    [Fact]
+    public void TheReadingIsAskedForTheProfilesFolderName()
+    {
+        SetOverlay("Claude-Profile-7", DesktopOverlayMode.Fallback);
+        string? asked = null;
+
+        ClaudeDesktopOverlay.TintTarget(OneFrontmost("Claude-Profile-7"), 100, folder => { asked = folder; return null; });
+
+        Assert.Equal("Claude-Profile-7", asked);
+    }
+
+    // With no lookup handed in, the app's own cache reads the state file under
+    // the settings directory: none there, so waiting, so the overlay stays,
+    // which is what a profile with no mod installed sees today.
+    [Fact]
+    public void WithNoStateFileTheDefaultReadingKeepsTheOverlay()
+    {
+        SetOverlay("delta-no-state", DesktopOverlayMode.Fallback);
+
+        Assert.NotNull(ClaudeDesktopOverlay.TintTarget(OneFrontmost("delta-no-state"), 100));
+    }
 }

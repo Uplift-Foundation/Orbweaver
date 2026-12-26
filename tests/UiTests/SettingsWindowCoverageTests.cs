@@ -718,7 +718,7 @@ public class SettingsWindowCoverageTests
         var labels = grid.GetLogicalDescendants().OfType<TextBlock>().ToList();
         Assert.Equal(5, labels.Count);
         Assert.Equal("Name", labels[0].Text);
-        Assert.Equal("Tint", labels[4].Text);
+        Assert.Equal("Overlay", labels[4].Text);
     }
 
     [AvaloniaFact]
@@ -756,7 +756,7 @@ public class SettingsWindowCoverageTests
             entry.Name = "My Profile";
             entry.ShowSwatch = false;
             entry.TintDockIcon = true;
-            entry.TintWindow = false;
+            entry.Overlay = DesktopOverlayMode.Always;
         });
         try
         {
@@ -767,10 +767,12 @@ public class SettingsWindowCoverageTests
             Assert.Equal("My Profile", name.Text);
 
             var checks = grid.GetLogicalDescendants().OfType<CheckBox>().ToList();
-            Assert.Equal(3, checks.Count);
+            Assert.Equal(2, checks.Count);
             Assert.Equal(false, checks[0].IsChecked); // ShowSwatch
             Assert.Equal(true, checks[1].IsChecked);  // TintDockIcon
-            Assert.Equal(false, checks[2].IsChecked); // TintWindow
+
+            var overlay = grid.GetLogicalDescendants().OfType<ComboBox>().Single(c => Grid.GetColumn(c) == 4);
+            Assert.Equal((int)DesktopOverlayMode.Always, overlay.SelectedIndex);
         }
         finally
         {

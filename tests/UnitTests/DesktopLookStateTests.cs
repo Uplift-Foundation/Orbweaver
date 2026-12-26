@@ -505,6 +505,31 @@ public class DesktopLookStateTests
         }
     }
 
+    // A lone surrogate passes the id rule (it is no control character), so it
+    // reaches the file system. Whatever the platform makes of the name, Read
+    // must answer with a reading, never throw, and never open a decoy outside
+    // state/. Kept out of InlineData so discovery never serialises one; the
+    // Windows CI leg is what proves it on NTFS.
+    [Fact]
+    public void ALoneSurrogateIdReadsWithoutThrowingAndNeverLeavesState()
+    {
+        var id = "A\ud800";
+        var settings = Scratch();
+        var look = DesktopLookPaths.Directory(settings);
+        Directory.CreateDirectory(Path.Combine(look, "state"));
+        foreach (var decoy in new[] { Path.Combine(look, "A.json"), Path.Combine(settings, "A.json"), Path.Combine(look, "state", "A.json") })
+        {
+            File.WriteAllText(decoy, State(profile: "A"));
+        }
+
+        var r = DesktopLookState.Read(settings, id, App, null);
+
+        Assert.Equal(id, r.ProfileId);
+        Assert.Equal(DesktopLookStatus.WaitingForSession, r.Status);
+        Assert.DoesNotContain("not a profile folder name", r.Reason);
+        Assert.StartsWith(Path.Combine(look, "state") + Path.DirectorySeparatorChar, DesktopLookPaths.StateFile(settings, id));
+    }
+
     [Fact]
     public void APlainIdBesideTheDecoysReadsItsOwnFile()
     {

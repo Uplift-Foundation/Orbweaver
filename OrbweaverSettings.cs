@@ -241,7 +241,23 @@ namespace Orbweaver
             public string? Color { get; set; }         // palette name; null = derived from folder
             public bool ShowSwatch { get; set; } = true;
             public bool TintDockIcon { get; set; } = true;
-            public bool TintWindow { get; set; } = true;
+
+            // Whether the Claude Desktop window overlay is drawn for this
+            // profile (CB-599): only where the native look is not applied
+            // (fallback, the default), always, or never. Stored as "overlay".
+            public DesktopOverlayMode Overlay { get; set; } = DesktopOverlayMode.Fallback;
+
+            // Today's switch, kept as a view of Overlay: settings.json still
+            // carries "tintWindow" so a build from before CB-599 keeps a
+            // profile's overlay on or off as it was, and a file written by one
+            // migrates on (fallback) or off (off). Setting it on keeps a mode
+            // that is already on.
+            public bool TintWindow
+            {
+                get => Overlay != DesktopOverlayMode.Off;
+                set => Overlay = !value ? DesktopOverlayMode.Off
+                    : Overlay == DesktopOverlayMode.Off ? DesktopOverlayMode.Fallback : Overlay;
+            }
 
             // CB-592: the usage account this profile wears the identity of, as
             // AccountOrbs.PositionKey spells it, or null for none. Explicit
@@ -266,7 +282,7 @@ namespace Orbweaver
 
             internal static readonly HashSet<string> WrittenKeys = new(StringComparer.Ordinal)
             {
-                "name", "color", "showSwatch", "tintDockIcon", "tintWindow", "account",
+                "name", "color", "showSwatch", "tintDockIcon", "tintWindow", "overlay", "account",
                 "lookPalette", "lookBadge", "lookBackdrop", "lookStyle", "lookSound"
             };
         }
@@ -2889,7 +2905,7 @@ namespace Orbweaver
                     Color = found.Color,
                     ShowSwatch = found.ShowSwatch,
                     TintDockIcon = found.TintDockIcon,
-                    TintWindow = found.TintWindow,
+                    Overlay = found.Overlay,
                     Account = found.Account,
                     LookPalette = found.LookPalette,
                     LookBadge = found.LookBadge,
@@ -3284,7 +3300,7 @@ namespace Orbweaver
                                 Color = entry["color"]?.GetValue<string>(),
                                 ShowSwatch = entry["showSwatch"]?.GetValue<bool>() ?? true,
                                 TintDockIcon = entry["tintDockIcon"]?.GetValue<bool>() ?? true,
-                                TintWindow = entry["tintWindow"]?.GetValue<bool>() ?? true,
+                                Overlay = DesktopOverlayModes.Read(Text(entry["overlay"]), entry["tintWindow"]?.GetValue<bool>() ?? true),
                                 Account = Text(entry["account"]),
                                 LookPalette = Bool(entry["lookPalette"], true),
                                 LookBadge = Bool(entry["lookBadge"], true),
@@ -3678,7 +3694,8 @@ namespace Orbweaver
                             ["color"] = entry.Color,
                             ["showSwatch"] = entry.ShowSwatch,
                             ["tintDockIcon"] = entry.TintDockIcon,
-                            ["tintWindow"] = entry.TintWindow
+                            ["tintWindow"] = entry.TintWindow,
+                            ["overlay"] = DesktopOverlayModes.Name(entry.Overlay)
                         };
                         // Only when linked, so a file written before CB-592 and
                         // never linked stays what it was.
