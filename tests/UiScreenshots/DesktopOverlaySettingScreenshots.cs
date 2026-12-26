@@ -1,5 +1,6 @@
 using System.Reflection;
 using Avalonia.Controls;
+using Avalonia.LogicalTree;
 using Avalonia.Headless.XUnit;
 using Xunit;
 
@@ -31,8 +32,26 @@ public class DesktopOverlaySettingScreenshots
             rows.Children.Add(settings.Row(Profile("Claude-Home")));
             rows.Children.Add(settings.Row(Profile("Claude-Demo")));
 
-            var window = new Window { Width = 640, Height = 200, Content = rows };
-            ScreenshotHelper.Capture(window, "settings-desktop-overlay-choice.png");
+            // Sized to its content, not a fixed height: the rows are taller on
+            // win-x64 (the Fluent controls' own templates), and a fixed 200px
+            // cut the capture off after two rows there, hiding the "Always"
+            // row the macOS capture showed (CB-592-qa on #647).
+            var window = new Window { Content = rows, SizeToContent = SizeToContent.WidthAndHeight };
+            window.Show();
+            ScreenshotHelper.Flush();
+
+            var modes = new[] { "Fallback", "Always", "Off" };
+            var chosen = rows.GetLogicalDescendants().OfType<ComboBox>()
+                .Where(c => c.Items.Count == modes.Length && c.Items.Cast<object>().Select(i => i as string).SequenceEqual(modes))
+                .Select(c => c.SelectedItem as string).ToList();
+            Assert.Equal(new[] { "Fallback", "Off", "Always" }, chosen);
+
+            ScreenshotHelper.CaptureAlreadyShown(window, "settings-desktop-overlay-choice.png");
+
+            Assert.True(
+                window.Bounds.Height >= rows.Bounds.Height,
+                $"the window is {window.Bounds.Height:0}px for {rows.Bounds.Height:0}px of rows");
+            Assert.True(rows.Children.All(r => r.Bounds.Bottom <= window.Bounds.Height), "a row falls outside the capture");
             window.Close();
         }
         finally
