@@ -17,6 +17,11 @@ public class NewChatWindowRemoteResumeTests : IDisposable
 {
     private static readonly DateTime Now = new(2026, 11, 14, 12, 0, 0, DateTimeKind.Utc);
 
+    // FreshSettings points the process-wide ORBWEAVER_SETTINGS_DIR at a directory
+    // of its own; Dispose puts the previous value back so the next class does not
+    // inherit it (CB-598).
+    private readonly string? _wasSettingsDir = Environment.GetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR");
+
     public NewChatWindowRemoteResumeTests()
     {
         NewChatWindow.AccountDirectoryExistsForTests = _ => true;
@@ -49,6 +54,8 @@ public class NewChatWindowRemoteResumeTests : IDisposable
         NewChatWindow.RemotePastForTests = null;
         NewChatAvailability.CurrentForTests = null;
         PastSessionIndex.LoadForTests = null;
+        Environment.SetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR", _wasSettingsDir);
+        OrbweaverSettings.ReloadForTests();
     }
 
     internal sealed class FakeRemote : IRemotePastSessions
