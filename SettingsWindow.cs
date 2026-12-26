@@ -778,9 +778,9 @@ namespace Orbweaver
             // Not an agent CLI at all — the Electron desktop app — so it sits
             // after them with its own profiles, which is where someone looking
             // for them would go first.
-            root.Children.Add(Group("claude-desktop", "Claude Desktop",
-                Card(ClaudeDesktopRows(OperatingSystem.IsMacOS())),
-                ProfilesCard()));
+            var desktop = new List<Control> { Card(ClaudeDesktopRows(OperatingSystem.IsMacOS())), ProfilesCard() };
+            if (DesktopLookCard() is { } look) desktop.Add(look);
+            root.Children.Add(Group("claude-desktop", "Claude Desktop", desktop.ToArray()));
 
             // macOS preference windows are dismissed by the window's own close
             // button, not by a Done inside the content. Windows expects the
@@ -2407,6 +2407,7 @@ namespace Orbweaver
 
             TickPaperclip();
             TickMuse();
+            TickDesktopLook();
 
             if (_openClawStatus is not null)
             {
