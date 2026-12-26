@@ -71,9 +71,21 @@ public class DesktopLookAppFactsTests : IDisposable
         Assert.Equal(expected, DesktopLookAppFacts.VersionFromPackageFullName(fullName));
 
     [Fact]
-    public void TheInstalledAppIsLookedForWhereTheManagerLooks() =>
-        Assert.Equal(new[] { "/Applications/Claude.app" },
-            DesktopLookAppFacts.InstalledAppCandidates().Take(1));
+    public void TheInstalledAppIsLookedForWhereTheManagerLooks()
+    {
+        var all = DesktopLookAppFacts.InstalledAppCandidates().ToArray();
+
+        Assert.Equal(2, all.Length);
+        Assert.Equal("/Applications/Claude.app", all[0]);
+        Assert.EndsWith(Path.Combine("Applications", "Claude.app"), all[1]);
+    }
+
+    [Fact]
+    public void AnXmlPlistWithNoDictOrNoSuchKeyHasNoValue()
+    {
+        Assert.Null(DesktopLookAppFacts.XmlPlistValue("<plist></plist>", "CFBundleVersion"));
+        Assert.Null(DesktopLookAppFacts.XmlPlistValue("<plist><dict><key>Other</key><string>1</string></dict></plist>", "CFBundleVersion"));
+    }
 
     [Fact]
     public void ALaunchTimeIsTheRunningProcessStartAndNothingWhenNotRunning()

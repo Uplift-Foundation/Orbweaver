@@ -208,4 +208,21 @@ public class DesktopLookPreviewTests
     [InlineData("#3B82FG", false)]
     public void IsHexIsSixDigitHexWithAHash(string value, bool expected) =>
         Assert.Equal(expected, DesktopLookPreview.IsHex(value));
+
+    // Every string the parser reads falls back to "" for a JSON null, and the
+    // look still parses (the writer never writes one; a hand-edited file might).
+    [Fact]
+    public void ANullStringInTheLookFileReadsAsEmpty()
+    {
+        const string json = """
+            { "profile": null, "name": null, "initials": null, "accent": null, "neutral": true,
+              "anchors": { "light": {}, "dark": {} },
+              "layers": { "palette": true, "badge": true, "backdrop": true, "style": true, "sound": false } }
+            """;
+
+        var view = DesktopLookPreview.Parse(json);
+
+        Assert.NotNull(view);
+        Assert.Equal(("", "", "", ""), (view!.Profile, view.Name, view.Initials, view.Accent));
+    }
 }

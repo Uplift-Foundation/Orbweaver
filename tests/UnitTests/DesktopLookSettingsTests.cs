@@ -111,6 +111,14 @@ public class DesktopLookSettingsTests
     }
 
     [Fact]
+    public void AnUnusableLookFileWithNoReasonAtAllSaysSoToo()
+    {
+        var line = DesktopLookStateText.For(Reading(DesktopLookStatus.LookFileUnusable, null));
+
+        Assert.StartsWith("Orbweaver's look file for this profile could not be read.", line.Text);
+    }
+
+    [Fact]
     public void ADroppedLayerIsNamedAsThePageNamesIt()
     {
         var line = DesktopLookStateText.For(Reading(DesktopLookStatus.LayerDropped, dropped: ["style", "palette", "glow"]));
