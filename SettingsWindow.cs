@@ -5429,8 +5429,9 @@ namespace Orbweaver
             // TextChanged for the initial text too, later, through the
             // dispatcher, so without this every Settings open stored each
             // profile's name back unchanged and kicked a rescan, once per row.
-            // For a linked profile whose account has not answered a poll yet
-            // the box starts empty, and that re-save cleared the account's name.
+            // Measured with the guard removed: that write added default keys to
+            // settings.json, a new entry for a profile that had none, and the
+            // app's top-level defaults written out, and removed or changed none.
             var shownName = name.Text;
             name.TextChanged += (_, _) =>
             {
