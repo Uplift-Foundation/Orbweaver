@@ -59,6 +59,12 @@ public class SettingsUrlRoutingRowTests
         // The routing row was added by turning a single-row Card into a list,
         // which is exactly the kind of edit that quietly drops the row that was
         // already there. This is the regression guard for that.
-        Assert.True(HasLabel(Build(), "Tint the active window"));
+        //
+        // CB-599: the tint switch is macOS-only now (the overlay it drives only
+        // exists there), so the real window has it exactly where the routing row
+        // is, and the macOS arm is checked directly so it runs on both rids.
+        Assert.Equal(OperatingSystem.IsMacOS(), HasLabel(Build(), "Tint the active window"));
+        Assert.Contains(((SettingsWindow)Build()).ClaudeDesktopRows(macOs: true).SelectMany(r => r.GetLogicalDescendants().OfType<TextBlock>()),
+            t => t.Text == "Tint the active window");
     }
 }
