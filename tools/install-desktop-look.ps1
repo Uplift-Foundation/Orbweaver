@@ -331,16 +331,33 @@ if (-not $Uninstall) {
     }
 }
 
+# A directory's real path: a link (symlink or junction) is followed, so a
+# listed link to ~\.claude counts as ~\.claude. Compared case-insensitively by
+# -eq, as Windows paths are.
+function Resolve-ConfigPath([string]$dir) {
+    $item = Get-Item -LiteralPath $dir -Force
+    $target = @($item.Target) | Where-Object { $_ } | Select-Object -First 1
+    if ($target) {
+        if (-not [System.IO.Path]::IsPathRooted($target)) { $target = Join-Path (Split-Path -Parent $item.FullName) $target }
+        return [System.IO.Path]::GetFullPath($target).TrimEnd('\', '/')
+    }
+    return [System.IO.Path]::GetFullPath($item.FullName).TrimEnd('\', '/')
+}
+
 $targets = @()
 $default = Join-Path $UserHome '.claude'
-if (Test-Path -LiteralPath $default -PathType Container) { $targets += , @($default, '~\.claude') }
+if (Test-Path -LiteralPath $default -PathType Container) { $targets += , @($default, '~\.claude', (Resolve-ConfigPath $default)) }
 foreach ($name in Get-ListedProfiles) {
     if ($name -match '[\\/]' -or $name -eq '.' -or $name -eq '..') { continue }
     $dir = Join-Path $UserHome $name
-    # Each directory once: ~\.claude is already first when it exists, and
-    # Orbweaver's settings can list it as well, which visited it twice.
-    if (@($targets | Where-Object { $_[0] -eq $dir }).Count -gt 0) { continue }
-    if (Test-Path -LiteralPath $dir -PathType Container) { $targets += , @($dir, "~\$name") }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+    # Each directory once, compared by resolved path: ~\.claude is already
+    # first when it exists, and Orbweaver's settings can list it as well (it is
+    # the default account's directory), or a link to it. Nothing de-duplicated,
+    # so it was visited twice, the second time printing "up to date" (CB-597).
+    $resolved = Resolve-ConfigPath $dir
+    if (@($targets | Where-Object { $_[2] -eq $resolved }).Count -gt 0) { continue }
+    $targets += , @($dir, "~\$name", $resolved)
 }
 
 foreach ($target in $targets) {

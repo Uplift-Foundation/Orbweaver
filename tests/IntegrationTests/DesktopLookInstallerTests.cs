@@ -430,6 +430,21 @@ public sealed class DesktopLookInstallerTests : IDisposable
         Assert.Single(Calls(), c => c.Contains("|plugin install ", StringComparison.Ordinal));
     }
 
+    // ...and so is a listed link to it, compared by resolved path.
+    private void ALinkToTheDefaultDirectoryIsVisitedOnce(string shell)
+    {
+        Directory.CreateSymbolicLink(Path.Combine(Home, ".claude-link"), Path.Combine(Home, ".claude"));
+        Directory.CreateDirectory(Path.Combine(Home, ".claude-work"));
+        ListProfiles(".claude-link", ".claude-work");
+
+        var run = Install(shell);
+
+        var lines = run.Output.Split('\n').Where(l => l.Contains("Desktop look mod: ~", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.Contains(lines, l => l.Contains(".claude-work installed", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, l => l.Contains(".claude-link", StringComparison.Ordinal));
+    }
+
     private static void CopyTree(string from, string to)
     {
         foreach (var dir in Directory.GetDirectories(from, "*", SearchOption.AllDirectories))
@@ -458,6 +473,7 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [UnixFact] public void Bash_AFailedEnableIsReportedAndNeverFailsTheRun() => AFailedEnableIsReportedAndNeverFailsTheRun("bash");
     [UnixFact] public void Bash_ADeliberateDisableIsLeftOff() => ADeliberateDisableIsLeftOff("bash");
     [MacOnlyFact] public void Bash_TheDefaultDirectoryListedAgainIsVisitedOnce() => TheDefaultDirectoryListedAgainIsVisitedOnce("bash");
+    [MacOnlyFact] public void Bash_ALinkToTheDefaultDirectoryIsVisitedOnce() => ALinkToTheDefaultDirectoryIsVisitedOnce("bash");
 
     [UnixFact]
     public void Bash_AnUnknownOptionIsRefusedBeforeAnythingRuns()
@@ -507,6 +523,8 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [DesktopLookPwshFact] public void Pwsh_AFailedEnableIsReportedAndNeverFailsTheRun() => AFailedEnableIsReportedAndNeverFailsTheRun("pwsh");
     [DesktopLookPwshFact] public void Pwsh_ADeliberateDisableIsLeftOff() => ADeliberateDisableIsLeftOff("pwsh");
     [DesktopLookPwshFact] public void Pwsh_TheDefaultDirectoryListedAgainIsVisitedOnce() => TheDefaultDirectoryListedAgainIsVisitedOnce("pwsh");
+    // Unix only: creating a symlink on Windows needs a privilege CI's runner may lack.
+    [DesktopLookPwshUnixFact] public void Pwsh_ALinkToTheDefaultDirectoryIsVisitedOnce() => ALinkToTheDefaultDirectoryIsVisitedOnce("pwsh");
 
     // ---- the umbrella installers call it ----
 
@@ -649,6 +667,11 @@ public sealed class DesktopLookInstallerTests : IDisposable
 public sealed class DesktopLookPwshFactAttribute : FactAttribute
 {
     public DesktopLookPwshFactAttribute() { Skip = Shells.SkipPwsh(); }
+}
+
+public sealed class DesktopLookPwshUnixFactAttribute : FactAttribute
+{
+    public DesktopLookPwshUnixFactAttribute() { Skip = OperatingSystem.IsWindows() ? "symlinks need a privilege on Windows" : Shells.SkipPwsh(); }
 }
 
 public sealed class RealClaudeFactAttribute : FactAttribute

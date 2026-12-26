@@ -278,22 +278,27 @@ fi
 
 configs=()
 labels=()
+resolved_configs=()
 if [[ -d "$HOME/.claude" ]]; then
-    configs+=("$HOME/.claude"); labels+=("~/.claude")
+    configs+=("$HOME/.claude"); labels+=("~/.claude"); resolved_configs+=("$(cd "$HOME/.claude" && pwd -P)")
 fi
 while IFS= read -r profile; do
     [[ -z "$profile" ]] && continue
-    # Each directory once. ~/.claude is already first when it exists, and
-    # Orbweaver's settings can list it as well (it is the default account's
-    # directory), which visited it twice: a second "up to date" for nothing.
-    already=0
-    for seen in "${configs[@]+"${configs[@]}"}"; do [[ "$seen" == "$HOME/$profile" ]] && already=1; done
-    [[ $already -eq 1 ]] && continue
+
     # A bare name under $HOME, as the hook installers take it; anything with a
     # slash, or a directory that is not there, is not one Orbweaver manages.
     [[ "$profile" == */* || "$profile" == "." || "$profile" == ".." ]] && continue
     [[ -d "$HOME/$profile" ]] || continue
-    configs+=("$HOME/$profile"); labels+=("~/$profile")
+    # Each directory once, compared by resolved path. ~/.claude is already
+    # first when it exists, and Orbweaver's settings can list it as well (it
+    # is the default account's directory), or a link to it: nothing
+    # de-duplicated, so it was visited twice, and the second visit found the
+    # files equal and printed "up to date" (CB-597).
+    resolved="$(cd "$HOME/$profile" && pwd -P)"
+    already=0
+    for seen in "${resolved_configs[@]+"${resolved_configs[@]}"}"; do [[ "$seen" == "$resolved" ]] && already=1; done
+    [[ $already -eq 1 ]] && continue
+    configs+=("$HOME/$profile"); labels+=("~/$profile"); resolved_configs+=("$resolved")
 done <<< "$(listed_profiles)"
 
 for i in "${!configs[@]}"; do
