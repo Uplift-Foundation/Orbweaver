@@ -104,10 +104,10 @@ public class DesktopLookSettingsTests
         var withReason = DesktopLookStateText.For(Reading(DesktopLookStatus.LookFileUnusable, "the look file is not readable JSON"));
         var noReason = DesktopLookStateText.For(Reading(DesktopLookStatus.LookFileUnusable, ""));
 
-        Assert.Equal("Orbweaver's look file for this profile could not be read (the look file is not readable JSON). Re-apply writes it again.",
+        Assert.Equal("Orbweaver's look file for this profile could not be read (the look file is not readable JSON). Re-apply writes it again; this line updates at the next session.",
             withReason.Text);
         Assert.Equal((DesktopLookTone.Warning, (string?)null), (withReason.Tone, withReason.Detail));
-        Assert.Equal("Orbweaver's look file for this profile could not be read. Re-apply writes it again.", noReason.Text);
+        Assert.Equal("Orbweaver's look file for this profile could not be read. Re-apply writes it again; this line updates at the next session.", noReason.Text);
     }
 
     [Fact]
@@ -135,4 +135,20 @@ public class DesktopLookSettingsTests
     [Fact]
     public void TheLookExistsWhereClaudeDesktopDoes() =>
         Assert.Equal(OperatingSystem.IsMacOS() || OperatingSystem.IsWindows(), DesktopLookPlatform.Supported);
+
+    [Fact]
+    public void TheWaitingGreyReadsAtFourAndAHalfToOneOnALightCardAndKeepsItsDarkGrey()
+    {
+        static double Lum(string hex)
+        {
+            double Ch(int i) { var c = Convert.ToInt32(hex.Substring(1 + 2 * i, 2), 16) / 255.0; return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4); }
+            return 0.2126 * Ch(0) + 0.7152 * Ch(1) + 0.0722 * Ch(2);
+        }
+        double Ratio(string a, string b) { var (x, y) = (Lum(a), Lum(b)); return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05); }
+
+        Assert.True(Ratio(DesktopLookTones.Colour(DesktopLookTone.Waiting, dark: false), "#F0F0F0") >= 4.5);
+        Assert.Equal("#8A8F98", DesktopLookTones.Colour(DesktopLookTone.Waiting, dark: true));
+        Assert.Equal("#4FA86B", DesktopLookTones.Colour(DesktopLookTone.Good, dark: false));
+        Assert.Equal("#E0A030", DesktopLookTones.Colour(DesktopLookTone.Warning, dark: true));
+    }
 }

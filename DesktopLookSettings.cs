@@ -54,6 +54,19 @@ namespace Orbweaver
 
     internal enum DesktopLookTone { Good, Waiting, Warning }
 
+    // The colour of a state line. The waiting grey is the page's main state
+    // message, so it is dark enough on a light card (about 5:1) and keeps the
+    // lighter grey on a dark one.
+    internal static class DesktopLookTones
+    {
+        internal static string Colour(DesktopLookTone tone, bool dark) => tone switch
+        {
+            DesktopLookTone.Good => "#4FA86B",
+            DesktopLookTone.Warning => "#E0A030",
+            _ => dark ? "#8A8F98" : "#5F6670",
+        };
+    }
+
     // The one line under a profile's preview: what its look is doing right now.
     internal sealed record DesktopLookStateLine(string Text, DesktopLookTone Tone, string? Detail);
 
@@ -83,7 +96,7 @@ namespace Orbweaver
                 "App updated, re-checking. The look is confirmed again in the next session.",
                 DesktopLookTone.Waiting, reading.Reason),
             DesktopLookStatus.NotSupported => new(
-                "Not supported on this version of Claude Desktop. The app is showing its own colours.",
+                "Not supported on this version of Claude Desktop. This version did not take the colours.",
                 DesktopLookTone.Warning, reading.Problems.FirstOrDefault()),
             // Only what is known: no build below the constant has been seen writing
             // a state file, which is not evidence that one cannot. The look is
@@ -95,7 +108,7 @@ namespace Orbweaver
                 "The look is still sent. This clears at the first Code session that draws it."),
             DesktopLookStatus.LookFileUnusable => new(
                 "Orbweaver's look file for this profile could not be read"
-                + (reading.Reason is { Length: > 0 } why ? " (" + why + ")" : "") + ". Re-apply writes it again.",
+                + (reading.Reason is { Length: > 0 } why ? " (" + why + ")" : "") + ". Re-apply writes it again; this line updates at the next session.",
                 DesktopLookTone.Warning, null),
             DesktopLookStatus.LayerDropped => new(
                 "Applied, but this version dropped: " + string.Join(", ", reading.DroppedLayers.Select(Named)) + ".",

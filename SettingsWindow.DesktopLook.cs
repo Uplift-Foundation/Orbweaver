@@ -109,12 +109,7 @@ namespace Orbweaver
                 reading, reading.Status == DesktopLookStatus.AppPredatesMods ? LookAppFacts.AppVersion(profile) : null);
             var state = Note(line.Text);
             state.Name = "LookState-" + id;
-            state.Foreground = new SolidColorBrush(Color.Parse(line.Tone switch
-            {
-                DesktopLookTone.Good => "#4FA86B",
-                DesktopLookTone.Warning => "#E0A030",
-                _ => "#8A8F98"
-            }));
+            state.Foreground = new SolidColorBrush(Color.Parse(DesktopLookTones.Colour(line.Tone, IsDark)));
             rows.Add(NoteRow(state));
             if (line.Detail is { Length: > 0 } detail) rows.Add(NoteRow(Note(detail)));
 
