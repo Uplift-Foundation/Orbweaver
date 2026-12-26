@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "profile": "Claude-Work",
+  "at": "2026-12-25T21:40:12.318Z",
+  "appVersion": "20.3155.1",
+  "engineVersion": "2.1.358",
+  "surfaces": [],
+  "drawn": false,
+  "layers": {
+    "palette": "set",
+    "badge": "drawn",
+    "backdrop": "off",
+    "style": "off",
+    "sound": "off"
+  },
+  "problems": [
+    "palette reset not drawn: the engine took the empty palette but reported no client drawing it"
+  ]
+}

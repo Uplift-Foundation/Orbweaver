@@ -171,6 +171,18 @@ public class DesktopLookSettingsScreenshots : IDisposable
     public void TheLookWithALayerDropped() =>
         Capture(Reading(DesktopLookStatus.LayerDropped, dropped: ["badge"], problems: ["badge: refused"]), "claude-desktop-look-layer-dropped.png");
 
+    // CB-598: colours switched off, and the app refused the reset that clears
+    // them, read by the real reader from a mod-shaped state file.
+    [AvaloniaFact]
+    public void TheLookWhosePaletteResetWasRefused()
+    {
+        DesktopLookLayerStore.Set(Folder, new DesktopLookLayers(Palette: false, Badge: true, Backdrop: false, Style: false, Sound: false));
+        var json = "{\"version\":1,\"profile\":\"" + Folder + "\",\"appVersion\":\"20.3155.1\",\"drawn\":true,"
+            + "\"layers\":{\"palette\":\"set\",\"badge\":\"drawn\",\"backdrop\":\"off\",\"style\":\"off\",\"sound\":\"off\"},"
+            + "\"problems\":[\"palette reset refused: Error: the theme was not accepted\"]}";
+        Capture(DesktopLookState.Interpret(Folder, json, null, "20.3155.1", null), "claude-desktop-look-palette-reset-refused.png");
+    }
+
     [AvaloniaFact]
     public void TheLookWithEveryLayerSwitchedOff()
     {

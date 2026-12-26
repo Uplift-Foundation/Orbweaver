@@ -35,7 +35,13 @@ namespace Orbweaver
     //      because a corrupt file says nothing about what this app takes.
     //   3. NotSupported: palette `wont-paint` or `refused`.
     //   4. LayerDropped: any other layer `refused`, drawn or not, since the
-    //      engine refuses a layer whether or not a client is attached.
+    //      engine refuses a layer whether or not a client is attached. Also a
+    //      refused palette reset (a problems line beginning `palette reset`,
+    //      CB-598 with #650): the person turned the colours off, the mod sent
+    //      the empty palette that clears ours, and the engine refused it or no
+    //      client drew it, so the mod kept palette `set` to retry next session.
+    //      The app is still painting our palette, which is not "Applied" to
+    //      someone who just turned it off. Reason carries that problems line.
     //   5. Applied when drawn; otherwise WaitingForSession ("no drawing client
     //      attached yet"), since applied means the engine said it draws.
     // A layer the file leaves out, or gives a value contract v1 does not
@@ -91,8 +97,9 @@ namespace Orbweaver
         DesktopLookStatus Status,
         // Why, in a sentence a person can read: always set for
         // WaitingForSession, Rechecking and AppPredatesMods; for
-        // LookFileUnusable the mod's own reason ("" when it gave none); null
-        // otherwise.
+        // LookFileUnusable the mod's own reason ("" when it gave none); for
+        // LayerDropped from a refused palette reset, the mod's whole
+        // `palette reset ...` problems line; null otherwise.
         string? Reason,
         // The file's `appVersion` (null when the session was not started by
         // the desktop app, or there is no usable file).
@@ -241,6 +248,11 @@ namespace Orbweaver
             else if (palette is WontPaint or Refused)
             {
                 status = DesktopLookStatus.NotSupported;
+            }
+            else if (file.Problems.FirstOrDefault(line => line.StartsWith(PaletteResetPrefix, StringComparison.Ordinal)) is { } reset)
+            {
+                status = DesktopLookStatus.LayerDropped;
+                reason = reset;
             }
             else if (file.Dropped.Count > 0)
             {
@@ -434,6 +446,14 @@ namespace Orbweaver
         private const string WontPaint = "wont-paint";
         private const string Unreadable = "unreadable";
         private const string UnusablePrefix = "look file unusable:";
+
+        // A palette reset the engine refused or did not draw (CB-598, with the
+        // mod's all-off reset in #650). The two lines are a contract with the
+        // mod: register.tsx writes them, and a shared fixture in the mod's test
+        // folder carries each through this reader.
+        internal const string PaletteResetPrefix = "palette reset ";
+        internal const string PaletteResetRefusedPrefix = "palette reset refused: ";
+        internal const string PaletteResetNotDrawnPrefix = "palette reset not drawn: ";
 
         private static readonly string[] TableOrder = { Palette, "badge", "backdrop", "style", "sound" };
 
