@@ -778,7 +778,7 @@ namespace Orbweaver
             // Not an agent CLI at all — the Electron desktop app — so it sits
             // after them with its own profiles, which is where someone looking
             // for them would go first.
-            root.Children.Add(ClaudeDesktopGroup(OperatingSystem.IsMacOS()));
+            root.Children.Add(Group("claude-desktop", "Claude Desktop", ClaudeDesktopCards(OperatingSystem.IsMacOS()).ToArray()));
 
             // macOS preference windows are dismissed by the window's own close
             // button, not by a Done inside the content. Windows expects the
@@ -862,9 +862,6 @@ namespace Orbweaver
         // switches and is left out when it would be empty (Windows has none: the
         // tint switch and the URL routing row are both macOS-only), so no empty
         // card is drawn above the profiles card.
-        internal SettingsSection ClaudeDesktopGroup(bool macOs) =>
-            Group("claude-desktop", "Claude Desktop", ClaudeDesktopCards(macOs).ToArray());
-
         internal List<Control> ClaudeDesktopCards(bool macOs)
         {
             var cards = new List<Control>();
