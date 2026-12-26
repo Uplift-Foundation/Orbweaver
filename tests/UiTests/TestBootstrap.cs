@@ -51,6 +51,15 @@ internal static class TestBootstrap
         Directory.CreateDirectory(scratch);
 
         Environment.SetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR", scratch);
+        // CB-610: a profile root and a bundle root of the host's own, empty, so
+        // nothing in this suite ever reads the machine's real Claude Desktop
+        // profiles or cloned bundles; and the background refresh switched off,
+        // because building a profile row kicks one, and it would publish over a
+        // test's adopted snapshot and write look files into its settings folder
+        // from a pool thread. A test that needs the real refresh turns it on.
+        Environment.SetEnvironmentVariable("ORBWEAVER_PROFILE_ROOT", Directory.CreateTempSubdirectory("cb-ui-profiles-").FullName);
+        Environment.SetEnvironmentVariable("ORBWEAVER_BUNDLE_ROOT", Directory.CreateTempSubdirectory("cb-ui-bundles-").FullName);
+        ClaudeDesktopManager.BackgroundRefreshOff = true;
 
         // Where LocalPersona's walk up from a session's directory stops. The
         // scratch projects these tests build live under the temp directory,

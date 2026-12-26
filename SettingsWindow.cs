@@ -5253,6 +5253,16 @@ namespace Orbweaver
             grid.Children.Add(child);
         }
 
+        // Whether the name box's text differs from what it last showed, and if
+        // so, remembers the new text. False for the TextChanged Avalonia raises
+        // for the text the box was built with.
+        internal static bool NameEdited(ref string? shown, string? now)
+        {
+            if (string.Equals(shown, now, StringComparison.Ordinal)) return false;
+            shown = now;
+            return true;
+        }
+
         // What a typed profile name becomes on disk. Blank means NULL rather than
         // an empty string, so clearing the box restores the folder-derived name
         // instead of leaving the profile with no name at all.
@@ -5411,7 +5421,19 @@ namespace Orbweaver
             };
             // On every keystroke rather than on commit: there is no OK button to
             // commit at, and the tray picks it up on its next rebuild.
-            name.TextChanged += (_, _) => ApplyProfileName(folder, name.Text);
+            //
+            // Only when the text actually changed (CB-610). Avalonia raises
+            // TextChanged for the initial text too, later, through the
+            // dispatcher, so without this every Settings open stored each
+            // profile's name back unchanged and kicked a rescan, once per row.
+            // For a linked profile whose account has not answered a poll yet
+            // the box starts empty, and that re-save cleared the account's name.
+            var shownName = name.Text;
+            name.TextChanged += (_, _) =>
+            {
+                if (!NameEdited(ref shownName, name.Text)) return;
+                ApplyProfileName(folder, name.Text);
+            };
             Add(grid, 0, name);
 
             // "auto" first, mapping to a null stored colour, so a profile can go
