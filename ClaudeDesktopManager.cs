@@ -202,6 +202,12 @@ namespace Orbweaver
                 : EmptyOrphans;
 
             Adopt(new ScanResult(installed, defaultDirectory, profiles, running, orphans));
+
+            // CB-593: the look files follow the profiles just published. A
+            // refresh is what every identity edit and profile change kicks, and
+            // the first one runs at startup, so this is the one place they are
+            // written; the writer touches a file only when its text changes.
+            DesktopLookWriter.SyncProfiles(_snapshot.Profiles);
         }
 
         // Remember a scan as the current one and publish what it composes to.

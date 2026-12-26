@@ -248,6 +248,27 @@ namespace Orbweaver
             // only: nothing discovers it, so a file without the key (every
             // file before CB-592) leaves the profile exactly as it was.
             public string? Account { get; set; }
+
+            // CB-593: the look file's layer switches for this profile, set from
+            // CB-598's Settings look page. The defaults are the look contract's,
+            // and a file without these keys (every file before CB-593) gets them.
+            public bool LookPalette { get; set; } = true;
+            public bool LookBadge { get; set; } = true;
+            public bool LookBackdrop { get; set; } = true;
+            public bool LookStyle { get; set; } = true;
+            public bool LookSound { get; set; }
+
+            // Keys in this profile's entry that this build does not write,
+            // carried through a save unchanged: the per-profile twin of
+            // _unknownKeys, so a newer build's per-profile setting survives an
+            // edit made here. Not copied by For(); only Save reads it.
+            internal Dictionary<string, JsonNode?> UnknownKeys { get; } = new(StringComparer.Ordinal);
+
+            internal static readonly HashSet<string> WrittenKeys = new(StringComparer.Ordinal)
+            {
+                "name", "color", "showSwatch", "tintDockIcon", "tintWindow", "account",
+                "lookPalette", "lookBadge", "lookBackdrop", "lookStyle", "lookSound"
+            };
         }
 
         // How long an orb outlives its session's last hook write, in minutes,
@@ -2869,7 +2890,12 @@ namespace Orbweaver
                     ShowSwatch = found.ShowSwatch,
                     TintDockIcon = found.TintDockIcon,
                     TintWindow = found.TintWindow,
-                    Account = found.Account
+                    Account = found.Account,
+                    LookPalette = found.LookPalette,
+                    LookBadge = found.LookBadge,
+                    LookBackdrop = found.LookBackdrop,
+                    LookStyle = found.LookStyle,
+                    LookSound = found.LookSound
                 };
             }
         }
@@ -3252,15 +3278,22 @@ namespace Orbweaver
                         {
                             if (node is not JsonObject entry) continue;
 
-                            model.Profiles[folder] = new ProfileSettings
+                            var profile = model.Profiles[folder] = new ProfileSettings
                             {
                                 Name = entry["name"]?.GetValue<string>(),
                                 Color = entry["color"]?.GetValue<string>(),
                                 ShowSwatch = entry["showSwatch"]?.GetValue<bool>() ?? true,
                                 TintDockIcon = entry["tintDockIcon"]?.GetValue<bool>() ?? true,
                                 TintWindow = entry["tintWindow"]?.GetValue<bool>() ?? true,
-                                Account = Text(entry["account"])
+                                Account = Text(entry["account"]),
+                                LookPalette = Bool(entry["lookPalette"], true),
+                                LookBadge = Bool(entry["lookBadge"], true),
+                                LookBackdrop = Bool(entry["lookBackdrop"], true),
+                                LookStyle = Bool(entry["lookStyle"], true),
+                                LookSound = Bool(entry["lookSound"], false)
                             };
+                            foreach (var (k, v) in entry)
+                                if (!ProfileSettings.WrittenKeys.Contains(k)) profile.UnknownKeys[k] = v?.DeepClone();
                         }
                     }
 
@@ -3650,6 +3683,14 @@ namespace Orbweaver
                         // Only when linked, so a file written before CB-592 and
                         // never linked stays what it was.
                         if (entry.Account is { } account) written["account"] = account;
+                        // CB-593: each switch only when it is off its default,
+                        // so a profile nobody changed keeps the entry it had.
+                        if (!entry.LookPalette) written["lookPalette"] = false;
+                        if (!entry.LookBadge) written["lookBadge"] = false;
+                        if (!entry.LookBackdrop) written["lookBackdrop"] = false;
+                        if (!entry.LookStyle) written["lookStyle"] = false;
+                        if (entry.LookSound) written["lookSound"] = true;
+                        foreach (var (k, v) in entry.UnknownKeys) written[k] = v?.DeepClone();
                         profiles[folder] = written;
                     }
 
