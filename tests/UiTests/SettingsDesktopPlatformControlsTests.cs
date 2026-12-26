@@ -128,4 +128,31 @@ public class SettingsDesktopPlatformControlsTests
             SettingsWindow.LookProfilesSource = wasProfiles;
         }
     }
+
+    // The note under the profiles table names only what exists on the platform:
+    // Windows must not tell a person a Dock icon and a window tint exist.
+    [AvaloniaFact]
+    public void TheProfilesNoteNamesOnlyWhatTheArmHas()
+    {
+        var was = ClaudeDesktopManager.Snapshot;
+        ClaudeDesktopManager.Publish(new DesktopSnapshot(true, new[] { Profile("Claude-Cb599-Note") }));
+        try
+        {
+            string Note(bool macOs) => NewWindow().ProfilesCard(macOs).GetLogicalDescendants().OfType<TextBlock>()
+                .Select(t => t.Text).Single(t => t is not null && t.StartsWith("Colour applies to the menu swatch", StringComparison.Ordinal))!;
+
+            var mac = Note(macOs: true);
+            Assert.Contains("Dock icon", mac);
+            Assert.Contains("window tint", mac);
+
+            var other = Note(macOs: false);
+            Assert.StartsWith("Colour applies to the menu swatch. ", other);
+            Assert.DoesNotContain("Dock", other);
+            Assert.DoesNotContain("tint", other);
+        }
+        finally
+        {
+            ClaudeDesktopManager.Publish(was);
+        }
+    }
 }
