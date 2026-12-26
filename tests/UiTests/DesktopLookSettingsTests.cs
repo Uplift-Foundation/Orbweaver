@@ -40,8 +40,18 @@ public class DesktopLookSettingsTests : IDisposable
     private readonly Action<string, bool> _wasRepaint = ClaudeDesktopManager.RepaintProfile;
     private readonly List<string> _repainted = new();
 
+    // Its own settings directory (CB-598): ORBWEAVER_SETTINGS_DIR is process-wide,
+    // and a class that ran earlier can leave it on a directory of its own, so
+    // deleting "whatever DesktopLookPaths.Directory() resolves to" deleted
+    // someone else's folder. This class makes one, deletes only that, and puts
+    // the previous value back.
+    private readonly string? _wasSettingsDir = Environment.GetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR");
+    private readonly string _settingsDir = Directory.CreateTempSubdirectory("cb598-look-ui-").FullName;
+
     public DesktopLookSettingsTests()
     {
+        Environment.SetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR", _settingsDir);
+        OrbweaverSettings.ReloadForTests();
         SettingsWindow.LookStateSource = _state;
         SettingsWindow.LookAppFacts = new FakeFacts();
         SettingsWindow.LookPlatformSupported = () => true;
@@ -58,9 +68,9 @@ public class DesktopLookSettingsTests : IDisposable
         foreach (var id in _ids) OrbweaverSettings.RemoveProfile(id);
         ClaudeDesktopManager.RepaintProfile = _wasRepaint;
         foreach (var key in _accounts) AccountOrbCustomization.Reset(key);
-        var dir = DesktopLookPaths.Directory();
-        if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
-        else if (File.Exists(dir)) File.Delete(dir);
+        Environment.SetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR", _wasSettingsDir);
+        OrbweaverSettings.ReloadForTests();
+        Directory.Delete(_settingsDir, recursive: true);
     }
 
     private static DesktopLookReading Reading(
