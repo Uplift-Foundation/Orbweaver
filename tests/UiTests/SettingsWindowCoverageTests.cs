@@ -737,15 +737,15 @@ public class SettingsWindowCoverageTests
         string directory, bool isDefault = false, bool isRunning = false, int instanceCount = 0) =>
         new("Test Profile", directory, isDefault, isRunning, 0, ProfileActivity.None, null, "light", instanceCount);
 
-    // Row(ProfileView) construction only — none of its TextChanged/
-    // SelectionChanged/IsCheckedChanged handlers are raised here, because
-    // every one of them calls ClaudeDesktopManager.KickRefresh() and/or
-    // RecolourDockIcon(), which do a real background scan of every process on
-    // the machine running the tests (ClaudeDesktopManagerTests.cs's own
-    // ARecomposeBeforeAnyScanAsksForOne is the one place in this repo that
-    // accepts paying for that, deliberately, and alone). What is covered here
-    // is the row's construction and its initial values, which is where a
+    // Row(ProfileView) construction and its initial values, which is where a
     // mismatched column (colour text in the name column, say) would show up.
+    // The handlers are not driven here. That is not to say none is raised:
+    // Avalonia raises the name box's TextChanged for its initial text, later,
+    // through the dispatcher, and until CB-610 that stored the name back and
+    // kicked ClaudeDesktopManager's background refresh once per row (71 kicks
+    // across six classes, traced). The name handler now ignores unchanged
+    // text, and this host switches the background refresh off
+    // (ClaudeDesktopManager.BackgroundRefreshOff in TestBootstrap).
     [AvaloniaFact]
     public void RowForProfileSeedsEachColumnFromStoredSettings()
     {

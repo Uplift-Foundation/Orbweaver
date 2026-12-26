@@ -778,7 +778,7 @@ namespace Orbweaver
             // Not an agent CLI at all — the Electron desktop app — so it sits
             // after them with its own profiles, which is where someone looking
             // for them would go first.
-            root.Children.Add(Group("claude-desktop", "Claude Desktop", ClaudeDesktopCards(OperatingSystem.IsMacOS()).ToArray()));
+            root.Children.Add(ClaudeDesktopGroup(OperatingSystem.IsMacOS()));
 
             // macOS preference windows are dismissed by the window's own close
             // button, not by a Done inside the content. Windows expects the
@@ -862,6 +862,9 @@ namespace Orbweaver
         // switches and is left out when it would be empty (Windows has none: the
         // tint switch and the URL routing row are both macOS-only), so no empty
         // card is drawn above the profiles card.
+        internal SettingsSection ClaudeDesktopGroup(bool macOs) =>
+            Group("claude-desktop", "Claude Desktop", ClaudeDesktopCards(macOs).ToArray());
+
         internal List<Control> ClaudeDesktopCards(bool macOs)
         {
             var cards = new List<Control>();
@@ -5253,6 +5256,16 @@ namespace Orbweaver
             grid.Children.Add(child);
         }
 
+        // Whether the name box's text differs from what it last showed, and if
+        // so, remembers the new text. False for the TextChanged Avalonia raises
+        // for the text the box was built with.
+        internal static bool NameEdited(ref string? shown, string? now)
+        {
+            if (string.Equals(shown, now, StringComparison.Ordinal)) return false;
+            shown = now;
+            return true;
+        }
+
         // What a typed profile name becomes on disk. Blank means NULL rather than
         // an empty string, so clearing the box restores the folder-derived name
         // instead of leaving the profile with no name at all.
@@ -5411,7 +5424,19 @@ namespace Orbweaver
             };
             // On every keystroke rather than on commit: there is no OK button to
             // commit at, and the tray picks it up on its next rebuild.
-            name.TextChanged += (_, _) => ApplyProfileName(folder, name.Text);
+            //
+            // Only when the text actually changed (CB-610). Avalonia raises
+            // TextChanged for the initial text too, later, through the
+            // dispatcher, so without this every Settings open stored each
+            // profile's name back unchanged and kicked a rescan, once per row.
+            // For a linked profile whose account has not answered a poll yet
+            // the box starts empty, and that re-save cleared the account's name.
+            var shownName = name.Text;
+            name.TextChanged += (_, _) =>
+            {
+                if (!NameEdited(ref shownName, name.Text)) return;
+                ApplyProfileName(folder, name.Text);
+            };
             Add(grid, 0, name);
 
             // "auto" first, mapping to a null stored colour, so a profile can go

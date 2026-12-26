@@ -162,10 +162,10 @@ namespace Orbweaver
         // profile list over whatever a test had just set up. Adopt() below is
         // the seam: it is the same "remember this scan and publish it" step this
         // method reaches, with the scan handed in.
-        [ExcludeFromCodeCoverage]
         public static void KickRefresh()
         {
-            if (!SupportedPlatform) return;
+            Interlocked.Increment(ref _kickRequests);
+            if (BackgroundRefreshOff || !SupportedPlatform) return;
             if (Interlocked.CompareExchange(ref _refreshing, 1, 0) != 0) return;
 
             Task.Run(() =>
@@ -175,6 +175,25 @@ namespace Orbweaver
                 finally { Volatile.Write(ref _refreshing, 0); }
             });
         }
+
+        // CB-610: switches KickRefresh off. Both UI test hosts set it in their
+        // module initializer, because the background scan it starts reads the
+        // profile root and publishes over whatever snapshot a test has just
+        // adopted, then writes look files into the test's settings folder,
+        // from a pool thread, at a moment no test chose. Default false: the
+        // app never sets it, so nothing changes for a user. A test that wants
+        // the real refresh turns it back on and uses WaitForIdle.
+        internal static volatile bool BackgroundRefreshOff;
+
+        // Every KickRefresh call, counted whether or not a scan started, so a
+        // test can say how many times something asked for one.
+        private static int _kickRequests;
+        internal static int KickRequests => Volatile.Read(ref _kickRequests);
+
+        // True once no background refresh is in flight, false if one is still
+        // running at the timeout. A wait on the state itself, not a sleep.
+        internal static bool WaitForIdle(TimeSpan timeout) =>
+            SpinWait.SpinUntil(() => Volatile.Read(ref _refreshing) == 0, timeout);
 
         // Excluded from coverage: see KickRefresh. This is the body it runs.
         [ExcludeFromCodeCoverage]

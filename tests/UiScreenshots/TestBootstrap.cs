@@ -27,6 +27,10 @@ namespace Orbweaver.Tests;
 // happen, or this suite reads and writes the developer's real settings.json.
 internal static class TestBootstrap
 {
+    internal static string? BootProfileRoot { get; private set; }
+    internal static string? BootBundleRoot { get; private set; }
+    internal static bool BootRefreshOff { get; private set; }
+
     [ModuleInitializer]
     public static void Initialize()
     {
@@ -34,6 +38,21 @@ internal static class TestBootstrap
         Directory.CreateDirectory(scratch);
 
         Environment.SetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR", scratch);
+        // CB-610: a profile root and a bundle root of the host's own, empty, so
+        // nothing in this suite ever reads the machine's real Claude Desktop
+        // profiles or cloned bundles; and the background refresh switched off,
+        // because building a profile row kicks one, and it would publish over a
+        // test's adopted snapshot and write look files into its settings folder
+        // from a pool thread. A test that needs the real refresh turns it on.
+        Environment.SetEnvironmentVariable("ORBWEAVER_PROFILE_ROOT", Directory.CreateTempSubdirectory("cb-ui-profiles-").FullName);
+        Environment.SetEnvironmentVariable("ORBWEAVER_BUNDLE_ROOT", Directory.CreateTempSubdirectory("cb-ui-bundles-").FullName);
+        ClaudeDesktopManager.BackgroundRefreshOff = true;
+        // What the two variables held once this ran, read back rather than
+        // remembered, so BootstrapRootsTests fails if either line above goes.
+        // Captured here because other tests point the variables elsewhere.
+        BootProfileRoot = Environment.GetEnvironmentVariable("ORBWEAVER_PROFILE_ROOT");
+        BootBundleRoot = Environment.GetEnvironmentVariable("ORBWEAVER_BUNDLE_ROOT");
+        BootRefreshOff = ClaudeDesktopManager.BackgroundRefreshOff;
 
         // CB-556: nothing here may touch a real ~/.zshenv (tools/headless-path.sh).
         Environment.SetEnvironmentVariable("ORBWEAVER_ZSHENV", Path.Combine(scratch, "zshenv-guard"));
