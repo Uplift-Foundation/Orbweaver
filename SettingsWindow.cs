@@ -5429,8 +5429,9 @@ namespace Orbweaver
             // TextChanged for the initial text too, later, through the
             // dispatcher, so without this every Settings open stored each
             // profile's name back unchanged and kicked a rescan, once per row.
-            // The write was redundant, not destructive: an empty box re-saved
-            // a name that was already empty.
+            // Measured with the guard removed: that write added default keys to
+            // settings.json, a new entry for a profile that had none, and the
+            // app's top-level defaults written out, and removed or changed none.
             var shownName = name.Text;
             name.TextChanged += (_, _) =>
             {
