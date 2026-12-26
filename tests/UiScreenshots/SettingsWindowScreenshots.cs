@@ -133,14 +133,19 @@ public class SettingsWindowScreenshots
         window.Show();
         ScreenshotHelper.Flush();
 
-        // Anchor on the row that exists on both platforms, so the capture is
-        // taken from the same place whichever runner it is on. Climb from
-        // there to the group carrying the "Claude Desktop" heading rather
-        // than trusting how big the ancestor measures — a 480x151 capture of
-        // this same group, missing the heading and the footer note, once
-        // passed a bounds-only search on develop without failing anything.
-        CaptureGroup(window, "Tint the active window", "Claude Desktop",
-            "settings-claude-desktop-group.png");
+        // Anchor on something the group has on both platforms: the profiles
+        // card's note, or its empty-state line when no profiles exist. The
+        // group's own switches (the tint, the URL routing row) are macOS-only,
+        // so on Windows the group is the heading and the profiles card (and the
+        // look card when there are profiles), with no card of switches above
+        // it. Climb from the anchor to the group carrying the "Claude Desktop"
+        // heading rather than trusting how big the ancestor measures — a 480x151
+        // capture of this same group, missing the heading and the footer note,
+        // once passed a bounds-only search on develop without failing anything.
+        CaptureGroup(window,
+            text => text == "No profiles found. Create one from the menu bar."
+                || text?.StartsWith("Colour applies to the menu swatch", StringComparison.Ordinal) == true,
+            "Claude Desktop", "settings-claude-desktop-group.png");
     }
 
     // The speech group, so the mode picker CB-165 added is in frame.
@@ -716,11 +721,15 @@ public class SettingsWindowScreenshots
     // one row of five with no heading in frame at all — which is exactly
     // the shape of defect no size check catches and this one does.
     private static void CaptureGroup(
-        Avalonia.Controls.Window window, string anchorText, string headingText, string fileName)
+        Avalonia.Controls.Window window, string anchorText, string headingText, string fileName) =>
+        CaptureGroup(window, text => text == anchorText, headingText, fileName);
+
+    private static void CaptureGroup(
+        Avalonia.Controls.Window window, Func<string?, bool> isAnchor, string headingText, string fileName)
     {
         var anchor = window.GetLogicalDescendants()
             .OfType<TextBlock>()
-            .FirstOrDefault(block => block.Text == anchorText);
+            .FirstOrDefault(block => isAnchor(block.Text));
 
         Assert.NotNull(anchor);
 

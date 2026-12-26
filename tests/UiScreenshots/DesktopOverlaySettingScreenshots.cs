@@ -15,8 +15,17 @@ public class DesktopOverlaySettingScreenshots
     private static ProfileView Profile(string folder) =>
         new(folder, "/tmp/cb599-shot/" + folder, false, false, 0, ProfileActivity.None, null, "system");
 
+    // The macOS arm: the Dock and Overlay columns are drawn.
     [AvaloniaFact]
-    public void TheProfileRowsWithTheOverlayChoice()
+    public void TheProfileRowsWithTheOverlayChoice() => CaptureRows(macOs: true, "settings-desktop-overlay-choice.png");
+
+    // The other arm, what Windows shows: no Dock and no Overlay column, and no
+    // gap where they were. Named explicitly, so both arms are captured on both
+    // rids whatever the machine.
+    [AvaloniaFact]
+    public void TheProfileRowsWithoutTheMacOnlyColumns() => CaptureRows(macOs: false, "settings-desktop-no-overlay-choice.png");
+
+    private static void CaptureRows(bool macOs, string file)
     {
         OrbweaverSettings.Update("Claude-Work", p => { p.Name = "Work"; p.Overlay = DesktopOverlayMode.Fallback; });
         OrbweaverSettings.Update("Claude-Home", p => { p.Name = "Home"; p.Overlay = DesktopOverlayMode.Off; });
@@ -27,10 +36,10 @@ public class DesktopOverlaySettingScreenshots
             var settings = (SettingsWindow)ctor.Invoke(null);
 
             var rows = new StackPanel { Width = 620 };
-            rows.Children.Add(SettingsWindow.ColumnLabels());
-            rows.Children.Add(settings.Row(Profile("Claude-Work")));
-            rows.Children.Add(settings.Row(Profile("Claude-Home")));
-            rows.Children.Add(settings.Row(Profile("Claude-Demo")));
+            rows.Children.Add(SettingsWindow.ColumnLabels(macOs));
+            rows.Children.Add(settings.Row(Profile("Claude-Work"), macOs));
+            rows.Children.Add(settings.Row(Profile("Claude-Home"), macOs));
+            rows.Children.Add(settings.Row(Profile("Claude-Demo"), macOs));
 
             // Sized to its content, not a fixed height: the rows are taller on
             // win-x64 (the Fluent controls' own templates), and a fixed 200px
@@ -44,9 +53,9 @@ public class DesktopOverlaySettingScreenshots
             var chosen = rows.GetLogicalDescendants().OfType<ComboBox>()
                 .Where(c => c.Items.Count == modes.Length && c.Items.Cast<object>().Select(i => i as string).SequenceEqual(modes))
                 .Select(c => c.SelectedItem as string).ToList();
-            Assert.Equal(new[] { "Fallback", "Off", "Always" }, chosen);
+            Assert.Equal(macOs ? new[] { "Fallback", "Off", "Always" } : Array.Empty<string?>(), chosen);
 
-            ScreenshotHelper.CaptureAlreadyShown(window, "settings-desktop-overlay-choice.png");
+            ScreenshotHelper.CaptureAlreadyShown(window, file);
 
             Assert.True(
                 window.Bounds.Height >= rows.Bounds.Height,
