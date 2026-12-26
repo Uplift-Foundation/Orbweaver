@@ -15,6 +15,7 @@ public sealed class DesktopLookRealStateFixtureTests : IDisposable
 {
     private readonly string _settings = Path.Combine(Path.GetTempPath(), "cb600-fixtures-" + Guid.NewGuid().ToString("N"));
     private readonly Facts _facts = new();
+    private readonly IDesktopLookAppFacts _found = DesktopLookNow.Facts;
 
     public DesktopLookRealStateFixtureTests()
     {
@@ -24,7 +25,7 @@ public sealed class DesktopLookRealStateFixtureTests : IDisposable
 
     public void Dispose()
     {
-        DesktopLookNow.Facts = DesktopLookNow.UnknownFacts.Instance;
+        DesktopLookNow.Facts = _found;
         Directory.Delete(_settings, recursive: true);
     }
 
@@ -33,9 +34,9 @@ public sealed class DesktopLookRealStateFixtureTests : IDisposable
         public string? Version;
         public DateTimeOffset? Launched;
 
-        public string? AppVersion(string profileFolder) => Version;
+        public string? AppVersion(ProfileView profile) => Version;
 
-        public DateTimeOffset? LastLaunch(string profileFolder) => Launched;
+        public DateTimeOffset? LastLaunch(ProfileView profile) => Launched;
     }
 
     public static TheoryData<string> Files()
@@ -69,11 +70,12 @@ public sealed class DesktopLookRealStateFixtureTests : IDisposable
         var at = DateTimeOffset.Parse(root.GetProperty("at").GetString()!);
         var drawn = root.GetProperty("drawn").GetBoolean();
         File.WriteAllText(DesktopLookPaths.StateFile(_settings, id), json);
+        var profile = new ProfileView(id, "/tmp/" + id, false, true, 4242, ProfileActivity.None, null, "system");
 
         // The launch that wrote it, on the app it names.
         _facts.Version = app;
         _facts.Launched = at.AddSeconds(-30);
-        var now = DesktopLookNow.For(id, _settings);
+        var now = DesktopLookNow.For(profile, settingsDirectory: _settings);
 
         Assert.Equal(app, now.AppVersion);
         Assert.Equal("2.1.358", now.EngineVersion);
@@ -82,7 +84,7 @@ public sealed class DesktopLookRealStateFixtureTests : IDisposable
 
         // The same file after Claude Desktop updates: re-checking, overlay on.
         _facts.Version = "20.3200.0";
-        var updated = DesktopLookNow.For(id, _settings);
+        var updated = DesktopLookNow.For(profile, settingsDirectory: _settings);
         Assert.Equal(DesktopLookStatus.Rechecking, updated.Status);
         Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Fallback, updated));
 
@@ -90,7 +92,7 @@ public sealed class DesktopLookRealStateFixtureTests : IDisposable
         // overlay on.
         _facts.Version = app;
         _facts.Launched = at.AddMinutes(5);
-        var relaunched = DesktopLookNow.For(id, _settings);
+        var relaunched = DesktopLookNow.For(profile, settingsDirectory: _settings);
         Assert.Equal(DesktopLookStatus.WaitingForSession, relaunched.Status);
         Assert.True(DesktopOverlayRule.Shows(DesktopOverlayMode.Fallback, relaunched));
 

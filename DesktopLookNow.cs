@@ -1,43 +1,40 @@
 namespace Orbweaver
 {
-    // What Orbweaver knows about the Claude Desktop a profile runs now: its app
-    // version, and when it was last launched (CB-600). The state reader needs
-    // both to tell a state file left by an earlier launch, or written under an
-    // older app, from one about the app that is running: without them a stale
-    // file reads Applied.
-    internal interface IDesktopLookAppFacts
-    {
-        string? AppVersion(string profileFolder);
-
-        DateTimeOffset? LastLaunch(string profileFolder);
-    }
-
-    // The reading for a profile now: the one place the overlay (and, once
-    // CB-598's page moves onto it, Settings) asks, so the two can never
-    // disagree about a profile. Facts is the seam; until CB-598-engineer's
-    // DesktopLookAppFacts is on develop it answers "unknown", which is what the
-    // overlay read before CB-600.
+    // The reading for a profile now: the one place the overlay and the Settings
+    // look page ask (CB-600), so the two can never disagree about a profile.
+    // The reader needs the profile's Claude Desktop version and last launch to
+    // tell a state file left by an earlier launch, or written under an older
+    // app, from one about the app that is running: without them a stale file
+    // reads Applied and the overlay hides over a look nobody is drawing.
+    //
+    // Facts is the seam. It starts as Production, the real machine's answers
+    // (CB-598's DesktopLookAppFacts); a test hands in a fake and puts back what
+    // it found.
     internal static class DesktopLookNow
     {
-        internal static IDesktopLookAppFacts Facts { get; set; } = UnknownFacts.Instance;
+        internal static readonly IDesktopLookAppFacts Production = new DesktopLookAppFacts();
 
-        internal static DesktopLookReading For(string profileFolder, string? settingsDirectory = null)
+        internal static IDesktopLookAppFacts Facts { get; set; } = Production;
+
+        internal static DesktopLookReading For(ProfileView profile, IDesktopLookAppFacts? facts = null, string? settingsDirectory = null)
         {
-            var facts = Facts;
+            var asked = facts ?? Facts;
             return DesktopLookState.Read(
                 settingsDirectory ?? OrbweaverSettings.Directory,
-                profileFolder,
-                facts.AppVersion(profileFolder),
-                facts.LastLaunch(profileFolder));
+                Path.GetFileName(profile.Directory),
+                asked.AppVersion(profile),
+                asked.LastLaunch(profile));
         }
 
+        // Nothing known about the app: what the overlay read before CB-600, kept
+        // as the control that shows the facts are what change the reading.
         internal sealed class UnknownFacts : IDesktopLookAppFacts
         {
             internal static readonly UnknownFacts Instance = new();
 
-            public string? AppVersion(string profileFolder) => null;
+            public string? AppVersion(ProfileView profile) => null;
 
-            public DateTimeOffset? LastLaunch(string profileFolder) => null;
+            public DateTimeOffset? LastLaunch(ProfileView profile) => null;
         }
     }
 }
