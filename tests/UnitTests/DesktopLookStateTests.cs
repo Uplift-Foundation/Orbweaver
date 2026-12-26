@@ -120,6 +120,43 @@ public class DesktopLookStateTests
         Assert.Equal(DesktopLookStatus.Rechecking, r.Status);
     }
 
+    // The rest of the precedence above a reset, pinned case by case (CB-598-qa).
+    // The mod writes a reset line only for a usable look file whose palette is
+    // off, so it should never sit beside these; the cases pin the order anyway.
+    [Fact]
+    public void AResetLineBesideAnUnusableLookFileIsStillLookFileUnusable()
+    {
+        var r = Of(WithProblems(
+            State(palette: "unreadable", backdrop: "unreadable", style: "unreadable", sound: "unreadable"),
+            "look file unusable: the look file is not readable JSON", "palette reset refused: Error: no"));
+
+        Assert.Equal(DesktopLookStatus.LookFileUnusable, r.Status);
+        Assert.Equal("the look file is not readable JSON", r.Reason);
+    }
+
+    [Theory]
+    [InlineData("refused")]
+    [InlineData("wont-paint")]
+    public void AResetLineBesideARefusedPaletteIsStillNotSupported(string palette)
+    {
+        var r = Of(WithProblems(State(palette: palette), "palette reset refused: Error: no"));
+
+        Assert.Equal(DesktopLookStatus.NotSupported, r.Status);
+        Assert.Null(r.Reason);
+    }
+
+    // A file written at the old version would itself prove mods run there and
+    // so never reads AppPredatesMods; one that does not show mods at that
+    // version (appVersion null, as AnUnusableFileStillYieldsToAppPredatesMods
+    // uses) pins the order.
+    [Fact]
+    public void AResetLineUnderAnAppThatPredatesModsIsStillAppPredatesMods()
+    {
+        var r = Of(WithProblems(State(appVersion: null), "palette reset refused: Error: no"), current: "20.3000.0");
+
+        Assert.Equal(DesktopLookStatus.AppPredatesMods, r.Status);
+    }
+
     // Only the prefix counts: another problems line is not a reset, and the
     // two known lines both begin with the prefix the reader matches.
     [Fact]
