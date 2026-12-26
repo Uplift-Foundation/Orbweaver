@@ -4,6 +4,16 @@
 #
 #   install-desktop-look.sh              # add, or refresh if it is stale
 #   install-desktop-look.sh --uninstall  # remove it, everywhere it was added
+#   install-desktop-look.sh --check-enabled  # only re-enable a mod whose entry went missing
+#
+# --check-enabled is what the app runs at every start (CB-597). It never
+# refreshes: no marketplace call, no file comparison, nothing written by this
+# script itself. Where the mod is installed and its enabledPlugins entry is
+# missing it runs `claude plugin enable` and prints one line; an explicit false
+# (the person's own `claude plugin disable`) and a directory without the mod
+# are left alone, silently. A refresh at every start would itself be the
+# remove-add-install that can race a live session's write-back; this mode is
+# the cheap heal for that write-back, at the next start.
 #
 # Why user scope. A Claude Desktop that Orbweaver launches is handed the mod in
 # its launch environment (CB-594), but one started from the Dock, a login item
@@ -53,10 +63,12 @@ PLUGIN_ID="$PLUGIN_NAME@$MARKETPLACE_NAME"
 brand_env() { local n="ORBWEAVER_$1" l="CLAUDE_BUDDY_$1"; printf '%s' "${!n:-${!l:-}}"; }
 
 UNINSTALL=0
+CHECK_ENABLED=0
 case "${1:-}" in
   "") ;;
   --uninstall) UNINSTALL=1 ;;
-  *) echo "unknown option: $1 (this takes --uninstall and nothing else)" >&2; exit 2 ;;
+  --check-enabled) CHECK_ENABLED=1 ;;
+  *) echo "unknown option: $1 (this takes --uninstall or --check-enabled and nothing else)" >&2; exit 2 ;;
 esac
 
 # The marketplace beside this script: Contents/Resources/mods in the app
@@ -192,20 +204,79 @@ add_and_install() {
     return 1
 }
 
+# Whether the plugin is enabled in `config`, read from that directory's user
+# settings (settings.json, enabledPlugins), which is where `claude plugin
+# enable` and `disable` write it at user scope: "true", "false" when it was
+# turned off with `claude plugin disable`, or "missing" when there is no entry
+# at all. `claude plugin list` reports a missing entry as disabled too, and a
+# missing entry after an install is the CB-597 defect: a refresh writes true,
+# so a missing one means something wrote that file back over it afterwards.
+enabled_state() {
+    local value
+    value="$(plutil -extract "enabledPlugins.$PLUGIN_ID" raw -o - "$1/settings.json" 2>/dev/null)" || { echo missing; return 0; }
+    case "$value" in true|false) echo "$value" ;; *) echo missing ;; esac
+}
+
+# After an install, a refresh, a put-back or an up-to-date check: a plugin
+# that is installed but has no enabled entry is enabled, and one line says so.
+# An explicit false is the person's own `claude plugin disable` and is left as
+# it is, also said in one line. A failed enable is reported and never fails
+# the run; the next install tries again.
+ensure_enabled() {
+    local config="$1" label="$2" rc
+    case "$(enabled_state "$config")" in
+      true) return 0 ;;
+      false)
+        echo "=== Desktop look mod: $label has the mod turned off in its plugins (claude plugin disable), left off"
+        return 0 ;;
+    esac
+    claude_in "$config" plugin enable "$PLUGIN_ID" --scope user; rc=$?
+    if [[ $rc -eq 0 ]]; then
+        echo "=== Desktop look mod: $label had the mod installed but not enabled; enabled it"
+    elif [[ $rc -eq 124 ]]; then
+        echo "=== Desktop look mod: $label has the mod installed but not enabled, and claude did not answer within ${CALL_LIMIT}s to enable it; the next install tries again" >&2
+    else
+        echo "=== Desktop look mod: $label has the mod installed but not enabled, and claude refused to enable it; the next install tries again" >&2
+    fi
+}
+
+# After a refresh or a put-back: removing the marketplace drops the entry and
+# installing writes true (measured against the real CLI), so a deliberate
+# false would come back on. `was` is the state read before the remove; an
+# explicit false is put back with `claude plugin disable`, which is what
+# writes false at user scope, and anything else goes to ensure_enabled.
+settle_enabled() {
+    local config="$1" label="$2" was="$3" rc
+    if [[ "$was" != false ]]; then ensure_enabled "$config" "$label"; return 0; fi
+    if [[ "$(enabled_state "$config")" != false ]]; then
+        claude_in "$config" plugin disable "$PLUGIN_ID" --scope user; rc=$?
+        if [[ $rc -ne 0 ]]; then
+            local why="claude refused it"
+            [[ $rc -eq 124 ]] && why="claude did not answer within ${CALL_LIMIT}s"
+            echo "=== Desktop look mod: $label had the mod turned off, and turning it off again after the refresh failed ($why); it is on there now" >&2
+            return 0
+        fi
+    fi
+    echo "=== Desktop look mod: $label has the mod turned off in its plugins (claude plugin disable), left off"
+}
+
 # Refreshing never leaves a person worse off than before: removing the
 # marketplace uninstalls the plugin with it, so if adding or installing the new
 # copy then fails, the copy that was there is put back from where it was, and
 # the line printed says which of those actually happened.
 install_one() {
-    local config="$1" label="$2" previous
+    local config="$1" label="$2" previous was
     if up_to_date "$config" "$MARKETPLACE"; then
         echo "=== Desktop look mod: $label up to date"
+        ensure_enabled "$config" "$label"
         return 0
     fi
     previous="$(recorded_location "$config")"
+    was="$(enabled_state "$config")"
     claude_in "$config" plugin marketplace remove "$MARKETPLACE_NAME"
     if add_and_install "$config" "$MARKETPLACE"; then
         echo "=== Desktop look mod: $label installed"
+        settle_enabled "$config" "$label" "$was"
         return 0
     fi
     local why="$FAILURE"
@@ -215,9 +286,19 @@ install_one() {
         echo "=== Desktop look mod: $label could not be installed ($why); nothing else was changed" >&2
     elif add_and_install "$config" "$previous"; then
         echo "=== Desktop look mod: $label could not be refreshed ($why); the copy it had was put back" >&2
+        settle_enabled "$config" "$label" "$was"
     else
         echo "=== Desktop look mod: $label could not be refreshed ($why), and the copy it had could not be put back: the mod is not installed there now; the next install tries again" >&2
     fi
+}
+
+# --check-enabled for one directory: only a mod installed here with no
+# enabledPlugins entry is touched, through ensure_enabled.
+check_enabled_one() {
+    local config="$1" label="$2"
+    grep -qF "\"$PLUGIN_ID\"" "$config/plugins/installed_plugins.json" 2>/dev/null || return 0
+    [[ "$(enabled_state "$config")" == missing ]] || return 0
+    ensure_enabled "$config" "$label"
 }
 
 uninstall_one() {
@@ -232,27 +313,40 @@ if ! CLAUDE="$(find_claude)"; then
     echo "=== Desktop look mod: no claude binary found, skipped (launched profiles still get their look)."
     exit 0
 fi
-if [[ $UNINSTALL -eq 0 ]] && ! MARKETPLACE="$(find_marketplace)"; then
+if [[ $UNINSTALL -eq 0 && $CHECK_ENABLED -eq 0 ]] && ! MARKETPLACE="$(find_marketplace)"; then
     echo "=== Desktop look mod: the mod's marketplace is not beside this script, skipped."
     exit 0
 fi
 
 configs=()
 labels=()
+resolved_configs=()
 if [[ -d "$HOME/.claude" ]]; then
-    configs+=("$HOME/.claude"); labels+=("~/.claude")
+    configs+=("$HOME/.claude"); labels+=("~/.claude"); resolved_configs+=("$(cd "$HOME/.claude" && pwd -P)")
 fi
 while IFS= read -r profile; do
     [[ -z "$profile" ]] && continue
+
     # A bare name under $HOME, as the hook installers take it; anything with a
     # slash, or a directory that is not there, is not one Orbweaver manages.
     [[ "$profile" == */* || "$profile" == "." || "$profile" == ".." ]] && continue
     [[ -d "$HOME/$profile" ]] || continue
-    configs+=("$HOME/$profile"); labels+=("~/$profile")
+    # Each directory once, compared by resolved path. ~/.claude is already
+    # first when it exists, and Orbweaver's settings can list it as well (it
+    # is the default account's directory), or a link to it: nothing
+    # de-duplicated, so it was visited twice, and the second visit found the
+    # files equal and printed "up to date" (CB-597).
+    resolved="$(cd "$HOME/$profile" && pwd -P)"
+    already=0
+    for seen in "${resolved_configs[@]+"${resolved_configs[@]}"}"; do [[ "$seen" == "$resolved" ]] && already=1; done
+    [[ $already -eq 1 ]] && continue
+    configs+=("$HOME/$profile"); labels+=("~/$profile"); resolved_configs+=("$resolved")
 done <<< "$(listed_profiles)"
 
 for i in "${!configs[@]}"; do
-    if [[ $UNINSTALL -eq 1 ]]; then
+    if [[ $CHECK_ENABLED -eq 1 ]]; then
+        check_enabled_one "${configs[$i]}" "${labels[$i]}"
+    elif [[ $UNINSTALL -eq 1 ]]; then
         uninstall_one "${configs[$i]}" "${labels[$i]}"
     else
         install_one "${configs[$i]}" "${labels[$i]}"

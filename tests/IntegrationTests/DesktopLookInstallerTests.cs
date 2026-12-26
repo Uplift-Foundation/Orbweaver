@@ -64,8 +64,14 @@ public sealed class DesktopLookInstallerTests : IDisposable
             printf '{\n  "orbweaver": {\n    "installLocation": "%s"\n  }\n}\n' "$4" > "$p/known_marketplaces.json" ;;
           "marketplace remove")
             [[ -f "$p/known_marketplaces.json" ]] || exit 1
-            rm -rf "$p/known_marketplaces.json" "$p/installed_plugins.json" "$p/cache" ;;
+            rm -rf "$p/known_marketplaces.json" "$p/installed_plugins.json" "$p/cache"
+            rm -f "$cfg/settings.json" ;;
+          "enable orbweaver-account-look@orbweaver")
+            printf '{"enabledPlugins":{"orbweaver-account-look@orbweaver":true}}' > "$cfg/settings.json" ;;
+          "disable orbweaver-account-look@orbweaver")
+            printf '{"enabledPlugins":{"orbweaver-account-look@orbweaver":false}}' > "$cfg/settings.json" ;;
           "install orbweaver-account-look@orbweaver")
+            [[ -z "${FAKE_CLAUDE_INSTALL_DISABLED:-}" ]] && printf '{"enabledPlugins":{"orbweaver-account-look@orbweaver":true}}' > "$cfg/settings.json"
             m=$(sed -n 's/.*"installLocation": "\(.*\)".*/\1/p' "$p/known_marketplaces.json")
             mkdir -p "$p/cache/orbweaver/orbweaver-account-look/0.1.0"
             cp -R "$m/orbweaver-account-look/." "$p/cache/orbweaver/orbweaver-account-look/0.1.0/"
@@ -89,14 +95,20 @@ public sealed class DesktopLookInstallerTests : IDisposable
         $known = Join-Path $p 'known_marketplaces.json'
         $installed = Join-Path $p 'installed_plugins.json'
         $cache = Join-Path $p 'cache'
+        $userSettings = Join-Path $cfg 'settings.json'
+        $enabled = '{"enabledPlugins":{"orbweaver-account-look@orbweaver":true}}'
         switch ($verb) {
           'marketplace add' { @{ orbweaver = @{ installLocation = $args[3] } } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $known -Encoding UTF8 }
           'marketplace remove' {
             if (-not (Test-Path -LiteralPath $known)) { exit 1 }
             Remove-Item -LiteralPath $known, $installed -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $cache -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $userSettings -Force -ErrorAction SilentlyContinue
           }
+          'enable orbweaver-account-look@orbweaver' { Set-Content -LiteralPath $userSettings -Value $enabled -Encoding UTF8 }
+          'disable orbweaver-account-look@orbweaver' { Set-Content -LiteralPath $userSettings -Value $enabled.Replace('true', 'false') -Encoding UTF8 }
           'install orbweaver-account-look@orbweaver' {
+            if (-not $env:FAKE_CLAUDE_INSTALL_DISABLED) { Set-Content -LiteralPath $userSettings -Value $enabled -Encoding UTF8 }
             $m = (Get-Content -LiteralPath $known -Raw | ConvertFrom-Json).orbweaver.installLocation
             $to = Join-Path $cache 'orbweaver/orbweaver-account-look/0.1.0'
             New-Item -ItemType Directory -Force -Path $to | Out-Null
@@ -133,7 +145,7 @@ public sealed class DesktopLookInstallerTests : IDisposable
     private sealed record Run(int Exit, string Output);
 
     private Run Install(string shell, string? claude = "fake", string? marketplace = null, string? fail = null, bool uninstall = false,
-        string? failFrom = null, string? hang = null, int? callSeconds = null)
+        string? failFrom = null, string? hang = null, int? callSeconds = null, bool installDisabled = false, bool checkEnabled = false)
     {
         var powershell = shell != "bash";
         var psi = new ProcessStartInfo(shell) { RedirectStandardOutput = true, RedirectStandardError = true };
@@ -143,11 +155,13 @@ public sealed class DesktopLookInstallerTests : IDisposable
                          Path.Combine(RepoRoot, "tools", "install-desktop-look.ps1") })
                 psi.ArgumentList.Add(a);
             if (uninstall) psi.ArgumentList.Add("-Uninstall");
+            if (checkEnabled) psi.ArgumentList.Add("-CheckEnabled");
         }
         else
         {
             psi.ArgumentList.Add(Path.Combine(RepoRoot, "tools", "install-desktop-look.sh"));
             if (uninstall) psi.ArgumentList.Add("--uninstall");
+            if (checkEnabled) psi.ArgumentList.Add("--check-enabled");
         }
         psi.Environment["HOME"] = Home;
         psi.Environment["USERPROFILE"] = Home;
@@ -158,6 +172,7 @@ public sealed class DesktopLookInstallerTests : IDisposable
         if (fail is not null) psi.Environment["FAKE_CLAUDE_FAIL"] = fail;
         if (failFrom is not null) psi.Environment["FAKE_CLAUDE_FAIL_FROM"] = failFrom;
         if (hang is not null) psi.Environment["FAKE_CLAUDE_HANG"] = hang;
+        if (installDisabled) psi.Environment["FAKE_CLAUDE_INSTALL_DISABLED"] = "1";
         if (callSeconds is not null) psi.Environment["CB_CLAUDE_CALL_SECONDS"] = callSeconds.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
         psi.Environment.Remove("CLAUDE_CONFIG_DIR");
         psi.Environment.Remove("CLAUDE_CODE_PLUGIN_DIRS");
@@ -332,6 +347,229 @@ public sealed class DesktopLookInstallerTests : IDisposable
         Assert.Contains("could not be installed (claude did not answer within 1s); nothing else was changed", run.Output);
     }
 
+    // ---- enabled, not only installed (CB-597: the mini's refresh left the
+    // default directory installed with no enabledPlugins entry, which `claude
+    // plugin list` shows as disabled, and the up-to-date check never looked) ----
+
+    private const string EnableCall = "|plugin enable orbweaver-account-look@orbweaver --scope user";
+
+    private void WriteEnabled(string config, string? value) =>
+        File.WriteAllText(Path.Combine(Home, config, "settings.json"),
+            value is null ? """{"enabledPlugins":{}}""" : "{\"enabledPlugins\":{\"orbweaver-account-look@orbweaver\":" + value + "}}");
+
+    private bool? Enabled(string config)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(Home, config, "settings.json")));
+        return doc.RootElement.TryGetProperty("enabledPlugins", out var e) && e.TryGetProperty("orbweaver-account-look@orbweaver", out var v)
+            ? v.GetBoolean() : null;
+    }
+
+    private void InstalledButNotEnabledOnTheUpToDatePathIsEnabled(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", null);
+        var before = Calls().Length;
+
+        var run = Install(shell);
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("up to date", run.Output);
+        Assert.Contains("had the mod installed but not enabled; enabled it", run.Output);
+        Assert.Equal(new[] { "UNSET" + EnableCall }, Calls().Skip(before).ToArray());
+        Assert.True(Enabled(".claude"));
+    }
+
+    private void ARefreshThatComesBackNotEnabledIsEnabled(string shell)
+    {
+        var run = Install(shell, installDisabled: true);
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("installed", run.Output);
+        Assert.Contains("had the mod installed but not enabled; enabled it", run.Output);
+        Assert.Equal("UNSET" + EnableCall, Calls().Last());
+        Assert.True(Enabled(".claude"));
+    }
+
+    private void AlreadyEnabledMakesNoEnableCall(string shell)
+    {
+        Install(shell);
+        Install(shell);
+
+        Assert.DoesNotContain(Calls(), c => c.EndsWith(EnableCall, StringComparison.Ordinal));
+        Assert.True(Enabled(".claude"));
+    }
+
+    private void AFailedEnableIsReportedAndNeverFailsTheRun(string shell)
+    {
+        var run = Install(shell, installDisabled: true, fail: "enable orbweaver-account-look@orbweaver");
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("has the mod installed but not enabled, and claude refused to enable it; the next install tries again", run.Output);
+        Assert.DoesNotContain("enabled it", run.Output);
+    }
+
+    // An explicit false is what `claude plugin disable` writes (measured
+    // against the real CLI); that is the person's own choice and is left.
+    private void ADeliberateDisableIsLeftOff(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", "false");
+        var before = Calls().Length;
+
+        var run = Install(shell);
+
+        Assert.Contains("has the mod turned off in its plugins (claude plugin disable), left off", run.Output);
+        Assert.Equal(before, Calls().Length);
+        Assert.False(Enabled(".claude"));
+    }
+
+    // A refresh removes the marketplace (dropping the entry) and installs
+    // (writing true), so the state is read first and a deliberate false put
+    // back after it; a missing one comes out true.
+    private string RefreshedMarketplace()
+    {
+        var moved = Path.Combine(_root, "moved-" + Guid.NewGuid().ToString("N")[..6]);
+        CopyTree(Marketplace, moved);
+        return moved;
+    }
+
+    private void ADeliberateDisableSurvivesARefresh(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", "false");
+        var before = Calls().Length;
+
+        var run = Install(shell, marketplace: RefreshedMarketplace());
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("installed", run.Output);
+        Assert.Contains("has the mod turned off in its plugins (claude plugin disable), left off", run.Output);
+        Assert.Equal("UNSET|plugin disable orbweaver-account-look@orbweaver --scope user", Calls().Last());
+        Assert.DoesNotContain(Calls().Skip(before), c => c.EndsWith(EnableCall, StringComparison.Ordinal));
+        Assert.False(Enabled(".claude"));
+    }
+
+    private void AMissingEntryIsOnAfterARefresh(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", null);
+
+        var run = Install(shell, marketplace: RefreshedMarketplace());
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("installed", run.Output);
+        Assert.DoesNotContain("left off", run.Output);
+        Assert.True(Enabled(".claude"));
+    }
+
+    private void AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", "false");
+
+        var run = Install(shell, marketplace: RefreshedMarketplace(), fail: "disable orbweaver-account-look@orbweaver");
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("had the mod turned off, and turning it off again after the refresh failed (claude refused it); it is on there now", run.Output);
+        Assert.DoesNotContain("left off", run.Output);
+    }
+
+    // ---- --check-enabled, what the app runs at every start: only a missing
+    // entry on an installed mod is touched, and nothing is ever refreshed ----
+
+    private void CheckEnabledEnablesAMissingEntryAndNothingElse(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", null);
+        var before = Calls().Length;
+
+        var run = Install(shell, checkEnabled: true);
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("had the mod installed but not enabled; enabled it", run.Output);
+        Assert.Equal(new[] { "UNSET" + EnableCall }, Calls().Skip(before).ToArray());
+        Assert.True(Enabled(".claude"));
+    }
+
+    private void CheckEnabledLeavesAnExplicitFalseOffSilently(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", "false");
+        var before = Calls().Length;
+
+        var run = Install(shell, checkEnabled: true);
+
+        Assert.Equal(0, run.Exit);
+        Assert.Equal(before, Calls().Length);
+        Assert.DoesNotContain("Desktop look mod: ~", run.Output);
+        Assert.False(Enabled(".claude"));
+    }
+
+    // Shipped files changed since the install, which a plain run would refresh:
+    // this mode makes no marketplace or install call, only the enable.
+    private void CheckEnabledNeverRefreshesStaleFiles(string shell)
+    {
+        var shipped = RefreshedMarketplace();
+        Install(shell, marketplace: shipped);
+        File.AppendAllText(Path.Combine(shipped, "orbweaver-account-look", "hooks", "register.tsx"), "\n// changed\n");
+        WriteEnabled(".claude", null);
+        var before = Calls().Length;
+
+        var run = Install(shell, marketplace: shipped, checkEnabled: true);
+
+        Assert.Equal(0, run.Exit);
+        Assert.Equal(new[] { "UNSET" + EnableCall }, Calls().Skip(before).ToArray());
+        Assert.DoesNotContain("// changed", File.ReadAllText(Path.Combine(Cached(".claude"), "hooks", "register.tsx")));
+    }
+
+    private void CheckEnabledDoesNothingWhereTheModIsNotInstalled(string shell)
+    {
+        var run = Install(shell, checkEnabled: true);
+
+        Assert.Equal(0, run.Exit);
+        Assert.Empty(Calls());
+        Assert.False(Directory.Exists(Path.Combine(Home, ".claude", "plugins")));
+        Assert.False(File.Exists(Path.Combine(Home, ".claude", "settings.json")));
+    }
+
+    private void CheckEnabledReportsAFailedEnableAndExitsZero(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", null);
+
+        var run = Install(shell, checkEnabled: true, fail: "enable orbweaver-account-look@orbweaver");
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("claude refused to enable it; the next install tries again", run.Output);
+    }
+
+    // Orbweaver's settings can list the default directory too; it is visited once.
+    private void TheDefaultDirectoryListedAgainIsVisitedOnce(string shell)
+    {
+        ListProfiles(".claude");
+
+        var run = Install(shell);
+
+        // One line for it, not "installed" and then a second "up to date".
+        Assert.Single(run.Output.Split('\n'), l => l.Contains("Desktop look mod: ~", StringComparison.Ordinal));
+        Assert.Single(Calls(), c => c.Contains("|plugin install ", StringComparison.Ordinal));
+    }
+
+    // ...and so is a listed link to it, compared by resolved path.
+    private void ALinkToTheDefaultDirectoryIsVisitedOnce(string shell)
+    {
+        Directory.CreateSymbolicLink(Path.Combine(Home, ".claude-link"), Path.Combine(Home, ".claude"));
+        Directory.CreateDirectory(Path.Combine(Home, ".claude-work"));
+        ListProfiles(".claude-link", ".claude-work");
+
+        var run = Install(shell);
+
+        var lines = run.Output.Split('\n').Where(l => l.Contains("Desktop look mod: ~", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.Contains(lines, l => l.Contains(".claude-work installed", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, l => l.Contains(".claude-link", StringComparison.Ordinal));
+    }
+
     private static void CopyTree(string from, string to)
     {
         foreach (var dir in Directory.GetDirectories(from, "*", SearchOption.AllDirectories))
@@ -353,6 +591,22 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [MacOnlyFact] public void Bash_AFailedRefreshPutsTheCopyItHadBack() => AFailedRefreshPutsTheCopyItHadBack("bash");
     [MacOnlyFact] public void Bash_AFailedRefreshThatCannotPutBackSaysTheModIsGone() => AFailedRefreshThatCannotPutBackSaysTheModIsGone("bash");
     [UnixFact] public void Bash_AClaudeThatHangsIsBoundedAndSkipped() => AClaudeThatHangsIsBoundedAndSkipped("bash");
+
+    [UnixFact] public void Bash_InstalledButNotEnabledOnTheUpToDatePathIsEnabled() => InstalledButNotEnabledOnTheUpToDatePathIsEnabled("bash");
+    [UnixFact] public void Bash_ARefreshThatComesBackNotEnabledIsEnabled() => ARefreshThatComesBackNotEnabledIsEnabled("bash");
+    [UnixFact] public void Bash_AlreadyEnabledMakesNoEnableCall() => AlreadyEnabledMakesNoEnableCall("bash");
+    [UnixFact] public void Bash_AFailedEnableIsReportedAndNeverFailsTheRun() => AFailedEnableIsReportedAndNeverFailsTheRun("bash");
+    [UnixFact] public void Bash_ADeliberateDisableIsLeftOff() => ADeliberateDisableIsLeftOff("bash");
+    [UnixFact] public void Bash_CheckEnabledEnablesAMissingEntryAndNothingElse() => CheckEnabledEnablesAMissingEntryAndNothingElse("bash");
+    [UnixFact] public void Bash_CheckEnabledLeavesAnExplicitFalseOffSilently() => CheckEnabledLeavesAnExplicitFalseOffSilently("bash");
+    [UnixFact] public void Bash_CheckEnabledNeverRefreshesStaleFiles() => CheckEnabledNeverRefreshesStaleFiles("bash");
+    [UnixFact] public void Bash_CheckEnabledDoesNothingWhereTheModIsNotInstalled() => CheckEnabledDoesNothingWhereTheModIsNotInstalled("bash");
+    [UnixFact] public void Bash_CheckEnabledReportsAFailedEnableAndExitsZero() => CheckEnabledReportsAFailedEnableAndExitsZero("bash");
+    [UnixFact] public void Bash_ADeliberateDisableSurvivesARefresh() => ADeliberateDisableSurvivesARefresh("bash");
+    [UnixFact] public void Bash_AMissingEntryIsOnAfterARefresh() => AMissingEntryIsOnAfterARefresh("bash");
+    [UnixFact] public void Bash_AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun() => AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun("bash");
+    [MacOnlyFact] public void Bash_TheDefaultDirectoryListedAgainIsVisitedOnce() => TheDefaultDirectoryListedAgainIsVisitedOnce("bash");
+    [MacOnlyFact] public void Bash_ALinkToTheDefaultDirectoryIsVisitedOnce() => ALinkToTheDefaultDirectoryIsVisitedOnce("bash");
 
     [UnixFact]
     public void Bash_AnUnknownOptionIsRefusedBeforeAnythingRuns()
@@ -377,6 +631,20 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [WindowsPowerShellFact] public void Ps51_AFailedRefreshPutsTheCopyItHadBack() => AFailedRefreshPutsTheCopyItHadBack("powershell");
     [WindowsPowerShellFact] public void Ps51_AFailedRefreshThatCannotPutBackSaysTheModIsGone() => AFailedRefreshThatCannotPutBackSaysTheModIsGone("powershell");
     [WindowsPowerShellFact] public void Ps51_AClaudeThatHangsIsBoundedAndSkipped() => AClaudeThatHangsIsBoundedAndSkipped("powershell");
+    [WindowsPowerShellFact] public void Ps51_InstalledButNotEnabledOnTheUpToDatePathIsEnabled() => InstalledButNotEnabledOnTheUpToDatePathIsEnabled("powershell");
+    [WindowsPowerShellFact] public void Ps51_ARefreshThatComesBackNotEnabledIsEnabled() => ARefreshThatComesBackNotEnabledIsEnabled("powershell");
+    [WindowsPowerShellFact] public void Ps51_AlreadyEnabledMakesNoEnableCall() => AlreadyEnabledMakesNoEnableCall("powershell");
+    [WindowsPowerShellFact] public void Ps51_AFailedEnableIsReportedAndNeverFailsTheRun() => AFailedEnableIsReportedAndNeverFailsTheRun("powershell");
+    [WindowsPowerShellFact] public void Ps51_ADeliberateDisableIsLeftOff() => ADeliberateDisableIsLeftOff("powershell");
+    [WindowsPowerShellFact] public void Ps51_CheckEnabledEnablesAMissingEntryAndNothingElse() => CheckEnabledEnablesAMissingEntryAndNothingElse("powershell");
+    [WindowsPowerShellFact] public void Ps51_CheckEnabledLeavesAnExplicitFalseOffSilently() => CheckEnabledLeavesAnExplicitFalseOffSilently("powershell");
+    [WindowsPowerShellFact] public void Ps51_CheckEnabledNeverRefreshesStaleFiles() => CheckEnabledNeverRefreshesStaleFiles("powershell");
+    [WindowsPowerShellFact] public void Ps51_CheckEnabledDoesNothingWhereTheModIsNotInstalled() => CheckEnabledDoesNothingWhereTheModIsNotInstalled("powershell");
+    [WindowsPowerShellFact] public void Ps51_CheckEnabledReportsAFailedEnableAndExitsZero() => CheckEnabledReportsAFailedEnableAndExitsZero("powershell");
+    [WindowsPowerShellFact] public void Ps51_ADeliberateDisableSurvivesARefresh() => ADeliberateDisableSurvivesARefresh("powershell");
+    [WindowsPowerShellFact] public void Ps51_AMissingEntryIsOnAfterARefresh() => AMissingEntryIsOnAfterARefresh("powershell");
+    [WindowsPowerShellFact] public void Ps51_AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun() => AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun("powershell");
+    [WindowsPowerShellFact] public void Ps51_TheDefaultDirectoryListedAgainIsVisitedOnce() => TheDefaultDirectoryListedAgainIsVisitedOnce("powershell");
 
     // ---- pwsh, wherever it is installed (the macOS runner has it) ----
 
@@ -390,6 +658,22 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [DesktopLookPwshFact] public void Pwsh_AFailedRefreshPutsTheCopyItHadBack() => AFailedRefreshPutsTheCopyItHadBack("pwsh");
     [DesktopLookPwshFact] public void Pwsh_AFailedRefreshThatCannotPutBackSaysTheModIsGone() => AFailedRefreshThatCannotPutBackSaysTheModIsGone("pwsh");
     [DesktopLookPwshFact] public void Pwsh_AClaudeThatHangsIsBoundedAndSkipped() => AClaudeThatHangsIsBoundedAndSkipped("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_InstalledButNotEnabledOnTheUpToDatePathIsEnabled() => InstalledButNotEnabledOnTheUpToDatePathIsEnabled("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_ARefreshThatComesBackNotEnabledIsEnabled() => ARefreshThatComesBackNotEnabledIsEnabled("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_AlreadyEnabledMakesNoEnableCall() => AlreadyEnabledMakesNoEnableCall("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_AFailedEnableIsReportedAndNeverFailsTheRun() => AFailedEnableIsReportedAndNeverFailsTheRun("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_ADeliberateDisableIsLeftOff() => ADeliberateDisableIsLeftOff("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_CheckEnabledEnablesAMissingEntryAndNothingElse() => CheckEnabledEnablesAMissingEntryAndNothingElse("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_CheckEnabledLeavesAnExplicitFalseOffSilently() => CheckEnabledLeavesAnExplicitFalseOffSilently("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_CheckEnabledNeverRefreshesStaleFiles() => CheckEnabledNeverRefreshesStaleFiles("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_CheckEnabledDoesNothingWhereTheModIsNotInstalled() => CheckEnabledDoesNothingWhereTheModIsNotInstalled("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_CheckEnabledReportsAFailedEnableAndExitsZero() => CheckEnabledReportsAFailedEnableAndExitsZero("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_ADeliberateDisableSurvivesARefresh() => ADeliberateDisableSurvivesARefresh("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_AMissingEntryIsOnAfterARefresh() => AMissingEntryIsOnAfterARefresh("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun() => AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_TheDefaultDirectoryListedAgainIsVisitedOnce() => TheDefaultDirectoryListedAgainIsVisitedOnce("pwsh");
+    // Unix only: creating a symlink on Windows needs a privilege CI's runner may lack.
+    [DesktopLookPwshUnixFact] public void Pwsh_ALinkToTheDefaultDirectoryIsVisitedOnce() => ALinkToTheDefaultDirectoryIsVisitedOnce("pwsh");
 
     // ---- the umbrella installers call it ----
 
@@ -532,6 +816,11 @@ public sealed class DesktopLookInstallerTests : IDisposable
 public sealed class DesktopLookPwshFactAttribute : FactAttribute
 {
     public DesktopLookPwshFactAttribute() { Skip = Shells.SkipPwsh(); }
+}
+
+public sealed class DesktopLookPwshUnixFactAttribute : FactAttribute
+{
+    public DesktopLookPwshUnixFactAttribute() { Skip = OperatingSystem.IsWindows() ? "symlinks need a privilege on Windows" : Shells.SkipPwsh(); }
 }
 
 public sealed class RealClaudeFactAttribute : FactAttribute

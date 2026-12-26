@@ -24,9 +24,20 @@ spelling like every app variable.
 
 .PARAMETER Uninstall
 Remove the mod and its marketplace from every config directory it was added to.
+
+.PARAMETER CheckEnabled
+Only re-enable the mod where it is installed and its enabledPlugins entry is
+missing; never refresh. What the app runs at every start.
 #>
 param(
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    # What the app runs at every start (CB-597): only re-enable a mod that is
+    # installed with its enabledPlugins entry missing. Never refreshes: no
+    # marketplace call, no file comparison, nothing written by this script
+    # itself; an explicit false and a directory without the mod are left
+    # alone, silently. A refresh at every start would itself be the
+    # remove-add-install that can race a live session's write-back.
+    [switch]$CheckEnabled
 )
 
 $ErrorActionPreference = 'Continue'
@@ -243,6 +254,61 @@ function Add-AndInstall([string]$config, [string]$from) {
     return 'claude refused it'
 }
 
+# Whether the plugin is enabled in `config`, read from that directory's user
+# settings (settings.json, enabledPlugins), which is where `claude plugin
+# enable` and `disable` write it at user scope: 'true', 'false' when it was
+# turned off with `claude plugin disable`, or 'missing' when there is no entry
+# at all. `claude plugin list` reports a missing entry as disabled too, and a
+# missing entry after an install is the CB-597 defect: a refresh writes true,
+# so a missing one means something wrote that file back over it afterwards.
+function Get-EnabledState([string]$config) {
+    $settings = Read-JsonFile (Join-Path $config 'settings.json')
+    if (-not (Test-HasKey $settings 'enabledPlugins') -or -not (Test-HasKey $settings.enabledPlugins $PluginId)) { return 'missing' }
+    $value = $settings.enabledPlugins.$PluginId
+    if ($value -is [bool]) { if ($value) { return 'true' } else { return 'false' } }
+    return 'missing'
+}
+
+# After an install, a refresh, a put-back or an up-to-date check: a plugin
+# that is installed but has no enabled entry is enabled, and one line says so.
+# An explicit false is the person's own `claude plugin disable` and is left as
+# it is, also said in one line. A failed enable is reported and never fails
+# the run; the next install tries again.
+function Confirm-Enabled([string]$config, [string]$label) {
+    $state = Get-EnabledState $config
+    if ($state -eq 'true') { return }
+    if ($state -eq 'false') {
+        Write-Host "=== Desktop look mod: $label has the mod turned off in its plugins (claude plugin disable), left off"
+        return
+    }
+    $result = Invoke-ClaudeIn $config @('plugin', 'enable', $PluginId, '--scope', 'user')
+    if ($result -eq 'ok') {
+        Write-Host "=== Desktop look mod: $label had the mod installed but not enabled; enabled it"
+    } elseif ($result -eq 'timeout') {
+        Write-Host "=== Desktop look mod: $label has the mod installed but not enabled, and claude did not answer within ${CallLimit}s to enable it; the next install tries again"
+    } else {
+        Write-Host "=== Desktop look mod: $label has the mod installed but not enabled, and claude refused to enable it; the next install tries again"
+    }
+}
+
+# After a refresh or a put-back: removing the marketplace drops the entry and
+# installing writes true (measured against the real CLI), so a deliberate
+# false would come back on. `was` is the state read before the remove; an
+# explicit false is put back with `claude plugin disable`, which is what
+# writes false at user scope, and anything else goes to Confirm-Enabled.
+function Set-EnabledAfterRefresh([string]$config, [string]$label, [string]$was) {
+    if ($was -ne 'false') { Confirm-Enabled $config $label; return }
+    if ((Get-EnabledState $config) -ne 'false') {
+        $result = Invoke-ClaudeIn $config @('plugin', 'disable', $PluginId, '--scope', 'user')
+        if ($result -ne 'ok') {
+            $why = if ($result -eq 'timeout') { "claude did not answer within ${CallLimit}s" } else { 'claude refused it' }
+            Write-Host "=== Desktop look mod: $label had the mod turned off, and turning it off again after the refresh failed ($why); it is on there now"
+            return
+        }
+    }
+    Write-Host "=== Desktop look mod: $label has the mod turned off in its plugins (claude plugin disable), left off"
+}
+
 # Refreshing never leaves a person worse off than before: removing the
 # marketplace uninstalls the plugin with it, so if adding or installing the new
 # copy then fails, the copy that was there is put back from where it was, and
@@ -250,13 +316,16 @@ function Add-AndInstall([string]$config, [string]$from) {
 function Install-One([string]$config, [string]$label) {
     if (Test-UpToDate $config $script:Marketplace) {
         Write-Host "=== Desktop look mod: $label up to date"
+        Confirm-Enabled $config $label
         return
     }
     $previous = Get-RecordedLocation $config
+    $was = Get-EnabledState $config
     Invoke-ClaudeIn $config @('plugin', 'marketplace', 'remove', $MarketplaceName) | Out-Null
     $why = Add-AndInstall $config $script:Marketplace
     if (-not $why) {
         Write-Host "=== Desktop look mod: $label installed"
+        Set-EnabledAfterRefresh $config $label $was
         return
     }
     # Take out whatever half of the new copy went in, so a put-back starts clean.
@@ -265,9 +334,19 @@ function Install-One([string]$config, [string]$label) {
         Write-Host "=== Desktop look mod: $label could not be installed ($why); nothing else was changed"
     } elseif (-not (Add-AndInstall $config $previous)) {
         Write-Host "=== Desktop look mod: $label could not be refreshed ($why); the copy it had was put back"
+        Set-EnabledAfterRefresh $config $label $was
     } else {
         Write-Host "=== Desktop look mod: $label could not be refreshed ($why), and the copy it had could not be put back: the mod is not installed there now; the next install tries again"
     }
+}
+
+# -CheckEnabled for one directory: only a mod installed here with no
+# enabledPlugins entry is touched, through Confirm-Enabled.
+function Test-CheckEnabledOne([string]$config, [string]$label) {
+    $installed = Read-JsonFile (Join-Path $config 'plugins\installed_plugins.json')
+    if (-not (Test-HasKey $installed 'plugins') -or -not (Test-HasKey $installed.plugins $PluginId)) { return }
+    if ((Get-EnabledState $config) -ne 'missing') { return }
+    Confirm-Enabled $config $label
 }
 
 function Uninstall-One([string]$config, [string]$label) {
@@ -283,7 +362,7 @@ if (-not $script:Claude) {
     exit 0
 }
 $script:Marketplace = $null
-if (-not $Uninstall) {
+if (-not $Uninstall -and -not $CheckEnabled) {
     $script:Marketplace = Find-Marketplace
     if (-not $script:Marketplace) {
         Write-Host "=== Desktop look mod: the mod's marketplace is not beside this script, skipped."
@@ -291,16 +370,38 @@ if (-not $Uninstall) {
     }
 }
 
+# A directory's real path: a link (symlink or junction) is followed, so a
+# listed link to ~\.claude counts as ~\.claude. Compared case-insensitively by
+# -eq, as Windows paths are.
+function Resolve-ConfigPath([string]$dir) {
+    $item = Get-Item -LiteralPath $dir -Force
+    $target = @($item.Target) | Where-Object { $_ } | Select-Object -First 1
+    if ($target) {
+        if (-not [System.IO.Path]::IsPathRooted($target)) { $target = Join-Path (Split-Path -Parent $item.FullName) $target }
+        return [System.IO.Path]::GetFullPath($target).TrimEnd('\', '/')
+    }
+    return [System.IO.Path]::GetFullPath($item.FullName).TrimEnd('\', '/')
+}
+
 $targets = @()
 $default = Join-Path $UserHome '.claude'
-if (Test-Path -LiteralPath $default -PathType Container) { $targets += , @($default, '~\.claude') }
+if (Test-Path -LiteralPath $default -PathType Container) { $targets += , @($default, '~\.claude', (Resolve-ConfigPath $default)) }
 foreach ($name in Get-ListedProfiles) {
     if ($name -match '[\\/]' -or $name -eq '.' -or $name -eq '..') { continue }
     $dir = Join-Path $UserHome $name
-    if (Test-Path -LiteralPath $dir -PathType Container) { $targets += , @($dir, "~\$name") }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+    # Each directory once, compared by resolved path: ~\.claude is already
+    # first when it exists, and Orbweaver's settings can list it as well (it is
+    # the default account's directory), or a link to it. Nothing de-duplicated,
+    # so it was visited twice, the second time printing "up to date" (CB-597).
+    $resolved = Resolve-ConfigPath $dir
+    if (@($targets | Where-Object { $_[2] -eq $resolved }).Count -gt 0) { continue }
+    $targets += , @($dir, "~\$name", $resolved)
 }
 
 foreach ($target in $targets) {
-    if ($Uninstall) { Uninstall-One $target[0] $target[1] } else { Install-One $target[0] $target[1] }
+    if ($CheckEnabled) { Test-CheckEnabledOne $target[0] $target[1] }
+    elseif ($Uninstall) { Uninstall-One $target[0] $target[1] }
+    else { Install-One $target[0] $target[1] }
 }
 exit 0
