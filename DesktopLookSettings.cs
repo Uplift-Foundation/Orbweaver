@@ -54,16 +54,21 @@ namespace Orbweaver
 
     internal enum DesktopLookTone { Good, Waiting, Warning }
 
-    // The colour of a state line. The waiting grey is the page's main state
-    // message, so it is dark enough on a light card (about 5:1) and keeps the
-    // lighter grey on a dark one.
+    // The colour of a state line, each at least 4.5:1 on the settings card in its
+    // theme (the tests compute it). The card is white at 97% over the window on
+    // a light theme (about #FDFDFE to #FFFFFF) and white at 12% over the window
+    // on a dark one (about #363637 over a black wallpaper, lighter over a bright
+    // one), so the dark colours are pinned to the nominal #363637.
     internal static class DesktopLookTones
     {
-        internal static string Colour(DesktopLookTone tone, bool dark) => tone switch
+        internal static string Colour(DesktopLookTone tone, bool dark) => (tone, dark) switch
         {
-            DesktopLookTone.Good => "#4FA86B",
-            DesktopLookTone.Warning => "#E0A030",
-            _ => dark ? "#8A8F98" : "#5F6670",
+            (DesktopLookTone.Good, false) => "#2E7A4A",
+            (DesktopLookTone.Warning, false) => "#8A5A00",
+            (_, false) => "#5F6670",
+            (DesktopLookTone.Good, true) => "#6FCB8D",
+            (DesktopLookTone.Warning, true) => "#E0A030",
+            _ => "#A9AEB8",
         };
     }
 

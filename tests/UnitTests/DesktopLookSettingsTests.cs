@@ -136,19 +136,28 @@ public class DesktopLookSettingsTests
     public void TheLookExistsWhereClaudeDesktopDoes() =>
         Assert.Equal(OperatingSystem.IsMacOS() || OperatingSystem.IsWindows(), DesktopLookPlatform.Supported);
 
-    [Fact]
-    public void TheWaitingGreyReadsAtFourAndAHalfToOneOnALightCardAndKeepsItsDarkGrey()
+    // The card's real colours, read from SettingsWindow.CardBackground over the
+    // window's own fill: light is white at 97% over #F2F2F5 at 85% (#FDFDFE over a
+    // black wallpaper, #FFFFFF over a white one); dark is white at 12% over #1E1E20
+    // at 85% (#363637 over a black wallpaper). #F0F0F0 and #FAFAFA are QA's
+    // stand-ins and are held too.
+    [Theory]
+    [InlineData("Good")]
+    [InlineData("Warning")]
+    [InlineData("Waiting")]
+    public void EveryToneReadsAtFourAndAHalfToOneOnItsCard(string toneName)
     {
         static double Lum(string hex)
         {
             double Ch(int i) { var c = Convert.ToInt32(hex.Substring(1 + 2 * i, 2), 16) / 255.0; return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4); }
             return 0.2126 * Ch(0) + 0.7152 * Ch(1) + 0.0722 * Ch(2);
         }
-        double Ratio(string a, string b) { var (x, y) = (Lum(a), Lum(b)); return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05); }
+        static double Ratio(string a, string b) { var (x, y) = (Lum(a), Lum(b)); return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05); }
 
-        Assert.True(Ratio(DesktopLookTones.Colour(DesktopLookTone.Waiting, dark: false), "#F0F0F0") >= 4.5);
-        Assert.Equal("#8A8F98", DesktopLookTones.Colour(DesktopLookTone.Waiting, dark: true));
-        Assert.Equal("#4FA86B", DesktopLookTones.Colour(DesktopLookTone.Good, dark: false));
-        Assert.Equal("#E0A030", DesktopLookTones.Colour(DesktopLookTone.Warning, dark: true));
+        var tone = Enum.Parse<DesktopLookTone>(toneName);
+
+        foreach (var card in new[] { "#F0F0F0", "#FAFAFA", "#FDFDFE", "#FFFFFF" })
+            Assert.True(Ratio(DesktopLookTones.Colour(tone, dark: false), card) >= 4.5, toneName + " on " + card);
+        Assert.True(Ratio(DesktopLookTones.Colour(tone, dark: true), "#363637") >= 4.5, toneName + " on the dark card");
     }
 }

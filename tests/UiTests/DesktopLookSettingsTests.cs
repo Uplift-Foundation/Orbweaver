@@ -141,13 +141,13 @@ public class DesktopLookSettingsTests : IDisposable
     // ---- the state line, one case per state -------------------------------------
 
     [AvaloniaTheory]
-    [InlineData("Applied", "Applied. Claude Desktop is showing this look.", "#4FA86B")]
+    [InlineData("Applied", "Applied. Claude Desktop is showing this look.", "good")]
     [InlineData("WaitingForSession", "Waiting for a session.", "waiting")]
     [InlineData("Rechecking", "App updated, re-checking.", "waiting")]
-    [InlineData("NotSupported", "Not supported on this version", "#E0A030")]
+    [InlineData("NotSupported", "Not supported on this version", "warning")]
     [InlineData("AppPredatesMods", "Not seen working on Claude 19.39161.4 yet.", "waiting")]
-    [InlineData("LookFileUnusable", "Orbweaver's look file for this profile could not be read (why).", "#E0A030")]
-    [InlineData("LayerDropped", "Applied, but this version dropped: badge.", "#E0A030")]
+    [InlineData("LookFileUnusable", "Orbweaver's look file for this profile could not be read (why).", "warning")]
+    [InlineData("LayerDropped", "Applied, but this version dropped: badge.", "warning")]
     public void EachStateShowsItsLineInItsTone(string statusName, string text, string colour)
     {
         var status = Enum.Parse<DesktopLookStatus>(statusName);
@@ -157,7 +157,7 @@ public class DesktopLookSettingsTests : IDisposable
 
         Assert.StartsWith(text, line.Text);
         var dark = Application.Current!.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
-        var expected = colour == "waiting" ? DesktopLookTones.Colour(DesktopLookTone.Waiting, dark) : colour;
+        var expected = DesktopLookTones.Colour(Enum.Parse<DesktopLookTone>(colour, ignoreCase: true), dark);
 
         Assert.Equal(Color.Parse(expected), ((SolidColorBrush)line.Foreground!).Color);
     }
