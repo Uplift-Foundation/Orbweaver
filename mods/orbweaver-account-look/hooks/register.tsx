@@ -411,8 +411,18 @@ async function readLogo($: EngineInterface, look: Look): Promise<string | null> 
   return bytes !== null && typeof bytes === 'object' && bytes.base64.length <= LOGO_BASE64_LIMIT ? bytes.base64 : null
 }
 
+// How long the state write waits between refused renames: about a second and a
+// half in all. On Windows a rename over a file someone holds open is refused
+// (Orbweaver's reader opens it for a few hundred bytes, and a handle held for a
+// 30 s step measured the state file never being rewritten, with no temp file
+// left and no problems line: the catch below used to remove the temp and give
+// up, so the state stayed stale for the whole session, and the palette reset
+// keys off that state). The wait is the engine's own clock, `$.clock.sleep`.
+const RENAME_RETRY_MS = [250, 500, 750] as const
+
 async function writeState($: EngineInterface, lookPath: string, state: State): Promise<void> {
   const target = statePathFor(lookPath, state.profile)
+  const text = JSON.stringify(state, null, 2) + '\n'
 
   tempCounter += 1
   const temp = `${target}.${tempCounter}-${Math.floor(Math.random() * 1e9)}.tmp`
@@ -420,11 +430,38 @@ async function writeState($: EngineInterface, lookPath: string, state: State): P
   // Atomic for Orbweaver's reader: the whole file lands under a temporary name
   // and is moved over the old one in one step, so a reader never sees half.
   try {
-    await $.fs.write(temp, JSON.stringify(state, null, 2) + '\n')
-    await $.fs.rename(temp, target)
+    await $.fs.write(temp, text)
   } catch {
     await optional(() => $.fs.remove(temp))
+
+    return
   }
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await $.fs.rename(temp, target)
+
+      return
+    } catch {
+      // Refused: the target is held open. Wait and try again.
+    }
+    const wait = RENAME_RETRY_MS[attempt]
+
+    if (wait === undefined) {
+      break
+    }
+    await optional(() => $.clock.sleep(wait))
+  }
+  // Last resort: write the target where it stands. Orbweaver's reader opens it
+  // shared for writing, so this is allowed even while it holds the file; a read
+  // that lands mid-write sees a partial file, which the reader reports as
+  // "perhaps still being written" and corrects on its next read. If this is
+  // refused too, the write is given up as before.
+  try {
+    await $.fs.write(target, text)
+  } catch {
+    // Nothing more to try; the session goes on.
+  }
+  await optional(() => $.fs.remove(temp))
 }
 
 // Sends the slices, attributing any refusal to exactly one layer.

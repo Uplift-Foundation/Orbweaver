@@ -56,7 +56,13 @@ type World = {
   surfaces?: readonly RenderSurface[]
   // Theme attributes the engine refuses: a set holding any of them throws.
   refuse?: readonly string[]
-  failRename?: boolean
+  // Renames the engine refuses: every one (true), or only the first N.
+  failRename?: boolean | number
+  // Writes to the state file itself (the in-place last resort) are refused.
+  failInPlace?: boolean
+  // Answers `$.clock.sleep` at once and records the waits (a test that uses
+  // mock.clock leaves this off, the two would register the same handler).
+  recordSleeps?: boolean
   // Files that exist for fs.list and fs.exists (CB-597's lookup); a test may add
   // to it later, to stand for a record that appears after a while.
   records?: Set<string>
@@ -76,10 +82,12 @@ type Seen = {
   disk: Record<string, string>
   lists: number
   clears: number
+  renameAttempts: number
+  sleeps: number[]
 }
 
 function world(on: On, w: World): Seen {
-  const seen: Seen = { writes: [], renames: [], removes: [], themes: [], disk: {}, lists: 0, clears: 0 }
+  const seen: Seen = { writes: [], renames: [], removes: [], themes: [], disk: {}, lists: 0, clears: 0, renameAttempts: 0, sleeps: [] }
 
   mock.env(on, w.env ?? {})
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -112,14 +120,25 @@ function world(on: On, w: World): Seen {
 
     return { value: text }
   })
+  if (w.recordSleeps === true) {
+    on('clock.sleep', (_, e) => {
+      seen.sleeps.push(e.ms)
+
+      return { value: undefined }
+    })
+  }
   on('fs.write', (_, e) => {
+    if (w.failInPlace === true && e.path === STATE_PATH) {
+      throw new Error('EBUSY')
+    }
     seen.writes.push({ path: e.path, text: e.text })
     seen.disk[e.path] = e.text
 
     return { value: undefined }
   })
   on('fs.rename', (_, e) => {
-    if (w.failRename === true) {
+    seen.renameAttempts += 1
+    if (w.failRename === true || (typeof w.failRename === 'number' && seen.renameAttempts <= w.failRename)) {
       throw new Error('EXDEV')
     }
     seen.renames.push({ from: e.from, to: e.to })
@@ -551,11 +570,74 @@ test('a failed state write removes its temporary file and the session still star
     env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
     files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
     failRename: true,
+    recordSleeps: true,
   })
 
   await expect($.session.start(START)).resolves.toEqual({ cwd: '/work' })
   expect(seen.removes).toHaveLength(1)
   expect(seen.removes[0]?.endsWith('.tmp')).toBe(true)
+})
+
+test('a rename refused once is retried after a wait, and the one state lands with no temp file left', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    failRename: 1,
+    recordSleeps: true,
+  })
+
+  await $.session.start(START)
+
+  expect(seen.renameAttempts).toBe(2)
+  expect(seen.sleeps).toEqual([250])
+  expect(seen.renames).toHaveLength(1)
+  expect(stateOf(seen).profile).toBe('Claude-Profile-2')
+  expect(Object.keys(seen.disk).filter(path => path.endsWith('.tmp'))).toEqual([])
+})
+
+test('a rename refused every time waits about a second and a half, then writes the state in place and removes the temp', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    failRename: true,
+    recordSleeps: true,
+  })
+
+  await $.session.start(START)
+
+  expect(seen.renameAttempts).toBe(4)
+  expect(seen.sleeps).toEqual([250, 500, 750])
+  expect(stateOf(seen).profile).toBe('Claude-Profile-2')
+  expect(seen.removes).toHaveLength(1)
+  expect(seen.removes[0]?.endsWith('.tmp')).toBe(true)
+})
+
+test('a state that cannot be written in place either is given up without a throw, and the temp is removed', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    failRename: true,
+    failInPlace: true,
+    recordSleeps: true,
+  })
+
+  await expect($.session.start(START)).resolves.toEqual({ cwd: '/work' })
+
+  expect(seen.disk[STATE_PATH]).toBeUndefined()
+  expect(seen.removes).toHaveLength(1)
+})
+
+test('a rename accepted the first time makes one rename and no wait', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    recordSleeps: true,
+  })
+
+  await $.session.start(START)
+
+  expect(seen.renameAttempts).toBe(1)
+  expect(seen.sleeps).toEqual([])
 })
 
 test('the badge draws initials and name in the accent, and the next state says drawn', async ($, on) => {
@@ -1848,6 +1930,31 @@ test('a reset the engine takes but no client draws is a failed reset', async ($,
 
   expect((state.layers as Record<string, string>).palette).toBe('set')
   expect((state.problems as string[]).join('|')).toContain('palette reset not drawn')
+})
+
+// The mod's half of the contract the state reader (CB-594's #652) pins on its
+// side: a failed reset keeps palette `set` and writes a line starting with
+// exactly these prefixes. Literal strings until #652 merges; the two must match.
+test('a refused and an undrawn reset each write the line the reader recognises and keep palette set', async ($, on) => {
+  const refused = resetWorld(on, ALL_OFF, { refuse: ['colors'] })
+
+  await $.session.start(START)
+
+  const refusedState = stateOf(refused)
+
+  expect((refusedState.layers as Record<string, string>).palette).toBe('set')
+  expect((refusedState.problems as string[]).filter(line => line.startsWith('palette reset refused: '))).toHaveLength(1)
+})
+
+test('an undrawn reset writes the not-drawn line the reader recognises and keeps palette set', async ($, on) => {
+  const undrawn = resetWorld(on, ALL_OFF, { surfaces: ['mobile'] })
+
+  await $.session.start(START)
+
+  const state = stateOf(undrawn)
+
+  expect((state.layers as Record<string, string>).palette).toBe('set')
+  expect((state.problems as string[]).filter(line => line.startsWith('palette reset not drawn: '))).toHaveLength(1)
 })
 
 test('the mod never asks the engine to clear a theme', async ($, on) => {

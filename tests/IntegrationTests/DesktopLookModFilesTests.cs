@@ -70,6 +70,29 @@ public class DesktopLookModFilesTests
         Assert.Equal(MakeColorsDtsSha256, Sha256(Path.Combine(ModRoot, "hooks", "make-colors.d.ts")));
     }
 
+    // The mod's half of the contract with the state reader, held on the source
+    // against the two fixtures both sides share (a mod test cannot read a JSON
+    // file: a hooks module imports code only). The not-drawn line must be the
+    // fixture's exactly; the refused line must carry the fixture's prefix. The
+    // reader matches the broader prefix "palette reset ", so any future mod line
+    // beginning that way reads as a reset.
+    [Fact]
+    public void TheModsFailedResetLinesAreTheOnesTheSharedFixturesCarry()
+    {
+        string Problem(string name)
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(ModRoot, "tests", "fixtures", "state-palette-reset-" + name + ".json")));
+            return doc.RootElement.GetProperty("problems").EnumerateArray().Single().GetString()!;
+        }
+
+        var source = File.ReadAllText(Path.Combine(ModRoot, "hooks", "register.tsx"));
+
+        Assert.Contains("'" + Problem("not-drawn") + "'", source);
+        var refused = Problem("refused");
+        Assert.StartsWith("palette reset refused: ", refused);
+        Assert.Contains("'palette reset refused:'", source);
+    }
+
     [Fact]
     public void TheModuleReadsOnlyTheVariablesThatFindTheLook()
     {
