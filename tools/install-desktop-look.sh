@@ -228,22 +228,43 @@ ensure_enabled() {
     fi
 }
 
+# After a refresh or a put-back: removing the marketplace drops the entry and
+# installing writes true (measured against the real CLI), so a deliberate
+# false would come back on. `was` is the state read before the remove; an
+# explicit false is put back with `claude plugin disable`, which is what
+# writes false at user scope, and anything else goes to ensure_enabled.
+settle_enabled() {
+    local config="$1" label="$2" was="$3" rc
+    if [[ "$was" != false ]]; then ensure_enabled "$config" "$label"; return 0; fi
+    if [[ "$(enabled_state "$config")" != false ]]; then
+        claude_in "$config" plugin disable "$PLUGIN_ID" --scope user; rc=$?
+        if [[ $rc -ne 0 ]]; then
+            local why="claude refused it"
+            [[ $rc -eq 124 ]] && why="claude did not answer within ${CALL_LIMIT}s"
+            echo "=== Desktop look mod: $label had the mod turned off, and turning it off again after the refresh failed ($why); it is on there now" >&2
+            return 0
+        fi
+    fi
+    echo "=== Desktop look mod: $label has the mod turned off in its plugins (claude plugin disable), left off"
+}
+
 # Refreshing never leaves a person worse off than before: removing the
 # marketplace uninstalls the plugin with it, so if adding or installing the new
 # copy then fails, the copy that was there is put back from where it was, and
 # the line printed says which of those actually happened.
 install_one() {
-    local config="$1" label="$2" previous
+    local config="$1" label="$2" previous was
     if up_to_date "$config" "$MARKETPLACE"; then
         echo "=== Desktop look mod: $label up to date"
         ensure_enabled "$config" "$label"
         return 0
     fi
     previous="$(recorded_location "$config")"
+    was="$(enabled_state "$config")"
     claude_in "$config" plugin marketplace remove "$MARKETPLACE_NAME"
     if add_and_install "$config" "$MARKETPLACE"; then
         echo "=== Desktop look mod: $label installed"
-        ensure_enabled "$config" "$label"
+        settle_enabled "$config" "$label" "$was"
         return 0
     fi
     local why="$FAILURE"
@@ -253,7 +274,7 @@ install_one() {
         echo "=== Desktop look mod: $label could not be installed ($why); nothing else was changed" >&2
     elif add_and_install "$config" "$previous"; then
         echo "=== Desktop look mod: $label could not be refreshed ($why); the copy it had was put back" >&2
-        ensure_enabled "$config" "$label"
+        settle_enabled "$config" "$label" "$was"
     else
         echo "=== Desktop look mod: $label could not be refreshed ($why), and the copy it had could not be put back: the mod is not installed there now; the next install tries again" >&2
     fi

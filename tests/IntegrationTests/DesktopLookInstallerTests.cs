@@ -68,6 +68,8 @@ public sealed class DesktopLookInstallerTests : IDisposable
             rm -f "$cfg/settings.json" ;;
           "enable orbweaver-account-look@orbweaver")
             printf '{"enabledPlugins":{"orbweaver-account-look@orbweaver":true}}' > "$cfg/settings.json" ;;
+          "disable orbweaver-account-look@orbweaver")
+            printf '{"enabledPlugins":{"orbweaver-account-look@orbweaver":false}}' > "$cfg/settings.json" ;;
           "install orbweaver-account-look@orbweaver")
             [[ -z "${FAKE_CLAUDE_INSTALL_DISABLED:-}" ]] && printf '{"enabledPlugins":{"orbweaver-account-look@orbweaver":true}}' > "$cfg/settings.json"
             m=$(sed -n 's/.*"installLocation": "\(.*\)".*/\1/p' "$p/known_marketplaces.json")
@@ -104,6 +106,7 @@ public sealed class DesktopLookInstallerTests : IDisposable
             Remove-Item -LiteralPath $userSettings -Force -ErrorAction SilentlyContinue
           }
           'enable orbweaver-account-look@orbweaver' { Set-Content -LiteralPath $userSettings -Value $enabled -Encoding UTF8 }
+          'disable orbweaver-account-look@orbweaver' { Set-Content -LiteralPath $userSettings -Value $enabled.Replace('true', 'false') -Encoding UTF8 }
           'install orbweaver-account-look@orbweaver' {
             if (-not $env:FAKE_CLAUDE_INSTALL_DISABLED) { Set-Content -LiteralPath $userSettings -Value $enabled -Encoding UTF8 }
             $m = (Get-Content -LiteralPath $known -Raw | ConvertFrom-Json).orbweaver.installLocation
@@ -418,6 +421,57 @@ public sealed class DesktopLookInstallerTests : IDisposable
         Assert.False(Enabled(".claude"));
     }
 
+    // A refresh removes the marketplace (dropping the entry) and installs
+    // (writing true), so the state is read first and a deliberate false put
+    // back after it; a missing one comes out true.
+    private string RefreshedMarketplace()
+    {
+        var moved = Path.Combine(_root, "moved-" + Guid.NewGuid().ToString("N")[..6]);
+        CopyTree(Marketplace, moved);
+        return moved;
+    }
+
+    private void ADeliberateDisableSurvivesARefresh(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", "false");
+        var before = Calls().Length;
+
+        var run = Install(shell, marketplace: RefreshedMarketplace());
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("installed", run.Output);
+        Assert.Contains("has the mod turned off in its plugins (claude plugin disable), left off", run.Output);
+        Assert.Equal("UNSET|plugin disable orbweaver-account-look@orbweaver --scope user", Calls().Last());
+        Assert.DoesNotContain(Calls().Skip(before), c => c.EndsWith(EnableCall, StringComparison.Ordinal));
+        Assert.False(Enabled(".claude"));
+    }
+
+    private void AMissingEntryIsOnAfterARefresh(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", null);
+
+        var run = Install(shell, marketplace: RefreshedMarketplace());
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("installed", run.Output);
+        Assert.DoesNotContain("left off", run.Output);
+        Assert.True(Enabled(".claude"));
+    }
+
+    private void AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun(string shell)
+    {
+        Install(shell);
+        WriteEnabled(".claude", "false");
+
+        var run = Install(shell, marketplace: RefreshedMarketplace(), fail: "disable orbweaver-account-look@orbweaver");
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("had the mod turned off, and turning it off again after the refresh failed (claude refused it); it is on there now", run.Output);
+        Assert.DoesNotContain("left off", run.Output);
+    }
+
     // Orbweaver's settings can list the default directory too; it is visited once.
     private void TheDefaultDirectoryListedAgainIsVisitedOnce(string shell)
     {
@@ -472,6 +526,9 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [UnixFact] public void Bash_AlreadyEnabledMakesNoEnableCall() => AlreadyEnabledMakesNoEnableCall("bash");
     [UnixFact] public void Bash_AFailedEnableIsReportedAndNeverFailsTheRun() => AFailedEnableIsReportedAndNeverFailsTheRun("bash");
     [UnixFact] public void Bash_ADeliberateDisableIsLeftOff() => ADeliberateDisableIsLeftOff("bash");
+    [UnixFact] public void Bash_ADeliberateDisableSurvivesARefresh() => ADeliberateDisableSurvivesARefresh("bash");
+    [UnixFact] public void Bash_AMissingEntryIsOnAfterARefresh() => AMissingEntryIsOnAfterARefresh("bash");
+    [UnixFact] public void Bash_AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun() => AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun("bash");
     [MacOnlyFact] public void Bash_TheDefaultDirectoryListedAgainIsVisitedOnce() => TheDefaultDirectoryListedAgainIsVisitedOnce("bash");
     [MacOnlyFact] public void Bash_ALinkToTheDefaultDirectoryIsVisitedOnce() => ALinkToTheDefaultDirectoryIsVisitedOnce("bash");
 
@@ -503,6 +560,9 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [WindowsPowerShellFact] public void Ps51_AlreadyEnabledMakesNoEnableCall() => AlreadyEnabledMakesNoEnableCall("powershell");
     [WindowsPowerShellFact] public void Ps51_AFailedEnableIsReportedAndNeverFailsTheRun() => AFailedEnableIsReportedAndNeverFailsTheRun("powershell");
     [WindowsPowerShellFact] public void Ps51_ADeliberateDisableIsLeftOff() => ADeliberateDisableIsLeftOff("powershell");
+    [WindowsPowerShellFact] public void Ps51_ADeliberateDisableSurvivesARefresh() => ADeliberateDisableSurvivesARefresh("powershell");
+    [WindowsPowerShellFact] public void Ps51_AMissingEntryIsOnAfterARefresh() => AMissingEntryIsOnAfterARefresh("powershell");
+    [WindowsPowerShellFact] public void Ps51_AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun() => AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun("powershell");
     [WindowsPowerShellFact] public void Ps51_TheDefaultDirectoryListedAgainIsVisitedOnce() => TheDefaultDirectoryListedAgainIsVisitedOnce("powershell");
 
     // ---- pwsh, wherever it is installed (the macOS runner has it) ----
@@ -522,6 +582,9 @@ public sealed class DesktopLookInstallerTests : IDisposable
     [DesktopLookPwshFact] public void Pwsh_AlreadyEnabledMakesNoEnableCall() => AlreadyEnabledMakesNoEnableCall("pwsh");
     [DesktopLookPwshFact] public void Pwsh_AFailedEnableIsReportedAndNeverFailsTheRun() => AFailedEnableIsReportedAndNeverFailsTheRun("pwsh");
     [DesktopLookPwshFact] public void Pwsh_ADeliberateDisableIsLeftOff() => ADeliberateDisableIsLeftOff("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_ADeliberateDisableSurvivesARefresh() => ADeliberateDisableSurvivesARefresh("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_AMissingEntryIsOnAfterARefresh() => AMissingEntryIsOnAfterARefresh("pwsh");
+    [DesktopLookPwshFact] public void Pwsh_AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun() => AFailedPutBackOfADisableIsReportedAndNeverFailsTheRun("pwsh");
     [DesktopLookPwshFact] public void Pwsh_TheDefaultDirectoryListedAgainIsVisitedOnce() => TheDefaultDirectoryListedAgainIsVisitedOnce("pwsh");
     // Unix only: creating a symlink on Windows needs a privilege CI's runner may lack.
     [DesktopLookPwshUnixFact] public void Pwsh_ALinkToTheDefaultDirectoryIsVisitedOnce() => ALinkToTheDefaultDirectoryIsVisitedOnce("pwsh");

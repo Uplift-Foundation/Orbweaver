@@ -280,6 +280,24 @@ function Confirm-Enabled([string]$config, [string]$label) {
     }
 }
 
+# After a refresh or a put-back: removing the marketplace drops the entry and
+# installing writes true (measured against the real CLI), so a deliberate
+# false would come back on. `was` is the state read before the remove; an
+# explicit false is put back with `claude plugin disable`, which is what
+# writes false at user scope, and anything else goes to Confirm-Enabled.
+function Set-EnabledAfterRefresh([string]$config, [string]$label, [string]$was) {
+    if ($was -ne 'false') { Confirm-Enabled $config $label; return }
+    if ((Get-EnabledState $config) -ne 'false') {
+        $result = Invoke-ClaudeIn $config @('plugin', 'disable', $PluginId, '--scope', 'user')
+        if ($result -ne 'ok') {
+            $why = if ($result -eq 'timeout') { "claude did not answer within ${CallLimit}s" } else { 'claude refused it' }
+            Write-Host "=== Desktop look mod: $label had the mod turned off, and turning it off again after the refresh failed ($why); it is on there now"
+            return
+        }
+    }
+    Write-Host "=== Desktop look mod: $label has the mod turned off in its plugins (claude plugin disable), left off"
+}
+
 # Refreshing never leaves a person worse off than before: removing the
 # marketplace uninstalls the plugin with it, so if adding or installing the new
 # copy then fails, the copy that was there is put back from where it was, and
@@ -291,11 +309,12 @@ function Install-One([string]$config, [string]$label) {
         return
     }
     $previous = Get-RecordedLocation $config
+    $was = Get-EnabledState $config
     Invoke-ClaudeIn $config @('plugin', 'marketplace', 'remove', $MarketplaceName) | Out-Null
     $why = Add-AndInstall $config $script:Marketplace
     if (-not $why) {
         Write-Host "=== Desktop look mod: $label installed"
-        Confirm-Enabled $config $label
+        Set-EnabledAfterRefresh $config $label $was
         return
     }
     # Take out whatever half of the new copy went in, so a put-back starts clean.
@@ -304,7 +323,7 @@ function Install-One([string]$config, [string]$label) {
         Write-Host "=== Desktop look mod: $label could not be installed ($why); nothing else was changed"
     } elseif (-not (Add-AndInstall $config $previous)) {
         Write-Host "=== Desktop look mod: $label could not be refreshed ($why); the copy it had was put back"
-        Confirm-Enabled $config $label
+        Set-EnabledAfterRefresh $config $label $was
     } else {
         Write-Host "=== Desktop look mod: $label could not be refreshed ($why), and the copy it had could not be put back: the mod is not installed there now; the next install tries again"
     }
