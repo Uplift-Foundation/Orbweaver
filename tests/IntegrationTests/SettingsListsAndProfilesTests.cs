@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace Orbweaver.Tests;
@@ -337,6 +338,37 @@ public class SettingsListsAndProfilesTests
         OrbweaverSettings.ReloadForTests();
         Assert.Equal(DesktopOverlayMode.Always, OrbweaverSettings.For("Claude").Overlay);
         Assert.Equal(DesktopOverlayMode.Off, OrbweaverSettings.For("Claude-Work").Overlay);
+    }
+
+    // "overlay" is a key this build writes, so loading it must not also park it
+    // among the profile's unknown keys: an unknown key is written back after the
+    // known ones, so a parked copy would overwrite every later choice with the
+    // value the file was loaded with, and the person's change would silently
+    // revert on the next save. Fails with "overlay" removed from WrittenKeys.
+    [Fact]
+    public void AnOverlayLoadedFromTheFileIsWrittenOnceAndALaterChoiceSticks()
+    {
+        FreshSettings();
+        var dir = Environment.GetEnvironmentVariable("ORBWEAVER_SETTINGS_DIR")!;
+        var file = Path.Combine(dir, "settings.json");
+        File.WriteAllText(file, """{"profiles":{"Claude-A":{"name":"A","tintWindow":true,"overlay":"always"}}}""");
+        OrbweaverSettings.ReloadForTests();
+        Assert.Equal(DesktopOverlayMode.Always, OrbweaverSettings.For("Claude-A").Overlay);
+
+        OrbweaverSettings.Update("Claude-A", p => p.Overlay = DesktopOverlayMode.Off);
+
+        var text = File.ReadAllText(file);
+        Assert.Single(Regex.Matches(text, "\"overlay\""));
+        var entry = System.Text.Json.Nodes.JsonNode.Parse(text)!["profiles"]!["Claude-A"]!;
+        Assert.Equal("off", entry["overlay"]!.GetValue<string>());
+        Assert.False(entry["tintWindow"]!.GetValue<bool>());
+
+        OrbweaverSettings.ReloadForTests();
+        Assert.Equal(DesktopOverlayMode.Off, OrbweaverSettings.For("Claude-A").Overlay);
+
+        OrbweaverSettings.Update("Claude-A", p => p.Name = "Renamed");
+        Assert.Equal(DesktopOverlayMode.Off, OrbweaverSettings.For("Claude-A").Overlay);
+        Assert.Equal("off", System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!["profiles"]!["Claude-A"]!["overlay"]!.GetValue<string>());
     }
 
     // What a build from before CB-599 does with that file, by its own reading:

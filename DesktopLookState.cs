@@ -126,6 +126,12 @@ namespace Orbweaver
         // null appVersion is no evidence for the current version.
         public const string FirstAppVersionWithMods = "20.3155.1";
 
+        // The one open the reader makes, shared for writing and deleting so the
+        // mod's rename over the file is never refused on Windows. Internal so a
+        // test can hold exactly this handle while the file is replaced.
+        internal static FileStream OpenStateFile(string path) =>
+            new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
         // Reads `desktop-look/state/<id>.json` under `settingsDirectory`.
         // `currentAppVersion` is the version of the Claude Desktop the profile
         // runs now (null when unknown); `lastLaunch` is when Orbweaver last saw
@@ -155,7 +161,7 @@ namespace Orbweaver
                 // plain read would break the very write it is waiting for
                 // (CB-598-qa, from the race test on the Windows leg). The write
                 // time comes off the same handle, so it is this file's.
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var stream = OpenStateFile(path);
                 using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
                 json = reader.ReadToEnd();
                 writtenAt = new DateTimeOffset(File.GetLastWriteTimeUtc(stream.SafeFileHandle), TimeSpan.Zero);

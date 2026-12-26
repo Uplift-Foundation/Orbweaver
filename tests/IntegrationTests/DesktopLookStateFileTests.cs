@@ -12,6 +12,35 @@ public class DesktopLookStateFileTests
 {
     private const string App = "20.3155.1";
 
+    // The deterministic half of the race above (CB-598-qa): with the reader's
+    // own handle held open, the mod's rename over the file must still succeed,
+    // and the next read sees the new file. On Windows a read share alone makes
+    // that rename throw, so this fails there if the reader ever opens the file
+    // that way again; macOS allows the rename either way, so the Windows CI leg
+    // is this case's proof. No threads and no timing: the handle is simply held.
+    [Fact]
+    public void TheModCanReplaceTheStateFileWhileTheReaderHoldsItOpen()
+    {
+        var settings = Path.Combine(Path.GetTempPath(), "cb598-hold-" + Guid.NewGuid().ToString("N"));
+        var target = DesktopLookPaths.StateFile(settings, "A");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        const string before = """{"version":1,"profile":"A","appVersion":"20.3155.1","drawn":false,"layers":{"palette":"set"},"problems":[]}""";
+        const string after = """{"version":1,"profile":"A","appVersion":"20.3155.1","drawn":true,"layers":{"palette":"set"},"problems":[]}""";
+        File.WriteAllText(target, before);
+
+        using (var held = DesktopLookState.OpenStateFile(target))
+        {
+            var temp = target + ".tmp";
+            File.WriteAllText(temp, after);
+            File.Move(temp, target, overwrite: true);
+            Assert.True(held.CanRead);
+        }
+
+        var reading = DesktopLookState.Read(settings, "A", App, null);
+        Assert.Equal(DesktopLookStatus.Applied, reading.Status);
+        Directory.Delete(settings, recursive: true);
+    }
+
     // The mod writes the whole file under a temporary name and renames it over
     // the old one. A reader looping beside that must only ever see "waiting" or
     // a valid reading, and never throw; both are seen, since the writer also
