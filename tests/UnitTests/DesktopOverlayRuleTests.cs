@@ -33,6 +33,12 @@ public class DesktopOverlayRuleTests
         ["dropped sound, palette set"] = (State(sound: "refused"), App, DesktopLookStatus.LayerDropped, true),
         ["dropped backdrop, palette set"] = (State(backdrop: "refused"), App, DesktopLookStatus.LayerDropped, true),
         ["dropped backdrop, nothing visible left"] = (State(palette: "off", badge: "not-asked", backdrop: "refused", style: "off"), App, DesktopLookStatus.LayerDropped, false),
+        // A palette reset the app refused leaves our palette painted, so the
+        // look is drawn and fallback hides the overlay: drawing it would tint
+        // over colours the app is already showing. A reset no client drew is
+        // not drawn, so fallback shows it (CB-598).
+        ["palette reset refused, still painted"] = (State(palette: "set", badge: "drawn", backdrop: "off", style: "off").Replace("\"problems\":[]", "\"problems\":[\"palette reset refused: Error: no\"]"), App, DesktopLookStatus.LayerDropped, true),
+        ["palette reset not drawn"] = (State(palette: "set", badge: "drawn", backdrop: "off", style: "off", drawn: false).Replace("\"problems\":[]", "\"problems\":[\"palette reset not drawn: the engine took the empty palette but reported no client drawing it\"]"), App, DesktopLookStatus.LayerDropped, false),
         ["dropped layer, not drawn"] = (State(sound: "refused", drawn: false), App, DesktopLookStatus.LayerDropped, false),
         ["waiting, not drawn"] = (State(drawn: false), App, DesktopLookStatus.WaitingForSession, false),
         ["re-checking after an update"] = (State(), "20.3200.0", DesktopLookStatus.Rechecking, false),

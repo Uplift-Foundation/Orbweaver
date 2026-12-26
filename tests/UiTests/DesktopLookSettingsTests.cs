@@ -163,6 +163,27 @@ public class DesktopLookSettingsTests : IDisposable
         Assert.Equal(1.0, line.Opacity);
     }
 
+    // CB-598: a palette reset the app refused, read by the real reader from a
+    // state file shaped like the mod's: the page says the colours are still
+    // showing, in the warning tone, with the mod's line under it.
+    [AvaloniaFact]
+    public void ARefusedPaletteResetShowsTheColoursStillShowingLine()
+    {
+        const string problem = "palette reset refused: Error: the theme was not accepted";
+        var json = "{\"version\":1,\"profile\":\"" + _id + "\",\"appVersion\":\"20.3155.1\",\"drawn\":true,"
+            + "\"layers\":{\"palette\":\"set\",\"badge\":\"drawn\",\"backdrop\":\"off\",\"style\":\"off\",\"sound\":\"off\"},"
+            + "\"problems\":[\"" + problem + "\"]}";
+        _state.Readings[_id] = DesktopLookState.Interpret(_id, json, null, "20.3155.1", null);
+
+        var line = Of<TextBlock>(Rows()).Single(t => t.Name == "LookState-" + _id);
+
+        Assert.Equal("Claude Desktop is still showing this account's colours. Orbweaver asks again at the next session.", line.Text);
+        var dark = Application.Current!.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
+        Assert.Equal(Color.Parse(DesktopLookTones.Colour(DesktopLookTone.Warning, dark)), ((SolidColorBrush)line.Foreground!).Color);
+        Assert.Contains(problem, Texts(Rows()));
+        Assert.DoesNotContain("Applied. Claude Desktop is showing this look.", Texts(Rows()));
+    }
+
     [AvaloniaFact]
     public void TheDetailUnderTheLineIsShownWhenThereIsOne()
     {

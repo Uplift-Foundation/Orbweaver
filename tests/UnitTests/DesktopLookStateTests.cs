@@ -67,6 +67,70 @@ public class DesktopLookStateTests
     private static DesktopLookReading Of(string? json, string? current = App, DateTimeOffset? lastLaunch = null, DateTimeOffset? fileTime = null) =>
         DesktopLookState.Interpret(Id, json, fileTime, current, lastLaunch);
 
+    // --- a palette reset the engine refused or did not draw (CB-598, #650) ---
+
+    private static string WithProblems(string json, params string[] problems) =>
+        json.Replace("\"problems\":[]", "\"problems\":[" + string.Join(",", problems.Select(p => "\"" + p + "\"")) + "]");
+
+    // The person turned the colours off; the mod sent the empty palette that
+    // clears ours and the engine refused it, so the mod kept palette `set` to
+    // retry. The app is still painting our colours: that is not Applied.
+    [Fact]
+    public void ARefusedPaletteResetIsNotAppliedAndCarriesTheModsLine()
+    {
+        const string line = "palette reset refused: Error: the theme was not accepted";
+        var r = Of(WithProblems(State(backdrop: "off", style: "off"), line));
+
+        Assert.Equal(DesktopLookStatus.LayerDropped, r.Status);
+        Assert.Equal(line, r.Reason);
+        Assert.Empty(r.DroppedLayers);
+        Assert.True(r.Drawn);
+    }
+
+    [Fact]
+    public void AnUndrawnPaletteResetIsNotAppliedOrWaitingEither()
+    {
+        const string line = "palette reset not drawn: the engine took the empty palette but reported no client drawing it";
+        var r = Of(WithProblems(State(backdrop: "off", style: "off", drawn: false), line));
+
+        Assert.Equal(DesktopLookStatus.LayerDropped, r.Status);
+        Assert.Equal(line, r.Reason);
+        Assert.False(r.Drawn);
+    }
+
+    // A reset refused beside another refused layer keeps both: the line as the
+    // reason, the layer in DroppedLayers.
+    [Fact]
+    public void AResetRefusedBesideADroppedLayerKeepsBoth()
+    {
+        var r = Of(WithProblems(State(sound: "refused"), "palette reset refused: Error: no", "sound refused: Error: no"));
+
+        Assert.Equal(DesktopLookStatus.LayerDropped, r.Status);
+        Assert.Equal("palette reset refused: Error: no", r.Reason);
+        Assert.Equal(new[] { "sound" }, r.DroppedLayers);
+    }
+
+    // The precedence above it still wins: a file about another app version is
+    // re-checked, whatever its problems say.
+    [Fact]
+    public void AResetLineUnderAnUpdateIsStillRechecking()
+    {
+        var r = Of(WithProblems(State(), "palette reset refused: Error: no"), current: "20.3200.0");
+
+        Assert.Equal(DesktopLookStatus.Rechecking, r.Status);
+    }
+
+    // Only the prefix counts: another problems line is not a reset, and the
+    // two known lines both begin with the prefix the reader matches.
+    [Fact]
+    public void OnlyALineBeginningPaletteResetCounts()
+    {
+        Assert.Equal(DesktopLookStatus.Applied, Of(WithProblems(State(), "palette refused: Error: no reset here")).Status);
+        Assert.Equal(DesktopLookStatus.Applied, Of(WithProblems(State(), "a palette reset refused: mid-line")).Status);
+        Assert.StartsWith(DesktopLookState.PaletteResetPrefix, DesktopLookState.PaletteResetRefusedPrefix);
+        Assert.StartsWith(DesktopLookState.PaletteResetPrefix, DesktopLookState.PaletteResetNotDrawnPrefix);
+    }
+
     // --- the real files ---
 
     [Fact]

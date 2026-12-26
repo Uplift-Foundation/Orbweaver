@@ -115,6 +115,13 @@ namespace Orbweaver
                 "Orbweaver's look file for this profile could not be read"
                 + (reading.Reason is { Length: > 0 } why ? " (" + why + ")" : "") + ". Re-apply writes it again; this line updates at the next session.",
                 DesktopLookTone.Warning, null),
+            // A palette reset the app refused or did not draw: the person turned
+            // the colours off and the app is still painting them. Any layer
+            // also dropped is named after it.
+            DesktopLookStatus.LayerDropped when reading.Reason?.StartsWith(DesktopLookState.PaletteResetPrefix, StringComparison.Ordinal) == true => new(
+                "Claude Desktop is still showing this account's colours. Orbweaver asks again at the next session."
+                + (reading.DroppedLayers.Count > 0 ? " Dropped: " + string.Join(", ", reading.DroppedLayers.Select(Named)) + "." : ""),
+                DesktopLookTone.Warning, reading.Reason),
             DesktopLookStatus.LayerDropped => new(
                 "Applied, but this version dropped: " + string.Join(", ", reading.DroppedLayers.Select(Named)) + ".",
                 DesktopLookTone.Warning, reading.Problems.FirstOrDefault()),

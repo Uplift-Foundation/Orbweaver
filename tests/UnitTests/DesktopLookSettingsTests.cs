@@ -64,6 +64,27 @@ public class DesktopLookSettingsTests
         Assert.False(DesktopLookLayerStore.IsOn(new DesktopLookLayers(), "sound"));
     }
 
+    // CB-598: a palette reset the app refused or did not draw. The person
+    // turned the colours off and the app is still painting them, so the line
+    // says so in the warning tone, with the mod's line as the detail.
+    [Fact]
+    public void ARefusedPaletteResetSaysTheColoursAreStillShowing()
+    {
+        const string refused = "palette reset refused: Error: no";
+        var line = DesktopLookStateText.For(Reading(DesktopLookStatus.LayerDropped, refused, problems: [refused]));
+
+        Assert.Equal(("Claude Desktop is still showing this account's colours. Orbweaver asks again at the next session.", DesktopLookTone.Warning, refused),
+            (line.Text, line.Tone, line.Detail));
+        Assert.DoesNotContain("Applied", line.Text);
+
+        var withDropped = DesktopLookStateText.For(Reading(DesktopLookStatus.LayerDropped, refused, dropped: ["sound"], problems: [refused]));
+        Assert.Equal("Claude Desktop is still showing this account's colours. Orbweaver asks again at the next session. Dropped: sound.", withDropped.Text);
+
+        // A LayerDropped with no reset reason keeps its own line.
+        Assert.StartsWith("Applied, but this version dropped: badge.",
+            DesktopLookStateText.For(Reading(DesktopLookStatus.LayerDropped, dropped: ["badge"])).Text);
+    }
+
     private static DesktopLookReading Reading(
         DesktopLookStatus status, string? reason = null, string[]? dropped = null, string[]? problems = null) =>
         new("Claude-A", status, reason, null, null, false, [], new Dictionary<string, string>(),
