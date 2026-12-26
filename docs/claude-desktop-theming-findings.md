@@ -107,7 +107,7 @@ Negative controls for the launch, taken after it:
 
 ### A session Claude Desktop starts loads the mod, and a desktop client draws the look
 
-The throwaway profile from the section above, relaunched the same way and signed in once by the account's owner. `open -a <scratch copy> "claude://code/new?q=<prompt>&folder=<scratch dir>"` started a session each time, five in all, and each ran its turn. The probe wrote, for every one of them:
+The throwaway profile from the section above, relaunched the same way and signed in once by the account's owner. `open -a <scratch copy> "claude://code/new?q=<prompt>&folder=<scratch dir>"` started a session each time, five in all, and each ran its turn. (That held on the day; on 24 Dec the same link stopped starting chats without a click. See *A `code/new` link starts a chat only when someone clicks* below.) The probe wrote, for every one of them:
 
 ```
 session.start   cwd ~/.claude/spares/spare-…      surfaces []           isDrawn false ("the theme stands and draws when one attaches")
@@ -144,6 +144,28 @@ Windows  installPath -> %APPDATA%\Claude\rpm\<short>\<short>\plugin_<id>
 ### This shell cannot see the screen
 
 `screencapture -x -o -l <window id>` and plain `screencapture -x` both fail from an agent shell on this Mac ("could not create image from window" / "from display"). The window list is readable (`CGWindowListCopyWindowInfo` returned the scratch instance's windows and bounds), the pixels are not. So no pixel evidence about a look can come from here, whatever is drawn. See the harness section.
+
+### A `code/new` link starts a chat only when someone clicks (CB-597, 24 Dec 2026)
+
+`claude://code/new?q=<prompt>&folder=<dir>` does not reliably start a chat on its own, and CB-594's live proof (`DesktopLookLiveProofTests`) opens exactly that link, so it will go flaky for the same reason. Measured on the MacBook's signed-in LookTest profile, Claude Desktop 20.3155.1, reading `~/Library/Logs/Claude/main.log` (times Pacific):
+
+- Every run that started a chat in the link's folder shows `LocalSessions.saveTrust: cwd=<that folder>` and `Saved workspace trust for a folder` 2–3 s after the link was opened, then `Starting local session ... in <that folder>` 1–5 s later: 16:15:32 → 16:15:37, 16:17:01 → 16:17:03, 16:20:23, 16:21:51 → 16:21:52. No run started a chat without that save.
+- Runs in an already-trusted folder (16:23, 16:24, 16:26, 16:45, 16:51, 16:59) logged no save and started nothing. At 16:45 the link did reach the app (a `checkTrust` for its folder at each of the two link times), and still nothing followed.
+- The control that settles it: two runs at 17:00 and 17:01 with no mod and a never-used empty folder, so trust had never been saved for it, started nothing either. The new folder never appears in the log at all: no `checkTrust`, no `saveTrust`, no session.
+
+A `checkTrust` line one or two seconds after a launch names the **last-used** folder, which the app checks while booting. It is not the link arriving; in the 17:00 and 17:01 runs it named the old folder, not the one the link passed. Read that way, nothing shows the app saving trust or submitting a linked prompt by itself, and everything is consistent with the working runs being ones where someone clicked the window, which `open -g` still shows (`visible: true` in `startup-perf`). This shell cannot see the screen to confirm the click; that part is an inference.
+
+So a harness must not depend on the link to start a session on a Mac nobody is clicking. It should open the link, then wait for the profile's own per-chat record (`<userData>/claude-code-sessions/**/local_*.json`) with a timeout and fail saying the link started no chat (which the live proof's retry already does), and the real-machine proof belongs where clicking is allowed: the Windows PC, where the chat is started by hand in the window and `PrintWindow` captures it. Preparing the folder does not help: a fresh folder and a trusted one both failed.
+
+### A `claude` run inside a Desktop session inherits the session's variables (CB-597, 24 Dec 2026)
+
+`CLAUDE_CODE_DESKTOP_APP_VERSION` and `CLAUDE_CODE_HOST_SESSION_ID` are inherited, so a `claude` started from inside a Desktop session (its shell tool, a terminal it opened) looks exactly like the session Desktop spawned to anything that reads only those two. QA measured it at ff369756a: `claude -p` with the mod, those two variables and a scratch index wrote a state file with every layer set; the same command without them wrote nothing.
+
+What the nested run does not have is Desktop attached. `$.session.surfaces()` is the roster of attached surfaces: stage 1's Desktop-started sessions recorded exactly `['desktop']`, and the documented answer for a `-p` run is empty (a terminal session's is `['terminal']`). So the user-scope route applies a look it found only once a `desktop` or `mobile` surface is attached, and an attach that brings one applies it. Measured on the MacBook with a real `claude -p` (Claude Code 2.1.358), scratch config and index: on the old code (7badb8151) the nested run wrote one state file; on the guarded code it wrote none; and the paired control, the same nested command with `ORBWEAVER_DESKTOP_LOOK` named, wrote one, so the mod did load. Whether Desktop's own shell tool passes the two variables on was not measured (no Mac session can be driven); the guard does not depend on it.
+
+A nested run inside a Desktop Orbweaver launched inherits `ORBWEAVER_DESKTOP_LOOK` as well, so the same rule covers the named route: a look, named or found, is applied only once a `desktop` or `mobile` surface is attached, counting the surface of the attach being handled, and a session that never gets one sets nothing and writes no state file at all. Measured the same way with the variable named: the code before this rule (3ad275928) wrote one state file, the guarded code none, and Claude Code's debug log for the guarded run reads `Loaded inline plugin from path: orbweaver-account-look`, which is the control that the mod loaded. Behind that, a reading from a session that is not drawn never replaces a state file that already says `drawn: true` for the same app version.
+
+For a Desktop-started session this moves the first state write from session.start to the attach (about 0.14 s later on 20.3155.1), so palette and `drawn` now arrive in the same write.
 
 ## Read, not run
 

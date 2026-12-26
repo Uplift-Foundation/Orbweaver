@@ -144,6 +144,10 @@ Source: "..\skills\orbweaver-team\*"; DestDir: "{app}\skills\orbweaver-team"; Fl
 ; only, not the mod's tests.
 Source: "..\mods\orbweaver-account-look\.claude-plugin\plugin.json"; DestDir: "{app}\mods\orbweaver-account-look\.claude-plugin"; Flags: ignoreversion
 Source: "..\mods\orbweaver-account-look\hooks\*"; DestDir: "{app}\mods\orbweaver-account-look\hooks"; Flags: ignoreversion
+; CB-597: mods\ is also the local marketplace install-desktop-look.ps1 installs
+; the mod from at user scope, for Desktops started without Orbweaver.
+Source: "..\mods\.claude-plugin\marketplace.json"; DestDir: "{app}\mods\.claude-plugin"; Flags: ignoreversion
+Source: "..\tools\install-desktop-look.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -207,6 +211,14 @@ Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: startup
 ; work by the accident of an elevated parent. They are inert (they name an exe that
 ; no longer exists) and are cleared once by hand, from an administrator prompt:
 ; netsh advfirewall firewall delete rule name="<the pre-rename name> peer link"
+; CB-597: add or refresh the account-look mod at user scope on every install and
+; every update, silent ones included (the in-app updater runs /VERYSILENT), so the
+; installed copy always matches the app's. A config directory already current costs
+; a file comparison; no claude binary is one log line. Before the app starts, so
+; the first Desktop session after an update already loads the new copy.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\install-desktop-look.ps1"""; \
+  Flags: runhidden
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName} now"; Flags: nowait postinstall skipifsilent
 ; CB-308: the in-app updater runs this installer silently and needs the app back
 ; afterwards. The entry above is skipifsilent (a /VERYSILENT run offers no finish

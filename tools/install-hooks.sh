@@ -292,6 +292,32 @@ reconcile_headless_path() {
     return 0
 }
 
+# --- CB-597 the account-look mod at user scope -------------------------------
+#
+# tools/install-desktop-look.sh adds, refreshes or removes Orbweaver's account
+# look mod in each Claude Code config directory Orbweaver manages, so a Claude
+# Desktop started without Orbweaver still wears its profile's look. Run on the
+# full install and on --keepalive-only alike, because --keepalive-only is what
+# the app install, the updater and the startup repair run, and every one of
+# those has to refresh the mod; an already-current config directory costs a
+# file comparison and no claude process. Never fatal, like the two above.
+reconcile_desktop_look() {
+    local uninstalling="$1" script="" candidate
+    for candidate in "$HERE/install-desktop-look.sh" "$HERE/tools/install-desktop-look.sh"; do
+        [[ -f "$candidate" ]] && { script="$candidate"; break; }
+    done
+    if [[ -z "$script" ]]; then
+        echo "=== Desktop look mod: couldn't find install-desktop-look.sh, skipping."
+        return 0
+    fi
+    if [[ "$uninstalling" -eq 1 ]]; then
+        bash "$script" --uninstall || true
+    else
+        bash "$script" || true
+    fi
+    return 0
+}
+
 # Only the flag both sub-installers understand is accepted, and it is the only
 # one forwarded. Passing everything through looked tidier and was wrong: the
 # Codex installer takes --codex-home, the Claude Code one takes --settings, and
@@ -338,6 +364,7 @@ fi
 if [[ $KEEPALIVE_ONLY -eq 1 ]]; then
     reconcile_keepalive "$UNINSTALL"
     reconcile_headless_path "$UNINSTALL"
+    reconcile_desktop_look "$UNINSTALL"
     exit 0
 fi
 
@@ -412,6 +439,7 @@ done
 # skipped because of the other.
 reconcile_keepalive "$UNINSTALL"
 reconcile_headless_path "$UNINSTALL"
+reconcile_desktop_look "$UNINSTALL"
 
 if [[ ${#failed[@]} -gt 0 ]]; then
     echo "Finished with problems:"

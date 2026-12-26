@@ -71,19 +71,31 @@ public class DesktopLookModFilesTests
     }
 
     [Fact]
-    public void TheModuleReadsOnlyTheLookVariableAndTheAppVersion()
+    public void TheModuleReadsOnlyTheVariablesThatFindTheLook()
     {
         // The look contract's privacy rule, held on the source: the mod never asks
-        // who the account is and never clears another mod's theme.
-        // Code lines only: the module's comments name both calls to say why not.
-        var source = string.Join('\n', File.ReadAllLines(Path.Combine(ModRoot, "hooks", "register.tsx"))
+        // who the account is and never clears another mod's theme. CB-597 adds
+        // what finding an unlaunched profile's look takes: whether the desktop app
+        // started the session and its session id, and the variables that name
+        // Orbweaver's data directory as OrbweaverSettings.Directory does.
+        // Code lines only, every module: the comments name both calls to say why not.
+        var source = string.Join('\n', Directory.GetFiles(Path.Combine(ModRoot, "hooks"))
+            .Where(f => f.EndsWith(".ts", StringComparison.Ordinal) || f.EndsWith(".tsx", StringComparison.Ordinal))
+            .Where(f => !f.EndsWith(".d.ts", StringComparison.Ordinal))
+            .SelectMany(File.ReadAllLines)
             .Where(l => !l.TrimStart().StartsWith("//")));
 
         Assert.DoesNotContain("identity(", source);
         Assert.DoesNotContain("theme.clear(", source);
         var variables = System.Text.RegularExpressions.Regex.Matches(source, @"\$\.env\.get\('([A-Z_]+)'\)")
-            .Select(m => m.Groups[1].Value).Distinct().OrderBy(v => v).ToArray();
-        Assert.Equal(new[] { "CLAUDE_CODE_DESKTOP_APP_VERSION", "ORBWEAVER_DESKTOP_LOOK" }, variables);
+            .Select(m => m.Groups[1].Value).Distinct().OrderBy(v => v, StringComparer.Ordinal).ToArray();
+        Assert.Equal(
+            new[]
+            {
+                "APPDATA", "CLAUDE_CODE_DESKTOP_APP_VERSION", "CLAUDE_CODE_HOST_SESSION_ID", "HOME",
+                "ORBWEAVER_DESKTOP_LOOK", "ORBWEAVER_SETTINGS_DIR",
+            },
+            variables);
     }
 
     [Fact]
@@ -129,6 +141,34 @@ public class DesktopLookModFilesTests
         Assert.DoesNotContain(code, l => l.Contains(@"orbweaver-account-look\tests"));
     }
 
+    // CB-597: the marketplace the user-scope install comes from, its installer,
+    // and a [Run] line that refreshes it on every install and silent update.
+    [Fact]
+    public void TheWindowsInstallerShipsTheMarketplaceAndRunsTheModInstaller()
+    {
+        var code = InstallerScriptTests.CodeLines(File.ReadAllText(Path.Combine(RepoRoot, "tools", "Orbweaver.iss"))).ToArray();
+
+        Assert.Contains(code, l =>
+            l.Contains(@"Source: ""..\mods\.claude-plugin\marketplace.json""")
+            && l.Contains(@"DestDir: ""{app}\mods\.claude-plugin"""));
+        Assert.Contains(code, l =>
+            l.Contains(@"Source: ""..\tools\install-desktop-look.ps1""") && l.Contains(@"DestDir: ""{app}\tools"""));
+        Assert.Contains(code, l => l.Contains(@"-File """"{app}\tools\install-desktop-look.ps1"""""));
+    }
+
+    // The marketplace names exactly the plugin the installers install, at the
+    // folder beside it.
+    [Fact]
+    public void TheMarketplaceNamesTheModBesideIt()
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepoRoot, "mods", ".claude-plugin", "marketplace.json")));
+        Assert.Equal("orbweaver", doc.RootElement.GetProperty("name").GetString());
+        var plugin = Assert.Single(doc.RootElement.GetProperty("plugins").EnumerateArray());
+        Assert.Equal("orbweaver-account-look", plugin.GetProperty("name").GetString());
+        Assert.Equal("./orbweaver-account-look", plugin.GetProperty("source").GetString());
+        Assert.True(File.Exists(Path.Combine(RepoRoot, "mods", "orbweaver-account-look", ".claude-plugin", "plugin.json")));
+    }
+
     [UnixFact]
     public void TheMacBuildCopiesTheModIntoResourcesWithoutItsTests()
     {
@@ -168,12 +208,14 @@ public class DesktopLookModFilesTests
                     "hooks/make-colors.d.ts",
                     "hooks/make-colors.js",
                     "hooks/register.tsx",
+                    "hooks/resolve.ts",
                     "hooks/scene.ts",
                     "hooks/sound.ts",
                     "hooks/style.ts",
                 },
                 files);
             Assert.False(Directory.Exists(Path.Combine(contents, "Resources", "mods", "stale")), "the mods folder is rebuilt, not added to");
+            Assert.True(File.Exists(Path.Combine(contents, "Resources", "mods", ".claude-plugin", "marketplace.json")), "the marketplace ships beside the mod");
             Assert.Equal(Path.GetFullPath(shipped),
                 DesktopLookLaunch.LocateMod(Path.Combine(contents, "MacOS")));
         }

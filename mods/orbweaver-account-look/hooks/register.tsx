@@ -4,6 +4,7 @@ import { makeColors } from './make-colors.js'
 import { sceneFor } from './scene.ts'
 import { soundFor } from './sound.ts'
 import { styleFor } from './style.ts'
+import { dataDirectoryFor, findEntry, joinPath, parseIndex, type IndexEntry } from './resolve.ts'
 
 // orbweaver-account-look (CB-594): the look Orbweaver hands one Claude Desktop
 // profile, applied from inside the profile's own sessions.
@@ -58,12 +59,14 @@ type State = {
   engineVersion: string | null
   surfaces: readonly string[]
   drawn: boolean
+  // Every layer for a look that was read; every layer `unreadable` for a look
+  // file that was there but was not a look (reportUnusable).
   layers: {
-    palette: LayerVerdict
-    badge: BadgeLayer
-    backdrop: LayerVerdict
-    style: LayerVerdict
-    sound: LayerVerdict
+    palette: LayerVerdict | 'unreadable'
+    badge: BadgeLayer | 'unreadable'
+    backdrop: LayerVerdict | 'unreadable'
+    style: LayerVerdict | 'unreadable'
+    sound: LayerVerdict | 'unreadable'
   }
   problems: readonly string[]
 }
@@ -106,8 +109,30 @@ const NOT_ASKED = 'backdrop accepted, but Desktop had not asked to draw it 10 s 
 let tempCounter = 0
 
 // The same rule as Orbweaver's DesktopLookPaths.IsProfileId.
-function isProfileId(value: unknown): value is string {
-  return typeof value === 'string' && value.trim() !== '' && value !== '.' && value !== '..' && !/[/\\]/.test(value)
+// Whether `value` can name a profile's state file, the same rule as
+// Orbweaver's DesktopLookPaths.IsProfileId (a test runs both over one table).
+// It exists to keep a path inside state/ and nothing else, so a folder name the
+// system can hold always passes there. Refused everywhere: empty, `.` and
+// `..`, a control character, either separator. Refused on Windows only:
+// `: * ? " < > |` (and "C:x" would root the path) and a trailing space or dot,
+// which Windows strips, so two ids would name one file.
+export function isProfileId(value: unknown, windows: boolean): value is string {
+  if (typeof value !== 'string' || value === '' || value === '.' || value === '..') {
+    return false
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f/\\]/.test(value)) {
+    return false
+  }
+
+  return !windows || (!/[:*?"<>|]/.test(value) && !/[ .]$/.test(value))
+}
+
+// Whether a look path is a Windows one. Orbweaver hands the mod absolute
+// paths, a drive or a UNC share there and a leading slash everywhere else, so
+// the path says which rule its profile ids answer to.
+export function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
 }
 
 function isHex(value: unknown): value is Hex {
@@ -142,26 +167,44 @@ function switchOf(layers: Record<string, unknown>, key: string, fallback: boolea
 // no look at all.
 // The colours themselves are not judged here: makeColors judges them, and its
 // verdict is reported in the state file rather than silently dropped.
-export function parseLook(text: string): Look | null {
+export function parseLook(text: string, windows = false): Look | null {
+  const checked = checkLook(text, windows)
+
+  return 'look' in checked ? checked.look : null
+}
+
+// A leading byte order mark is not part of the JSON. Orbweaver writes none,
+// but the contract is a file other tools touch, and Windows PowerShell 5.1's
+// `Set-Content -Encoding UTF8` writes one; JSON.parse refuses it, and the mod
+// then went silent (CB-597, the PC proof).
+export function withoutBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+
+// The look, or why the text is not one, in words for the state file's problems.
+export function checkLook(text: string, windows = false): { look: Look } | { reason: string } {
   let raw: unknown
 
   try {
-    raw = JSON.parse(text)
+    raw = JSON.parse(withoutBom(text))
   } catch {
-    return null
+    return { reason: 'the look file is not readable JSON' }
   }
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    return null
+    return { reason: 'the look file is not a JSON object' }
   }
   const file = raw as Record<string, unknown>
 
-  if (file.version !== 1 || !isProfileId(file.profile)) {
-    return null
+  if (file.version !== 1) {
+    return { reason: 'the look file is not look contract version 1' }
+  }
+  if (!isProfileId(file.profile, windows)) {
+    return { reason: 'the look file names no usable profile id' }
   }
   const anchors = (file.anchors ?? {}) as Record<string, unknown>
   const layers = (file.layers !== null && typeof file.layers === 'object' ? file.layers : {}) as Record<string, unknown>
 
-  return {
+  const look: Look = {
     profile: file.profile,
     name: typeof file.name === 'string' ? file.name : '',
     initials: typeof file.initials === 'string' ? file.initials : '',
@@ -177,6 +220,8 @@ export function parseLook(text: string): Look | null {
     // Sound is the one layer off unless asked for, as the contract's defaults say.
     sound: switchOf(layers, 'sound', false),
   }
+
+  return { look }
 }
 
 // The look's palette through Anthropic's generator. Any line saying Desktop
@@ -296,10 +341,20 @@ async function optional<T>(run: () => Promise<T>): Promise<NonNullable<T> | null
   }
 }
 
-async function readLook($: EngineInterface): Promise<{ path: string; look: Look } | null> {
+// The look file Orbweaver named in the launch environment, or null.
+async function namedLook($: EngineInterface): Promise<string | null> {
   const path = await optional(() => $.env.get('ORBWEAVER_DESKTOP_LOOK'))
 
-  if (path === null || path === '') {
+  return path === null || path === '' ? null : path
+}
+
+// The look at `path`; or, when the file is there but is not a look, the reason;
+// or null when there is no file to read.
+async function readLook(
+  $: EngineInterface,
+  path: string | null,
+): Promise<{ path: string; look: Look } | { path: string; reason: string } | null> {
+  if (path === null) {
     return null
   }
   const text = await optional(() => $.fs.read(path))
@@ -307,9 +362,23 @@ async function readLook($: EngineInterface): Promise<{ path: string; look: Look 
   if (typeof text !== 'string') {
     return null
   }
-  const look = parseLook(text)
+  const checked = checkLook(text, isWindowsPath(path))
 
-  return look === null ? null : { path, look }
+  return 'look' in checked ? { path, look: checked.look } : { path, reason: checked.reason }
+}
+
+// The profile a look file is for, from its name (`<id>.json`), when the file
+// itself cannot say: the contract names every look file that way.
+export function profileFromLookPath(lookPath: string): string | null {
+  const cut = Math.max(lookPath.lastIndexOf('/'), lookPath.lastIndexOf('\\'))
+  const name = lookPath.slice(cut + 1)
+
+  if (!name.endsWith('.json')) {
+    return null
+  }
+  const id = name.slice(0, -'.json'.length)
+
+  return isProfileId(id, isWindowsPath(lookPath)) ? id : null
 }
 
 async function readLogo($: EngineInterface, look: Look): Promise<string | null> {
@@ -383,14 +452,19 @@ async function setLayers(
   return { taken, problems, drawn }
 }
 
-async function apply($: EngineInterface): Promise<void> {
+async function apply($: EngineInterface, lookPath: string | null): Promise<void> {
   badge = null
   written = null
   scene = null
 
-  const found = await readLook($)
+  const found = await readLook($, lookPath)
 
   if (found === null) {
+    return
+  }
+  if ('reason' in found) {
+    await reportUnusable($, found.path, found.reason)
+
     return
   }
   const { path, look } = found
@@ -436,8 +510,65 @@ async function apply($: EngineInterface): Promise<void> {
     problems,
   }
 
+  if (!state.drawn && (await standsDrawn($, path, state))) {
+    // A session nothing draws for (a `claude` run inside a Desktop session
+    // inherits ORBWEAVER_DESKTOP_LOOK too) keeps the theme to itself and leaves
+    // the drawn reading where it is.
+    return
+  }
   await writeState($, path, state)
   written = { path, state }
+}
+
+// A look file that was named or found but is not a look sets nothing, and says
+// so: without a state file Orbweaver would read "waiting for a session" for
+// ever. Every layer `unreadable` and one `look file unusable: <reason>` line
+// (contract v1 addendum): not `refused`, which Orbweaver reads as "this app
+// cannot take a look", when the app was never asked. The profile comes from
+// the file's name; the reason is one of checkLook's fixed phrases, never the
+// file's content or a path. Reached only where a
+// desktop or mobile surface is attached, like every state write, so its
+// `drawn` is that attachment, as apply's is when no theme was sent.
+async function reportUnusable($: EngineInterface, path: string, reason: string): Promise<void> {
+  const profile = profileFromLookPath(path)
+
+  if (profile === null) {
+    return
+  }
+  const surfaces = (await optional(() => $.session.surfaces())) ?? []
+  const version = await optional(() => $.session.version())
+  const appVersion = await optional(() => $.env.get('CLAUDE_CODE_DESKTOP_APP_VERSION'))
+  const state: State = {
+    version: 1,
+    profile,
+    at: new Date().toISOString(),
+    appVersion: appVersion === null || appVersion === '' ? null : appVersion,
+    engineVersion: version?.version ?? null,
+    surfaces,
+    drawn: surfaces.some(surface => surface === 'desktop' || surface === 'mobile'),
+    layers: { palette: 'unreadable', badge: 'unreadable', backdrop: 'unreadable', style: 'unreadable', sound: 'unreadable' },
+    problems: [`look file unusable: ${reason}`],
+  }
+
+  await writeState($, path, state)
+}
+
+// Whether the state file already says this look is drawn, by the same app
+// version. A reading from a session that is not drawn is worse than that one
+// and never replaces it (CB-597).
+async function standsDrawn($: EngineInterface, lookPath: string, state: State): Promise<boolean> {
+  const text = await optional(() => $.fs.read(statePathFor(lookPath, state.profile)))
+
+  if (typeof text !== 'string') {
+    return false
+  }
+  try {
+    const standing = JSON.parse(text) as { drawn?: unknown; appVersion?: unknown }
+
+    return standing.drawn === true && standing.appVersion === state.appVersion
+  } catch {
+    return false
+  }
 }
 
 // Rewrites the last state file with the badge drawn, once, from the render
@@ -480,9 +611,9 @@ function watchForBackdrop($: EngineInterface): void {
   })
 }
 
-async function settle($: EngineInterface): Promise<void> {
+async function settle($: EngineInterface, path: string | null): Promise<void> {
   try {
-    await apply($)
+    await apply($, path)
   } catch {
     // Never let the look stand in the way of the session starting.
   }
@@ -519,18 +650,163 @@ function drawBadge($: EngineInterface, surface: RenderSurface, e: Parameters<Eng
   )
 }
 
-export const register: Register = on => {
-  on('session.start', async ($, e, next) => {
-    await settle($)
+// ---- CB-597: the look of a profile Orbweaver did not launch ----
+//
+// Installed at user scope, the mod also runs in a Claude Desktop started from
+// the Dock or a login item, with no ORBWEAVER_DESKTOP_LOOK. There it finds its
+// profile through Orbweaver's index.json and this session's per-chat record
+// (resolve.ts). The lookup never holds a hook open: the hook only schedules it,
+// the first attempt runs at once on a timer, and the rest retry every 250 ms
+// for 12 s in all, three times the record's delay as first measured (CB-597
+// measured 2 to 10 ms since, on 20.3155.1). A session the desktop app did not
+// start is decided in the hook from two variables, without a timer or a file.
+//
+// Those two variables are inherited, so a `claude` run from inside a Desktop
+// session (its shell tool, a terminal it opened) carries them too, and QA
+// measured such a run setting the look and writing state. What only the session
+// Desktop itself spawned has is Desktop attached to it: the roster from
+// $.session.surfaces() gains `desktop` (or `mobile`, the phone) at
+// session.attach, and stage 1's Desktop sessions recorded exactly ['desktop'],
+// while the documented answer for a `-p` run is empty and a terminal session's
+// is ['terminal']. So a look found by the lookup is applied only once a surface
+// that draws looks is attached; until then nothing is set and nothing is
+// written, and an attach that brings one applies it. A nested run never gets
+// one, so it never writes.
+//
+// One lookup at a time: an attach that arrives while one is in flight joins it
+// instead of starting a second chain, so there is one initial state write.
 
-    return next(e)
-  })
-  on('session.attach', async ($, e, next) => {
-    await settle($)
+const RESOLVE_STEP_MS = 250
+const RESOLVE_WINDOW_MS = 12_000
+
+// The look file the lookup found, kept for the next attach so it is not looked
+// up twice, and the one lookup in flight.
+let resolvedPath: string | null = null
+let inFlight: { attached: boolean } | null = null
+
+type Lookup = { host: string; directory: string }
+
+// What the lookup needs, or null outside a Desktop-started session.
+async function lookupFor($: EngineInterface): Promise<Lookup | null> {
+  const appVersion = await optional(() => $.env.get('CLAUDE_CODE_DESKTOP_APP_VERSION'))
+  const host = await optional(() => $.env.get('CLAUDE_CODE_HOST_SESSION_ID'))
+
+  if (appVersion === null || appVersion === '' || host === null || host === '') {
+    return null
+  }
+  const directory = dataDirectoryFor(
+    await optional(() => $.env.get('ORBWEAVER_SETTINGS_DIR')),
+    await optional(() => $.env.get('APPDATA')),
+    await optional(() => $.env.get('HOME')),
+  )
+
+  return directory === null ? null : { host, directory }
+}
+
+async function indexEntries($: EngineInterface, directory: string): Promise<IndexEntry[] | null> {
+  const text = await optional(() => $.fs.read(joinPath(directory, 'desktop-look', 'index.json')))
+
+  return typeof text === 'string' ? parseIndex(text) : null
+}
+
+// Whether Desktop (or the phone) is attached: the one thing a nested run lacks.
+// `joining` is the surface of the attach being handled, which the roster may
+// not list until the event has passed on.
+async function desktopAttached($: EngineInterface, joining: RenderSurface | null = null): Promise<boolean> {
+  const surfaces = (await optional(() => $.session.surfaces())) ?? []
+
+  return [...surfaces, joining].some(surface => surface === 'desktop' || surface === 'mobile')
+}
+
+// Applies a found look where Desktop draws it, with the backdrop watch an
+// attach would have started; anywhere else, nothing.
+async function settleFound($: EngineInterface, path: string, attached: boolean): Promise<void> {
+  if (!(await desktopAttached($))) {
+    return
+  }
+  await settle($, path)
+  if (attached) {
     watchForBackdrop($)
+  }
+}
 
-    return next(e)
-  })
+function startLookup($: EngineInterface, lookup: Lookup, attached: boolean): void {
+  const run = { attached }
+  let entries: IndexEntry[] | null = null
+  let attempts = 0
+
+  inFlight = run
+  const attempt = async (): Promise<void> => {
+    attempts += 1
+    entries ??= await indexEntries($, lookup.directory)
+    if (entries === null || entries.length === 0) {
+      inFlight = null
+      return
+    }
+    const entry = await findEntry($, entries, lookup.host)
+
+    if (entry !== null) {
+      resolvedPath = entry.look
+      inFlight = null
+      await settleFound($, entry.look, run.attached)
+      return
+    }
+    if (attempts * RESOLVE_STEP_MS <= RESOLVE_WINDOW_MS) {
+      $.clock.after(RESOLVE_STEP_MS, () => void attempt())
+    } else {
+      inFlight = null
+    }
+  }
+
+  $.clock.after(0, () => void attempt())
+}
+
+// What a session event does: with a named look, apply it before passing the
+// event on, as CB-594 does; without one, pass it on first and look the
+// profile up behind it.
+async function onSessionEvent<T>(
+  $: EngineInterface,
+  event: 'session.start' | 'session.attach',
+  pass: () => Promise<T>,
+  joining: RenderSurface | null = null,
+): Promise<T> {
+  const named = await namedLook($)
+
+  if (named !== null) {
+    // Named by the launch, applied before the event passes, as CB-594 does,
+    // but only where Desktop (or the phone) is attached: a `claude` run inside
+    // a Desktop Orbweaver launched inherits the variable and must set nothing.
+    // At session.start nothing is attached yet; the attach brings it.
+    if (await desktopAttached($, joining)) {
+      await settle($, named)
+      if (event === 'session.attach') {
+        watchForBackdrop($)
+      }
+    }
+
+    return pass()
+  }
+  const result = await pass()
+  const attached = event === 'session.attach'
+
+  if (resolvedPath !== null) {
+    await settleFound($, resolvedPath, attached)
+  } else if (inFlight !== null) {
+    inFlight.attached ||= attached
+  } else {
+    const lookup = await lookupFor($)
+
+    if (lookup !== null) {
+      startLookup($, lookup, attached)
+    }
+  }
+
+  return result
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => onSessionEvent($, 'session.start', () => next(e)))
+  on('session.attach', async ($, e, next) => onSessionEvent($, 'session.attach', () => next(e), e.surface))
   on('ui.render', { component: 'Backdrop' }, async ($, e, next) => {
     if (scene === null || e.props.scene !== SCENE_NAME || (e.surface !== 'desktop' && e.surface !== 'mobile')) {
       return next(e)

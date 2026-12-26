@@ -51,6 +51,7 @@ tests/IntegrationTests/AskUpgradeInstallerTests.cs	2	legacy fixtures for the pha
 tests/IntegrationTests/AskUpgradeTests.cs	2	legacy fixtures for the phase 2/3 migrations: the old names each migration must recognise
 tests/IntegrationTests/ChatHeaderMetaStatusFileTests.cs	8	sample data: a repository path or session name; the GitHub repository keeps its name
 tests/IntegrationTests/DataDirMigrationTests.cs	14	legacy fixtures for the phase 2/3 migrations: the old names each migration must recognise
+tests/IntegrationTests/DesktopLookInstallerTests.cs	1	clears the legacy settings variable so a developer's own value cannot leak into the installer under test
 tests/IntegrationTests/HookInstallerMigrationTests.cs	43	legacy fixtures for the phase 2/3 migrations: the old names each migration must recognise
 tests/IntegrationTests/HookInstallerRunTests.cs	3	legacy fixtures for the phase 2/3 migrations: the old names each migration must recognise
 tests/IntegrationTests/HookInstallerScriptsTests.cs	6	legacy fixtures for the phase 2/3 migrations: the old names each migration must recognise
@@ -121,6 +122,8 @@ tools/build-macos-app.sh	12	legacy arm: LEGACY_EXE and INTERIM_EXE, the old bund
 tools/build-macos-dmg.sh	9	legacy arm: the DMG Read Me says the app was called Claude Buddy, and Install Hooks.command still tries the old bundle
 tools/install-codex-hooks.ps1	5	legacy arm: names the pre-rename thing a phase 2 migration recognises (the legacy folder, marker and strip pattern)
 tools/install-codex-hooks.sh	10	legacy arm: names the pre-rename thing a phase 2 migration recognises (legacy folder, strip pattern, settings fallback) and the CLAUDE_BUDDY_ shim
+tools/install-desktop-look.ps1	3	legacy arm: reads settings the way the app and the hooks do (ORBWEAVER_SETTINGS_DIR, then the CLAUDE_BUDDY_ variable, then the pre-rename settings folder), so a user still on the old folder who switched the look off is honoured
+tools/install-desktop-look.sh	3	legacy arm: reads settings the way the app and the hooks do (ORBWEAVER_SETTINGS_DIR, then the CLAUDE_BUDDY_ variable, then the pre-rename settings folder), so a user still on the old folder who switched the look off is honoured
 tools/install-grok-hooks.ps1	5	legacy arm: names the pre-rename thing a phase 2 migration recognises (the legacy hooks file removed on install)
 tools/install-grok-hooks.sh	10	legacy arm: names the pre-rename thing a phase 2 migration recognises (legacy hooks file, settings fallback) and the CLAUDE_BUDDY_ shim
 tools/install-hooks.sh	12	legacy arm: names the pre-rename thing a phase 2 migration recognises (legacy bundle candidates, log and settings fallback) and the CLAUDE_BUDDY_ shim

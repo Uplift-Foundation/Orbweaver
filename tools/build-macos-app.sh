@@ -132,6 +132,7 @@ cp OrbweaverHook.sh \
    tools/install-macos-hooks.sh \
    tools/install-codex-hooks.sh \
    tools/install-grok-hooks.sh \
+   tools/install-desktop-look.sh \
    tools/install-skill.sh "$CONTENTS/Resources/"
 chmod +x "$CONTENTS/Resources/OrbweaverHook.sh" \
          "$CONTENTS/Resources/OrbweaverAsk.sh" \
@@ -140,6 +141,7 @@ chmod +x "$CONTENTS/Resources/OrbweaverHook.sh" \
          "$CONTENTS/Resources/install-macos-hooks.sh" \
          "$CONTENTS/Resources/install-codex-hooks.sh" \
          "$CONTENTS/Resources/install-grok-hooks.sh" \
+         "$CONTENTS/Resources/install-desktop-look.sh" \
          "$CONTENTS/Resources/install-skill.sh"
 
 # The orbweaver-team skill (CB-291), which install-skill.sh copies into each
@@ -159,6 +161,10 @@ rm -rf "$CONTENTS/Resources/mods"
 mkdir -p "$CONTENTS/Resources/mods/$MOD"
 cp -R "mods/$MOD/.claude-plugin" "mods/$MOD/hooks" "$CONTENTS/Resources/mods/$MOD/"
 rm -rf "$CONTENTS/Resources/mods/$MOD/.claude-plugin/types"
+# CB-597: mods/ is also the local marketplace install-desktop-look.sh installs
+# the mod from at user scope, for Desktops started without Orbweaver.
+mkdir -p "$CONTENTS/Resources/mods/.claude-plugin"
+cp mods/.claude-plugin/marketplace.json "$CONTENTS/Resources/mods/.claude-plugin/"
 
 echo "==> Building icon"
 ICONSET="$DIST/$APP_NAME.iconset"

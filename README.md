@@ -2429,6 +2429,12 @@ tmux (see *tmux (macOS)*), from the `headlessShellPath` setting: on by default, 
 off removes it. It does this on `--keepalive-only` too, which is what the app
 install, the updater and the startup repair run, and `--uninstall` removes it.
 
+It also installs one Claude Code plugin, `orbweaver-account-look`, which gives each Claude Desktop profile Orbweaver manages its account's look: the account's colours as the theme, its initials as a badge by the prompt, a backdrop, and a style. It changes only what Claude Desktop's **Code** tab draws for that profile's sessions, and only on screen: it reads no prompt, sends nothing anywhere, and a terminal `claude` session or a profile Orbweaver doesn't manage is left exactly as it was. Sound cues are a layer too, and off unless that profile's look turns them on.
+
+The plugin goes in at user scope, into `~/.claude` and each config directory listed in Orbweaver's settings (the same list the hooks use; nothing is discovered), from a small plugin marketplace that ships inside the app (`Contents/Resources/mods` on a Mac, `mods\` beside the exe on Windows). It goes through Claude Code's own `claude plugin` commands and names nothing but its own marketplace and plugin, so your other plugins and settings are untouched. Every install and update refreshes it, and a directory that already has the current copy is left alone without starting `claude`. If no `claude` binary can be found the plugin is skipped with one line and everything else installs as usual; profiles Orbweaver launches itself still get their look, because it hands them the plugin directly.
+
+What each profile wears comes from Orbweaver: it writes one look file per profile, with a switch for each layer (palette, badge, backdrop, style, sound), and an index of the profiles that have one. Turn a layer off in Orbweaver and that layer goes; turn a profile's look off and the plugin finds nothing for it and draws nothing. `--uninstall` / `-Uninstall` removes the plugin and its marketplace from every directory it was added to, and the Windows uninstaller does the same through `install-hooks.ps1 -Uninstall`.
+
 A CLI you don't have is skipped and said so, not treated as an error. Underneath
 it are one installer per CLI — `install-macos-hooks.sh` /
 `install-windows-hooks.ps1` for Claude Code, `install-codex-hooks.sh` /

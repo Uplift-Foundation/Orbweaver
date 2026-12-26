@@ -1,10 +1,11 @@
 import type { On, RenderSurface } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { statePathFor } from '../hooks/register.tsx'
+import { checkLook, isProfileId, isWindowsPath, profileFromLookPath, statePathFor } from '../hooks/register.tsx'
 import { NEUTRAL_ACCENT, sceneFor } from '../hooks/scene.ts'
 import { soundFor } from '../hooks/sound.ts'
 import { styleFor } from '../hooks/style.ts'
+import { dataDirectoryFor, joinPath, parseIndex } from '../hooks/resolve.ts'
 
 // Each test builds the world beneath the mod by hand: the variable, the files
 // on disk, and what the engine answers for a theme, the surfaces and the
@@ -55,6 +56,9 @@ type World = {
   // Theme attributes the engine refuses: a set holding any of them throws.
   refuse?: readonly string[]
   failRename?: boolean
+  // Files that exist for fs.list and fs.exists (CB-597's lookup); a test may add
+  // to it later, to stand for a record that appears after a while.
+  records?: Set<string>
 }
 
 type Seen = {
@@ -63,15 +67,24 @@ type Seen = {
   removes: string[]
   themes: unknown[]
   disk: Record<string, string>
+  lists: number
 }
 
 function world(on: On, w: World): Seen {
-  const seen: Seen = { writes: [], renames: [], removes: [], themes: [], disk: {} }
+  const seen: Seen = { writes: [], renames: [], removes: [], themes: [], disk: {}, lists: 0 }
 
   mock.env(on, w.env ?? {})
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('session.attach', (_, e) => ({ clientId: e.clientId }))
-  on('session.surfaces', () => ({ value: w.surfaces ?? [] }))
+  // The roster a real engine keeps: what the world starts with, plus every
+  // surface that attaches. Left unsaid, the session is one Desktop is attached
+  // to, since a look is applied nowhere else (CB-597).
+  const roster = new Set<RenderSurface>(w.surfaces ?? ['desktop'])
+
+  on('session.attach', (_, e) => {
+    roster.add(e.surface)
+    return { clientId: e.clientId }
+  })
+  on('session.surfaces', () => ({ value: [...roster] }))
   on('session.version', () => ({ value: { version: '2.1.358', base: '2.1.358' } }))
   on('fs.read', (_, e) => {
     if (e.as === 'bytes') {
@@ -111,6 +124,26 @@ function world(on: On, w: World): Seen {
 
     return { value: undefined }
   })
+  on('fs.list', (_, e) => {
+    seen.lists += 1
+    const prefix = `${e.path}/`
+    const names = new Map<string, 'file' | 'dir'>()
+
+    for (const path of w.records ?? []) {
+      if (path.startsWith(prefix)) {
+        const rest = path.slice(prefix.length)
+        const cut = rest.indexOf('/')
+
+        names.set(cut < 0 ? rest : rest.slice(0, cut), cut < 0 ? 'file' : 'dir')
+      }
+    }
+    if (names.size === 0) {
+      throw new Error(`ENOENT: ${e.path}`)
+    }
+
+    return { value: [...names].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: 0, isLink: false })) }
+  })
+  on('fs.exists', (_, e) => ({ value: (w.records ?? new Set()).has(e.path) }))
   on('fs.remove', (_, e) => {
     seen.removes.push(e.path)
 
@@ -123,7 +156,7 @@ function world(on: On, w: World): Seen {
       throw new Error(`this build does not take ${refused}`)
     }
     seen.themes.push(e)
-    const isDrawn = (w.surfaces ?? []).includes('desktop')
+    const isDrawn = roster.has('desktop')
 
     return {
       value: isDrawn
@@ -189,28 +222,99 @@ test('an empty variable is the same as none', async ($, on) => {
   expect(seen.writes).toHaveLength(0)
 })
 
-const BAD_FILES: readonly [string, string | undefined][] = [
-  ['missing', undefined],
-  ['not JSON', 'not json at all'],
-  ['null', 'null'],
-  ['an array', '[1, 2]'],
-  ['version 2', withLook({ version: 2 })],
-  ['an empty profile', withLook({ profile: '' })],
-  ['a profile that is not a string', withLook({ profile: 7 })],
+test('a look file that is missing sets nothing and writes nothing', async ($, on) => {
+  const seen = world(on, { env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH }, surfaces: ['desktop'] })
+
+  await $.session.start(START)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+
+  expect(seen.themes).toHaveLength(0)
+  expect(seen.writes).toHaveLength(0)
+})
+
+// A look file that is there but is not a look sets nothing, and says so in a
+// state file named by the look file's own name, every layer unreadable and the
+// reason, so Orbweaver does not read "waiting for a session" for ever (CB-597,
+// the PC proof's silent BOM run).
+const BAD_FILES: readonly [string, string, string][] = [
+  ['not JSON', 'not json at all', 'the look file is not readable JSON'],
+  ['null', 'null', 'the look file is not a JSON object'],
+  ['an array', '[1, 2]', 'the look file is not a JSON object'],
+  ['version 2', withLook({ version: 2 }), 'the look file is not look contract version 1'],
+  ['an empty profile', withLook({ profile: '' }), 'the look file names no usable profile id'],
+  ['a profile that is not a string', withLook({ profile: 7 }), 'the look file names no usable profile id'],
 ]
 
-for (const [label, text] of BAD_FILES) {
-  test(`a look file that is ${label} sets nothing and writes nothing`, async ($, on) => {
-    const files: Record<string, string> = text === undefined ? {} : { [LOOK_PATH]: text }
-    const seen = world(on, { env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH }, files, surfaces: ['desktop'] })
+for (const [label, text, reason] of BAD_FILES) {
+  test(`a look file that is ${label} sets nothing and reports every layer unreadable with the reason`, async ($, on) => {
+    const seen = world(on, {
+      env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH, CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1' },
+      files: { [LOOK_PATH]: text },
+      surfaces: ['desktop'],
+    })
 
     await $.session.start(START)
-    await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
 
     expect(seen.themes).toHaveLength(0)
-    expect(seen.writes).toHaveLength(0)
+    expect(seen.writes).toHaveLength(1)
+    const state = stateOf(seen)
+
+    expect(state.profile).toBe('Claude-Profile-2')
+    expect(state.layers).toEqual({ palette: 'unreadable', badge: 'unreadable', backdrop: 'unreadable', style: 'unreadable', sound: 'unreadable' })
+    expect(state.problems).toEqual([`look file unusable: ${reason}`])
+    expect(state.drawn).toBe(true)
+    expect(state.appVersion).toBe('20.3155.1')
   })
 }
+
+test('an unusable look file reports nothing where Desktop is not attached', async ($, on) => {
+  const seen = world(on, { env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH }, files: { [LOOK_PATH]: 'nope' }, surfaces: ['terminal'] })
+
+  await $.session.start(START)
+
+  expect(seen.writes).toHaveLength(0)
+})
+
+test('a look file whose name is not a profile id reports nothing, having nowhere to report it', async ($, on) => {
+  const seen = world(on, { env: { ORBWEAVER_DESKTOP_LOOK: '/data/desktop-look/look.txt' }, files: { '/data/desktop-look/look.txt': 'nope' } })
+
+  await $.session.start(START)
+
+  expect(seen.writes).toHaveLength(0)
+})
+
+// A leading byte order mark: Windows PowerShell 5.1's Set-Content -Encoding
+// UTF8 writes one, and the mod went silent on it in the PC proof.
+test('a look file with a byte order mark is read as the look it is', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: '\uFEFF' + JSON.stringify(GOOD_LOOK) },
+  })
+
+  await $.session.start(START)
+
+  expect(seen.themes).toHaveLength(1)
+  expect((stateOf(seen).layers as Record<string, string>).palette).toBe('set')
+})
+
+// CB-593's writer emits every switch, palette off included: the file is still
+// a look, the layers that are on still apply, and palette reads off.
+test('a look with the palette off still applies the layers that are on and reports palette off', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers: { palette: false, badge: true, backdrop: true, style: true, sound: false } }) },
+  })
+
+  await $.session.start(START)
+
+  const layers = stateOf(seen).layers as Record<string, string>
+
+  expect(layers.palette).toBe('off')
+  expect(layers.backdrop).toBe('set')
+  expect(layers.style).toBe('set')
+  expect(seen.themes).toHaveLength(1)
+  expect(seen.themes[0]).not.toHaveProperty('colors')
+})
 
 test('a good look sets the palette and writes the state file atomically, in the contract shape', async ($, on) => {
   const seen = world(on, {
@@ -259,11 +363,10 @@ test('a good look sets the palette and writes the state file atomically, in the 
   expect(state.problems).toEqual([])
 })
 
-test('a session the desktop app did not start reports a null app version and not drawn', async ($, on) => {
+test('a session the desktop app did not start reports a null app version', async ($, on) => {
   const seen = world(on, {
     env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
     files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
-    surfaces: [],
   })
 
   await $.session.start(START)
@@ -271,8 +374,56 @@ test('a session the desktop app did not start reports a null app version and not
   const state = stateOf(seen)
 
   expect(state.appVersion).toBeNull()
-  expect(state.drawn).toBe(false)
   expect((state.layers as Record<string, string>).palette).toBe('set')
+})
+
+// CB-597: a named look is applied only where Desktop or the phone is attached.
+// A `claude` run inside a Desktop Orbweaver launched inherits
+// ORBWEAVER_DESKTOP_LOOK; with nothing attached (a -p run) or only its own
+// terminal, it sets nothing and writes no state file at all.
+for (const [label, surfaces] of [
+  ['no surface (a -p run)', []],
+  ['only a terminal', ['terminal']],
+] as const) {
+  test(`a named look with ${label} sets nothing and writes nothing`, async ($, on) => {
+    const clock = mock.clock(on)
+    const seen = world(on, {
+      env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH, CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1' },
+      files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+      surfaces,
+    })
+
+    await $.session.start(START)
+    await $.session.attach({ surface: 'terminal', clientId: 'tty' })
+    await clock.advance(30_000)
+    expect(seen.themes).toHaveLength(0)
+    expect(seen.writes).toHaveLength(0)
+  })
+}
+
+test('a named look waits at session.start for Desktop, and the attach that brings it applies it, drawn', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH, CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1' },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    surfaces: [],
+  })
+
+  await $.session.start(START)
+  expect(seen.themes).toHaveLength(0)
+  expect(seen.writes).toHaveLength(0)
+
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  expect(seen.writes).toHaveLength(1)
+  const state = stateOf(seen)
+
+  // The palette arrives in that one write. Its `drawn` is the engine's own
+  // answer at the attach, which this stub cannot give (its roster grows only
+  // when the event passes on); on a real Desktop CB-594's live proof read
+  // drawn: true from exactly this attach-time write.
+  expect((state.layers as Record<string, string>).palette).toBe('set')
+  await clock.advance(10_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
 })
 
 test('the state path sits in state/ beside the look file, in the look path\'s own separator', () => {
@@ -446,8 +597,8 @@ test('a badge draw with the badge layer off writes nothing more', async ($, on) 
   expect(seen.writes).toHaveLength(1)
 })
 
-for (const profile of ['../x', 'a/b', 'a\\b', '.', '..', '  ']) {
-  test(`a profile of ${JSON.stringify(profile)} is no look: nothing set, nothing written`, async ($, on) => {
+for (const profile of ['../x', 'a/b', 'a\\b', '.', '..', '', 'a\u0000b', 'a\nb']) {
+  test(`a profile of ${JSON.stringify(profile)} is no look: nothing set, and the report lands by the file's own name`, async ($, on) => {
     const seen = world(on, {
       env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
       files: { [LOOK_PATH]: withLook({ profile }) },
@@ -456,9 +607,62 @@ for (const profile of ['../x', 'a/b', 'a\\b', '.', '..', '  ']) {
     await $.session.start(START)
 
     expect(seen.themes).toHaveLength(0)
-    expect(seen.writes).toHaveLength(0)
+    // Never under the hostile id: only under state/<the look file's name>.
+    expect(seen.renames.map(r => r.to)).toEqual([STATE_PATH])
+    expect(stateOf(seen).problems).toEqual(['look file unusable: the look file names no usable profile id'])
+    expect((stateOf(seen).layers as Record<string, string>).palette).toBe('unreadable')
   })
 }
+
+// The same rule as Orbweaver's DesktopLookPaths.IsProfileId; IntegrationTests
+// runs this function and that one over one table and wants one verdict.
+test('a profile id is refused only where it could leave state/ or name a second file', () => {
+  for (const id of ['A', 'Claude', 'Claude-My Work', 'Claude-José', 'Claude-日本語', 'Claude-Bob\u2019s', 'Claude-Wait\u2026', 'Claude-A\u00b7B', 'Claude-No\u00a0Break', '  ', 'Claude-👩‍💻']) {
+    expect(isProfileId(id, false)).toBe(true)
+    expect(isProfileId(id, true)).toBe(id !== '  ')
+  }
+  for (const id of ['', '.', '..', 'a/b', 'a\\b', '../x', 'a\u0000b', 'a\tb', 'a\u007fb', 'a\u0085b']) {
+    expect(isProfileId(id, false)).toBe(false)
+    expect(isProfileId(id, true)).toBe(false)
+  }
+  // Legal in a macOS folder name, impossible in a Windows one.
+  for (const id of ['Claude-Q&A?', 'C:x', 'a*b', 'a"b', 'a<b', 'a>b', 'a|b', 'trailing.', 'trailing ']) {
+    expect(isProfileId(id, false)).toBe(true)
+    expect(isProfileId(id, true)).toBe(false)
+  }
+  expect(isProfileId(42, false)).toBe(false)
+})
+
+test('a look path says which system its ids answer to', () => {
+  expect(isWindowsPath('C:\\Users\\u\\desktop-look\\A.json')).toBe(true)
+  expect(isWindowsPath('c:/o/A.json')).toBe(true)
+  expect(isWindowsPath('\\\\server\\share\\A.json')).toBe(true)
+  expect(isWindowsPath('/data/desktop-look/A.json')).toBe(false)
+  expect(isWindowsPath('C:x.json')).toBe(false)
+})
+
+// On Windows the same rule reaches the look's own profile and the file's name.
+// The test engine treats a drive path as relative on a Mac, so these call the
+// functions apply uses rather than running a session over a Windows path.
+test('on Windows a profile Windows cannot hold is no look and a file name it cannot hold reports nowhere', () => {
+  expect(checkLook(withLook({ profile: 'Claude-Q&A?' }), true)).toEqual({ reason: 'the look file names no usable profile id' })
+  expect('look' in checkLook(withLook({ profile: 'Claude-Q&A?' }), false)).toBe(true)
+  expect(profileFromLookPath('C:\\o\\desktop-look\\Claude-Q&A?.json')).toBeNull()
+  expect(profileFromLookPath('/o/desktop-look/Claude-Q&A?.json')).toBe('Claude-Q&A?')
+  expect(profileFromLookPath('C:\\o\\desktop-look\\Claude-Profile-2.json')).toBe('Claude-Profile-2')
+})
+
+test('on macOS a profile with a character only Windows refuses is a look', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ profile: 'Claude-Q&A?' }) },
+  })
+
+  await $.session.start(START)
+
+  expect(seen.themes.length).toBeGreaterThan(0)
+  expect(seen.renames.at(-1)?.to).toBe('/data/desktop-look/state/Claude-Q&A?.json')
+})
 
 test('a plain profile name beside those is a look, and its state lands under state/', async ($, on) => {
   const seen = world(on, {
@@ -1013,4 +1217,422 @@ test('the sound is one done cue inside ThemeSound\'s ranges, and nothing else', 
       expect(String(note)).toMatch(/^[A-G][#b]?[0-8]$/)
     }
   }
+})
+
+// ---- CB-597: the look of a profile Orbweaver did not launch ----
+
+const DATA = '/data'
+const INDEX_PATH = `${DATA}/desktop-look/index.json`
+const HOST = 'local_0123456789abcdef0123456789abcdef0123'
+const RECORD = `/profiles/A/claude-code-sessions/acct/org/${HOST}.json`
+const DESKTOP_ENV = {
+  CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1',
+  CLAUDE_CODE_HOST_SESSION_ID: HOST,
+  ORBWEAVER_SETTINGS_DIR: DATA,
+}
+
+function indexNaming(...profiles: { id: string; userData: string }[]): string {
+  return JSON.stringify({ version: 1, profiles: profiles.map(p => ({ ...p, look: LOOK_PATH })) })
+}
+
+const INDEX_A = indexNaming({ id: 'Other', userData: '/profiles/Other' }, { id: 'A', userData: '/profiles/A' })
+
+test('unlaunched: the session starts first, the lookup finds the record at once, and the look is set when Desktop attaches', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    // Stray files beside the account and organisation folders are passed over.
+    records: new Set([
+      RECORD,
+      '/profiles/A/claude-code-sessions/stray.json',
+      '/profiles/A/claude-code-sessions/acct/stray.json',
+      '/profiles/Other/claude-code-sessions/acct/org/local_someone-else.json',
+    ]),
+    surfaces: [],
+  })
+
+  // The hook does not wait for the lookup: the start resolves with the clock still.
+  await expect($.session.start(START)).resolves.toEqual({ cwd: '/work' })
+  expect(seen.writes).toHaveLength(0)
+
+  // Found on the first attempt, but nothing draws yet: nothing is set or written.
+  await clock.advance(0)
+  const lists = seen.lists
+
+  // One attempt: the other profile's store and account folder, then A's.
+  expect(lists).toBe(4)
+  expect(seen.writes).toHaveLength(0)
+  expect(seen.themes).toHaveLength(0)
+
+  // Desktop attaches (about 0.14 s after the start on 20.3155.1): one write,
+  // no second lookup, and the backdrop watch starts.
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  expect(seen.lists).toBe(lists)
+  expect(seen.writes).toHaveLength(1)
+  const state = stateOf(seen)
+
+  expect(state.profile).toBe(GOOD_LOOK.profile)
+  expect((state.layers as Record<string, string>).palette).toBe('set')
+  expect(state.surfaces).toEqual(['desktop'])
+  await clock.advance(10_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+})
+
+test('unlaunched: a record that appears later is found on a retry', async ($, on) => {
+  const clock = mock.clock(on)
+  const records = new Set<string>(['/profiles/A/claude-code-sessions/acct/org/local_older.json'])
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records,
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  await clock.advance(4_000)
+  expect(seen.writes).toHaveLength(0)
+
+  records.add(RECORD)
+  await clock.advance(250)
+  expect(stateOf(seen).profile).toBe(GOOD_LOOK.profile)
+})
+
+test('unlaunched: a profile not in the index starts at once, retries for 12 s, then stops with no state', async ($, on) => {
+  const clock = mock.clock(on)
+  // The control: the index names only a different folder.
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: indexNaming({ id: 'B', userData: '/profiles/B' }), [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD, '/profiles/B/claude-code-sessions/acct/org/local_other.json']),
+  })
+
+  await expect($.session.start(START)).resolves.toEqual({ cwd: '/work' })
+  await clock.advance(12_000)
+  const listsAtWindow = seen.lists
+
+  await clock.advance(60_000)
+  // One attempt at 0 and one every 250 ms to 12 s, each listing the store and
+  // its one account folder; nothing after.
+  expect(seen.lists).toBe(listsAtWindow)
+  expect(seen.lists).toBe(49 * 2)
+  expect(seen.writes).toHaveLength(0)
+  expect(seen.themes).toHaveLength(0)
+})
+
+// The index and the look written by Windows PowerShell 5.1 carry a byte order
+// mark; the PC proof's first runs went silent on exactly that.
+test('an index and a look file with a byte order mark are found and applied', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: '\uFEFF' + INDEX_A, [LOOK_PATH]: '\uFEFF' + JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD]),
+  })
+
+  await $.session.start(START)
+  await clock.advance(0)
+
+  expect(seen.writes).toHaveLength(1)
+  expect((stateOf(seen).layers as Record<string, string>).palette).toBe('set')
+})
+
+test('a terminal session neither schedules a lookup nor reads the index', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_SETTINGS_DIR: DATA, CLAUDE_CODE_HOST_SESSION_ID: HOST },
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD]),
+  })
+
+  await $.session.start(START)
+  await clock.advance(20_000)
+
+  expect(seen.lists).toBe(0)
+  expect(seen.writes).toHaveLength(0)
+})
+
+test('a Desktop session with no host session id does nothing either', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { ORBWEAVER_SETTINGS_DIR: DATA, CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1' },
+    files: { [INDEX_PATH]: INDEX_A },
+    records: new Set([RECORD]),
+  })
+
+  await $.session.start(START)
+  await clock.advance(20_000)
+  expect(seen.lists).toBe(0)
+})
+
+for (const [label, files] of [
+  ['no index file', {}],
+  ['an index that is not JSON', { [INDEX_PATH]: '{' }],
+  ['an index of another version', { [INDEX_PATH]: JSON.stringify({ version: 2, profiles: [] }) }],
+  ['an empty index', { [INDEX_PATH]: JSON.stringify({ version: 1, profiles: [] }) }],
+] as const) {
+  test(`unlaunched with ${label}: one read, no retries, no state`, async ($, on) => {
+    const clock = mock.clock(on)
+    const seen = world(on, { env: DESKTOP_ENV, files: { ...files }, records: new Set([RECORD]) })
+
+    await $.session.start(START)
+    await clock.advance(20_000)
+    expect(seen.lists).toBe(0)
+    expect(seen.writes).toHaveLength(0)
+  })
+}
+
+test('unlaunched: the attach is the second chance, and starts the backdrop watch', async ($, on) => {
+  const clock = mock.clock(on)
+  const records = new Set<string>(['/profiles/A/claude-code-sessions/acct/org/local_older.json'])
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records,
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  await clock.advance(13_000)
+  expect(seen.writes).toHaveLength(0)
+
+  records.add(RECORD)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  await clock.advance(0)
+  expect(stateOf(seen).problems).toEqual([])
+  await clock.advance(10_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+})
+
+test('unlaunched: once found, the attach applies at once without looking again', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD]),
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  await clock.advance(0)
+  const lists = seen.lists
+  const writes = seen.writes.length
+
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  expect(seen.lists).toBe(lists)
+  expect(seen.writes.length).toBe(writes + 1)
+  await clock.advance(10_000)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+})
+
+test('an attach while a lookup is in flight joins it: one chain, one write, and the watch starts', async ($, on) => {
+  const clock = mock.clock(on)
+  const records = new Set<string>(['/profiles/A/claude-code-sessions/acct/org/local_older.json'])
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records,
+  })
+
+  await $.session.start(START)
+  await clock.advance(6_000)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-2' })
+  await clock.advance(1_000)
+  // Still the start's chain alone: 29 attempts so far, three listings each
+  // (the other profile's missing store, then A's store and account folder).
+  expect(seen.lists).toBe(29 * 3)
+  expect(seen.writes).toHaveLength(0)
+
+  records.add(RECORD)
+  await clock.advance(250)
+  expect(seen.writes).toHaveLength(1)
+  await clock.advance(30_000)
+  expect(seen.lists).toBe(30 * 3)
+  expect(stateOf(seen).problems).toEqual([NOT_ASKED])
+})
+
+test('an attach while a lookup is in flight that never finds the record still runs one chain', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: indexNaming({ id: 'B', userData: '/profiles/B' }) },
+    records: new Set(['/profiles/B/claude-code-sessions/acct/org/local_other.json']),
+  })
+
+  await $.session.start(START)
+  await clock.advance(6_000)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  await clock.advance(30_000)
+  expect(seen.lists).toBe(49 * 2)
+  expect(seen.writes).toHaveLength(0)
+})
+
+test('after a lookup gives up, a later attach looks again', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: indexNaming({ id: 'B', userData: '/profiles/B' }) },
+    records: new Set(['/profiles/B/claude-code-sessions/acct/org/local_other.json']),
+  })
+
+  await $.session.start(START)
+  await clock.advance(20_000)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop-1' })
+  await clock.advance(20_000)
+  expect(seen.lists).toBe(2 * 49 * 2)
+})
+
+// QA measured it (CB-597): a `claude` run from inside a Desktop session
+// inherits CLAUDE_CODE_DESKTOP_APP_VERSION and CLAUDE_CODE_HOST_SESSION_ID, and
+// its index lookup finds the parent's record. What it never has is Desktop
+// attached, so it sets nothing and writes nothing.
+for (const [label, surfaces] of [
+  ['a -p run (no surfaces)', []],
+  ['a terminal session', ['terminal']],
+] as const) {
+  test(`${label} inside a Desktop session inherits its variables and finds its record, and still sets nothing`, async ($, on) => {
+    const clock = mock.clock(on)
+    const seen = world(on, {
+      env: DESKTOP_ENV,
+      files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+      records: new Set([RECORD]),
+      surfaces,
+    })
+
+    await $.session.start(START)
+    await clock.advance(60_000)
+    // One attempt, which finds the record, and no more.
+    expect(seen.lists).toBe(3)
+    expect(seen.writes).toHaveLength(0)
+    expect(seen.themes).toHaveLength(0)
+  })
+}
+
+test('a phone attaching applies the found look as Desktop would', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: DESKTOP_ENV,
+    files: { [INDEX_PATH]: INDEX_A, [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD]),
+    surfaces: [],
+  })
+
+  await $.session.start(START)
+  await clock.advance(0)
+  await $.session.attach({ surface: 'mobile', clientId: 'phone-1' })
+  expect(stateOf(seen).surfaces).toEqual(['mobile'])
+})
+
+test('a named look still applies before the event passes, as launched', async ($, on) => {
+  const seen = world(on, {
+    env: { ...DESKTOP_ENV, ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK) },
+    records: new Set([RECORD]),
+  })
+
+  await $.session.start(START)
+  expect(stateOf(seen).profile).toBe(GOOD_LOOK.profile)
+  expect(seen.lists).toBe(0)
+})
+
+test('parseIndex keeps only whole entries, and refuses what is not a version 1 index', () => {
+  expect(parseIndex('{')).toBeNull()
+  expect(parseIndex('null')).toBeNull()
+  expect(parseIndex(JSON.stringify({ version: 2, profiles: [] }))).toBeNull()
+  expect(parseIndex(JSON.stringify({ version: 1, profiles: {} }))).toBeNull()
+  expect(
+    parseIndex(
+      JSON.stringify({
+        version: 1,
+        profiles: [
+          { id: 'A', userData: '/a', look: '/a.json' },
+          { id: '', userData: '/b', look: '/b.json' },
+          { id: 'C', userData: 3, look: '/c.json' },
+          null,
+          'D',
+        ],
+      }),
+    ),
+  ).toEqual([{ id: 'A', userData: '/a', look: '/a.json' }])
+})
+
+test('joinPath keeps the base path\'s separator', () => {
+  expect(joinPath('/a/b', 'c', 'd.json')).toBe('/a/b/c/d.json')
+  expect(joinPath('/a/b/', 'c')).toBe('/a/b/c')
+  expect(joinPath('C:\\Users\\x\\AppData', 'Orbweaver')).toBe('C:\\Users\\x\\AppData\\Orbweaver')
+  expect(joinPath('C:\\Data\\', 'x')).toBe('C:\\Data\\x')
+})
+
+test('dataDirectoryFor follows OrbweaverSettings.Directory', () => {
+  expect(dataDirectoryFor('/scratch', 'C:\\AppData', '/Users/x')).toBe('/scratch')
+  expect(dataDirectoryFor('', 'C:\\Users\\x\\AppData\\Roaming', '/Users/x')).toBe('C:\\Users\\x\\AppData\\Roaming\\Orbweaver')
+  expect(dataDirectoryFor(null, null, '/Users/x')).toBe('/Users/x/Library/Application Support/Orbweaver')
+  expect(dataDirectoryFor(null, '', '')).toBeNull()
+})
+
+test('unlaunched with no way to name Orbweaver\'s data directory: nothing is looked up', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    env: { CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1', CLAUDE_CODE_HOST_SESSION_ID: HOST },
+    files: { [INDEX_PATH]: INDEX_A },
+    records: new Set([RECORD]),
+  })
+
+  await $.session.start(START)
+  await clock.advance(20_000)
+  expect(seen.lists).toBe(0)
+  expect(seen.writes).toHaveLength(0)
+})
+
+// The second line of defence behind the surface guard: a reading from a
+// session that is not drawn is worse than a drawn one by the same app version
+// and never replaces it.
+const NAMED_NESTED_ENV = { ...DESKTOP_ENV, ORBWEAVER_DESKTOP_LOOK: LOOK_PATH }
+
+// Attached but not drawn: the stub engine draws only for desktop.
+const NOT_DRAWN_SURFACES = ['mobile'] as const
+
+function standing(drawn: unknown, appVersion: unknown): string {
+  return JSON.stringify({ version: 1, profile: GOOD_LOOK.profile, drawn, appVersion })
+}
+
+test('a session that is not drawn leaves a drawn reading by the same app version alone, and keeps its theme', async ($, on) => {
+  const seen = world(on, {
+    env: NAMED_NESTED_ENV,
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK), [STATE_PATH]: standing(true, '20.3155.1') },
+    surfaces: NOT_DRAWN_SURFACES,
+  })
+
+  await $.session.start(START)
+  expect(seen.writes).toHaveLength(0)
+  expect(seen.themes.length).toBeGreaterThan(0)
+})
+
+for (const [label, text] of [
+  ['a drawn reading by another app version', standing(true, '20.3100.0')],
+  ['a reading that was not drawn', standing(false, '20.3155.1')],
+  ['a state file that is not JSON', '{'],
+] as const) {
+  test(`a session that is not drawn still writes over ${label}`, async ($, on) => {
+    const seen = world(on, {
+      env: NAMED_NESTED_ENV,
+      files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK), [STATE_PATH]: text },
+      surfaces: NOT_DRAWN_SURFACES,
+    })
+
+    await $.session.start(START)
+    expect(stateOf(seen).drawn).toBe(false)
+  })
+}
+
+test('a drawn session writes over a drawn reading as before', async ($, on) => {
+  const seen = world(on, {
+    env: NAMED_NESTED_ENV,
+    files: { [LOOK_PATH]: JSON.stringify(GOOD_LOOK), [STATE_PATH]: standing(true, '20.3155.1') },
+    surfaces: ['desktop'],
+  })
+
+  await $.session.start(START)
+  expect(stateOf(seen).drawn).toBe(true)
 })
