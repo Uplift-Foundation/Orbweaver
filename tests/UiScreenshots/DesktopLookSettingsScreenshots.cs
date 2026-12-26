@@ -84,6 +84,65 @@ public class DesktopLookSettingsScreenshots : IDisposable
         }
     }
 
+    // The tone's fill has to reach the screen: Note() draws at 0.75, which blends
+    // a fill into the card, so the darkest text pixel in the state line's row is
+    // read back from the real Skia render and compared with the fill.
+    [AvaloniaTheory]
+    [InlineData("WaitingForSession")]
+    [InlineData("NotSupported")]
+    [InlineData("LayerDropped")]
+    public void TheStateLineIsDrawnInItsFullFill(string statusName)
+    {
+        var status = Enum.Parse<DesktopLookStatus>(statusName);
+        SettingsWindow.LookStateSource = new FakeState(Reading(status, "why"));
+        var window0 = NewWindow();
+        var card = window0.DesktopLookCard()!;
+        var window = new Window
+        {
+            Content = new Border { Child = card, Width = 640, Margin = new Thickness(12) },
+            Background = new SolidColorBrush(Color.Parse("#2B2B2E")),
+            SizeToContent = SizeToContent.WidthAndHeight
+        };
+        window.Show();
+        try
+        {
+            ScreenshotHelper.Flush();
+            var line = card.GetLogicalDescendants().OfType<TextBlock>().Single(t => t.Name == "LookState-" + Folder);
+            var fill = ((SolidColorBrush)line.Foreground!).Color;
+            var origin = line.TranslatePoint(new Point(0, 0), window)!.Value;
+            var size = new PixelSize((int)Math.Ceiling(window.Bounds.Width), (int)Math.Ceiling(window.Bounds.Height));
+            using var target = new Avalonia.Media.Imaging.RenderTargetBitmap(size);
+            ScreenshotHelper.Render(window, target);
+            using var stream = new MemoryStream();
+            target.Save(stream);
+            stream.Position = 0;
+            using var bitmap = SkiaSharp.SKBitmap.Decode(stream);
+
+            int x0 = (int)origin.X, y0 = (int)origin.Y, w = (int)line.Bounds.Width, h = (int)line.Bounds.Height;
+            var back = bitmap.GetPixel(x0, y0);
+            SkiaSharp.SKColor best = back;
+            var bestDistance = 0;
+            for (var y = y0; y < y0 + h && y < bitmap.Height; y++)
+            {
+                for (var x = x0; x < x0 + w && x < bitmap.Width; x++)
+                {
+                    var p = bitmap.GetPixel(x, y);
+                    var d = Math.Abs(p.Red - back.Red) + Math.Abs(p.Green - back.Green) + Math.Abs(p.Blue - back.Blue);
+                    if (d > bestDistance) { bestDistance = d; best = p; }
+                }
+            }
+
+            Assert.True(bestDistance > 60, "no text pixel was found in the state line's row");
+            Assert.InRange(best.Red, fill.R - 12, fill.R + 12);
+            Assert.InRange(best.Green, fill.G - 12, fill.G + 12);
+            Assert.InRange(best.Blue, fill.B - 12, fill.B + 12);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     [AvaloniaFact]
     public void TheLookAppliedToAProfile() =>
         Capture(Reading(DesktopLookStatus.Applied), "claude-desktop-look-applied.png");

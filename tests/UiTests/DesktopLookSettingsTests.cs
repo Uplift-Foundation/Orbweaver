@@ -160,6 +160,7 @@ public class DesktopLookSettingsTests : IDisposable
         var expected = DesktopLookTones.Colour(Enum.Parse<DesktopLookTone>(colour, ignoreCase: true), dark);
 
         Assert.Equal(Color.Parse(expected), ((SolidColorBrush)line.Foreground!).Color);
+        Assert.Equal(1.0, line.Opacity);
     }
 
     [AvaloniaFact]

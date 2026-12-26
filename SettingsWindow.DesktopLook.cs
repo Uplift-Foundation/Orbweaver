@@ -109,6 +109,11 @@ namespace Orbweaver
                 reading, reading.Status == DesktopLookStatus.AppPredatesMods ? LookAppFacts.AppVersion(profile) : null);
             var state = Note(line.Text);
             state.Name = "LookState-" + id;
+            // The state line is the page's main message, so it is drawn at full
+            // strength: Note's 0.75 would blend the tone's fill into the card and
+            // undo the contrast the tones are chosen for. The detail under it stays
+            // at Note's 0.75 as secondary text.
+            state.Opacity = 1;
             state.Foreground = new SolidColorBrush(Color.Parse(DesktopLookTones.Colour(line.Tone, IsDark)));
             rows.Add(NoteRow(state));
             if (line.Detail is { Length: > 0 } detail) rows.Add(NoteRow(Note(detail)));
