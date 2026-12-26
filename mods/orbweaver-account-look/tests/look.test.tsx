@@ -1850,6 +1850,31 @@ test('a reset the engine takes but no client draws is a failed reset', async ($,
   expect((state.problems as string[]).join('|')).toContain('palette reset not drawn')
 })
 
+// The mod's half of the contract the state reader (CB-594's #652) pins on its
+// side: a failed reset keeps palette `set` and writes a line starting with
+// exactly these prefixes. Literal strings until #652 merges; the two must match.
+test('a refused and an undrawn reset each write the line the reader recognises and keep palette set', async ($, on) => {
+  const refused = resetWorld(on, ALL_OFF, { refuse: ['colors'] })
+
+  await $.session.start(START)
+
+  const refusedState = stateOf(refused)
+
+  expect((refusedState.layers as Record<string, string>).palette).toBe('set')
+  expect((refusedState.problems as string[]).filter(line => line.startsWith('palette reset refused: '))).toHaveLength(1)
+})
+
+test('an undrawn reset writes the not-drawn line the reader recognises and keeps palette set', async ($, on) => {
+  const undrawn = resetWorld(on, ALL_OFF, { surfaces: ['mobile'] })
+
+  await $.session.start(START)
+
+  const state = stateOf(undrawn)
+
+  expect((state.layers as Record<string, string>).palette).toBe('set')
+  expect((state.problems as string[]).filter(line => line.startsWith('palette reset not drawn: '))).toHaveLength(1)
+})
+
 test('the mod never asks the engine to clear a theme', async ($, on) => {
   const seen = resetWorld(on, ALL_OFF)
 
