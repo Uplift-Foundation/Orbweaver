@@ -1,8 +1,9 @@
 import type { On, RenderSurface } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { checkLook, isProfileId, isWindowsPath, profileFromLookPath, statePathFor } from '../hooks/register.tsx'
+import { PALETTE_ID, checkLook, emptyPaletteFor, isProfileId, isWindowsPath, profileFromLookPath, statePathFor } from '../hooks/register.tsx'
 import { NEUTRAL_ACCENT, sceneFor } from '../hooks/scene.ts'
+import { makeColors } from '../hooks/make-colors.js'
 import { soundFor } from '../hooks/sound.ts'
 import { styleFor } from '../hooks/style.ts'
 import { dataDirectoryFor, joinPath, parseIndex } from '../hooks/resolve.ts'
@@ -59,6 +60,12 @@ type World = {
   // Files that exist for fs.list and fs.exists (CB-597's lookup); a test may add
   // to it later, to stand for a record that appears after a while.
   records?: Set<string>
+  // What `$.theme.clear` does: take the theme down (default), throw, or resolve
+  // as if the theme were still drawn.
+  clear?: 'ok' | 'refuse' | 'still-drawn'
+  // Lets fs.read see what the mod itself wrote, so a second session in one test
+  // finds the first one's state file.
+  readBack?: boolean
 }
 
 type Seen = {
@@ -68,10 +75,11 @@ type Seen = {
   themes: unknown[]
   disk: Record<string, string>
   lists: number
+  clears: number
 }
 
 function world(on: On, w: World): Seen {
-  const seen: Seen = { writes: [], renames: [], removes: [], themes: [], disk: {}, lists: 0 }
+  const seen: Seen = { writes: [], renames: [], removes: [], themes: [], disk: {}, lists: 0, clears: 0 }
 
   mock.env(on, w.env ?? {})
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -96,7 +104,7 @@ function world(on: On, w: World): Seen {
 
       return { value: { base64: b64 } }
     }
-    const text = w.files?.[e.path]
+    const text = (w.readBack === true ? seen.disk[e.path] : undefined) ?? w.files?.[e.path]
 
     if (text === undefined) {
       throw new Error(`ENOENT: ${e.path}`)
@@ -148,6 +156,19 @@ function world(on: On, w: World): Seen {
     seen.removes.push(e.path)
 
     return { value: undefined }
+  })
+  on('theme.clear', () => {
+    seen.clears += 1
+    if (w.clear === 'refuse') {
+      throw new Error('this build will not clear a theme')
+    }
+
+    return {
+      value:
+        w.clear === 'still-drawn'
+          ? { isDrawn: true, requestId: 'theme' }
+          : { isDrawn: false, reason: 'the theme was cleared' },
+    }
   })
   on('theme.set', (_, e) => {
     const refused = (w.refuse ?? []).find(key => key in e)
@@ -1635,4 +1656,205 @@ test('a drawn session writes over a drawn reading as before', async ($, on) => {
 
   await $.session.start(START)
   expect(stateOf(seen).drawn).toBe(true)
+})
+
+
+// ---- The palette outlives the session: reset it once when ours stops being set ----
+
+const ALL_OFF = { palette: false, badge: false, backdrop: false, style: false, sound: false }
+const OFF_LAYERS = { palette: 'off', badge: 'off', backdrop: 'off', style: 'off', sound: 'off' }
+const STANDING = { palette: 'set', badge: 'drawn', backdrop: 'set', style: 'set', sound: 'off' }
+
+// The palette the reset sends, for GOOD_LOOK's name.
+const EMPTY = { v: 1, id: 'mod-theme', label: 'Acme Work', inputs: {} }
+
+// A state file this mod wrote earlier, with the layers it left standing.
+function earlier(layers: Record<string, string>): string {
+  return JSON.stringify({
+    version: 1,
+    profile: 'Claude-Profile-2',
+    at: '2026-12-24T10:00:00.000Z',
+    appVersion: '20.3155.1',
+    engineVersion: '2.1.358',
+    surfaces: ['desktop'],
+    drawn: true,
+    layers,
+    problems: [],
+  })
+}
+
+function resetWorld(on: On, layers: Record<string, boolean>, extra: World = {}, previous: string | null = earlier(STANDING)): Seen {
+  return world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: withLook({ layers }), ...(previous === null ? {} : { [STATE_PATH]: previous }) },
+    ...extra,
+  })
+}
+
+test('the id the reset carries is the one makeColors gives our palette, for every colour', () => {
+  expect(PALETTE_ID).toBe('mod-theme')
+  for (const accent of ['#2E7D32', '#D75F5F', '#4682B4']) {
+    const made = makeColors({
+      label: 'x',
+      roles: { accent },
+      light: { gray: { anchors: GOOD_LOOK.anchors.light } },
+      dark: { gray: { anchors: GOOD_LOOK.anchors.dark } },
+    })
+
+    expect(made.theme.id).toBe(PALETTE_ID)
+  }
+  expect(emptyPaletteFor(checkLook(JSON.stringify(GOOD_LOOK)).look!)).toEqual(EMPTY)
+})
+
+test('every layer off after our palette stood: one set of an empty palette, no clear, state says all off', async ($, on) => {
+  const seen = resetWorld(on, ALL_OFF)
+
+  await $.session.start(START)
+
+  expect(seen.themes).toEqual([{ colors: EMPTY }])
+  expect(seen.clears).toBe(0)
+  expect(stateOf(seen).layers).toEqual(OFF_LAYERS)
+  expect(stateOf(seen).problems).toEqual([])
+})
+
+test('the palette off with the backdrop on: the empty palette goes in the one set that is made anyway', async ($, on) => {
+  const seen = resetWorld(on, { ...ALL_OFF, backdrop: true })
+
+  await $.session.start(START)
+
+  expect(seen.themes).toHaveLength(1)
+  expect(seen.themes[0]).toEqual({ colors: EMPTY, backdrop: { scene: 'orbweaver-account' } })
+  expect(stateOf(seen).layers).toEqual({ ...OFF_LAYERS, backdrop: 'set' })
+})
+
+test('a palette the generator will not paint after ours stood is reset too', async ($, on) => {
+  // Anchors that make the generator refuse leave nothing of ours to set.
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: {
+      [LOOK_PATH]: withLook({ accent: 'not-a-colour', anchors: { light: {}, dark: {} }, layers: { ...ALL_OFF, palette: true } }),
+      [STATE_PATH]: earlier(STANDING),
+    },
+  })
+
+  await $.session.start(START)
+
+  expect(seen.themes).toEqual([{ colors: EMPTY }])
+  expect((stateOf(seen).layers as Record<string, string>).palette).toBe('wont-paint')
+})
+
+test('the palette on sets our palette and never the empty one', async ($, on) => {
+  const seen = resetWorld(on, { ...ALL_OFF, palette: true })
+
+  await $.session.start(START)
+
+  expect(seen.themes).toHaveLength(1)
+  expect((seen.themes[0] as { colors: { inputs: object } }).colors.inputs).not.toEqual({})
+  expect(stateOf(seen).layers).toEqual({ ...OFF_LAYERS, palette: 'set' })
+})
+
+test('the guard holds across a reload: the next start finds our palette not standing and sends nothing', async ($, on) => {
+  const seen = resetWorld(on, ALL_OFF, { readBack: true })
+
+  await $.session.start(START)
+  await $.session.start(START)
+  await $.session.start(START)
+
+  expect(seen.themes).toEqual([{ colors: EMPTY }])
+})
+
+const NOT_STANDING: [string, string | null][] = [
+  ['no earlier state file', null],
+  ['an earlier state whose palette was off', earlier(OFF_LAYERS)],
+  ['an earlier state whose palette was refused', earlier({ ...OFF_LAYERS, palette: 'refused' })],
+  ['an earlier state that was unreadable', earlier({ palette: 'unreadable', badge: 'unreadable', backdrop: 'unreadable', style: 'unreadable', sound: 'unreadable' })],
+  ['an earlier state that is not JSON', '{'],
+  ['an earlier state with no layers', JSON.stringify({ version: 1 })],
+  ['an earlier state whose layers are null', JSON.stringify({ version: 1, layers: null })],
+]
+
+for (const [label, previous] of NOT_STANDING) {
+  test(`every layer off with ${label}: nothing is sent`, async ($, on) => {
+    const seen = resetWorld(on, ALL_OFF, {}, previous)
+
+    await $.session.start(START)
+
+    expect(seen.themes).toEqual([])
+    expect(stateOf(seen).layers).toEqual(OFF_LAYERS)
+  })
+}
+
+test('a terminal session sends nothing, whatever stood', async ($, on) => {
+  const seen = resetWorld(on, ALL_OFF, { surfaces: ['terminal'] })
+
+  await $.session.start(START)
+
+  expect(seen.themes).toEqual([])
+  expect(seen.disk[STATE_PATH]).toBeUndefined()
+})
+
+test('a missing look file sends nothing', async ($, on) => {
+  const seen = world(on, { env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH }, files: { [STATE_PATH]: earlier(STANDING) } })
+
+  await $.session.start(START)
+
+  expect(seen.themes).toEqual([])
+})
+
+test('an unusable look file sends nothing, and the earlier look is left alone', async ($, on) => {
+  const seen = world(on, {
+    env: { ORBWEAVER_DESKTOP_LOOK: LOOK_PATH },
+    files: { [LOOK_PATH]: '{', [STATE_PATH]: earlier(STANDING) },
+  })
+
+  await $.session.start(START)
+
+  expect(seen.themes).toEqual([])
+  expect((stateOf(seen).layers as Record<string, string>).palette).toBe('unreadable')
+})
+
+test('a profile not in the index sends nothing', async ($, on) => {
+  const seen = world(on, {
+    env: { CLAUDE_CODE_DESKTOP_APP_VERSION: '20.3155.1', CLAUDE_CODE_HOST_SESSION_ID: 'local_nobody', APPDATA: '/data-root' },
+    files: { '/data-root/Orbweaver/desktop-look/index.json': JSON.stringify({ version: 1, profiles: [] }), [STATE_PATH]: earlier(STANDING) },
+  })
+
+  await $.session.start(START)
+
+  expect(seen.themes).toEqual([])
+})
+
+test('a refused reset keeps our palette in the state and says why, so the next session tries again', async ($, on) => {
+  const seen = resetWorld(on, ALL_OFF, { refuse: ['colors'], readBack: true })
+
+  await $.session.start(START)
+
+  const state = stateOf(seen)
+
+  expect((state.layers as Record<string, string>).palette).toBe('set')
+  expect((state.problems as string[]).some(line => line.startsWith('palette reset refused:'))).toBe(true)
+
+  await $.session.start(START)
+
+  expect(seen.themes).toEqual([])
+})
+
+test('a reset the engine takes but no client draws is a failed reset', async ($, on) => {
+  const seen = resetWorld(on, ALL_OFF, { surfaces: ['mobile'] })
+
+  await $.session.start(START)
+
+  const state = stateOf(seen)
+
+  expect((state.layers as Record<string, string>).palette).toBe('set')
+  expect((state.problems as string[]).join('|')).toContain('palette reset not drawn')
+})
+
+test('the mod never asks the engine to clear a theme', async ($, on) => {
+  const seen = resetWorld(on, ALL_OFF)
+
+  await $.session.start(START)
+  await $.session.start(START)
+
+  expect(seen.clears).toBe(0)
 })

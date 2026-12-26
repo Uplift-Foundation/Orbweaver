@@ -224,14 +224,35 @@ export function checkLook(text: string, windows = false): { look: Look } | { rea
   return { look }
 }
 
+const PALETTE_LABEL = 'Orbweaver account'
+
+// The id every palette makeColors builds carries: its source fixes it as
+// "mod-theme" for every profile and every session. A test fails if a refreshed
+// vendored generator ever changes it, since an empty palette under another id
+// may not replace ours.
+export const PALETTE_ID = 'mod-theme'
+
 // The look's palette through Anthropic's generator. Any line saying Desktop
 // won't paint it means Desktop would ignore the whole theme without a word, so
 // the palette is withheld and the line reported instead. A colour the generator
 // cannot use at all (it throws) is the same verdict for the same reason.
+function paletteLabel(look: Look): string {
+  return look.name === '' ? PALETTE_LABEL : look.name
+}
+
+// A palette that names no colours, under our palette's id and label. The app
+// keeps the last palette it was given for this plugin and only another palette
+// replaces it: a clear answers "no theme stood", a set that paints nothing is
+// refused or leaves the tint, and an empty palette without the id was not
+// measured to work (CB-598, measurements cb598ev2 to cb598ev6).
+export function emptyPaletteFor(look: Look): ThemeColors {
+  return { v: 1, id: PALETTE_ID, label: paletteLabel(look), inputs: {} } as unknown as ThemeColors
+}
+
 export function paletteFor(look: Look): { colors: ThemeColors | null; wontPaint: readonly string[] } {
   try {
     const made = makeColors({
-      label: look.name === '' ? 'Orbweaver account' : look.name,
+      label: paletteLabel(look),
       roles: { accent: look.accent },
       light: { gray: { anchors: look.light as { 'surface-0': Hex; 'text-primary': Hex } } },
       dark: { gray: { anchors: look.dark as { 'surface-0': Hex; 'text-primary': Hex } } },
@@ -452,6 +473,46 @@ async function setLayers(
   return { taken, problems, drawn }
 }
 
+// The palette verdict the state file last written for this profile says: `set`
+// when our palette was standing, null for no file, a file that is not a state,
+// or any other verdict.
+async function previousPaletteWasSet($: EngineInterface, lookPath: string, profile: string): Promise<boolean> {
+  const text = await optional(() => $.fs.read(statePathFor(lookPath, profile)))
+
+  if (typeof text !== 'string') {
+    return false
+  }
+  try {
+    const layers = (JSON.parse(withoutBom(text)) as { layers?: { palette?: unknown } | null }).layers
+
+    return layers !== null && typeof layers === 'object' && layers.palette === 'set'
+  } catch {
+    return false
+  }
+}
+
+// A palette outlives the session that set it: the app keeps the last one it was
+// given for this plugin, and only another palette replaces it. So when this run
+// does not set ours (the layer is off, or the generator says it will not paint)
+// and the profile's previous state file, the one this mod wrote, says our
+// palette was `set`, the mod sends an empty palette, once. The state then
+// written says palette `off`, so the next session finds nothing standing and
+// does not send it again. The mod never calls `$.theme.clear()`: the engine's
+// reference warns it wipes whatever theme stands whichever plugin set it, and
+// measured here it answered "no theme stood" while the app went on painting the
+// old palette. The reset is the person's own ask (they switched the palette
+// off in Orbweaver) carried out once, never at a start with nothing of ours
+// standing. A terminal session, a missing or unusable look file and a profile
+// not in the index never reach it.
+async function shouldResetPalette(
+  $: EngineInterface,
+  lookPath: string,
+  look: Look,
+  slices: readonly [ThemeLayer, ThemeSetArgs][],
+): Promise<boolean> {
+  return !slices.some(([key]) => key === 'palette') && (await previousPaletteWasSet($, lookPath, look.profile))
+}
+
 async function apply($: EngineInterface, lookPath: string | null): Promise<void> {
   badge = null
   written = null
@@ -469,18 +530,30 @@ async function apply($: EngineInterface, lookPath: string | null): Promise<void>
   }
   const { path, look } = found
   const plan = planLayers(look)
-  const sent = await setLayers($, plan.slices)
+  const reset = await shouldResetPalette($, path, look, plan.slices)
+  const slices: [ThemeLayer, ThemeSetArgs][] = reset
+    ? [['palette', { colors: emptyPaletteFor(look) }], ...plan.slices]
+    : [...plan.slices]
+  const sent = await setLayers($, slices)
   const verdicts = { ...plan.verdicts }
 
   for (const [key] of plan.slices) {
     verdicts[key] = sent.taken.has(key) ? 'set' : 'refused'
   }
+  const resetFailed = reset && (!sent.taken.has('palette') || sent.drawn === false)
 
   if (look.badge) {
     badge = { look, logo: await readLogo($, look) }
   }
 
-  const problems = [...plan.problems, ...sent.problems]
+  const problems = [
+    ...plan.problems,
+    ...sent.problems.map(line => (reset && line.startsWith('palette refused:') ? line.replace('palette refused:', 'palette reset refused:') : line)),
+  ]
+
+  if (resetFailed && sent.taken.has('palette')) {
+    problems.push('palette reset not drawn: the engine took the empty palette but reported no client drawing it')
+  }
 
   if (verdicts.backdrop === 'set') {
     scene = sceneFor(look.accent, look.initials)
@@ -501,7 +574,9 @@ async function apply($: EngineInterface, lookPath: string | null): Promise<void>
     // surface that draws looks is attached, which is what that answer means.
     drawn: sent.drawn ?? surfaces.some(surface => surface === 'desktop' || surface === 'mobile'),
     layers: {
-      palette: verdicts.palette,
+      // A reset that did not take leaves our palette standing, and the state
+      // says so, which is what makes the next session try again.
+      palette: resetFailed ? 'set' : verdicts.palette,
       badge: !look.badge ? 'off' : badgeDrawn ? 'drawn' : 'not-asked',
       backdrop: verdicts.backdrop,
       style: verdicts.style,
