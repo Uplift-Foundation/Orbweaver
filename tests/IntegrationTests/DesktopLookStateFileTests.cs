@@ -13,19 +13,34 @@ public class DesktopLookStateFileTests
     private const string App = "20.3155.1";
 
     // The mod writes the whole file under a temporary name and renames it over
-    // the old one. A reader looping beside that must only ever see "waiting" or
-    // a valid reading, and never throw; both are seen, since the writer also
-    // deletes the file between rounds, as a fresh launch's first write would
-    // find it.
+    // the old one, and a fresh launch's first write finds no file at all, so the
+    // writer here renames over the file and deletes it every third round. A
+    // reader looping beside that must only ever see "waiting" or a valid
+    // reading, and never throw.
+    //
+    // Ordered by the writer's progress, never by the clock: the reader starts
+    // only once the writer's first rename has landed, and reads until the
+    // writer has finished a fixed number of further rounds. That makes the case
+    // independent of when the thread pool gets round to starting the writer,
+    // which is what failed on a CI leg: the reads all ran against a missing
+    // file before the writer had started. The timeouts can only fail the case,
+    // never pass it. That a present file reads Applied and a missing one reads
+    // waiting is pinned deterministically in DesktopLookStateTests' Read cases,
+    // so this case asserts what only a race can show: no reading during
+    // replacement is anything else, and it is not vacuous.
     [Fact]
     public void AReaderBesideAWriterThatRenamesOverTheFileNeverThrows()
     {
+        const int RoundsWhileReading = 30;
+        var limit = TimeSpan.FromSeconds(60);
         var settings = Path.Combine(Path.GetTempPath(), "cb598-race-" + Guid.NewGuid().ToString("N"));
         var target = DesktopLookPaths.StateFile(settings, "A");
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         const string body = """{"version":1,"profile":"A","appVersion":"20.3155.1","drawn":true,"layers":{"palette":"set"},"problems":[]}""";
 
         using var stop = new CancellationTokenSource();
+        using var firstRename = new ManualResetEventSlim();
+        var rounds = 0;
         var writer = Task.Run(() =>
         {
             var n = 0;
@@ -33,28 +48,36 @@ public class DesktopLookStateFileTests
             {
                 var temp = $"{target}.{n++}.tmp";
                 File.WriteAllText(temp, body);
-                try { File.Move(temp, target, overwrite: true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { File.Delete(temp); }
+                try
+                {
+                    File.Move(temp, target, overwrite: true);
+                    firstRename.Set();
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { File.Delete(temp); }
                 if (n % 3 == 0) { try { File.Delete(target); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
+                Interlocked.Increment(ref rounds);
             }
         });
 
-        var seen = new HashSet<DesktopLookStatus>();
+        int startRound, endRound, reads = 0;
         try
         {
-            for (var i = 0; i < 200; i++)
+            Assert.True(firstRename.Wait(limit), "the writer never landed a rename");
+
+            var clock = Stopwatch.StartNew();
+            startRound = Volatile.Read(ref rounds);
+            do
             {
                 var reading = DesktopLookState.Read(settings, "A", App, null);
                 Assert.True(
                     reading.Status is DesktopLookStatus.Applied or DesktopLookStatus.WaitingForSession,
-                    $"round {i}: {reading.Status} ({reading.Reason})");
-                seen.Add(reading.Status);
+                    $"read {reads}: {reading.Status} ({reading.Reason})");
+                reads++;
+                Assert.False(writer.IsFaulted, "the writer threw: " + writer.Exception?.GetBaseException().Message);
+                Assert.True(clock.Elapsed < limit, $"the writer finished {Volatile.Read(ref rounds) - startRound} rounds in {limit}");
+                endRound = Volatile.Read(ref rounds);
             }
-
-            // Keep reading until both outcomes have shown up, bounded.
-            for (var i = 0; i < 20_000 && seen.Count < 2; i++)
-            {
-                seen.Add(DesktopLookState.Read(settings, "A", App, null).Status);
-            }
+            while (endRound - startRound < RoundsWhileReading);
         }
         finally
         {
@@ -63,8 +86,9 @@ public class DesktopLookStateFileTests
             Directory.Delete(settings, recursive: true);
         }
 
-        Assert.Contains(DesktopLookStatus.Applied, seen);
-        Assert.Contains(DesktopLookStatus.WaitingForSession, seen);
+        // Not vacuous: the reads overlapped the writer replacing and deleting
+        // the file for that many rounds.
+        Assert.True(endRound - startRound >= RoundsWhileReading, $"{endRound - startRound} rounds while reading");
     }
 
     // The mod names its state file with statePathFor (register.tsx), from the
