@@ -104,4 +104,28 @@ public class SettingsDesktopPlatformControlsTests
         Assert.False(kept.TintDockIcon);
         OrbweaverSettings.RemoveProfile(folder);
     }
+
+    // Windows has no switch outside the macOS-only ones, so the group's first
+    // card would be empty: it is left out there, and the profiles card is still
+    // in the group beneath the heading.
+    [AvaloniaFact]
+    public void TheGroupDrawsNoEmptyCardOfSwitchesOnTheOtherArm()
+    {
+        var wasProfiles = SettingsWindow.LookProfilesSource;
+        SettingsWindow.LookProfilesSource = () => [];
+        try
+        {
+            var window = NewWindow();
+            var mac = window.ClaudeDesktopCards(macOs: true);
+            var other = window.ClaudeDesktopCards(macOs: false);
+
+            Assert.Equal(2, mac.Count);   // the switches card and the profiles card
+            Assert.Single(other);         // the profiles card alone
+            Assert.DoesNotContain(other, card => card.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == "Tint the active window"));
+        }
+        finally
+        {
+            SettingsWindow.LookProfilesSource = wasProfiles;
+        }
+    }
 }
