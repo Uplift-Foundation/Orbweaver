@@ -778,7 +778,7 @@ namespace Orbweaver
             // Not an agent CLI at all — the Electron desktop app — so it sits
             // after them with its own profiles, which is where someone looking
             // for them would go first.
-            var desktop = new List<Control> { Card(ClaudeDesktopRows(OperatingSystem.IsMacOS())), ProfilesCard() };
+            var desktop = new List<Control> { Card(ClaudeDesktopRows(OperatingSystem.IsMacOS())), ProfilesCard(OperatingSystem.IsMacOS()) };
             if (DesktopLookCard() is { } look) desktop.Add(look);
             root.Children.Add(Group("claude-desktop", "Claude Desktop", desktop.ToArray()));
 
@@ -862,7 +862,11 @@ namespace Orbweaver
         // ClaudeDesktopManager.LogCandidates takes one.
         internal Control[] ClaudeDesktopRows(bool macOs)
         {
-            var rows = new List<Control> { ClaudeDesktopTintRow() };
+            // The window tint is drawn by an overlay that only exists on macOS
+            // (ClaudeDesktopOverlay.Start returns at once anywhere else), so
+            // there it is a switch for nothing and is not offered.
+            var rows = new List<Control>();
+            if (macOs) rows.Add(ClaudeDesktopTintRow());
 
             // macOS only: this is about LaunchServices, and the collision it
             // works around is caused by the tinted clones, which are a macOS
@@ -5158,7 +5162,12 @@ namespace Orbweaver
             return combo;
         }
 
-        internal Control ProfilesCard()
+        // `macOs` says whether the per-profile Dock and Overlay columns exist: the
+        // Dock tint drives a cloned bundle and the overlay is a macOS window, and
+        // neither does anything on Windows, so there they are not drawn. Passed in
+        // rather than asked for, so both shapes are reachable from either machine;
+        // the default is the full shape, which is what the row tests drive.
+        internal Control ProfilesCard(bool macOs = true)
         {
             var snapshot = ClaudeDesktopManager.Snapshot;
 
@@ -5173,15 +5182,15 @@ namespace Orbweaver
                 });
             }
 
-            var rows = new List<Control> { ColumnLabels() };
-            rows.AddRange(snapshot.Profiles.Select(Row));
+            var rows = new List<Control> { ColumnLabels(macOs) };
+            rows.AddRange(snapshot.Profiles.Select(p => Row(p, macOs)));
 
             // Card-chrome, same as the column headings above: it explains the
             // profile rows rather than being one, so it shows only when at
             // least one of them does.
             rows.Add(NoteRow(new TextBlock
             {
-                Text = "Colour applies to the menu swatch, the Dock icon and the window tint. "
+                Text = (macOs ? "Colour applies to the menu swatch, the Dock icon and the window tint. " : "Colour applies to the menu swatch. ")
                        + "Leave a name empty to use the folder name.",
                 TextWrapping = TextWrapping.Wrap,
                 Opacity = 0.55,
@@ -5194,15 +5203,18 @@ namespace Orbweaver
         // Card-chrome: these headings have no text of their own to search and
         // exist only to explain the profile rows beneath them, so they follow
         // whichever of those rows the filter matched.
-        internal static Control ColumnLabels()
+        internal static Control ColumnLabels(bool macOs = true)
         {
-            var grid = RowGrid();
+            var grid = RowGrid(macOs);
             grid.IsCardChrome = true;
             Add(grid, 0, Label("Name"));
             Add(grid, 1, Label("Colour"));
             Add(grid, 2, Label("Swatch"));
-            Add(grid, 3, Label("Dock"));
-            Add(grid, 4, Label("Overlay"));
+            if (macOs)
+            {
+                Add(grid, 3, Label("Dock"));
+                Add(grid, 4, Label("Overlay"));
+            }
             return grid;
 
             static TextBlock Label(string text) => new()
@@ -5214,9 +5226,11 @@ namespace Orbweaver
             };
         }
 
-        internal static SettingsRow RowGrid() => new()
+        // Name, colour, swatch, then Dock and Overlay where they exist, then the
+        // delete button, so the row has no gap where the two columns were.
+        internal static SettingsRow RowGrid(bool macOs = true) => new()
         {
-            ColumnDefinitions = new ColumnDefinitions("*,130,64,54,104,84"),
+            ColumnDefinitions = new ColumnDefinitions(macOs ? "*,130,64,54,104,84" : "*,130,64,84"),
             Margin = new Thickness(14, 8)
         };
 
@@ -5365,14 +5379,14 @@ namespace Orbweaver
             ClaudeDesktopManager.KickRefresh();
         }
 
-        internal Control Row(ProfileView profile)
+        internal Control Row(ProfileView profile, bool macOs = true)
         {
             var folder = Path.GetFileName(profile.Directory);
             var settings = OrbweaverSettings.For(folder);
             var linked = settings.Account is { Length: > 0 }
                 ? AccountOrbCustomization.Current(settings.Account)
                 : null;
-            var grid = RowGrid();
+            var grid = RowGrid(macOs);
             grid.SearchText = SettingsFilter.TextOf(profile.DisplayName, folder);
 
             var name = new TextBox
@@ -5419,12 +5433,15 @@ namespace Orbweaver
 
             Add(grid, 2, Check(settings.ShowSwatch, value => ApplyProfileSwatch(folder, value)));
 
-            Add(grid, 3, Check(settings.TintDockIcon, value =>
-                OrbweaverSettings.Update(folder, entry => entry.TintDockIcon = value)));
+            if (macOs)
+            {
+                Add(grid, 3, Check(settings.TintDockIcon, value =>
+                    OrbweaverSettings.Update(folder, entry => entry.TintDockIcon = value)));
 
-            Add(grid, 4, OverlayChoice(folder, settings.Overlay));
+                Add(grid, 4, OverlayChoice(folder, settings.Overlay));
+            }
 
-            Add(grid, 5, DeleteProfileButton(profile));
+            Add(grid, macOs ? 5 : 3, DeleteProfileButton(profile));
 
             // CB-592: which usage account's identity this profile wears, on a
             // line of its own under the columns.
@@ -5460,7 +5477,7 @@ namespace Orbweaver
                 Margin = new Thickness(0, 6, 0, 0)
             });
             Grid.SetRow(line, 1);
-            Grid.SetColumnSpan(line, 6);
+            Grid.SetColumnSpan(line, grid.ColumnDefinitions.Count);
             grid.Children.Add(line);
 
             return grid;

@@ -1,0 +1,107 @@
+using System;
+using System.Linq;
+using System.Reflection;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.LogicalTree;
+using Xunit;
+
+namespace Orbweaver.UiTests;
+
+// CB-599: the Claude Desktop controls that only do something on macOS. The window
+// overlay is a macOS window (ClaudeDesktopOverlay.Start returns at once anywhere
+// else) and the per-profile Dock tint drives a cloned bundle that only
+// LaunchMac makes, so Windows must not offer either. Every case takes the
+// platform as an argument, so both arms run on both rids.
+[Collection("Settings")]
+public class SettingsDesktopPlatformControlsTests
+{
+    private static SettingsWindow NewWindow()
+    {
+        var ctor = typeof(SettingsWindow).GetConstructor(BindingFlags.NonPublic | BindingFlags.Instance, Type.EmptyTypes);
+        Assert.NotNull(ctor);
+
+        return (SettingsWindow)ctor!.Invoke(null);
+    }
+
+    private static ProfileView Profile(string folder = "Claude-Cb599-1") =>
+        new(folder, "/tmp/" + folder, false, false, 0, ProfileActivity.None, null, "system");
+
+    private static string?[] Labels(Control grid) =>
+        grid.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+
+    [AvaloniaFact]
+    public void TheTintSwitchIsOfferedOnMacOSAndNotElsewhere()
+    {
+        var window = NewWindow();
+
+        Assert.Contains(window.ClaudeDesktopRows(macOs: true).SelectMany(r => r.GetLogicalDescendants().OfType<TextBlock>()),
+            t => t.Text == "Tint the active window");
+        Assert.DoesNotContain(window.ClaudeDesktopRows(macOs: false).SelectMany(r => r.GetLogicalDescendants().OfType<TextBlock>()),
+            t => t.Text == "Tint the active window");
+        // The URL routing row is still macOS only and still there on that arm.
+        Assert.Equal(2, window.ClaudeDesktopRows(macOs: true).Length);
+        Assert.Empty(window.ClaudeDesktopRows(macOs: false));
+    }
+
+    [AvaloniaFact]
+    public void TheColumnHeadingsLoseDockAndOverlayWithNoGapLeft()
+    {
+        var mac = (Grid)SettingsWindow.ColumnLabels(macOs: true);
+        var other = (Grid)SettingsWindow.ColumnLabels(macOs: false);
+
+        Assert.Equal(new[] { "Name", "Colour", "Swatch", "Dock", "Overlay" }, Labels(mac));
+        Assert.Equal(6, mac.ColumnDefinitions.Count);
+        Assert.Equal(new[] { "Name", "Colour", "Swatch" }, Labels(other));
+        Assert.Equal(4, other.ColumnDefinitions.Count);
+    }
+
+    [AvaloniaFact]
+    public void AProfileRowLosesTheDockSwitchAndTheOverlayChoiceAndKeepsItsDeleteButtonInTheLastColumn()
+    {
+        var window = NewWindow();
+        var mac = (Grid)window.Row(Profile(), macOs: true);
+        var other = (Grid)window.Row(Profile(), macOs: false);
+
+        Assert.Single(mac.GetLogicalDescendants().OfType<CheckBox>(), c => Grid.GetColumn(c) == 3);
+        Assert.Single(mac.GetLogicalDescendants().OfType<ComboBox>(), c => Grid.GetColumn(c) == 4);
+        Assert.Equal(6, mac.ColumnDefinitions.Count);
+
+        Assert.Equal(4, other.ColumnDefinitions.Count);
+        Assert.Single(other.GetLogicalDescendants().OfType<CheckBox>());   // the swatch switch alone
+        Assert.DoesNotContain(other.GetLogicalDescendants().OfType<ComboBox>(),
+            c => c.ItemsSource is System.Collections.IEnumerable items && items.Cast<object>().SequenceEqual(SettingsWindow.OverlayChoices));
+        var delete = other.GetLogicalDescendants().OfType<Button>().Single(b => b.Content as string == "Delete");
+        Assert.Equal(3, Grid.GetColumn(delete));
+        // The account line under the columns still spans the whole row.
+        Assert.Equal(4, other.Children.OfType<StackPanel>().Select(Grid.GetColumnSpan).Single());
+    }
+
+    [AvaloniaFact]
+    public void TheProfileSearchStillFindsTheRowsOnTheOtherArm()
+    {
+        var row = (SettingsWindow.SettingsRow)NewWindow().Row(Profile("Claude-Cb599-Find"), macOs: false);
+
+        Assert.True(SettingsFilter.Matches("cb599-find", row.SearchText));
+        Assert.False(SettingsFilter.Matches("no-such-profile", row.SearchText));
+        Assert.True(((SettingsWindow.SettingsRow)SettingsWindow.ColumnLabels(macOs: false)).IsCardChrome);
+    }
+
+    [AvaloniaFact]
+    public void TheOverlayAndDockSettingsStillRoundTripWhenTheirControlsAreHidden()
+    {
+        OrbweaverSettings.ReloadForTests();
+        const string folder = "Claude-Cb599-Keep";
+        OrbweaverSettings.Update(folder, p => { p.Overlay = DesktopOverlayMode.Always; p.TintDockIcon = false; });
+
+        // Drawing the row on the other arm touches nothing.
+        _ = NewWindow().Row(Profile(folder), macOs: false);
+        OrbweaverSettings.FlushPendingSave();
+        OrbweaverSettings.ReloadForTests();
+
+        var kept = OrbweaverSettings.For(folder);
+        Assert.Equal(DesktopOverlayMode.Always, kept.Overlay);
+        Assert.False(kept.TintDockIcon);
+        OrbweaverSettings.RemoveProfile(folder);
+    }
+}
